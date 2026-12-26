@@ -392,8 +392,9 @@ async def test_rc3_cancel_during_recheck_releases_the_slot():
     import asyncio
     from types import SimpleNamespace
     from foundry_router.pool.internal import InternalPool
+    from foundry_router.pool.caching import Book
     pool = InternalPool.__new__(InternalPool)
-    pool.ledger = None
+    pool.ledger, pool.book = None, Book()
     s = SimpleNamespace(config=SimpleNamespace(name="b"), busy=0, failing_live=False)
     released, settled = [], []
     pool._candidates = lambda model: [s]

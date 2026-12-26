@@ -30,7 +30,8 @@ from . import handoff
 from . import selfheal
 from . import studio_reserve  # noqa: F401  (registers the studio_reserve hold owner)
 from . import crashguard
-from . import build_journal, checks_first, checks_lock, pictures, quality, skills_install, slot_clean
+from . import build_journal, checks_first, checks_lock, packet_tokens, pictures, quality
+from . import skills_install, slot_clean
 from .adapters import Project
 from .adapters.clientset import worker_client_of
 from .adapters.base import (FAIL, PASS, UNKNOWN, SessionState, VerificationResult,
@@ -2162,6 +2163,8 @@ class Coordinator:
             return False
         if ctx is None or ctx < wrap:
             return False
+        if CW.sudden(msgs, lambda: P.client.transcript(sid, directory=P.profile.workspace)):
+            return False                 # one odd figure: the next turn's decides
         P.client.abort(sid, directory=P.profile.workspace)
         self.store.merge_data(P.id, t["task_id"], context_wrapup={
             "session_id": sid, "stage": "aborted", "context": ctx, "threshold": wrap,
@@ -3399,7 +3402,10 @@ class Coordinator:
         base = t["data"].get("task_base") or t["base_sha"]
         ver = self.store.verification(t["verification_id"], pid, tid)
         limits, limits_from = self._reviewer_limits(P, persona)
-        budget = R.packet_budget(P.profile.review, limits, persona, limits_from)
+        per, per_from = packet_tokens.chars_per_token(
+            self.store, persona, str((limits or {}).get("model") or ""))
+        budget = R.packet_budget(P.profile.review, {
+            **(limits or {}), "chars_per_token": per, "chars_from": per_from}, persona, limits_from)
         contract = R.normalize_contract(self._adapter_call(
             P, "review_contract", lambda *_: {"phase": "full", "reviewed": [], "deferred": []},
             spec))
@@ -3652,6 +3658,7 @@ class Coordinator:
             self._note(P, t, f"review call failed ({n}/{max_err}): {err}")
             return None
         self._end_review_binding(P, rsid, "done")
+        packet_tokens.note_call(self.store, prep, meta)
         try:
             quality.note_review_call(self, P, t, prep, meta)
         except Exception as e:                                    # noqa: BLE001 (a record only)
@@ -3990,7 +3997,8 @@ class Coordinator:
                 ctx = lim.get("context") or lim.get("context_window")
                 if ctx:
                     return ({"context": ctx, "output": lim.get("output")
-                             or lim.get("max_output_tokens")}, "Foundry persona catalog")
+                             or lim.get("max_output_tokens"), "model": lim.get("model")},
+                            "Foundry persona catalog")
             except Exception:                                     # noqa: BLE001
                 pass
         cfg_fn = getattr(P.client, "effective_config", None)

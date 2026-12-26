@@ -109,14 +109,17 @@ def result_stats(res, total_duration_ns: int, model: str = "",
     token counts, the backend's own load / prefill / decode durations and why
     generation stopped — so an Ollama client computes the same tok/s the
     backend measured and sees a truncated ("length") reply as truncated."""
-    return {"prompt_tokens": res.prompt_tokens,
+    # (a client works out from this whether its conversation still fits: the size of the
+    # conversation, not a sum over several calls inside the server)
+    size = getattr(res, "context_tokens", 0) or res.prompt_tokens
+    return {"prompt_tokens": size,
             "completion_tokens": res.completion_tokens,
             "total_duration_ns": total_duration_ns,
             "load_duration_ns": res.load_duration_ns,
             "prompt_eval_duration_ns": res.prompt_eval_duration_ns,
             "eval_duration_ns": res.eval_duration_ns,
             "done_reason": res.finish_reason,
-            "cached_tokens": getattr(res, "cached_tokens", 0) or 0,
+            "cached_tokens": min(getattr(res, "cached_tokens", 0) or 0, size),
             "reasoning_tokens": getattr(res, "reasoning_tokens", 0) or 0,
             "timing_source": getattr(res, "timing_source", "") or "",
             "served_by": model, "backend": backend}

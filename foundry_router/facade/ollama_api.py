@@ -38,6 +38,7 @@ from ..brain import prompts
 from ..brain.agent import RequestContext, takes_pictures
 from ..brain.fallback import guess_category, pick_fallback_model
 from ..brain.user_intent import parse_confirmation
+from ..connections import why_held
 from ..guardrails import RequestGuardState
 from ..pool.base import AllBackendsFailed
 from ..pool.protocols import ChatResult
@@ -96,7 +97,10 @@ def _last_user_text(messages: list[dict]) -> str:
     return ""
 
 
-def _model_not_found(name: str) -> JSONResponse:
+def _model_not_found(name: str, svc) -> JSONResponse:
+    if why := why_held(svc.pool, name):           # there is one, at a paid connection that stays out
+        return JSONResponse({"error": f"model '{name}' is not served now{why}",
+                             "code": "route_unavailable", "category": "route"}, status_code=503)
     return JSONResponse({"error": f"model '{name}' not found"}, status_code=404)
 
 
@@ -314,7 +318,7 @@ async def _do_embed(svc, body: dict, inputs: list[str]):
     from ..usage import RequestLogger
     model = _resolve_embed_model(svc, body.get("model") or "")
     if svc.pool.backend_info(model) is None:
-        return None, _model_not_found(model)
+        return None, _model_not_found(model, svc)
     from ..client_auth import persona_allowed
     from ..request_context import data_scope
     if data_scope() == "?nokey" and not persona_allowed(model):
@@ -650,7 +654,7 @@ async def show(request: Request) -> JSONResponse:
     persona = svc.personas.resolve(name)
     if persona is None:
         raw = await _raw_show(svc, name)
-        return JSONResponse(raw) if raw is not None else _model_not_found(name)
+        return JSONResponse(raw) if raw is not None else _model_not_found(name, svc)
     meta = persona_meta(svc, persona)
     think = None
     if "thinking" in (meta.get("capabilities") or []):
@@ -739,7 +743,7 @@ async def _chat_dispatch(svc, body: dict):
                                                   if summary_req else client_think),
                                            fmt=client_format,
                                            keep_alive=body.get("keep_alive"))
-        return _model_not_found(model_name)
+        return _model_not_found(model_name, svc)
 
     # AGENT-BACKED persona: an external agent (Hermes) answers the whole turn.
     agent_name = (persona.get("agent_backend") or "").strip()
@@ -1118,7 +1122,9 @@ def _recovering_backends(svc, persona) -> list[str]:
             continue
         if pinned and name != pinned:
             continue
-        if allow & (set(s.models) | set(s.config.models or [])):
+        held = getattr(svc.pool, "blocked", None)
+        if any(not callable(held) or not held(s.config, m)      # one that stays out is not waited for
+               for m in allow & (set(s.models) | set(s.config.models or []))):
             out.append(name)
     return out
 
@@ -1192,7 +1198,9 @@ def strict_candidates(svc, persona, ignore_closed: bool = False) -> list[str]:
         if s is None or not getattr(s.config, "enabled", True) or \
                 (s.ever_checked and not usable(s)):
             return []
-        avail = set(s.models) | set(s.config.models or [])
+        held = getattr(svc.pool, "blocked", None)    # it is paid per use and stays out (connections.py)
+        avail = {m for m in [*s.models, *(s.config.models or [])]
+                 if not callable(held) or not held(s.config, m)}
     else:
         # a persona may name a lane's model (lanes.py); ranking never picks one
         from ..lanes import all_models as _all_models
@@ -2240,7 +2248,7 @@ def _prompt_accounting(svc, model_id, res, convo, tools, stats: dict,
             if res.prompt_tokens and res.prompt_tokens < est * 0.6:
                 stats["prompt_evaluated"] = res.prompt_tokens
                 stats["prompt_tokens"] = est
-        elif res.prompt_tokens:
+        elif res.prompt_tokens and not getattr(res, "context_tokens", 0):
             context_guard.learn(model_id, convo, tools, res.prompt_tokens)
         if client_convo is not None and client_convo is not convo:
             full = context_guard.estimate(client_convo, tools, model_id)
@@ -2415,7 +2423,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             allow = _jl_list(persona.get("model_allowlist"))
             return strict_refusal(svc, persona, logger, "route_unavailable",
                                   ("no model in its allowlist is reachable "
-                                   f"({', '.join(map(str, allow)) or 'allowlist is empty'})"))
+                                   f"({', '.join(map(str, allow)) or 'allowlist is empty'})"
+                                   + why_held(svc.pool, *allow)))
         cands, _lane_notes = _lanes.order_chain(svc, persona, cands, _facts)
         route_notes.extend(_lane_notes)
         resets, paused = [], []
@@ -2461,7 +2470,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                                       + "; ".join(denials)[:500] + ")", denials, status=429)
             return strict_refusal(svc, persona, logger, "budget_denied",
                                   "every model in its route was denied by the usage "
-                                  "budget (" + "; ".join(denials)[:500] + ")",
+                                  "budget (" + "; ".join(denials)[:500] + ")"
+                                  + why_held(svc.pool, *_jl_list(persona.get("model_allowlist"))),
                                   denials, status=429,
                                   retry_after=min(resets) if resets else None)
         if denials:
@@ -2516,7 +2526,10 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             return _list_refusal(svc, persona, logger, messages)
         if model_id is None:
             logger.finish("error", "no backends reachable")
-            return _model_not_found(model_name)
+            if why := why_held(svc.pool, ""):    # nothing but what a paid connection keeps back
+                return JSONResponse({"error": f"no model can answer now{why}", "code": "route_unavailable",
+                                     "category": "route"}, status_code=503)
+            return _model_not_found(model_name, svc)
         # Load-aware: if the chosen local model is busy, try paid (guardrail gates it).
         _picked = model_id
         # a free local model or lane first (free of charge), then a paid model
@@ -4001,7 +4014,7 @@ async def generate(request: Request):
     prompt = body.get("prompt") or ""
     persona = svc.personas.resolve(model_name)      # a retired name -> its stand-in, as in chat
     if persona is None and svc.pool.backend_info(model_name) is None:
-        return _model_not_found(model_name)
+        return _model_not_found(model_name, svc)
     denied = _client_model_denied(model_name, persona)
     if denied is not None:
         return denied

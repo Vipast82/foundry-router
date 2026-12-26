@@ -57,8 +57,7 @@ async def test_meridian_headers_effort_and_session_affinity():
     ok = {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
           "usage": {"input_tokens": 1, "output_tokens": 1}}
     proto = AnthropicProtocol("http://m", "k", _client(lambda r: httpx.Response(200, json=ok)),
-                              meridian_profile="victor", meridian_agent="opencode",
-                              meridian_session_affinity=True)
+                              meridian_profile="victor", meridian_agent="opencode")
     msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "task A"}]
 
     class H(dict):

@@ -34,8 +34,9 @@ forwarded per flavor (a strict OpenAI endpoint gets only the standard set):
 * **llama.cpp:** top_k, min_p, typical_p, repeat_penalty, repeat_last_n,
   DRY (`dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n`,
   `dry_sequence_breakers`), XTC (`xtc_probability`, `xtc_threshold`),
-  top_n_sigma, dynatemp, mirostat, samplers, n_keep, n_probs, cache_prompt,
+  top_n_sigma, dynatemp, mirostat, samplers, n_keep, n_probs,
   id_slot, grammar / json_schema, reasoning_format, t_max_predict_ms, lora …
+  `cache_prompt` is always true (PROMPT_CACHE.md)
 * **vLLM:** top_k, min_p, repetition_penalty, length_penalty, min_tokens,
   stop_token_ids, ignore_eos, bad_words, priority, truncate_prompt_tokens,
   guided_json / guided_regex / guided_choice / guided_grammar, structured_outputs …

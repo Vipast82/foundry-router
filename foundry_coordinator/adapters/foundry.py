@@ -297,7 +297,10 @@ class FoundryClient:
             out = int((lim or {}).get("output") or 0)
         except (TypeError, ValueError):
             out = 0
-        return {"context": ctx, "output": out}
+        # (the first route's model: whose tokens a review packet is counted in)
+        first = next((r for r in info.get("routes") or [] if isinstance(r, dict)), {})
+        return {"context": ctx, "output": out,
+                **({"model": str(first["model"])} if first.get("model") else {})}
 
     # -- the player walk (router: player_walk.py; coordinator: walk.py) -------------------
 
@@ -368,9 +371,12 @@ class FoundryClient:
 
     def chat(self, persona: str, messages: list, *, session_id: str = "",
              max_tokens: int = 4000, schema: Optional[dict] = None,
-             timeout: Optional[float] = None) -> tuple[str, dict]:
+             timeout: Optional[float] = None, one_time: bool = True) -> tuple[str, dict]:
         """One non-streaming completion. session_id is sent as x-session-id so
-        the call is bound like any Kilo call (project/task/run/role)."""
+        the call is bound like any Kilo call (project/task/run/role). `one_time` (v0.181.406):
+        nobody goes on with this conversation, so its prompt is cached for five minutes (for a
+        repeat) and not for an hour, which costs more to write. A caller that sends the next
+        turn of the same conversation passes False."""
         body = {"model": persona, "messages": messages, "stream": False,
                 "max_tokens": max_tokens, "temperature": 0}
         if schema:
@@ -378,7 +384,8 @@ class FoundryClient:
                                        "json_schema": {"name": "review",
                                                        "schema": strict_schema(schema)}}
         data, headers = self._req("POST", "/v1/chat/completions", body,
-                                  headers={"x-session-id": session_id} if session_id else None,
+                                  headers={**({"x-session-id": session_id} if session_id else {}),
+                                           **({"x-foundry-one-time": "1"} if one_time else {})},
                                   timeout=timeout)
         choice = (data.get("choices") or [{}])[0]
         text = ((choice.get("message") or {}).get("content")) or ""

@@ -127,7 +127,7 @@ def test_the_limits_are_settings(env):
     assert e.g.check_cache()["claude"]["state"] == ""        # not enough tokens yet
     e.svc.config_store.config.usage_guard = UsageGuardConfig(cache_min_calls=9)
     assert e.g.check_cache()["claude"]["state"] == ""        # not enough calls yet
-    e.svc.config_store.config.usage_guard = UsageGuardConfig(cache_alarm=False)
+    e.svc.config_store.config.usage_guard = UsageGuardConfig(enabled=False)
     assert e.g.check_cache() == {}
     e.svc.config_store.config.usage_guard = UsageGuardConfig()
     assert e.g.check_cache()["claude"]["state"] == "alarm"
@@ -152,8 +152,7 @@ def test_new_settings_of_the_backend_end_the_alarm_and_start_the_count_over(env)
     e = env()
     grow(e, 9, lambda before: 25_743)
     e.g.check()
-    e.svc.pool.backends["claude"].config = be(type="anthropic-compatible",
-                                              meridian_session_affinity=True)
+    e.svc.pool.backends["claude"].config = be(type="anthropic-compatible", meridian_agent="opencode")
     e.g.check()
     assert e.g.alarms() == [] and e.g.hold()["hold"]         # the stop stays all the same
     assert "claude: its settings were changed" in e.alerts()
@@ -418,7 +417,7 @@ def test_every_call_to_an_address_that_is_not_anthropics_names_its_conversation(
         asyncio.run(_proto("https://api.anthropic.com", seen).chat("claude-opus-5-6", MSGS))
     finally:
         request_context.capture({})
-    assert seen[0]["x-session-affinity"].endswith("ses_1")        # the client's own comes first
+    assert seen[0]["x-session-affinity"].startswith("ses_1-")       # the client's own comes first
     assert "x-session-affinity" not in seen[1]                    # Anthropic's own: as before
 
 

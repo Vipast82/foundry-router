@@ -316,12 +316,6 @@ class BackendConfig(BaseModel):
     # (its MERIDIAN_DEFAULT_AGENT, else the OpenCode adapter — which forwards
     # thinking blocks and returns tool_use to the caller, what Foundry needs).
     meridian_agent: Optional[str] = None
-    # Send a stable x-session-affinity derived from the conversation when the
-    # client didn't send its own session header, so Meridian resumes the same
-    # Claude session turn to turn (warm prompt cache, model sees its own prior
-    # turns). Off by default: two concurrent conversations that open with the
-    # identical system prompt + first message would share a session.
-    meridian_session_affinity: bool = False
     # Subscription backend that is NOT Meridian (e.g. CLIProxyAPI in front of a
     # ChatGPT Plus login): treated as paid for the guardrails — never as metered
     # dollars, never as free local. Meridian (anthropic-compatible) is always a
@@ -400,6 +394,10 @@ class BackendPoolConfig(BaseModel):
     # small/fast. (The ultimate fix for unbounded generations is streaming, where
     # the timeout resets per chunk.)
     request_timeout_seconds: int = 1200
+    # A connection paid by the token serves a model that a subscription serves too, or a Claude
+    # model of any name while there is a Claude subscription: only the owner switches it on
+    # (connections.py). Off: such a call fails with a clear message.
+    paid_may_take_over: bool = False
     internal: InternalPoolConfig = Field(default_factory=InternalPoolConfig)
     olla: OllaConfig = Field(default_factory=OllaConfig)
     litellm: LiteLLMConfig = Field(default_factory=LiteLLMConfig)
@@ -1793,13 +1791,15 @@ class UsageGuardConfig(BaseModel):
     """Safeguards against runaway subscription usage (usage_guard.py; Admin -> Alerts &
     digest)."""
     enabled: bool = True
-    # the cache watch: most follow-up calls of a backend read their history again
-    cache_alarm: bool = True
+    # the cache watch (it has no switch of its own): most follow-up calls of a backend read
+    # their history again
     cache_window_minutes: int = Field(default=30, ge=5, le=240)
     cache_min_calls: int = Field(default=6, ge=3, le=100)
     # more than this share of the follow-up calls, and this many tokens in them
     cache_share_pct: float = Field(default=50.0, ge=10, le=95)
     cache_fresh_tokens: int = Field(default=500_000, ge=0, le=1_000_000_000)
+    # the same on a local server: a warning from this many tokens on, never a stop
+    local_fresh_tokens: int = Field(default=300_000, ge=0, le=1_000_000_000)
     # the pace watch: a subscription's weekly window
     pace_alarm: bool = True
     daily_share_pct: float = Field(default=20.0, ge=1, le=100)
@@ -1977,6 +1977,21 @@ def _m4_helpers_on_backends(raw: dict) -> list[str]:
     return notes
 
 
+def _drop_gone(raw: dict) -> None:
+    """Switches that are gone since v0.181.406 (prompt caching is always on). An older config
+    may still hold them: they are read, mean nothing, and leave the file with the next save."""
+    pool = raw.get("backend_pool") if isinstance(raw.get("backend_pool"), dict) else {}
+    inner = pool.get("internal") if isinstance(pool.get("internal"), dict) else {}
+    for b in inner.get("backends") or []:
+        if isinstance(b, dict):
+            b.pop("meridian_session_affinity", None)
+    guard = raw.get("usage_guard")
+    if isinstance(guard, dict) and "cache_alarm" in guard:
+        guard.pop("cache_alarm")
+        if not guard:
+            raw.pop("usage_guard")
+
+
 def _m5_higher_tool_steps(raw: dict) -> list[str]:
     """v5: tool loops may run longer: worker_tool_max_steps 6 -> 25 and the brain's
     max_steps_per_request 12 -> 30. Only the shipped values are raised; an edited one stays."""
@@ -2151,6 +2166,7 @@ class ConfigStore:
             # the document back too. Only a validation failure used to, so a rejected
             # edit stayed in memory and the next unrelated save wrote it to disk.
             mutate(self.raw)
+            _drop_gone(self.raw)
             self._refresh_file_env()
             config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
             self._guard(config)

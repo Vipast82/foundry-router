@@ -115,6 +115,7 @@ class BrainClient:
     # also opens the breaker for FAILURE_COOLDOWN seconds (auto mode), so a dead
     # brain costs one timeout, not one per request.
     health_down: Optional[str] = None
+    held = None                 # (cfg) -> why it may not cost money now (connections.py), or ""
     _failed_at: float = 0.0
     FAILURE_COOLDOWN = 30.0
 
@@ -129,6 +130,8 @@ class BrainClient:
             return "routing mode is passthrough"
         if not (self.cfg.model or "").strip() or not (self.cfg.endpoint or "").strip():
             return "no brain configured"
+        if self.held is not None and (why := self.held(self.cfg)):
+            return why
         if mode == "auto":
             if self.health_down:
                 return f"brain unhealthy ({self.health_down})"

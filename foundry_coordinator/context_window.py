@@ -199,7 +199,9 @@ def context_of(transcript: list, guard_notes: bool = True) -> Optional[int]:
     return seen
 
 
-def _reported_context(transcript: list) -> Optional[int]:
+def _reported(transcript: list) -> list[int]:
+    """The reported sizes of the assistant turns, the newest first."""
+    out = []
     for m in reversed(transcript or []):
         info = (m or {}).get("info") or {}
         if info.get("role") != "assistant":
@@ -208,8 +210,32 @@ def _reported_context(transcript: list) -> Optional[int]:
         cache = tk.get("cache") or {}
         n = int(tk.get("input") or 0) + int(cache.get("read") or 0) + int(cache.get("write") or 0)
         if n:
-            return n
-    return None
+            out.append(n)
+    return out
+
+
+def _reported_context(transcript: list) -> Optional[int]:
+    return next(iter(_reported(transcript)), None)
+
+
+SUDDEN = 1.5
+
+
+def sudden(transcript: list, whole=None) -> bool:
+    """Is the newest reading far above the turn before it (v0.181.406)? A server that makes two
+    calls inside one reports their sum, and that one figure must not stop a session. The next
+    turn's reading decides: a conversation that really grew is as big there. The router's own
+    context guard measures by itself, so its word counts at once. `whole` = where the turn
+    before is looked up when the newest messages do not hold it."""
+    seen = _reported(transcript)
+    if len(seen) == 1 and whole is not None:
+        try:
+            seen = _reported(whole())
+        except Exception:                                         # noqa: BLE001
+            return False
+    if len(seen) < 2 or seen[0] <= SUDDEN * seen[1]:
+        return False
+    return (guard_size(transcript) or 0) <= SUDDEN * seen[1]
 
 
 def wrapup(P, persona: str) -> int:

@@ -129,8 +129,6 @@ backend_pool:
         priority: 100
         helpers_allowed: 0                  # one Claude session at a time (main stream only)
         # meridian_agent: opencode          # optional: Meridian adapter (x-meridian-agent)
-        # meridian_session_affinity: true   # optional: stable per-conversation session
-        #                                   # key -> warm prompt cache (docs/COMPATIBILITY.md)
         # meridian_profile: victor          # optional: pin this backend to a
         #                                   # Meridian profile/account (sent as
         #                                   # x-meridian-profile). Omit to let

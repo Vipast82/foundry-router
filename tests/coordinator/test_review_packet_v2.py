@@ -277,7 +277,7 @@ def test_budget_comes_from_the_reviewer_personas_advertised_limits(game):
     assert run_until(c, lambda: len(ff.chats) == 1)
     pk = ff.chats[0]["packet"]
     b = R.packet_budget(P.profile.review, {"context": 30000, "output": 2000}, "Foundry-Kilo-Sonnet")
-    assert b["packet_chars"] == int((30000 - 2000) * 3.5 * 0.9) - len(R.SYSTEM) - 2000
+    assert b["packet_chars"] == int((30000 - 2000) * 2.5 * 0.9) - len(R.SYSTEM) - 2000
     assert len(pk) <= b["packet_chars"]
     assert R.est_tokens(len(pk) + len(R.SYSTEM)) + 2000 <= 30000
     assert "Kilo effective config provider.foundry.models.Foundry-Kilo-Sonnet.limit" in pk

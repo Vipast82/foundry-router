@@ -614,12 +614,14 @@ def before_restore(data: Path, db_file: Path, config_file: Path) -> tuple:
     note = Path(data) / "restore" / "before.json"
     try:
         v = json.loads(note.read_text(encoding="utf-8"))
-        return {"stops": [(str(k), x) for k, x in v["stops"]], "by_itself": tuple(v["by_itself"])}, True
+        return {"stops": [(str(k), x) for k, x in v["stops"]], "by_itself": tuple(v["by_itself"]),
+                "paid": v.get("paid") is True}, True
     except (OSError, ValueError, KeyError, TypeError):
         pass
     if not pending_dir(Path(data)).is_dir():
-        return {"stops": [], "by_itself": (False, "")}, False
-    out = {"stops": usage_stop.read_kept(db_file), "by_itself": self_update.by_itself(config_file)}
+        return {"stops": [], "by_itself": (False, ""), "paid": False}, False
+    out = {"stops": usage_stop.read_kept(db_file), "by_itself": self_update.by_itself(config_file),
+           "paid": usage_stop.paid_allowed(config_file)}
     try:
         update_box._write(note, json.dumps(out).encode())
     except OSError:
@@ -879,7 +881,8 @@ async def restore_backup(request: Request):
     from .usage_stop import the_owner, who_may
     ug = svc.usage_guard                 # (owner_cutoffs: also of backends that are gone)
     who = who_may(svc.config_store.config)
-    limits = bool(ug.stops() or ug.plans() or ug.owner_cutoffs())   # v0.181.403: it brings old ones back
+    had = getattr(getattr(svc.pool, "plan_models", None), "had", "")       # v0.181.406: connections.py
+    limits = bool(ug.stops() or ug.plans() or ug.owner_cutoffs() or had)  # v0.181.403: it brings old ones back
     # v0.181.404: and the keys, the users and the settings of then, so whoever has an owner asks
     # them. A page that is open to everyone (a new router) has none.
     if (limits or who["code"] != "protect_first") and not the_owner():

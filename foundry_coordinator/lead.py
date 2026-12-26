@@ -2661,7 +2661,8 @@ class LeadManager:
             wrap = CW.wrapup(P, persona)
             if not wrap:
                 return None
-            ctx = CW.context_of(P.client.transcript(sid, directory=directory))
+            msgs = P.client.transcript(sid, directory=directory)
+            ctx = CW.context_of(msgs)
         except Exception:                                        # noqa: BLE001
             return None
         if ctx is None:
@@ -2677,7 +2678,7 @@ class LeadManager:
                         "reason": f"the lead session reached {ctx} context tokens while "
                                   f"wrapping up and was stopped"}
             return None
-        if ctx < wrap:
+        if ctx < wrap or CW.sudden(msgs):
             return None
         self._abort(P, sid, directory)
         self._upd(key, ctx_wrapup={"stage": "aborted", "context": ctx, "threshold": wrap,

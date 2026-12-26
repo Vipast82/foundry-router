@@ -108,7 +108,8 @@ async def _ask_one(svc, model: str, messages: list, max_tokens: int) -> tuple:
     import asyncio
     info = svc.pool.backend_info(model)
     if info is None:
-        return None, f"the judge {model} is not reachable", False
+        from .connections import why_held
+        return None, f"the judge {model} is not reachable{why_held(svc.pool, model)}", False
     try:
         from .guardrails import RequestGuardState
         verdict = await svc.guardrails.check_paid_call(

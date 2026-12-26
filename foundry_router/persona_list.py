@@ -65,6 +65,13 @@ def name_of(persona: Optional[dict]) -> str:
     return str((persona or {}).get("virtual_name") or "this persona")
 
 
+def unreachable(pool, persona: Optional[dict]) -> str:
+    """The clause for a persona none of whose models is served now, with the reason when a paid
+    connection has one of them and stays out (connections.py)."""
+    from .connections import why_held
+    return "none of them is reachable right now" + why_held(pool, *fixed(persona))
+
+
 def why_none(pool, registry, persona: Optional[dict], messages=None, denials=None) -> str:
     """Why none of a persona's own models can answer, as one clause."""
     try:
@@ -72,9 +79,11 @@ def why_none(pool, registry, persona: Optional[dict], messages=None, denials=Non
     except Exception:                                             # noqa: BLE001
         reachable = []
     if not reachable:
-        return "none of them is reachable right now"
+        return unreachable(pool, persona)
     if denials:
-        return "none of them is allowed right now (" + "; ".join(str(d) for d in denials)[:400] + ")"
+        from .connections import why_held
+        return ("none of them is allowed right now (" + "; ".join(str(d) for d in denials)[:400]
+                + ")" + why_held(pool, *fixed(persona)))
     if any(m.get("images") for m in messages or [] if isinstance(m, dict)):
         from .brain.agent import takes_pictures
         if not any(takes_pictures(registry.get(m)) for m in reachable):

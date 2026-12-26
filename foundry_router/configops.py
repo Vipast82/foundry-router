@@ -249,10 +249,18 @@ class ConfigHistory:
         before = redact(yaml.safe_load(last["yaml"]) or {}) if last else {}
         if last is None or before != raw:
             src = "startup" if last is None else "changed outside Foundry (file edited)"
+            self._found = (before, raw) if last is not None else None
             notes = getattr(self.svc.config_store, "migration_notes", None)
             if notes:
                 src += " · " + "; ".join(notes)
             self._insert(src, changed_sections(before, raw), raw)
+
+    def tell_connections(self) -> None:
+        """A connection that was changed in the file itself is told like any other."""
+        found, self._found = getattr(self, "_found", None), None
+        if found:
+            from .connections import tell
+            tell(self.svc, *found, who="in the config file, not on a page")
 
     def _insert(self, source: str, sections: list, raw: dict) -> int:
         """A version holds no secret, only that one was set (restore() takes it from the config)."""

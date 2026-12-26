@@ -114,6 +114,7 @@ def _state(name, models, priority=0):
 def test_the_pool_leaves_closed_backends_out(monkeypatch):
     from foundry_router.pool.internal import InternalPool
     pool = object.__new__(InternalPool)
+    pool.cfg = SimpleNamespace(paid_may_take_over=True)
     pool.backends = {"meridian": _state("meridian", ["sonnet"], 2),
                      "cliproxy": _state("cliproxy", ["sonnet"], 1)}
     assert [s.config.name for s in pool._candidates("sonnet")] == ["meridian", "cliproxy"]
@@ -125,6 +126,7 @@ def test_a_strict_chain_skips_models_only_closed_backends_serve(monkeypatch):
     from foundry_router.facade import ollama_api as O
     from foundry_router.pool.internal import InternalPool
     pool = object.__new__(InternalPool)
+    pool.cfg = SimpleNamespace(paid_may_take_over=True)
     pool.backends = {"meridian": _state("meridian", ["sonnet"]),
                      "strata": _state("strata", ["qwen"])}
     svc = SimpleNamespace(pool=pool, registry=SimpleNamespace(get=lambda m: {}))

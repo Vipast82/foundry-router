@@ -8,7 +8,7 @@ In short: when the usage of Claude or ChatGPT goes wrong, everything that runs b
 
 A conversation's next call should take what the call before it sent from the prompt cache. When it does not, the whole history is paid for again on every call, and a week's allowance can go in hours without a single error.
 
-The router looks at the finished calls of the last 30 minutes, once a minute, for every backend whose tokens cost something (a local model's never do). A call counts as a **follow-up** when
+The router looks at the finished calls of the last 30 minutes, once a minute, for every backend whose tokens cost something (for a local model there is a warning only, see PROMPT_CACHE.md). A call counts as a **follow-up** when
 
 - the same conversation asked the same model on the same backend before,
 - that call was over, not longer ago than the cache keeps (the backend's 5 minutes or 1 hour for the kind Anthropic API, 5 minutes for all others),
@@ -18,20 +18,20 @@ So a first call, a compaction, a change of model, a long pause and calls side by
 
 | setting | default | meaning |
 | --- | --- | --- |
-| `enabled` | on | both watches |
-| `cache_alarm` | on | this watch |
+| `enabled` | on | both watches. The one over the cache has no switch of its own |
 | `cache_window_minutes` | 30 | how far back it looks |
 | `cache_min_calls` | 6 | from this many follow-up calls on |
 | `cache_share_pct` | 50 | more than this share of them read their history again |
 | `cache_fresh_tokens` | 500000 | and that was at least this many tokens |
+| `local_fresh_tokens` | 300000 | the same on a local model: a warning, never a stop |
 
 The alarm names the backend, the share, the tokens and the likely reason. It is over when the newest follow-up calls come from the cache again, or when the backend's settings change: calls from then on are judged anew. The **stop** it set stays all the same.
 
 A backend that serves both Claude and ChatGPT is judged for each of them. A backend of the OpenAI kind is judged, per model, only once its answers have named cached tokens; that is remembered.
 
-Not seen: a program that sends no session id and whose system prompt changes on every call. Each of its calls looks like a new conversation.
+Not seen: a program that sends no session id and whose system prompt or first message changes on every call. Each of its calls looks like a new conversation.
 
-What is stored for it with each call: `cache_write_tokens` (tokens written to the cache; they are part of the prompt and not of `cached_tokens`) and `conversation`, a hash of the client's session id or of how the conversation starts. No text.
+What is stored for it with each call: `cache_write_tokens` (tokens written to the cache; they are part of the prompt and not of `cached_tokens`) and `conversation`, a hash of the client's session id or of how the conversation starts. No text. This is not the name that goes to the server (PROMPT_CACHE.md): that one is new when the start of a prompt changed, and the watch has to see just those calls. A one-time call goes by its question, so several questions under one id are no conversation, and only for the five minutes its prompt is kept.
 
 ## The week used up too fast
 

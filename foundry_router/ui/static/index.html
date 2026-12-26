@@ -1364,7 +1364,9 @@ function enhancePickers(root) {
       cur.forEach((v, i) => {
         const chip = document.createElement("span");
         chip.className = "mpick-chip";
+        const held = (_pickOpts(key).find(o => o.value === v) || {}).blocked;
         chip.innerHTML = (ordered ? `<b class="mpick-n">${i + 1}</b>` : "") + `<span>${esc(v)}</span>` +
+          (held ? `<span class="pill warn" title="${esc(held)}">blocked</span>` : "") +
           (ordered && i > 0 ? `<button type="button" title="Move earlier" aria-label="Move ${esc(v)} earlier" data-up>‹</button>` : "") +
           (ordered && i < cur.length - 1 ? `<button type="button" title="Move later" aria-label="Move ${esc(v)} later" data-down>›</button>` : "") +
           `<button type="button" title="Remove" aria-label="Remove ${esc(v)}" data-rm>×</button>`;
@@ -1389,7 +1391,7 @@ function enhancePickers(root) {
       if (q && opts.length > 1) html += `<div class="mpick-opt mpick-all" data-all="1">add all ${opts.length} matches</div>`;
       opts.slice(0, 300).forEach(o => {
         if ((o.group || null) !== group) { group = o.group || null; if (group) html += `<div class="mpick-group">${esc(group)}</div>`; }
-        html += `<div class="mpick-opt" data-v="${esc(o.value)}"${o.template ? ' data-t="1"' : ""}>${esc(o.label)}${o.hint ? ` <span class="hint">${esc(o.hint)}</span>` : ""}</div>`;
+        html += `<div class="mpick-opt" data-v="${esc(o.value)}"${o.blocked ? ` title="${esc(o.blocked)}"` : ""}${o.template ? ' data-t="1"' : ""}>${esc(o.label)}${o.hint ? ` <span class="hint">${esc(o.hint)}</span>` : ""}</div>`;
       });
       if (free && q && !opts.some(o => o.value.toLowerCase() === q))
         html += `<div class="mpick-opt mpick-free" data-v="${esc(typer.value.trim())}">add “${esc(typer.value.trim())}” as typed</div>`;
@@ -1988,7 +1990,6 @@ const BE_FIELDS = [
    kinds: ["cliproxyapi"], hint: "Lets Foundry read each account's usage windows. Shown masked once saved."},
   {s: "Meridian", key: "meridian_profile", label: "profile (Claude account)", t: "text", ph: "Meridian decides", kinds: ["meridian"]},
   {s: "Meridian", key: "meridian_agent", label: "adapter", t: "text", ph: "Meridian's default", kinds: ["meridian"]},
-  {s: "Meridian", key: "meridian_session_affinity", label: "keep one Claude session per conversation", t: "check", kinds: ["meridian"]},
   {s: "Anthropic API", key: "cache_ttl", label: "prompt cache lifetime", t: "select", options: ["1h", "5m"], kinds: ["anthropic"]},
   {s: "Model list", key: "models", label: "models, only when the server cannot list them (comma-separated)", t: "csv", wide: true}];
 function beSummary(b) {
@@ -2004,25 +2005,47 @@ async function beSave(list, msg) {
   const notes = r.notes || [];
   toast([msg, ...notes].join(". "), notes.length > 0);
 }
+// what a connection serves, and what it has but may not serve (paid per use, beside a subscription)
+function beServing(st) {
+  const held = Object.keys(st.blocked || {}).length, n = (st.models || []).length - held;
+  return `<span class="pill ${n || !held ? "ok" : ""}">serving ${n} model${n === 1 ? "" : "s"}</span>` + beHeld(st);
+}
+function beHeld(st) {
+  const held = Object.entries(st.blocked || {});
+  const tip = held.slice(0, 12).map(([m, why]) => `${m}: ${why}`).join("\n") + (held.length > 12 ? "\n..." : "");
+  return held.length ? ` <span class="pill warn" title="${esc(tip)}">${held.length} blocked</span>` : "";
+}
+// the reason in full under a list of connections
+function beHeldNote(status) {
+  const held = (status || []).flatMap(x => Object.values(x.blocked || {}));
+  return held.length ? `<p class="hint"><span class="pill warn">${held.length} blocked</span> ${esc(held.find(w => w.includes(" is a Claude model")) || held[0])}.</p>` : "";
+}
 function beRenderList(list, status) {
   const box = $("#be-list");
   if (!box) return;
   if (!list.length) { box.innerHTML = '<p class="hint">No backends yet. Add one to start.</p>'; return; }
   const live = Object.fromEntries((status || []).map(x => [x.name, x]));
-  box.innerHTML = `<div class="tscroll"><table class="be-table"><tr><th>on</th><th>name</th><th>kind</th><th>address</th><th>limits</th><th>state</th><th></th></tr>${
+  box.innerHTML = `<div class="tscroll"><table class="be-table"><tr><th>on</th><th>name</th><th>kind</th><th>address</th><th>limits</th><th title="How much of the follow-up calls' tokens came from the prompt cache in the last 24 hours">from the cache</th><th>state</th><th></th></tr>${
     list.map((b, i) => {
       const on = b.enabled !== false, st = live[b.name] || {};
       const kind = (BE_KINDS.find(k => k.id === beKind(b)) || {}).label || b.type;
       const state = !on ? '<span class="pill">off</span>'
-        : st.healthy === true ? `<span class="pill ok">serving ${(st.models || []).length} model${(st.models || []).length === 1 ? "" : "s"}</span>`
+        : st.healthy === true ? beServing(st)
         : st.healthy === false ? `<span class="pill bad" title="${esc(st.last_error || "")}">not answering</span>`
         : '<span class="pill warn">not checked yet</span>';
       return `<tr class="${on ? "" : "be-off"}"><td><input type="checkbox" data-be-on="${i}" ${on ? "checked" : ""} title="Switch this backend on or off. Off keeps its settings."></td>
-        <td class="nw"><b>${esc(b.name)}</b></td><td>${esc(kind)}</td><td class="mono">${esc(b.url || "")}</td>
-        <td class="nw">${esc(beSummary(b))}</td><td class="nw">${state}</td>
+        <td class="nw"><b>${esc(b.name)}</b></td><td style="min-width:9em">${esc(kind)}</td><td class="mono" style="min-width:12em">${esc(b.url || "")}</td>
+        <td class="nw">${esc(beSummary(b))}</td><td class="nw" data-be-cache="${esc(b.name)}"></td><td class="nw">${state}</td>
         <td class="nw">${on ? `<button class="act" data-be-test="${i}" title="Ask the server for its model list (free, no generation)">Test</button> ` : ""}<button class="act" data-be-edit="${i}">Edit</button> <button class="act" data-be-rm="${i}">Remove</button></td></tr>`;
     }).join("")}</table></div>`;
+  box.insertAdjacentHTML("beforeend", beHeldNote(status));
   const fail = e => toast(e.message, true);
+  api("backends/cache").then(r => box.querySelectorAll("[data-be-cache]").forEach(el => {
+    const c = (r.backends || {})[el.dataset.beCache];
+    if (c) el.innerHTML = c.state === "untold" ? `<span class="hint" title="${esc(`This server names no cached tokens. How it is kept: ${c.keeps}`)}">not told</span>`
+      : c.state === "none" ? `<span class="hint" title="${esc(`No follow-up call in the last 24 hours. How it is kept: ${c.keeps}`)}">no calls yet</span>`
+      : `<span class="pill ${c.state}" title="${esc(`${c.calls} follow-up calls, ${c.again} read their history again. How it is kept: ${c.keeps}`)}">${esc(c.pct)}%</span>`;
+  })).catch(() => {});
   box.querySelectorAll("[data-be-on]").forEach(el => el.onchange = async () => {
     const b = list[+el.dataset.beOn];
     try {
@@ -7527,6 +7550,7 @@ const UG_FIELDS = [
   ["cache_min_calls", "from", "follow-up calls on", 3, 100, 1],
   ["cache_share_pct", "when more than", "% of them read their history again", 10, 95, 1],
   ["cache_fresh_tokens", "and that is at least", "tokens", 0, 1000000000, 10000],
+  ["local_fresh_tokens", "A local model is never stopped: a warning comes when that is at least", "tokens there", 0, 1000000000, 10000],
   ["trial_calls", "A new or changed backend is judged after", "follow-up calls (ChatGPT: twice as many), with no minimum of tokens", 2, 50, 1],
   ["daily_share_pct", "more than", "% of the week within 24 hours", 1, 100, 1],
   ["runout_from_pct", "or a pace that uses the week up before it starts over, from", "% used on", 0, 100, 1],
@@ -7597,8 +7621,8 @@ function usageGuardCard(u) {
     ${trials ? `<p>On trial: ${trials}.</p>` : ""}
     ${box("enabled", "Usage safeguards on")}
     <fieldset><legend>History read again</legend>
-      ${box("cache_alarm", "Stop when conversations are paid for again on every call instead of coming from the prompt cache")}
-      <p>${num(["cache_window_minutes", "cache_min_calls", "cache_share_pct", "cache_fresh_tokens"])}</p><p>${num(["trial_calls"])}</p></fieldset>
+      <p>Claude or ChatGPT is stopped when its conversations are paid for again on every call instead of coming from the prompt cache.</p>
+      <p>${num(["cache_window_minutes", "cache_min_calls", "cache_share_pct", "cache_fresh_tokens"])}</p><p>${num(["trial_calls"])}</p><p>${num(["local_fresh_tokens"])}</p></fieldset>
     <fieldset><legend>The week used up too fast</legend>
       ${box("pace_alarm", "Stop at a pace the week cannot carry, whatever the reason")}
       <p>${num(["daily_share_pct", "runout_from_pct"])}</p><p>${num(["reading_gap_minutes"])}</p></fieldset>
@@ -8004,7 +8028,7 @@ async function tabBackends() {
       <td class="mono">${esc(b.url)}</td><td>${b.priority}</td>
       <td>${b.enabled === false ? '<span class="pill" title="Parked: not probed, not routed to, no alerts">disabled</span>'
         : `<span class="pill ${b.healthy ? "ok" : "bad"}">${b.healthy ? "healthy" : "down"}</span>`}</td>
-      <td class="mono">${(b.models || []).slice(0, 8).map(esc).join(", ")}${(b.models||[]).length > 8 ? "…" : ""}</td>
+      <td class="mono">${(b.models || []).slice(0, 8).map(esc).join(", ")}${(b.models||[]).length > 8 ? "…" : ""}${beHeld(b)}</td>
       <td class="mono">${esc(b.last_error || "")}</td>
       <td class="nw">${b.enabled === false ? "" : `<button class="act" onclick='testBackend(${jsq(b.name)})'>test</button>`}
         <button class="act" title="${b.enabled === false ? "Start probing and routing to this backend again" : "Park it: stop probing, routing and alerts (settings are kept)"}"
@@ -8037,6 +8061,7 @@ async function tabBackends() {
     <p class="hint">Health flips only after repeated failures (removal grace period). Use <b>test</b>
       for an immediate free liveness probe (lists the backend's models — no generation).</p>
     <table><tr><th>name</th><th>type</th><th>url</th><th>prio</th><th>health</th><th>models</th><th>last error</th><th></th></tr>${rows}</table>
+    ${beHeldNote(st.backends)}
     <div class="row"><button class="act" id="test-meridian"
       title="Free read-only probe of Meridian's quota endpoint — answers 'is the Claude subscription login still valid' without burning a real generation">Test Meridian Auth</button>
       <span id="meridian-health" class="hint"></span></div>
@@ -8107,6 +8132,8 @@ async function tabBackends() {
         <input id="pool-ft" type="number" min="1" max="100" style="width:60px">
         <label title="How long a failing backend is skipped before a trial call (seconds). Default 60.">cooldown (s)</label>
         <input id="pool-cd" type="number" min="0" max="86400" style="width:70px"></div>
+      <div class="row tight"><label title="Off: when the subscription that serves a model is full, stopped or down, the call fails with a clear message instead of going to a connection that is paid by the token. While you have a Claude subscription, no such connection serves a Claude model, under any name (anthropic/claude-... at OpenRouter). Other models that only a paid connection has always work. Only the owner can switch it on."><input type="checkbox" id="pool-paid"> paid connections may take over</label>
+        <span class="hint">for models that a subscription serves too, and for every Claude model</span></div>
       <div class="row tight"><label title="olla mode only: the olla proxy's address. Default http://localhost:40114.">olla URL</label>
         <input id="pool-olla" size="26">
         <label title="litellm mode only: the LiteLLM proxy's address. Default http://localhost:4000.">LiteLLM URL</label>
@@ -8401,6 +8428,7 @@ async function tabBackends() {
     $("#pool-hci").value = bp.health_check_interval_seconds ?? 15;
     $("#pool-ft").value = bp.failure_threshold ?? 3;
     $("#pool-cd").value = bp.cooldown_seconds ?? 60;
+    $("#pool-paid").checked = !!bp.paid_may_take_over;
     $("#pool-olla").value = (bp.olla || {}).url || "";
     $("#pool-litellm").value = (bp.litellm || {}).url || "";
     $("#pool-litellm-key").placeholder = (bp.litellm || {}).api_key ? "set — blank keeps it" : "none"; }
@@ -8625,6 +8653,7 @@ async function tabBackends() {
       health_check_interval_seconds: parseInt($("#pool-hci").value, 10),
       failure_threshold: parseInt($("#pool-ft").value, 10),
       cooldown_seconds: parseInt($("#pool-cd").value, 10),
+      paid_may_take_over: $("#pool-paid").checked,
       olla: {url: $("#pool-olla").value.trim()}, litellm}}));
   };
   $("#save-routing").onclick = () =>
@@ -8763,7 +8792,7 @@ async function tabModels() {
     return `<span title="${tip}">${dt || "—"}<span class="hint"> / ${pt || "—"}</span></span>${truncBadge}`;
   };
   const rowHtml = m => `<tr${isEnabled(m) ? "" : ' style="opacity:.45"'}>
-    <td class="mono">${esc(m.id)} ${m.reachable ? '<span class="pill ok">live</span>' : ""}${m.embedding ? (/gpt-image|dall-e|grok-imagine|imagen|flux|stable-diffusion|sdxl/i.test(m.id) ? ' <span class="pill" title="image-generation model — excluded from chat routing; used by image jobs (Usage → Images)">image</span>' : ' <span class="pill warn" title="embedding-only model — excluded from chat routing (can\'t serve /api/chat)">embedding</span>') : ""}</td>
+    <td class="mono">${esc(m.id)} ${m.reachable ? '<span class="pill ok">live</span>' : m.blocked ? `<span class="pill warn" title="${esc(m.blocked)}">blocked</span>` : ""}${m.embedding ? (/gpt-image|dall-e|grok-imagine|imagen|flux|stable-diffusion|sdxl/i.test(m.id) ? ' <span class="pill" title="image-generation model — excluded from chat routing; used by image jobs (Usage → Images)">image</span>' : ' <span class="pill warn" title="embedding-only model — excluded from chat routing (can\'t serve /api/chat)">embedding</span>') : ""}</td>
     <td class="nw">${esc(m.relative_cost_tier ?? "")}</td>
     <td class="nw">${perfCell(m)}</td>
     <td>${esc(parseTags(m.tags).join(", "))}${m.content_policy === "permissive" ? ' <span class="pill warn">permissive</span>' : ""}</td>
@@ -9122,9 +9151,9 @@ async function tabPersonas() {
   // momentarily unreachable, so Claude ids are always pickable). Just typing
   // suggestions — the field stays a free JSON list.
   window._pickerOptions.models = (md.models || []).slice()
-    .sort((a, b) => (b.reachable ? 1 : 0) - (a.reachable ? 1 : 0) || a.id.localeCompare(b.id))
-    .map(m => ({value: m.id, label: m.id, group: m.reachable ? "available now" : "known, not reachable now",
-                hint: m.cost_tier || ""}));
+    .sort((a, b) => (b.reachable ? 1 : 0) - (a.reachable ? 1 : 0) || (a.blocked ? 1 : 0) - (b.blocked ? 1 : 0) || a.id.localeCompare(b.id))
+    .map(m => ({value: m.id, label: m.id, group: m.reachable ? "available now" : m.blocked ? "blocked: only at a connection paid per use" : "known, not reachable now",
+                hint: m.cost_tier || "", blocked: m.blocked || ""}));
   window._pickerOptions.tags = [...new Set((md.models || []).flatMap(m => parseTags(m.tags)))].sort();
   // Allow-list picker: backends by name (enabled first), then that backend's
   // advertised models — so a persona can be limited to e.g. cliproxyapi's GPT ids.
@@ -9688,7 +9717,7 @@ window.allowPickBackend = () => {
   $("#pe-allow-model").innerHTML = !be ? '<option value="">— model —</option>'
     : !models.length ? '<option value="">(no models reported)</option>'
     : ['<option value="">— model —</option>']
-        .concat(models.map(m => `<option value="${esc(m)}">${esc(m)}</option>`),
+        .concat(models.map(m => `<option value="${esc(m)}">${esc(m)}${(be.blocked || {})[m] ? " · blocked: paid per use" : ""}</option>`),
                 [`<option value="*">all ${models.length} models</option>`]).join("");
 };
 window.allowAdd = () => {
@@ -10873,6 +10902,7 @@ function orTable() {
       <td>${be ? `<input type="checkbox" class="or-pick" value="${esc(r.id)}" ${picked.has(r.id) ? "checked" : ""} aria-label="serve ${esc(r.id)} through ${esc(be.name)}">` : ""}</td>
       <td><b>${esc(r.name)}</b>${r.free ? ' <span class="pill ok">free</span>' : ""}${r.new ? ' <span class="pill info">new</span>' : ""}${was}${
         r.gone_at ? ' <span class="pill bad" title="OpenRouter no longer lists it">gone</span>' : ""}${
+        r.blocked ? ` <span class="pill warn" title="${esc(r.blocked)}">blocked</span>` : ""}${
         r.expires ? ` <span class="pill warn" title="OpenRouter retires it on this date">leaves ${esc(String(r.expires).slice(0, 10))}</span>` : ""}
         <div class="mono hint" style="margin:0">${esc(r.id)}${r.alias_of ? ` → ${esc(r.alias_of)}` : ""}</div></td>
       <td class="nw num">${orMoney(r.in)}</td><td class="nw num">${orMoney(r.out)}${r.long ? `<div class="hint" style="margin:0" title="Prompts above ${r.long.above.toLocaleString()} tokens">${orMoney(r.long.in)} / ${orMoney(r.long.out)} past ${orCtx(r.long.above)}</div>` : ""}</td>
@@ -10884,7 +10914,9 @@ function orTable() {
       <td class="nw num" title="Artificial Analysis indexes, as OpenRouter publishes them">${idx(r.intelligence)} · ${idx(r.coding)} · ${idx(r.agentic)}</td>
       <td class="nw hint">${orDate(r.created)}</td></tr>`;
   }).join("");
-  return `<p class="hint" style="margin:6px 0">${rows.length} model(s)${rows.length > 600 ? ", the first 600 shown" : ""}.
+  const held = rows.find(r => r.blocked);
+  return `${held ? `<p class="hint" style="margin:6px 0"><span class="pill warn">blocked</span> Not served, also when ticked. ${esc(held.blocked)}.</p>` : ""}
+    <p class="hint" style="margin:6px 0">${rows.length} model(s)${rows.length > 600 ? ", the first 600 shown" : ""}.
       Prices are US dollars per million tokens, in and out; ≈ is a 3-to-1 blend of the two, what a typical chat costs.</p>
     <div style="overflow-x:auto"><table class="or-table"><tr><th>${be ? "use" : ""}</th><th>model</th><th>in</th><th>out</th>
       <th title="Price of prompt tokens read back from OpenRouter's cache">cached in</th><th>context</th><th>max out</th><th>can</th>
@@ -10918,7 +10950,8 @@ async function tabOpenRouter() {
     <h2>OpenRouter</h2>
     <div class="card">
       ${be ?`<p class="hint" style="margin:0 0 8px">Backend <b>${esc(be.name)}</b>${be.enabled === false ? ' <span class="pill">parked</span>' : ""}:
-          serving ${be.serving.length} of ${be.picked.length} picked model(s)${be.picked.length ? "" : ". Tick models below to serve them"}.
+          serving ${be.serving.length} of ${be.picked.length} picked model(s)${be.picked.length ? "" : ". Tick models below to serve them"}${
+          be.blocked && be.blocked.length ? `, ${be.blocked.length} blocked` : ""}.
           They show in every model picker like any other backend's, and their spend counts toward the daily and weekly caps.</p>
         <div id="or-account">${orAccount()}</div>`
       : `<p>No OpenRouter backend yet. Paste your OpenRouter API key (it is kept with the other provider keys as
@@ -10990,7 +11023,8 @@ function orWirePicks() {
       const out = await api("openrouter/pick", {method: "POST", body: {backend: be.name,
         add: x.checked ? [x.value] : [], remove: x.checked ? [] : [x.value]}});
       be.picked = out.picked;
-      toast(`${x.checked ? "serving" : "no longer serving"} ${x.value}`);
+      const held = x.checked && (OR.data.models.find(r => r.id === x.value) || {}).blocked;
+      toast(held ? `Picked, but not served. ${held}` : `${x.checked ? "serving" : "no longer serving"} ${x.value}`, !!held);
     } catch (e) { toast(e.message, true); x.checked = !x.checked; }
   });
 }

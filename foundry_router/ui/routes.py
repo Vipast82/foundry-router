@@ -368,7 +368,15 @@ async def _kind_notes(svc) -> list[str]:
             why = ""
         if why:
             out.append(f"{name}: {why}")
-    return out
+    from ..connections import notes
+    store = svc.config_store
+    return out + notes(getattr(store, "before_save", None), store.config, svc.pool)
+
+
+@router.get("/admin/api/backends/cache")
+async def backends_cache(request: Request):
+    """How much each backend's follow-up calls took from the prompt cache in the last 24 hours."""
+    return {"backends": await asyncio.to_thread(_svc(request).usage_guard.cache_shares)}
 
 
 @router.post("/admin/api/backends/enabled")
@@ -411,8 +419,9 @@ _POOL_INTS = {"health_check_interval_seconds": (5, 3600), "failure_threshold": (
 
 @router.post("/admin/api/config/pool")
 async def set_pool_settings(request: Request):
-    """v0.181.295: the pool's health check and circuit breaker, and the olla /
-    litellm proxy addresses: {health_check_interval_seconds, failure_threshold,
+    """v0.181.295: the pool's health check and circuit breaker, whether a paid connection
+    may take over from a subscription, and the olla / litellm proxy addresses:
+    {paid_may_take_over, health_check_interval_seconds, failure_threshold,
     cooldown_seconds, olla: {url}, litellm: {url, api_key}}. The health and
     breaker values apply live; a proxy address the active mode uses rebuilds
     the pool. A blank or masked litellm api_key keeps the stored one."""
@@ -426,6 +435,10 @@ async def set_pool_settings(request: Request):
         for k, (lo, hi) in _POOL_INTS.items():
             if k in body:
                 top[k] = _num(body, k, lo, hi)
+        if "paid_may_take_over" in body:          # v0.181.406: on only by the owner (guard_save)
+            if not isinstance(body["paid_may_take_over"], bool):
+                raise _Bad("paid_may_take_over must be true or false")
+            top["paid_may_take_over"] = body["paid_may_take_over"]
         for proxy, keys in (("olla", ("url",)), ("litellm", ("url", "api_key"))):
             sub = body.get(proxy)
             if sub is None:
@@ -2771,7 +2784,10 @@ async def list_models(request: Request):
         rows.append({"id": mid, "reachable": True, "source": None})
     # Curated thinking-level menu per model (Q1): the effort levels that are
     # actually meaningful for each — empty = model doesn't support thinking.
+    held = getattr(svc.pool, "held_back", None)
     for r in rows:
+        if not r["reachable"] and callable(held):
+            r["blocked"] = held(r["id"])       # a paid connection has it and stays out (connections.py)
         btype = (svc.pool.backend_info(r["id"]) or {}).get("type", "")
         r["thinking_levels"] = thinking.supported_levels(
             r["id"], r.get("capabilities"), btype)

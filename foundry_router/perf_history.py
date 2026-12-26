@@ -210,7 +210,8 @@ def record_sample(db: Database, *, model: str, backend: str = "", persona: str =
                   prev_reply_at: Optional[str] = None,
                   clock_diff_ms: Optional[float] = None,
                   queue_ms: Optional[float] = None,
-                  cache_write_tokens: int = 0, conversation: str = "") -> None:
+                  cache_write_tokens: int = 0, conversation: str = "",
+                  context_tokens: int = 0, streamed: Optional[bool] = None) -> None:
     """Write one completed model call's metrics as a time-series point. Derived
     rates/percentages are computed here so every reader gets them consistently.
     Best-effort: a logging failure must never break the request that produced it.
@@ -259,8 +260,8 @@ def record_sample(db: Database, *, model: str, backend: str = "", persona: str =
             "headers_ms, start_ms, tcp_retrans, tcp_rwnd_ms, client_gap_ms, client_tool, "
             "router_ms, arrived_at, sent_at, first_token_at, prev_reply_at, clock_diff_ms, "
             "queue_ms, request_id, client_id, project_id, work_task_id, run_id, role, "
-            "cache_write_tokens, conversation) "
-            "VALUES (" + ",".join("?" * 46) + ")",
+            "cache_write_tokens, conversation, context_tokens, streamed) "
+            "VALUES (" + ",".join("?" * 48) + ")",
             (utcnow(), model, backend, persona, mode,
              int(prompt_tokens or 0), int(completion_tokens or 0), int(cached_tokens or 0),
              int(draft_n or 0), int(draft_n_accepted or 0),
@@ -282,7 +283,8 @@ def record_sample(db: Database, *, model: str, backend: str = "", persona: str =
              arrived_at, sent_at, first_token_at, prev_reply_at,
              (round(clock_diff_ms, 1) if clock_diff_ms is not None else None),
              (round(queue_ms, 1) if queue_ms is not None else None),
-             *_correlation(), int(cache_write_tokens or 0) or None, conversation or None))
+             *_correlation(), int(cache_write_tokens or 0) or None, conversation or None,
+             int(context_tokens or 0) or None, None if streamed is None else int(bool(streamed))))
     except Exception:
         return
     # Opportunistic prune (≈2% of inserts) — keeps the table bounded without a
@@ -299,6 +301,7 @@ def record_sample(db: Database, *, model: str, backend: str = "", persona: str =
 SERIES_COLUMNS = ("ts", "model", "backend", "persona", "mode", "run_label",
                   "prompt_tokens", "prefill_tokens", "completion_tokens",
                   "reasoning_tokens", "cached_tokens", "cache_write_tokens",
+                  "context_tokens", "streamed",
                   "draft_n", "draft_n_accepted",
                   "decode_tps", "prefill_tps", "decode_ms", "prefill_ms", "ttft_ms",
                   "eff_tps", "wall_ms", "load_ms", "cache_hit_pct", "spec_accept_pct",

@@ -81,6 +81,11 @@ class ChatResult:
     cache_write_tokens: int = 0
     # which conversation the call belongs to (a hash, conversation_id below; set by the pool)
     conversation: str = ""
+    # v0.181.406: how big the conversation is, where that is not prompt_tokens: a server that
+    # makes several calls inside one may answer with their sum (caching.context_size; 0 = the same)
+    context_tokens: int = 0
+    # did the answer come as a stream (None = not said)
+    streamed: Optional[bool] = None
     # Prompt tokens the server actually PREFILLED this call (i.e. excluding the
     # ones served from the KV prefix cache). llama.cpp reports this separately
     # as timings.prompt_n; usage.prompt_tokens is the FULL prompt. Prefill tok/s
@@ -130,6 +135,8 @@ class ChatResult:
                 "cached_tokens": self.cached_tokens,
                 "cache_write_tokens": self.cache_write_tokens,
                 "conversation": self.conversation,
+                "context_tokens": self.context_tokens,
+                "streamed": self.streamed,
                 "prefill_tokens": self.prefill_tokens,
                 "reasoning_tokens": self.reasoning_tokens,
                 "timing_source": self.timing_source,
@@ -162,6 +169,8 @@ class ChatResult:
                    cached_tokens=int(c.get("cached_tokens") or 0),
                    cache_write_tokens=int(c.get("cache_write_tokens") or 0),
                    conversation=str(c.get("conversation") or ""),
+                   context_tokens=int(c.get("context_tokens") or 0),
+                   streamed=c.get("streamed"),
                    prefill_tokens=int(c.get("prefill_tokens") or 0),
                    reasoning_tokens=int(c.get("reasoning_tokens") or 0),
                    timing_source=c.get("timing_source") or "",
@@ -409,8 +418,7 @@ class BaseProtocol:
 
     def __init__(self, url: str, api_key: Optional[str], client: httpx.AsyncClient,
                  flavor: Optional[str] = None, meridian_profile: Optional[str] = None,
-                 meridian_agent: Optional[str] = None,
-                 meridian_session_affinity: bool = False):
+                 meridian_agent: Optional[str] = None):
         self.url = url.rstrip("/")
         self.api_key = api_key or None
         self.client = client
@@ -423,7 +431,6 @@ class BaseProtocol:
         # pin its calls to a specific Claude account (anthropic path only).
         self.meridian_profile = meridian_profile or None
         self.meridian_agent = meridian_agent or None
-        self.meridian_session_affinity = bool(meridian_session_affinity)
 
     async def list_models(self) -> list[str]:
         raise NotImplementedError
@@ -749,14 +756,14 @@ class OpenAIProtocol(BaseProtocol):
     # llama-server's full /v1/chat/completions extension set (tools/server
     # README): DRY + XTC anti-repetition samplers, top-n-sigma, dynamic
     # temperature, sampler ordering, grammar / json_schema constraints, slot
-    # pinning, prompt caching and per-request timings.
+    # pinning and per-request timings. (cache_prompt is always on: caching.py)
     _LLAMACPP_SAMPLING = (
         "top_k", "min_p", "typical_p", "repeat_penalty", "repeat_last_n",
         "tfs_z", "mirostat", "mirostat_tau", "mirostat_eta",
         "dry_multiplier", "dry_base", "dry_allowed_length", "dry_penalty_last_n",
         "dry_sequence_breakers", "xtc_probability", "xtc_threshold",
         "top_n_sigma", "dynatemp_range", "dynatemp_exponent", "min_keep",
-        "n_keep", "n_probs", "samplers", "cache_prompt", "id_slot", "ignore_eos",
+        "n_keep", "n_probs", "samplers", "id_slot", "ignore_eos",
         "t_max_predict_ms", "grammar", "json_schema", "reasoning_format",
         "post_sampling_probs", "n_indent", "timings_per_token", "lora")
     # vLLM's extra sampling / generation params (OpenAI server "extra
@@ -1164,11 +1171,18 @@ class OpenAIProtocol(BaseProtocol):
             payload["response_format"] = {"type": "json_schema", "json_schema": js}
         return payload
 
-    async def _post_chat(self, payload: dict) -> httpx.Response:
+    def _sealed(self, payload: dict, model: str, messages: list) -> dict:
+        """The headers of a chat call; what keeps its prompt in the cache is put on last."""
+        from . import caching
+        h = self._headers()
+        caching.seal_openai(payload, h, self.flavor, self.url, caching.name_of(model, messages))
+        return h
+
+    async def _post_chat(self, payload: dict, headers: dict) -> httpx.Response:
         """POST /chat/completions, retrying ONCE with a fitted max_tokens when the
         server rejects the output budget as overflowing its context (vLLM)."""
         r = await self.client.post(f"{self._base()}/chat/completions",
-                                   json=payload, headers=self._headers())
+                                   json=payload, headers=headers)
         if r.status_code == 400:
             fitted = _fit_max_tokens(r.text, payload.get("max_tokens") or 0)
             if fitted:
@@ -1176,13 +1190,13 @@ class OpenAIProtocol(BaseProtocol):
                          "retrying with %s", self.url, payload.get("max_tokens"), fitted)
                 payload["max_tokens"] = fitted
                 r = await self.client.post(f"{self._base()}/chat/completions",
-                                           json=payload, headers=self._headers())
+                                           json=payload, headers=headers)
         return r
 
     async def chat(self, model, messages, tools=None, options=None,
                    keep_alive=None, max_tokens=4096, think=None, fmt=None) -> ChatResult:
         payload = self._payload(model, messages, tools, options, max_tokens, think, fmt)
-        r = await self._post_chat(payload)
+        r = await self._post_chat(payload, self._sealed(payload, model, messages))
         if r.status_code >= 400:
             raise ProtocolError(f"openai-compat {self.url} HTTP {r.status_code}: {r.text[:300]}")
         data = r.json()
@@ -1265,6 +1279,7 @@ class OpenAIProtocol(BaseProtocol):
             # Ask llama.cpp to stream prompt-processing progress (ignored by
             # builds that don't support it).
             payload.setdefault("return_progress", True)
+        sealed = self._sealed(payload, model, messages)
         # perf_counter_ns, not monotonic_ns: on Windows before Python 3.13 the
         # monotonic clock ticks every ~15.6ms, which zeroes headers_ms and the
         # estimated decode timings for fast responses.
@@ -1274,7 +1289,7 @@ class OpenAIProtocol(BaseProtocol):
         tcp: dict = {}
         for attempt in (0, 1):
             async with self.client.stream("POST", f"{self._base()}/chat/completions",
-                                          json=payload, headers=self._headers()) as r:
+                                          json=payload, headers=sealed) as r:
                 headers_ms = (time.perf_counter_ns() - t_start) / 1e6
                 if r.status_code >= 400:
                     body = (await r.aread()).decode("utf-8", "replace")
@@ -1504,6 +1519,13 @@ def _cache_write(u: Any) -> int:
     return int((u if isinstance(u, dict) else {}).get("cache_creation_input_tokens") or 0)
 
 
+def _last_inner_call(u: Any) -> int:
+    """The prompt of the last call a server made inside this one, when it lists them (0 = not)."""
+    inner = [i for i in ((u if isinstance(u, dict) else {}).get("iterations") or [])
+             if isinstance(i, dict) and i.get("type") in (None, "message")]
+    return _anthropic_usage(inner[-1])[0] if len(inner) > 1 else 0
+
+
 def _merge_turns(msgs: list[dict]) -> list[dict]:
     """Anthropic wants alternating turns, and every tool_result for one
     assistant turn in the SINGLE user message that follows it. Merge
@@ -1548,8 +1570,8 @@ class AnthropicProtocol(BaseProtocol):
       * x-meridian-profile pins an account; x-meridian-agent picks its adapter.
       * x-meridian-source + x-request-id attribute every call to Foundry in
         Meridian's own request log / dashboard.
-      * Session identity: a client's own session header is forwarded, or (opt-
-        in) a derived x-session-affinity, so Meridian resumes the same Claude
+      * Session identity: a client's own session header is forwarded, and every call has a
+        name in the header Meridian reads (caching.py), so Meridian resumes the same Claude
         session — warm prompt cache and the model's own previous turns.
       * Effort goes out as output_config.effort (Meridian maps it onto the
         SDK's --effort) to every model that takes it, next to the `thinking` block the
@@ -1578,11 +1600,15 @@ class AnthropicProtocol(BaseProtocol):
             h["x-request-id"] = rid
         fwd = request_context.client_headers()
         h.update(fwd)
-        if (self.meridian_session_affinity and messages is not None
-                and not any(k in fwd for k in ("x-session-affinity", "x-opencode-session"))):
-            key = _conversation_key(model, messages)
-            if key:
-                h["x-session-affinity"] = key
+        if messages is not None:
+            from . import caching
+            named = caching.meridian_headers(caching.name_of(model, messages), self.meridian_agent)
+            if caching.one_time():
+                h.pop("x-opencode-session", None)
+            for k, v in named.items():
+                if k == "x-session-affinity" and h.get("x-opencode-session"):
+                    continue             # OpenCode's own header names it already
+                h[k] = v
         return h
 
     async def list_models(self) -> list[str]:
@@ -1789,6 +1815,7 @@ class AnthropicProtocol(BaseProtocol):
             completion_tokens=ct,
             cached_tokens=cache_read,
             cache_write_tokens=_cache_write(data.get("usage")),
+            context_tokens=_last_inner_call(data.get("usage")),
             cut_call=cut_call,
             # Normalize Anthropic's "max_tokens" onto "length" so a truncated
             # reply reads the same across every backend.
@@ -1810,7 +1837,7 @@ class AnthropicProtocol(BaseProtocol):
                                 max_tokens or 4096, think, fmt)
         payload["stream"] = True
         blocks: dict = {}         # content-block index -> {type,name,id,json(str)}
-        pt = ct = cached = written = 0
+        pt = ct = cached = written = inner = 0
         finish = ""
         t_start = time.perf_counter_ns()   # not monotonic_ns: see OpenAI chat_stream
         t_first = t_last = 0
@@ -1840,6 +1867,7 @@ class AnthropicProtocol(BaseProtocol):
                     pt = p or pt
                     cached = cr or cached
                     written = _cache_write(u) or written
+                    inner = _last_inner_call(u) or inner
                 elif etype == "content_block_start":
                     cb = ev.get("content_block") or {}
                     blocks[ev.get("index")] = {"type": cb.get("type"),
@@ -1882,6 +1910,7 @@ class AnthropicProtocol(BaseProtocol):
                     if p:
                         pt, cached = p, cr or cached
                         written = _cache_write(u) or written
+                    inner = _last_inner_call(u) or inner
                     sr = (ev.get("delta") or {}).get("stop_reason")
                     if sr:
                         finish = "length" if sr == "max_tokens" else sr
@@ -1903,32 +1932,16 @@ class AnthropicProtocol(BaseProtocol):
             source = "estimated"
         yield {"content": "", "done": True, "tool_calls": tool_calls,
                "prompt_tokens": pt, "completion_tokens": ct,
-               "cached_tokens": cached, "cache_write_tokens": written,
+               "cached_tokens": cached, "cache_write_tokens": written, "context_tokens": inner,
                "prefill_tokens": max(0, pt - cached),
                "eval_duration_ns": eval_ns, "prompt_eval_duration_ns": prompt_ns,
                "timing_source": source, "cut_call": cut_call, "finish_reason": finish}
 
 
-# the client headers that name ONE conversation (the others say who its parent is, or how it runs)
-_SESSION_IDS = ("x-session-affinity", "x-opencode-session", "x-session-id",
-                "x-litellm-session-id")
-
-
-def _client_session() -> str:
-    """The session id the client itself sent with this request, or ""."""
-    from .. import request_context
-    h = request_context.client_headers() or {}
-    return next((str(h[k]) for k in _SESSION_IDS if h.get(k)), "")
-
-
 def conversation_id(model: str, messages: list) -> str:
-    """v0.181.403: which conversation a call belongs to, for the cache watch (usage_guard.py):
-    a hash of the client's own session id, else of how the conversation starts. No text."""
-    import hashlib
-    own = _client_session()
-    if own:
-        return hashlib.sha256(own.encode("utf-8", "replace")).hexdigest()[:24]
-    return _conversation_key(model, messages or [])[8:32]
+    """v0.181.403: which conversation a call belongs to, for the cache watch (usage_guard.py)."""
+    from .caching import watched
+    return watched(model, messages)
 
 
 def anthropic_address(url: str) -> bool:
@@ -1984,11 +1997,9 @@ class AnthropicAPIProtocol(AnthropicProtocol):
             h["x-api-key"] = self.api_key
         if messages is not None and not anthropic_address(self.url):
             import uuid
-            own = _client_session()
-            if not (own.isascii() and own.isprintable()):
-                own = ""                 # a header takes plain characters only
-            h["x-session-affinity"] = (own or _conversation_key(model, messages)
-                                       or f"foundry-{uuid.uuid4().hex}")
+            from . import caching
+            h.update(caching.meridian_headers(caching.name_of(model, messages)
+                                              or f"foundry-{uuid.uuid4().hex}", None))
         return h
 
     def _payload(self, model, messages, tools, options, max_tokens, think, fmt) -> dict:
@@ -1999,7 +2010,10 @@ class AnthropicAPIProtocol(AnthropicProtocol):
         if tc and tc.get("type") in ("any", "tool"):
             p["tool_choice"] = {k: v for k, v in tc.items()
                                 if k == "disable_parallel_tool_use"} | {"type": "auto"}
+        from . import caching
         ttl = self.cache_ttl if self.cache_ttl in ("5m", "1h") else "1h"
+        if caching.one_time():
+            ttl = "5m"
         mark = {"type": "ephemeral", "ttl": ttl}
         if isinstance(p.get("system"), str) and p["system"].strip():
             p["system"] = [{"type": "text", "text": p["system"], "cache_control": dict(mark)}]
@@ -2031,12 +2045,10 @@ def make_protocol(backend_type: str, url: str, api_key: Optional[str],
                   client: httpx.AsyncClient,
                   flavor: Optional[str] = None,
                   meridian_profile: Optional[str] = None,
-                  meridian_agent: Optional[str] = None,
-                  meridian_session_affinity: bool = False) -> BaseProtocol:
+                  meridian_agent: Optional[str] = None) -> BaseProtocol:
     try:
         cls = PROTOCOLS[backend_type]
     except KeyError:
         raise ValueError(f"unknown backend type {backend_type!r}") from None
     return cls(url, api_key, client, flavor=flavor, meridian_profile=meridian_profile,
-               meridian_agent=meridian_agent,
-               meridian_session_affinity=meridian_session_affinity)
+               meridian_agent=meridian_agent)

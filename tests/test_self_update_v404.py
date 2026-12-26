@@ -145,11 +145,13 @@ def test_a_start_cut_off_right_after_a_restore_keeps_what_was_before(tmp_path):
                       "INSERT INTO ug_state VALUES ('stop:claude', '{}');")
     con.close()
     cfg.write_text("updates: {auto: false}")
-    assert backup.before_restore(tmp_path, db, cfg) == ({"stops": [], "by_itself": (False, "")}, False)
+    assert backup.before_restore(tmp_path, db, cfg) == (
+        {"stops": [], "by_itself": (False, ""), "paid": False}, False)
     assert not (tmp_path / "restore").exists()
     backup.pending_dir(tmp_path).mkdir(parents=True)
     first, again = backup.before_restore(tmp_path, db, cfg)
-    assert first == {"stops": [("stop:claude", "{}")], "by_itself": (False, "04:00")} and not again
+    assert first == {"stops": [("stop:claude", "{}")], "by_itself": (False, "04:00"),
+                     "paid": False} and not again
     # the files of the backup are in place, and the start was cut off
     db.unlink()
     cfg.write_text("updates: {auto: true}")

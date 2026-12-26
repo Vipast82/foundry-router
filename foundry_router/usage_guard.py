@@ -52,6 +52,8 @@ CLOCK_SLACK_S = 2               # a call's start is its end minus its length, bo
 MAX_ROWS = 5000
 RUNOUT_MARGIN_S = 6 * 3600      # "before the reset" means at least this long before it
 MIN_KNOWN_S = 12 * 3600         # a pace needs readings over this long
+SHARES_KEEP_S = 300             # the shares of the last 24 hours are worked out this often
+SHARE_GOOD_PCT = 50             # of a day's follow-up tokens; most backends reach 90
 FAILS = 3                       # so often in a row, and a step of the watch is an alert itself
 
 
@@ -83,12 +85,16 @@ def judge_calls(rows: list[dict], life_s: float) -> list[dict]:
     {ts, model, prompt, cached, fresh, again}: `again` = the history was read again. A call is
     a follow-up when the same conversation asked the same model before, that call was over,
     not longer ago than the cache keeps, and the prompt did not shrink. A first call, a
-    compaction, another model and a long pause are none."""
+    compaction, another model and a long pause are none. (A one-time call is kept for five
+    minutes, whatever the backend's setting.)"""
+    from .pool.caching import ONCE
     last: dict[tuple, dict] = {}
     out = []
     for r in rows:
         conv, end = str(r.get("conversation") or ""), _ts(r.get("ts"))
-        prompt = int(r.get("prompt_tokens") or 0)
+        # (a server that made several calls inside one names their sum: `size` is the conversation)
+        used = int(r.get("prompt_tokens") or 0)
+        prompt = int(r.get("context_tokens") or 0) or used
         if not conv or end is None or prompt <= 0:
             continue
         key = (conv, str(r.get("model") or ""))
@@ -97,11 +103,14 @@ def judge_calls(rows: list[dict], life_s: float) -> list[dict]:
         last[key] = {"start": start, "end": end, "prompt": prompt}
         # (the cache's time runs from when it was last used: the start of the call before)
         if before is None or before["prompt"] < MIN_PROMPT_TOKENS or prompt < before["prompt"] \
-                or start < before["end"] - CLOCK_SLACK_S or start - before["start"] > life_s:
+                or start < before["end"] - CLOCK_SLACK_S or start - before["start"] > (
+                    min(life_s, CACHE_LIFE_S) if conv.startswith(ONCE) else life_s):
             continue
-        cached = min(prompt, max(0, int(r.get("cached_tokens") or 0)))
-        out.append({"ts": end, "model": key[1], "prompt": prompt, "cached": cached,
-                    "fresh": prompt - cached, "again": cached < before["prompt"] / 2})
+        cached = min(used, max(0, int(r.get("cached_tokens") or 0)))
+        fresh = used - cached
+        again = cached < before["prompt"] / 2 if used <= prompt else fresh > before["prompt"] / 2
+        out.append({"ts": end, "model": key[1], "prompt": used, "cached": cached,
+                    "fresh": fresh, "again": again})
     return out
 
 
@@ -141,11 +150,7 @@ def cache_reason(v: dict, backend: Any) -> str:
     else:
         what = "Only a small part of each conversation comes from the cache."
     kind = getattr(backend, "type", "")
-    if kind == "anthropic-compatible" and not getattr(backend, "meridian_session_affinity", False):
-        what += (" This backend does not name the conversation when the program that asks sends "
-                 "no session id: switch on 'keep one Claude session per conversation' in its "
-                 "settings.")
-    elif kind == "anthropic-api":
+    if kind == "anthropic-api":
         from .pool.protocols import anthropic_address
         if not anthropic_address(getattr(backend, "url", "")):
             what += (" The backend is set to the kind 'Anthropic API' and its address is not "
@@ -230,6 +235,7 @@ class UsageGuard(StopRules):
         self._read = 0.0
         self._tried = False              # were the usage figures asked for since the start?
         self._check_runs = False
+        self._shares: Optional[tuple] = None
         self._judged: dict = {}          # (backend, provider) -> what its trial was judged by
         self._failed: dict = {}          # step of check() -> how often in a row it failed
         for sql in SCHEMA + STOP_SCHEMA:
@@ -267,7 +273,8 @@ class UsageGuard(StopRules):
                 out.append({"id": r["key"][6:], **v})
         return sorted(out, key=lambda a: a.get("since") or 0)
 
-    def _start(self, aid: str, title: str, detail: str, p: str) -> None:
+    def _start(self, aid: str, title: str, detail: str, p: str,
+               severity: str = "critical") -> None:
         """`p` = the provider it is about; "" is one that is never stopped."""
         now, stop, who = self.clock(), self.stop(p), PROVIDERS.get(p)
         alarm = {"on": True, "since": now, "title": title, "detail": detail, "provider": p}
@@ -280,7 +287,7 @@ class UsageGuard(StopRules):
             self._put(f"stop:{p}", {**stop, "also": (stop.get("also") or [])[-9:] + [
                 {"ts": now, "title": title}]})
         self.svc.control.raise_alert(
-            key, "usage", "critical", title,
+            key, "usage", severity, title,
             detail + (" Nothing is stopped." if not p else f" {who} is stopped already."
                       if stop else f" {who} goes on for now, as you decided; it stops again when "
                                    "that share is used."), {})
@@ -316,8 +323,8 @@ class UsageGuard(StopRules):
         # (the calls before `from_ts` are not looked at at all: right after new settings a
         # conversation's first call has nothing it could read back)
         rows = self.db.reader().query(
-            "SELECT ts, model, conversation, prompt_tokens, cached_tokens, wall_ms FROM "
-            "perf_samples WHERE ts > ? AND backend=? AND conversation IS NOT NULL "
+            "SELECT ts, model, conversation, prompt_tokens, cached_tokens, context_tokens, wall_ms "
+            "FROM perf_samples WHERE ts > ? AND backend=? AND conversation IS NOT NULL "
             "ORDER BY ts DESC LIMIT ?",
             (_iso(max(from_ts, start - life)), backend.name, MAX_ROWS))[::-1]
         calls = [c for c in judge_calls(rows, life) if c["ts"] >= start]
@@ -335,11 +342,11 @@ class UsageGuard(StopRules):
         """{backend: its verdict}, or {backend|provider: ...}; raises and ends the alarms. Each
         provider's calls on a backend are judged apart."""
         now, out = self.clock(), {}
-        backends = self._backends() if self.cfg.enabled and self.cfg.cache_alarm else {}
+        backends = self._backends() if self.cfg.enabled else {}
         for a in self.alarms():
             if a["id"].startswith("cache:") and alarm_backend(a["id"]) not in backends:
                 self._end(a["id"], f"No longer watched: {alarm_backend(a['id'])}",
-                          "The backend is off or gone, or this watch was switched off.")
+                          "The backend is off or gone, or the safeguards were switched off.")
         for name, b in backends.items():
             seen = self._get(f"seen:{name}")
             since = float(seen.get("from") or 0)
@@ -372,6 +379,93 @@ class UsageGuard(StopRules):
                     f"read their history again instead of taking it from the cache: "
                     f"{_n(v['fresh'])} tokens ({', '.join(v['models'])}). {cache_reason(v, b)} "
                     + self.through(name, p), p)
+
+    # -- local servers, and what every backend's cache gives --
+
+    def _local(self) -> dict:
+        paid = self._backends()
+        return {n: s.config for n, s in (getattr(self.svc.pool, "backends", None) or {}).items()
+                if n not in paid}
+
+    def check_local(self) -> dict:
+        """The same watch over local servers. Reading a history again costs time there and no
+        money: a warning, never a stop."""
+        now, out = self.clock(), {}
+        backends = self._local() if self.cfg.enabled else {}
+        cfg = self.cfg.model_copy(update={"cache_fresh_tokens": self.cfg.local_fresh_tokens})
+        on = {a["id"][6:]: a for a in self.alarms() if a["id"].startswith("local:")}
+        for name in set(on) - set(backends):
+            self._end(f"local:{name}", f"No longer watched: {name}",
+                      "The backend is off or gone, or the safeguards were switched off.")
+        for name, b in backends.items():
+            was = self._get(f"over:local:{name}").get("ts") or 0
+            calls = self._calls(b, now, float(on[name]["since"] or 0), 86400) if name in on \
+                else self._calls(b, now, was)
+            v = out[name] = cache_verdict(calls, cfg, name in on)
+            if v["state"] == "alarm" and name not in on:
+                self._start(f"local:{name}", f"{name}: a local model reads conversations again",
+                            f"{v['again']} of the last {v['calls']} follow-up calls "
+                            f"({v['share']:g}%, in {cfg.cache_window_minutes} minutes) read their "
+                            f"history again: {_n(v['fresh'])} tokens ({', '.join(v['models'])}). "
+                            "That makes every answer wait. Often more conversations take turns "
+                            "than the server has slots, or something changes the start of the "
+                            "prompt each time.", "", "warning")
+            elif v["state"] == "ok":
+                self._put(f"over:local:{name}", {"ts": now})
+                self._end(f"local:{name}", f"{name}: conversations come from the cache again",
+                          f"The last {cfg.cache_min_calls} follow-up calls did.")
+        return out
+
+    def cache_shares(self) -> dict:
+        """{backend: {calls, pct, again, state, keeps}} for the Backends page: how much of the
+        follow-up calls' tokens came from the cache in the last 24 hours. `state` = "ok" | "bad"
+        | "untold" (the server names no cached tokens) | "none" (no follow-up call yet)."""
+        with self._lock:
+            return self._cache_shares()
+
+    def _cache_shares(self) -> dict:
+        from .pool.caching import way
+        now = self.clock()
+        if self._shares and now - self._shares[0] < SHARES_KEEP_S:
+            return self._shares[1]
+        out = {}
+        for name, s in (getattr(self.svc.pool, "backends", None) or {}).items():
+            calls = self._calls(s.config, now, now - 86400, 86400)
+            total, cached = sum(c["prompt"] for c in calls), sum(c["cached"] for c in calls)
+            told = bool(calls)
+            if not calls:
+                told = not self.db.reader().query_one(
+                    "SELECT 1 AS n FROM perf_samples WHERE backend=? AND ts > ? AND "
+                    "conversation IS NOT NULL AND prompt_tokens >= ? GROUP BY conversation, model "
+                    "HAVING COUNT(*) > 1 AND SUM(COALESCE(cached_tokens,0)) = 0 LIMIT 1",
+                    (name, _iso(now - 86400), MIN_PROMPT_TOKENS))
+            pct = round(100.0 * cached / total, 1) if total else None
+            out[name] = {"calls": len(calls), "again": sum(c["again"] for c in calls), "pct": pct,
+                         "state": ("ok" if pct >= SHARE_GOOD_PCT else "bad") if pct is not None
+                         else "none" if told else "untold",
+                         "keeps": way(getattr(s.config, "effective_flavor", None)).says}
+        self._shares = (now, out)
+        return out
+
+    def check_shares(self) -> list[str]:
+        """Once a day and connection: a day's follow-up calls mostly read their history again.
+        (The watches above see a sudden change; this one a server that never kept anything.)"""
+        day, out = _iso(self.clock())[:10], []
+        on = {alarm_backend(a["id"]) for a in self.alarms() if a["id"].startswith("cache:")} | {
+            a["id"][6:] for a in self.alarms() if a["id"].startswith("local:")}
+        for name, v in (self.cache_shares() if self.cfg.enabled else {}).items():
+            if v["state"] != "bad" or v["calls"] < self.cfg.cache_min_calls or name in on \
+                    or self._get(f"share:{name}").get("day") == day:
+                continue
+            out.append(name)
+            self._put(f"share:{name}", {"day": day})
+            self.svc.control.raise_alert(
+                f"cache_share:{name}:{day}", "usage", "warning",
+                f"{name}: the prompt cache is hardly used",
+                f"In the last 24 hours {v['pct']:g}% of the tokens of {v['calls']} follow-up calls "
+                f"came from the cache ({SHARE_GOOD_PCT}% or more is normal). Nothing is stopped. "
+                f"How it is kept there: {v['keeps']}.", {})
+        return out
 
     # ------------------------------------------------------------------ the pace watch
 
@@ -591,6 +685,7 @@ class UsageGuard(StopRules):
         with self._lock:
             for name, step in (("cutoffs", self.note_cutoffs), ("settings", self.note_settings),
                                ("pace", self.check_pace), ("cache", self.check_cache),
+                               ("local", self.check_local), ("shares", self.check_shares),
                                ("unguarded", self.check_readings), ("stop", self.judge_stop)):
                 try:
                     out[name] = step()
@@ -642,8 +737,7 @@ def _span(seconds: float) -> str:
 
 WRONG_KIND = ("Meridian answers at this address, and the backend is set to the kind 'Anthropic "
               "API'. The kind that fits is 'Meridian (Claude subscription)' "
-              "(anthropic-compatible), with 'keep one Claude session per conversation' on: then "
-              "its usage windows are read, and its calls are not counted as paid per token.")
+              "(anthropic-compatible): then its usage windows are read, and its calls are not counted as paid per token.")
 _PROBED: dict[str, tuple[float, bool]] = {}
 PROBE_KEEP_S = 600
 

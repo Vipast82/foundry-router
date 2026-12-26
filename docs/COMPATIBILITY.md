@@ -91,9 +91,9 @@ Foundry sends, on every call: `x-meridian-source: foundry-router`,
 `x-request-id` (so requests are attributable in Meridian's own log),
 `x-meridian-profile` (backend `meridian_profile`), `x-meridian-agent`
 (backend `meridian_agent`, optional) and any client session header
-(`x-opencode-session`, `x-session-affinity`, `x-session-id`, …). With
-`meridian_session_affinity: true` Foundry derives a stable
-`x-session-affinity` per conversation when the client sends none, so Meridian
+(`x-opencode-session`, `x-session-affinity`, `x-session-id`, …). When the client
+sends none, Foundry names the conversation itself in `x-session-affinity`
+(PROMPT_CACHE.md), so Meridian
 resumes the same Claude session — warm prompt cache, and the model sees its own
 previous turns. Effort goes out as `output_config.effort` alongside the
 `thinking` block.

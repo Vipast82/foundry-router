@@ -312,6 +312,7 @@ def test_a_users_call_is_held_through_the_real_middleware(env, monkeypatch):
                                        models=ms, healthy=True, cooldown_until=0,
                                        ever_checked=True)
     pool = object.__new__(InternalPool)
+    pool.cfg = SimpleNamespace(paid_may_take_over=True)
     pool.backends = {"meridian": st("meridian", ["sonnet"]), "strata": st("strata", ["qwen"])}
     fake = SimpleNamespace(pool=pool, registry=SimpleNamespace(get=lambda m: {}),
                            agents=SimpleNamespace(get=lambda n: object(), healthy=lambda n: True))

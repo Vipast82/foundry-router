@@ -205,7 +205,7 @@ def test_a_pace_needs_a_change_and_a_check_is_for_the_settings_it_saw(env):  # n
         e.g.set_cause("victor", "five sprints at once")
     e.g.set_cause("victor", "five sprints at once", "two sprints from now on")
     asyncio.run(e.g.run_check("victor"))
-    e.svc.pool.backends["claude"].config = be(meridian_session_affinity=True)
+    e.svc.pool.backends["claude"].config = be(meridian_agent="opencode")
     with pytest.raises(us.StopError, match="changed since the check"):
         e.g.resume("victor")
     assert e.g.stop()["state"] == "cause"
@@ -465,7 +465,7 @@ def test_the_page_saves_every_setting_for_an_admin_and_has_its_control(app, clie
     v = client.get("/admin/api/usage-guard").json()
     assert v["may"] is False and v["alarms"] == [] and v["stops"] == []
     monkeypatch.setattr(us, "the_owner", lambda: "victor")
-    new = {"enabled": True, "cache_alarm": False, "cache_window_minutes": 45, "cache_min_calls": 8,
+    new = {"enabled": True, "local_fresh_tokens": 700000, "cache_window_minutes": 45, "cache_min_calls": 8,
            "cache_share_pct": 60, "cache_fresh_tokens": 900000, "pace_alarm": True,
            "daily_share_pct": 25, "runout_from_pct": 40, "again_after_pct": 2.5, "trial_calls": 5,
            "watch_minutes": 90, "watch_pct": 1.5, "watch_tokens": 50000, "reading_gap_minutes": 30}
@@ -567,7 +567,7 @@ def test_new_settings_put_a_backend_on_trial_at_once(app):
     assert "trial" not in g._get("seen:mer")                 # nothing about the cache changed
 
     def other(raw):
-        raw["backend_pool"]["internal"]["backends"][-1]["meridian_session_affinity"] = True
+        raw["backend_pool"]["internal"]["backends"][-1]["meridian_agent"] = "opencode"
     svc.config_store.save(other)
     assert g._get("seen:mer")["trial"]["why"] == "new settings"
 

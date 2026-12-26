@@ -35,6 +35,7 @@ from langgraph.graph import END, START, StateGraph
 
 from .. import request_context, telemetry
 from ..client_auth import private
+from ..connections import why_held
 from ..errors import describe_exception
 from ..guardrails import GuardrailEngine, RequestGuardState
 from ..pool.base import AllBackendsFailed, ContextTooLarge
@@ -485,7 +486,7 @@ class AgentRunner:
                 ctx.persona, self.pool.available_models()):
             # its own models or none (persona_list.py): with none of them reachable there is
             # nothing for the router model to ask, and its own words are not this persona's
-            msg = persona_list.message(ctx.persona, "none of them is reachable right now")
+            msg = persona_list.message(ctx.persona, persona_list.unreachable(self.pool, ctx.persona))
             persona_list.record(self.model_registry.db, ctx.persona, msg)
             yield AgentEvent("error", msg)
             return
@@ -1740,9 +1741,10 @@ class AgentRunner:
 
         info = self.pool.backend_info(model)
         if info is None:
-            emit("think", f"Review model {model} is not reachable — delivering "
+            why = why_held(self.pool, model)
+            emit("think", f"Review model {model} is not reachable{why} — delivering "
                           f"the unreviewed answer.")
-            log_review(False, "review model unreachable", "model_unreachable")
+            log_review(False, f"review model unreachable{why}", "model_unreachable")
             return answer
         meta = self.model_registry.get(model)
         verdict = await self.guardrails.check_paid_call(
@@ -2122,7 +2124,7 @@ class AgentRunner:
         for m in row["models"]:
             info = self.pool.backend_info(m)
             if info is None:
-                skipped.append(f"{m} is not reachable")
+                skipped.append(f"{m} is not reachable{why_held(self.pool, m)}")
                 continue
             paid = _is_paid_backend(info)
             if paid and row.get("paid") is False:

@@ -612,6 +612,10 @@ class Database:
             # v0.181.403: tokens written to the prompt cache, and the conversation (a hash)
             ("perf_samples", "cache_write_tokens", "INTEGER"),
             ("perf_samples", "conversation", "TEXT"),
+            # v0.181.406: the size of the conversation where the server counted more than one
+            # call as one, and whether the answer came as a stream
+            ("perf_samples", "context_tokens", "INTEGER"),
+            ("perf_samples", "streamed", "INTEGER"),
             # time the call waited in Foundry for a backend stream / queue
             # slot before it was sent (router time, not server wait)
             ("perf_samples", "queue_ms", "REAL"),

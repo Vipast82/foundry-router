@@ -165,7 +165,7 @@ class Services:
                                backend_kind=_backend_kind)
         _usage.set_subscription_rates(lambda: self.config_store.config.perf.subscription_rates)
         self.brain = BrainClient(cfg.agent_brain, self.http, db=db)
-        self.brain.capture = self.capture
+        self.brain.capture, self.brain.held = self.capture, self._brain_held
         self.research = ResearchAgent(
             cfg.registry.research, db, self.registry, self.mcp,
             llm=self._research_llm, available_models=lambda: list(_all_models(self.pool)))
@@ -221,6 +221,9 @@ class Services:
         self.config_store.on_saved = getattr(self.config_store, "on_saved", [])
         self.config_store.on_saved.append(keys_saved(self))
         self.config_store.on_saved.append(self.usage_guard.saved)
+        from . import connections                                # v0.181.406
+        self.config_store.on_saved.append(connections.saved(self))
+        self.config_history.tell_connections()
         self.config_store.owner_cutoffs = self.usage_guard.owner_cutoffs
         self.config_store.keys_open = self.usage_guard.keys_open
         # the slot pool (plan 8.2): Assign to finishes a move on the coordinator's slot_release
@@ -460,10 +463,14 @@ class Services:
         except Exception:                                          # noqa: BLE001
             log.exception("filling persona backends failed")
 
+    def _brain_held(self, cfg) -> str:
+        from .connections import router_model_held
+        return router_model_held(self.pool, cfg)
+
     def rebuild_brain(self) -> None:
         self.brain = BrainClient(self.config_store.config.agent_brain, self.http,
                                  db=self.db)
-        self.brain.capture = self.capture
+        self.brain.capture, self.brain.held = self.capture, self._brain_held
         self.agent.brain = self.brain
         # New brain config — invalidate the health snapshot (unknown until the
         # next probe reflects the new endpoint/model).
@@ -935,6 +942,7 @@ def create_app(config_path: Optional[Path] = None,
         _usage_stop.put_back(db, _stops)         # v0.181.403: a restore ends no usage stop
         if any(k.startswith("stop:") for k, _ in _stops) and not cfg.usage_guard.enabled:
             config_store.save(lambda raw: raw.setdefault("usage_guard", {}).update(enabled=True))
+        _usage_stop.keep_paid(config_store, _stops, _before["paid"])     # v0.181.406
         _self_update.after_restore(config_store, db, _before["by_itself"])
     _backup.before_restore_done(_data)
     try:

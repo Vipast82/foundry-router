@@ -77,7 +77,9 @@ def test_the_pool_serves_the_picks_not_the_whole_list(tmp_path):
                                           url="https://openrouter.ai/api/v1",
                                           models=["m3", "m9", "retired"]),
                      protocol=Proto())
-    pool = type("P", (), {"db": Database(tmp_path / "d.sqlite")})()
+    from foundry_router.connections import Models
+    db = Database(tmp_path / "d.sqlite")
+    pool = type("P", (), {"db": db, "plan_models": Models(db)})()
     asyncio.run(InternalPool._check_backend(pool, s))
     assert s.models == ["m3", "m9"] and s.healthy
     s.config.models = []

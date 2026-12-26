@@ -259,7 +259,7 @@ class AlertService:
             return "stack_down"
         if kind in ("self_repair_exhausted", "prep_failed", "pause_forgotten", "watch"):
             return kind
-        if kind in ("usage", "usage_over"):        # v0.181.403: usage_guard.py
+        if kind in ("usage", "usage_over", "connection"):     # usage_guard.py, connections.py
             return "usage"
         if kind == "training":                     # v0.181.297: training_alerts.py
             return "training"

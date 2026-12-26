@@ -759,7 +759,9 @@ class MeridianUsage:
 
 ANTHROPIC_API_PRICES = {
     # USD per 1M tokens: (input, output, cache read). Anthropic first-party rates
-    # (2026-10); cache writes are 1.25x input (5-minute TTL) or 2x (1-hour TTL).
+    # (2026-12-26); cache writes are 1.25x input (5-minute TTL) or 2x (1-hour TTL).
+    "claude-fable-5-2": (8.0, 40.0, 0.20), "claude-opus-5-6": (4.0, 20.0, 0.20),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10),
     "claude-fable-5-1": (10.0, 50.0, 0.25), "claude-fable-5": (10.0, 50.0, 1.0),
     "claude-opus-5-5": (4.0, 20.0, 0.20), "claude-opus-5": (5.0, 25.0, 0.50),
     "claude-opus-4-8": (5.0, 25.0, 0.50), "claude-opus-4-7": (5.0, 25.0, 0.50),
@@ -768,6 +770,8 @@ ANTHROPIC_API_PRICES = {
     "claude-sonnet-4-6": (3.0, 15.0, 0.30),
     "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4-5": (1.0, 5.0, 0.10),
 }
+# (a prompt above so many tokens, the prices then)
+ANTHROPIC_LONG_PRICES = {"claude-haiku-5-5": (100_000, (0.50, 2.50, 0.05))}
 
 
 def anthropic_api_cost(model: str, prompt_tokens: int, cached_tokens: int,
@@ -781,6 +785,9 @@ def anthropic_api_cost(model: str, prompt_tokens: int, cached_tokens: int,
     pin, pout, pread = ANTHROPIC_API_PRICES.get(base) or next(
         (v for k, v in ANTHROPIC_API_PRICES.items() if base.startswith(k)),
         ANTHROPIC_API_PRICES["claude-opus-5-5"])
+    over, more = next((v for k, v in ANTHROPIC_LONG_PRICES.items() if base.startswith(k)), (0, ()))
+    if over and int(prompt_tokens or 0) > over:
+        pin, pout, pread = more
     write = pin * (2.0 if cache_ttl == "1h" else 1.25)
     cached = max(0, min(int(cached_tokens or 0), int(prompt_tokens or 0)))
     fresh = max(0, int(prompt_tokens or 0) - cached)
@@ -796,9 +803,10 @@ def estimate_cost_usd(meta: Optional[dict], prompt_tokens: int,
     "anthropic-api" backend (binfo) is priced from Anthropic's own rates with its
     cached tokens: the registry row is per model name and shared with Meridian."""
     if (binfo or {}).get("type") == "anthropic-api":
+        from .pool.caching import one_time       # (those are cached for five minutes)
         return anthropic_api_cost(model or (meta or {}).get("model_id") or "", prompt_tokens,
                                   cached_tokens, completion_tokens,
-                                  (binfo or {}).get("cache_ttl") or "1h")
+                                  "5m" if one_time() else (binfo or {}).get("cache_ttl") or "1h")
     if not meta:
         return 0.0
     # a price below 0 says "it varies" (OpenRouter's routers): never money back

@@ -352,6 +352,7 @@ def limits_of(data: Path, config: Path) -> dict:
         cfg = AppConfig.model_validate(_expand_env(migrate_raw(raw)[0]))
         out["usage_guard"] = cfg.usage_guard.model_dump()
         out["cutoffs"] = plan_cutoffs(cfg)
+        out["paid"] = cfg.backend_pool.paid_may_take_over        # (connections.py)
     except Exception:                                            # noqa: BLE001
         pass                                         # no settings yet, or not readable: no limits known
     return out
@@ -373,6 +374,8 @@ def merge(a: dict, b: dict) -> dict:
     x, y = a.get("usage_guard"), b.get("usage_guard")
     if x or y:
         out["usage_guard"] = stricter(x, y) if x and y else (x or y)
+    if "paid" in a or "paid" in b:
+        out["paid"] = all(x["paid"] is True for x in (a, b) if "paid" in x)
     c, d = a.get("cutoffs") or {}, b.get("cutoffs") or {}
     if c or d:
         out["cutoffs"] = {n: min(v for v in (c.get(n), d.get(n)) if v is not None) for n in {**c, **d}}

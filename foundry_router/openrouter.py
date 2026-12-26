@@ -202,14 +202,27 @@ def backends(svc) -> list[dict]:
             continue
         st = status.get(b.name) or {}
         out.append({"name": b.name, "enabled": b.enabled, "picked": list(b.models or []),
-                    "serving": list(st.get("models") or []), "healthy": st.get("healthy"),
+                    "serving": [m for m in st.get("models") or [] if m not in (st.get("blocked") or {})],
+                    "blocked": list(st.get("blocked") or {}), "healthy": st.get("healthy"),
                     "key_set": bool(b.api_key)})
     return out
+
+
+def _blocker(svc):
+    """(model) -> why the OpenRouter backend may not serve it now, or "" (connections.py)."""
+    from .config import BackendConfig
+    held = getattr(getattr(svc, "pool", None), "blocked", None)
+    if not callable(held):
+        return lambda m: ""
+    b = _backend(svc) or BackendConfig(name="openrouter", type="openai-compatible", url=API)
+    plans = svc.pool._plans()
+    return lambda m: held(b, m, plans)
 
 
 def catalog(svc) -> dict:
     db = svc.db
     ensure(db)
+    blocked = _blocker(svc)
     first = db.kv_get(KV_FIRST) or ""
     rows = []
     for r in db.query("SELECT * FROM openrouter_models ORDER BY id"):
@@ -220,6 +233,7 @@ def catalog(svc) -> dict:
         d.update({"first_seen": r.get("first_seen"), "gone_at": r.get("gone_at"),
                   "prev_in": r.get("prev_in"), "prev_out": r.get("prev_out"),
                   "price_changed_at": r.get("price_changed_at"),
+                  "blocked": blocked(r["id"]),
                   "new": bool(first and (r.get("first_seen") or "") > first)})
         rows.append(d)
     try:

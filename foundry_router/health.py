@@ -177,7 +177,10 @@ class HealthMonitor:
 
     def _probe_model(self, s) -> Optional[str]:
         from .media import is_image_model
+        held = getattr(self.svc.pool, "blocked", None)
         for m in s.models:
+            if callable(held) and held(s.config, m):
+                continue                         # paid per use and kept out (connections.py)
             meta = self.svc.registry.get(m) or {}
             if meta.get("embedding") or is_image_model(m):
                 continue
@@ -196,6 +199,9 @@ class HealthMonitor:
         s = (getattr(self.svc.pool, "backends", None) or {}).get(name)
         if s is None:
             raise KeyError(name)
+        held = getattr(self.svc.pool, "blocked", None)
+        if model and callable(held) and (why := held(s.config, model)):
+            return {"ok": False, "at": time.time(), "model": model, "ms": None, "detail": why}
         model = model or self._probe_model(s)
         if not model:
             # v0.181.122: a backend that only serves embeddings (the CPU embeddings
@@ -207,6 +213,9 @@ class HealthMonitor:
                 return await self._probe_embedding(name, s, emb)
             res = {"ok": False, "at": time.time(), "model": None, "ms": None,
                    "detail": "no chat model listed by this backend"}
+            why = next((w for m in s.models if (w := held(s.config, m))), "") if callable(held) else ""
+            if why:                              # all of them kept out: no fault of the backend
+                return {**res, "detail": why}
             self.probes[name] = res
             return res
         return await asyncio.create_task(self._probe(name, model))   # isolated context

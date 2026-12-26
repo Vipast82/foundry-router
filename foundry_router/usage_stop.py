@@ -100,21 +100,43 @@ _LOCAL = re.compile(r"\d+b\b|distill|4all|gguf|\bq\d|gemma|qwen|llama|mistral|al
                     r"\bopen\b|opus-mt")
 
 
+def host_of(b: Any) -> str:
+    from urllib.parse import urlsplit
+    try:
+        return (urlsplit(str(getattr(b, "url", "") or "").strip()).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+
+
+def metered(b: Any) -> bool:
+    """Is this the address of a service that is paid by the token, whatever it was saved as? At
+    Amazon only Bedrock is: anybody can run a server of their own there."""
+    h = host_of(b)
+    return bool(_METERED.search(h)) and (not h.endswith("amazonaws.com") or "bedrock" in h)
+
+
+def _bare(model: str) -> str:
+    return re.sub(r"^(?:[a-z]{2,6}\.)?anthropic\.", "", str(model or "").lower().rsplit("/", 1)[-1])
+
+
+def own_name(model: str) -> bool:
+    """Is this a model of Claude's or ChatGPT's own, and none that is only named after one?"""
+    m = _bare(model)
+    return bool(_OWN.match(m)) and not _LOCAL.search(m)
+
+
+def named_after(model: str) -> bool:
+    """A local model with another's name in its own (`Qwen3-14B-Claude-Distill`)."""
+    return bool(_LOCAL.search(_bare(model)))
+
+
 def disguised(model: str, backend: Any) -> str:
     """The provider whose own model this is ("" = none) although nothing says how its backend's
     calls are paid: it is set up as one that costs nothing, or as some other server. That can be
     a proxy in front of a plan. The owner's `no_plan` says that it is none."""
-    from urllib.parse import urlsplit
     if backend is None or takes_plan(backend) or getattr(backend, "no_plan", False):
         return ""
-    m = re.sub(r"^(?:[a-z]{2,6}\.)?anthropic\.", "", str(model or "").lower().rsplit("/", 1)[-1])
-    if not _OWN.match(m) or _LOCAL.search(m):
-        return ""
-    try:
-        host = (urlsplit(str(getattr(backend, "url", "") or "")).hostname or "").lower()
-    except ValueError:
-        host = ""
-    return "" if _METERED.search(host) else provider(m)
+    return provider(_bare(model)) if own_name(model) and not _METERED.search(host_of(backend)) else ""
 
 
 def account_provider(account: str) -> str:
@@ -238,8 +260,8 @@ def plan_cutoffs(cfg) -> dict:
 # (setting, does a higher value allow more?)
 _GUARD_UP = {"daily_share_pct", "cache_share_pct", "cache_fresh_tokens", "cache_min_calls",
              "runout_from_pct", "again_after_pct", "trial_calls", "watch_pct", "watch_tokens",
-             "reading_gap_minutes"}
-_GUARD_DOWN = {"enabled", "cache_alarm", "pace_alarm", "cache_window_minutes", "watch_minutes"}
+             "reading_gap_minutes", "local_fresh_tokens"}
+_GUARD_DOWN = {"enabled", "pace_alarm", "cache_window_minutes", "watch_minutes"}
 
 
 def _reads(cfg, b) -> tuple:
@@ -286,6 +308,8 @@ def loosens(old, new, kept: Optional[dict] = None) -> str:
     if old.backend_pool.mode == "internal" and new.backend_pool.mode != "internal" and (
             before or kept or any(_reads(old, b)[0] for b in olds.values())):
         return "backend_pool.mode"       # another pool has no cutoffs and no readings
+    if new.backend_pool.paid_may_take_over and not old.backend_pool.paid_may_take_over:
+        return "backend_pool.paid_may_take_over"
     if old.users_auth.enabled and not new.users_auth.enabled:
         return "the sign-in of users"    # (a key alone would count as the owner afterwards)
     if old.subscription_usage.fail_closed and not new.subscription_usage.fail_closed:
@@ -669,7 +693,7 @@ class StopRules:
         (twice as many for ChatGPT, whose cache may miss one), or, in the first time after a
         resume, after `watch_tokens` read again."""
         cfg = self.cfg
-        t = self._get(f"seen:{name}").get("trial") if name and cfg.cache_alarm else None
+        t = self._get(f"seen:{name}").get("trial") if name else None
         s = (getattr(self.svc.pool, "backends", None) or {}).get(name)
         if not t or s is None or self.stop(p) \
                 or self._get(f"alarm:{cache_alarm_id(name, p)}").get("on"):
@@ -796,11 +820,11 @@ class StopRules:
             from .pool.protocols import anthropic_address
             out["backend"] = {"name": b.name, "type": b.type}
             if p == "claude":            # (says something about a proxy in front of a plan only)
+                from .pool.caching import way
                 own = anthropic_address(b.url)
                 out["backend"].update(
                     address="Anthropic's own" if own else "not Anthropic's own",
-                    names_conversations=None if own else bool(
-                        b.meridian_session_affinity or b.type == "anthropic-api"))
+                    names_conversations=None if own else bool(way(b.effective_flavor).sends))
             calls = [c for c in self._calls(b, now, now - 6 * 3600, 6 * 3600)
                      if provider(c["model"]) == p]
             bad = [c for c in calls if c["again"]]
@@ -1032,11 +1056,12 @@ def _claude(model: str) -> bool:
     return claude_model(model)
 
 
-KEPT_KEYS = ("stop:", "allow:", "cut:")
+KEPT_KEYS = ("stop:", "allow:", "cut:", "had:")          # had: connections.py, the Claude subscription
 
 
 def read_kept(path: Any) -> list:
-    """The stops and the owner's cutoffs in a database that a backup is about to replace."""
+    """The stops, the owner's cutoffs and the Claude subscription that was there, in a database
+    that a backup is about to replace."""
     import sqlite3
     try:
         con = sqlite3.connect(str(path))
@@ -1056,6 +1081,26 @@ def put_back(db, rows: list) -> None:
         db.execute("DELETE FROM ug_state WHERE key LIKE ?", (k + "%",))
     for k, v in rows:
         db.execute("INSERT OR REPLACE INTO ug_state (key, value) VALUES (?,?)", (k, v))
+
+
+def paid_allowed(config_file: Any) -> bool:
+    """Does this configuration let paid connections take over (connections.py)?"""
+    import yaml
+    try:
+        raw = yaml.safe_load(Path(config_file).read_text(encoding="utf-8")) or {}
+        return (raw.get("backend_pool") or {}).get("paid_may_take_over") is True
+    except (OSError, ValueError, AttributeError, yaml.YAMLError):
+        return False
+
+
+def keep_paid(config_store, rows: list, was: bool) -> bool:
+    """An older configuration that comes back does not let paid Claude in where the owner had not:
+    with a Claude subscription, now or before, the switch is on only if it was on just before."""
+    if was or not any(str(k).startswith("had:") for k, _ in rows) \
+            or not config_store.config.backend_pool.paid_may_take_over:
+        return False
+    config_store.save(lambda raw: raw["backend_pool"].update(paid_may_take_over=False))
+    return True
 
 
 def stricter(a: dict, b: dict) -> dict:
@@ -1089,12 +1134,16 @@ def keep_limits(config_store, db, data: Any) -> list:
             put(k, v)
             db.execute("DELETE FROM ug_state WHERE key=?", ("allow:" + k[5:],))
             done.append(f"{PROVIDERS[k[5:]]} is stopped, as before")
+        elif k.startswith("had:") and k not in have:
+            put(k, v)
         elif k.startswith("cut:"):
             old, new = _known(v).get("ok"), _known(have.get(k)).get("ok")
             if old and (not new or float(old) < float(new)):
                 put(k, json.dumps({**_known(v), **_known(have.get(k)), "ok": old}))
                 if new:
                     done.append(f"your cutoff of {k[4:]}: {float(old):g}% and not {float(new):g}%")
+    if "paid" in snap and keep_paid(config_store, snap.get("rows") or [], snap["paid"] is True):
+        done.append("paid connections do not take over from a subscription, as before")
     cfg = config_store.config
     now = cfg.usage_guard.model_dump()
     was = {k: v for k, v in (snap.get("usage_guard") or {}).items() if type(v) in (int, float, bool)}
@@ -1127,7 +1176,7 @@ def _known(value: Any) -> dict:
 def settings_sig(b: Any) -> str:
     """What decides how a backend's calls are cached: another value = other calls."""
     return json.dumps([getattr(b, k, None) for k in (
-        "type", "url", "meridian_session_affinity", "meridian_profile", "meridian_agent",
+        "type", "url", "meridian_profile", "meridian_agent",
         "cache_ttl")])
 
 

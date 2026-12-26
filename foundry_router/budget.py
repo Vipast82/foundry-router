@@ -202,9 +202,11 @@ def context_from_info(model: str, info: dict, est_tokens: int = 0) -> CallCtx:
     return context_for(model, cfg, est_tokens)
 
 
-def estimate_tokens(messages) -> int:
+def estimate_tokens(messages, model: str = "") -> int:
+    """With the model's name by its family's characters a token, else four."""
+    from foundry_platform.tokens import family_chars
     try:
-        return len(json.dumps(messages, default=str)) // 4
+        return int(len(json.dumps(messages, default=str)) / (family_chars(model) if model else 4))
     except (TypeError, ValueError):
         return 0
 

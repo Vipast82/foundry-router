@@ -10,6 +10,7 @@ that still lists blocking findings or missing evidence is not an approval.
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from typing import Callable, Optional
@@ -69,7 +70,7 @@ class ReviewInvalid(ValueError):
 
 PACKET_VERSION = 2
 DEFAULT_PACKET_CHARS = 200_000          # ~57k tokens: inside every reviewer persona we use
-CHARS_PER_TOKEN = 3.5                   # conservative: real code averages more chars/token
+CHARS_PER_TOKEN = 2.5                   # when nobody says better (packet_tokens.py)
 CONTEXT_MARGIN = 0.9                    # headroom for tokenizer variance and chat framing
 EVIDENCE_ITEM_CHARS = 12_000            # per evidence item
 SPEC_CHARS = 12_000
@@ -96,9 +97,9 @@ EVIDENCE_DIRS = ("evidence", "logs", "log", "raw", "captures", "screenshots")
 TEST_DIRS = ("test", "tests", "spec", "specs", "__tests__")
 
 
-def est_tokens(chars: int) -> int:
-    """Tokens for `chars` characters, rounded up (chars / 3.5)."""
-    return -(-int(chars * 2) // 7)
+def est_tokens(chars: int, per_token: float = CHARS_PER_TOKEN) -> int:
+    """Tokens for `chars` characters, rounded up."""
+    return math.ceil(int(chars) / per_token)
 
 
 def priority_class(p: int) -> str:
@@ -176,8 +177,8 @@ def normalize_evidence(items) -> list[dict]:
 def packet_budget(review_cfg: dict, limits: Optional[dict] = None, persona: str = "",
                   limits_source: str = "") -> dict:
     """How big the packet may be and how many output tokens to ask for.
-    With the persona's advertised context: (context - output) * 3.5 chars,
-    less a margin, capped by [review] max_packet_chars when set. Without it:
+    With the persona's advertised context: (context - output) times the characters a
+    token takes for that reviewer (limits["chars_per_token"], packet_tokens.py), less a margin, capped by [review] max_packet_chars when set. Without it:
     [review] max_packet_chars, else DEFAULT_PACKET_CHARS."""
     review_cfg = review_cfg or {}
     limits = limits or {}
@@ -187,11 +188,14 @@ def packet_budget(review_cfg: dict, limits: Optional[dict] = None, persona: str 
         max_tokens = min(max_tokens, out_lim)
     configured = _int(review_cfg.get("max_packet_chars"))
     ctx = _int(limits.get("context"))
+    per = float(limits.get("chars_per_token") or CHARS_PER_TOKEN)
     system = len(SYSTEM) + 2000                      # system prompt, schema, chat framing
     if ctx:
-        chars = int((ctx - max_tokens) * CHARS_PER_TOKEN * CONTEXT_MARGIN) - system
+        chars = int((ctx - max_tokens) * per * CONTEXT_MARGIN) - system
         source = (f"{persona or 'reviewer'} advertises {ctx} context / "
-                  f"{out_lim or 'unknown'} output tokens ({limits_source or 'client config'})")
+                  f"{out_lim or 'unknown'} output tokens ({limits_source or 'client config'}), "
+                  f"at {per:.2f} characters a token"
+                  + (f" ({limits['chars_from']})" if limits.get("chars_from") else ""))
         if configured and configured < chars:
             chars, source = configured, source + "; capped by [review] max_packet_chars"
     elif configured:
@@ -201,7 +205,7 @@ def packet_budget(review_cfg: dict, limits: Optional[dict] = None, persona: str 
     chars = max(chars, 4000)
     diff_cap = _int(review_cfg.get("max_diff_bytes"))
     return {"packet_chars": chars, "max_tokens": max_tokens, "source": source,
-            "diff_cap": diff_cap or None, "context_tokens": ctx or None}
+            "diff_cap": diff_cap or None, "context_tokens": ctx or None, "chars_per_token": per}
 
 
 def _int(v) -> int:
@@ -384,7 +388,7 @@ def build_packet(*, project_id: str, task_id: str, title: str, spec: str, scope:
     what didn't fit is listed as partial/omitted/truncated under ## Coverage."""
     contract = normalize_contract(contract)
     evidence = normalize_evidence(evidence)
-    limit = int(budget["packet_chars"])
+    limit, per = int(budget["packet_chars"]), budget.get("chars_per_token") or CHARS_PER_TOKEN
     vlines = []
     for v in verification:
         vlines.append(f"- {v['check_name']}: {v['result']}{' (required)' if v['required'] else ''}"
@@ -407,7 +411,7 @@ def build_packet(*, project_id: str, task_id: str, title: str, spec: str, scope:
         f"- packet format: v{PACKET_VERSION}",
         f"- reviewed commit: {head}", f"- base: {base}",
         f"- task spec and scope read from: {provenance.get('spec_from') or 'unknown'}",
-        f"- budget: {limit} characters (~{est_tokens(limit)} tokens) from {budget['source']}; "
+        f"- budget: {limit} characters (~{est_tokens(limit, per)} tokens) from {budget['source']}; "
         f"reviewer output up to {budget['max_tokens']} tokens",
         *[f"- note: {n}" for n in provenance.get("notes") or []],
         "", *_phase_section(contract),
@@ -598,7 +602,7 @@ def build_packet(*, project_id: str, task_id: str, title: str, spec: str, scope:
         "evidence": [{"title": it["title"], "status": it["status"], "truncated": it["truncated"],
                       "omitted": bool(it.get("omitted"))} for it in evidence]}
     info["chars"] = len(text)
-    info["est_tokens"] = est_tokens(len(text))
+    info["est_tokens"] = est_tokens(len(text), per)
     return text, info
 
 
