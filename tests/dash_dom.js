@@ -56,7 +56,7 @@ class El extends Target {
   click() { this.fire("click"); }
   get clientWidth() { return 900; }
   get clientHeight() { return 480; }
-  getContext() { const el = this; return new Proxy({}, {get: (o, k) => k in o ? o[k] : k === "clearRect" ? () => { el.pictures = (el.pictures || 0) + 1; } : () => ({addColorStop() {}}), set: (o, k, v) => { o[k] = v; return true; }}); }
+  getContext() { const el = this; return new Proxy({}, {get: (o, k) => k in o ? o[k] : k === "clearRect" ? () => { el.pictures = (el.pictures || 0) + 1; el.inks = new Set(); } : () => ({addColorStop() {}}), set: (o, k, v) => { o[k] = v; if (k === "strokeStyle" && el.inks) el.inks.add(v); return true; }}); }
 }
 function parse(root, html) {
   let at = root;
@@ -73,16 +73,16 @@ const doc = G.document = new Target();
 Object.assign(doc, {hidden: false, at: null, body: new El("body"), documentElement: new El("html"), createElement: t => new El(t)});
 Object.defineProperty(doc, "activeElement", {get: () => doc.at && doc.at.isConnected ? doc.at : doc.body});
 const win = new Target();
-const mq = Object.assign(new Target(), {matches: false});
+const mq = Object.assign(new Target(), {matches: false}), sun = Object.assign(new Target(), {matches: false});      // less motion; a light device
 const box = {};
 const put = o => { for (const k of Object.keys(o)) Object.defineProperty(G, k, {value: o[k], configurable: true, writable: true}); };
-put({window: G, addEventListener: (...a) => win.addEventListener(...a), removeEventListener: (...a) => win.removeEventListener(...a), matchMedia: () => mq,
-  localStorage: {getItem: k => k in box ? box[k] : null, setItem: (k, v) => { box[k] = v; }}, getComputedStyle: () => ({getPropertyValue: () => "#112233", colorScheme: "dark"}),
+put({window: G, addEventListener: (...a) => win.addEventListener(...a), removeEventListener: (...a) => win.removeEventListener(...a), matchMedia: q => /color-scheme/.test(q) ? sun : mq,
+  localStorage: {getItem: k => k in box ? box[k] : null, setItem: (k, v) => { box[k] = v; }}, getComputedStyle: e => { const day = e && e.dataset && e.dataset.mode === "light"; return {getPropertyValue: () => day ? "#ddeeff" : "#112233", colorScheme: day ? "light" : "dark"}; },
   getSelection: () => null, confirm: () => { page.asked = (page.asked || 0) + 1; return page.yes; }});
 const seen = {live: 0};
 for (const n of ["MutationObserver", "ResizeObserver"]) G[n] = class { observe() { if (!this.on) { this.on = 1; seen.live++; } } disconnect() { if (this.on) { this.on = 0; seen.live--; } } };
 /* page.answer(path, opts) is the router; page.said what the toasts said. */
-const page = {yes: true, said: [], calls: [], win, mq, box, seen, tick, turn, main: new El("main"), waiting: () => timers.length + frames.length,
+const page = {yes: true, said: [], calls: [], win, mq, sun, box, seen, tick, turn, main: new El("main"), waiting: () => timers.length + frames.length,
   opts: {api: (p, o) => { page.calls.push([p, o || {}]); return Promise.resolve().then(() => page.answer(p, o || {})); }, toast: (t, bad) => page.said.push([t, !!bad]), busy: () => false},
   key: (key, target) => win.fire("keydown", {key, target: target || doc.activeElement}),
   btn: cmd => page.main.querySelectorAll("[data-do]").find(b => b.dataset.do === cmd), press: async cmd => { const b = page.btn(cmd); if (!b) throw new Error("no button " + cmd); b.focus(); b.click(); await turn(); await turn(); await turn(); },

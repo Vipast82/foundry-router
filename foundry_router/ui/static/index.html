@@ -2691,7 +2691,7 @@ function renderSide(activeGroup) {
 // v0.181.402: the live dashboard (dash.js), its layouts and the page that opens first
 async function tabDashboard() {
   if (!window.Dash) throw new Error("dash.js was not loaded: reload the page");
-  Dash.mount($("#main"), {api, toast, busy: () => FK.busy() || $("#pal-back").classList.contains("show")});
+  Dash.mount($("#main"), {api, toast, busy: () => FK.busy() || $("#pal-back").classList.contains("show"), theme: pageTheme});
 }
 async function firstPage() {
   if (_hashTab()) return;
@@ -14608,19 +14608,36 @@ async function providerKeysCard() {
 }
 
 /* ------------------------------------------------------- theme + branding -- */
+function noted(k, v) {                                 // read a note of this browser, write it, or remove it (null)
+  try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { return null; }
+}
 function applyTheme(t) {
   document.documentElement.dataset.theme = t;          // "light" | "dark"
-  localStorage.setItem("fr-theme", t);
   const b = $("#theme-btn");
   if (b) b.textContent = t === "light" ? "🌙 Dark" : "☀ Light";
 }
+const osTheme = () => window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+/* "Same as the device", chosen on the dashboard (v0.181.405). FOLLOW keeps the theme that was set last because of it. A choice
+   on any page takes it away; a page of an older release does not, but then fr-theme says another theme, which ends it too. */
+const FOLLOW = "fr-theme-device";
+const follows = () => !!noted(FOLLOW) && noted(FOLLOW) === noted("fr-theme");
+function setTheme(t) {                                 // "light" | "dark" | "device"
+  const now = t === "device" ? osTheme() : t;
+  noted("fr-theme", now); noted(FOLLOW, t === "device" ? now : null);
+  applyTheme(now);
+}
+const pageTheme = {get: () => ({now: document.documentElement.dataset.theme === "light" ? "light" : "dark", device: follows()}), set: setTheme};
 function initTheme() {
   // Dark is the default; honor a remembered choice, else the OS preference.
-  const saved = localStorage.getItem("fr-theme");
-  const osLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
-  applyTheme(saved || (osLight ? "light" : "dark"));
+  setTheme(follows() ? "device" : noted("fr-theme") || osTheme());
+  const os = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)");
+  if (os && os.addEventListener) os.addEventListener("change", () => { if (follows()) setTheme("device"); });
+  // changed in another tab, or on another page before Back brought this one again: shown here too, and not written again
+  const heard = () => { const t = noted("fr-theme"); if (t) applyTheme(t); };
+  addEventListener("storage", e => { if (e.key === "fr-theme" || e.key === FOLLOW) heard(); });
+  addEventListener("pageshow", e => { if (e.persisted) heard(); });
   $("#theme-btn").onclick = () =>
-    applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+    setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
 }
 
 function setLogo(dataUri) {

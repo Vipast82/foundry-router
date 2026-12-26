@@ -253,6 +253,19 @@ docker_there() {                                # Docker itself may be restartin
 }
 image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
 alive() { [ "$(insp '{{.State.Status}}:{{.RestartCount}}')" = "running:$1" ]; }
+NOT_OPEN=""
+reachable() {                                   # its network and its ports: after a start that failed, for instance
+                                                # because another program had the port, Docker starts it without them
+    local want has nets
+    NOT_OPEN=""
+    case "$(insp '{{.HostConfig.NetworkMode}}')" in host|none|container:*) return 0 ;; esac      # (none of its own)
+    nets=$(insp '{{range $n, $x := .NetworkSettings.Networks}}{{println $n}}{{end}}')
+    want=$(insp '{{range $p, $b := .HostConfig.PortBindings}}{{if $b}}{{println $p}}{{end}}{{end}}' | sort)
+    has=$(insp '{{range $p, $b := .NetworkSettings.Ports}}{{if $b}}{{println $p}}{{end}}{{end}}' | sort)
+    [ -z "$nets" ] || [ -n "$(comm -23 <(printf '%s\n' "$want") <(printf '%s\n' "$has"))" ] || return 0
+    [ "$(insp '{{.State.Running}}')" != true ] || NOT_OPEN="Docker did not open its port on this machine: another program may be using it"
+    return 1
+}
 no_longer_set() {                               # settings with a value before, which are empty or gone now
     local n now f its=()
     for f in docker-compose.yml "${FILES_AT[@]}"; do case "$f" in /*) [[ "$f" == "$APP"/* ]] || continue ;; esac; its+=(":(literal)${f#"$APP"/}"); done
@@ -427,7 +440,7 @@ update() {
     box_gone
     step wait "starting v$V and waiting until it answers"       # (from here on it may have changed the databases)
     docker start "$C" >/dev/null 2>"$ST/build.log" || die "the container of v$V does not start"
-    came_back "$V" || die "v$V did not start"
+    came_back "$V" || die "v$V did not start${NOT_OPEN:+ ($NOT_OPEN)}"
 }
 came_back() {                                   # came_back VERSION: does it answer, and is it still there a minute later?
     local i j crashes end=$((SECONDS + WAIT_S))
@@ -437,12 +450,12 @@ came_back() {                                   # came_back VERSION: does it ans
             sleep "$SETTLE_S"
             for j in 1 2 3 4 5; do              # (one slow answer is no reason to go back)
                 alive "$crashes" || return 1
-                [ "$(runs)" != "$1" ] || return 0
+                [ "$(runs)" != "$1" ] || { reachable; return; }
                 sleep 5
             done
             return 1
         fi
-        [ $(( i % 15 )) != 0 ] || alive "$crashes" || return 1
+        [ $(( i % 15 )) != 0 ] || { alive "$crashes" && reachable; } || return 1
         [ "$SECONDS" -lt "$end" ] || return 1
         sleep 2
     done
@@ -452,10 +465,11 @@ checkout_back() {
     [ "$(g rev-parse HEAD)" = "$OLD_HEAD" ] && return 0
     if [ -n "$BRANCH" ]; then g reset -q --keep "$OLD_HEAD"; else g checkout -q "$OLD_HEAD"; fi
 }
+old_up() { dc up -d --no-deps --no-build "$@" "$SVC" >>"$ST/failed.log" 2>&1 && reachable; }
 old_runs() {                                    # the version before, as it was
     box_gone
     docker tag "$OLD_IMG" "$IMG_REF" && checkout_back \
-        && dc up -d --no-deps --no-build "$SVC" >>"$ST/failed.log" 2>&1 && came_back "$FROM"
+        && { old_up || old_up --force-recreate; } && came_back "$FROM"
 }
 finish() {
     local t keep_a="$BASE:u-$V" keep_b
@@ -521,14 +535,18 @@ go_back() {
         fi
         note again || true
     fi
-    old_runs || { stuck "$why, and v$FROM did not start again either$([ "$COPIED" = 0 ] || echo ". Its databases are in $ST/keep")"; return 1; }
+    old_runs || { stuck "$why, and v$FROM did not start again either${NOT_OPEN:+ ($NOT_OPEN)}$([ "$COPIED" = 0 ] || echo ". Its databases are in $ST/keep")"; return 1; }
     rm -f -- "$ST/state"
     if [ "$COPIED" = 1 ]; then why="$why. The router runs v$FROM again, with its databases and settings as they were"
     else why="$why. The router runs v$FROM again. No copy was made, so its databases are as v$V left them"; fi
     warn "$why"
     tell back wait "$why" "$log"
 }
-stuck() { printf '%s' "$1. A person has to look (docs/ROUTER_UPDATE.md), then: router-update.sh back, or clear" > "$ST/stuck"; warn "$(cat "$ST/stuck")"; tell stuck "$STEP" "$(cat "$ST/stuck")"; }
+stuck() {
+    printf '%s' "$1. A person has to look (docs/ROUTER_UPDATE.md), then: router-update.sh back, or clear" > "$ST/stuck"; warn "$(cat "$ST/stuck")"
+    [ ! -s "$ST/failed.log" ] || { say "the end of $ST/failed.log:"; tail -n 4 "$ST/failed.log" | cut -c1-500; }
+    tell stuck "$STEP" "$(cat "$ST/stuck")"
+}
 DONE=0
 one_update() {                                  # one_update VERSION COPY ID: DONE=1 when it runs
     # (never call this as a condition: bash would then go on after a command that failed)
@@ -580,6 +598,7 @@ locked() {                                      # one at a time; the service wai
 }
 unlocked() { exec 9>&-; }
 prepare() { install -d -m 700 "$ST"; }
+helper_file() { stat -c '%i %Y' "$LIB" 2>/dev/null || true; }
 
 # ---- commands
 [ "$CMD" = help ] || [ "$CMD" = -h ] || [ "$CMD" = --help ] || [ "$(id -u)" = 0 ] || die "run this as root (sudo bash router-update.sh $CMD)"
@@ -622,7 +641,7 @@ EOU
         systemctl daemon-reload; systemctl enable -q foundry-router-update.service; systemctl restart foundry-router-update.service
         ok "ready: the router in $APP can be updated from its page (Overview -> Update)" ;;
     serve)
-        prepare
+        prepare; mine=$(helper_file)
         until docker info >/dev/null 2>&1; do sleep 10; done
         locked; unfinished; unlocked
         n=0
@@ -631,6 +650,8 @@ EOU
             [ $((n % 24)) != 0 ] || push
             n=$((n + 1))
             sleep "${POLL_S:-5}"
+            # an update by hand put the helper of its release there: this one makes way for it
+            [ ! -f "$LIB" ] || [ "$(helper_file)" = "$mine" ] || exec /bin/bash "$LIB" serve
             # one that was started by hand and cut off (`now` holds the lock as long as it is there)
             if [ -f "$ST/state" ] && [ ! -e "$ST/stuck" ]; then locked; unfinished; unlocked; fi
             DATA_AT=$(insp '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' || true)
@@ -659,7 +680,7 @@ EOU
         [ "$DONE" = 1 ] || exit 1 ;;
     status)
         find_router; prepare; facts
-        echo "Router: $C in $APP, ${BRANCH:+branch $BRANCH, }v$(runs)"
+        have=$(runs); echo "Router: $C in $APP, ${BRANCH:+branch $BRANCH, }${have:+v}${have:-it does not answer}"
         [ ! -s "$ST/result" ] || { echo "Last update:"; cat "$ST/result"; echo; }
         [ ! -e "$ST/stuck" ] || cat "$ST/stuck"
         ( out_of_reach ) || true ;;

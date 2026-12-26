@@ -17,7 +17,7 @@ const PANELS = dict({flow: "Live traffic", reqs: "Requests right now", tps: "Wri
   spend: "Tokens by persona, last 24 hours", memory: "Memory and disk", queue: "Sprint queue",
   log: "What just happened"});
 const PARTS = dict({menu: "Router menu", title: "Title", speed: "Speed number", motion: "Motion button",
-  chips: "Traffic filters", min: "Minimize buttons", style: "Style button", tick: "Ticker (Terminal style)"});
+  chips: "Traffic filters", min: "Minimize buttons", style: "Style button", mode: "Light and dark button", tick: "Ticker (Terminal style)"});
 const LAYERS = {m: "Models", t: "Tools", r: "Reference data"};
 const WIDTHS = [["S", 3], ["M", 4], ["L", 6], ["XL", 12]];
 const SECTIONS = dict({layouts: "Layouts", space: "Spacing", data: "Data to show", parts: "Top of the page and buttons",
@@ -27,9 +27,13 @@ const FULL = [["flow", 7, 6], ["reqs", 5, 3], ["tps", 5, 3], ["models", 4, 3], [
   ["queue", 3, 2], ["log", 3, 2]];
 const lay = (panels, more) => ({panels: panels.map(p => [...p]), mini: [], gone: [], off: [], compact: false,
   wall: false, ...more});
-/* The looks: Forge here, the other five in dash_looks.js. {name, say, def, compact, places, draw, pic} */
+/* The looks: Forge here, the other five in dash_looks.js. {name, say, modes, def, compact, places, draw, pic}
+   modes: the versions it has, "light" and "dark"; the first is the one it was drawn in. */
 const LOOKS = dict();
 const FIRST = "forge";
+/* What holds where nobody chose light or dark. "own": as each look was drawn. The router's word (dash_store.MODE_START)
+   replaces what stands in state() as soon as it was read. */
+const MODES = dict({own: "As each style was drawn", light: "Light", dark: "Dark", device: "Same as the device"});
 const READY = dict({                                           // every look has its own order for everything
   "Everything": l => { const k = LOOKS[l] || {}; return lay(k.def || FULL, {compact: !!k.compact}); },
   "Speed": () => lay([["flow", 8, 6], ["tps", 4, 3], ["models", 4, 3], ["reqs", 4, 3], ["latency", 4, 3], ["memory", 4, 3]]),
@@ -79,10 +83,21 @@ const pct = v => Math.max(0, Math.min(100, num(v) ? v : 0));
 /* lay: the layout shown (kept on the router when it is saved); name: which one it is; dirty: it
    was changed since. bare, run, edit, shut and sel belong to this browser. */
 function state(o) {
-  return {name: START, lay: READY[START](), dirty: false, bare: false, run: true, edit: false, shut: {}, sel: "", nokey: false, look: "", std: FIRST, styles: false, ...o};
+  return {name: START, lay: READY[START](), dirty: false, bare: false, run: true, edit: false, shut: {}, sel: "", nokey: false, look: "", std: FIRST, styles: false,
+    modes: {}, stdMode: "own", device: "dark", page: {now: "dark", device: false}, ...o};
 }
 /* The look that is shown: this browser's own choice, else the router's, else Forge. */
 const seen = S => LOOKS[S.look] ? S.look : LOOKS[S.std] ? S.std : FIRST;
+/* The version that is shown of a look: this browser's choice for it, else the router's, else the one it was drawn in.
+   Forge is the look of the router's whole page, so there it is the page's own theme. device and page say how those are now. */
+function mode(S, k) {
+  k = k || seen(S);
+  const all = LOOKS[k].modes, want = k === FIRST ? S.page.now : S.modes[k] || S.stdMode, m = want === "device" ? S.device : want;
+  return all.includes(m) ? m : all[0];
+}
+/* What the button and the row ask for: "" gives the choice up; null when there is nothing to choose. */
+const asked = (S, cmd) => { const all = LOOKS[seen(S)].modes, arg = cmd === "flip" ? (mode(S) === "dark" ? "light" : "dark") : cmd.slice(5);
+  return all.length > 1 && (arg === "" ? seen(S) !== FIRST : arg !== "own" && MODES[arg]) ? arg : null; };
 /* Another look; a ready-made layout nobody changed follows it. */
 function relook(S, more) {
   const T = {...S, ...more};
@@ -117,6 +132,10 @@ function act(S, cmd, saved) {
     case "fold": return SECTIONS[arg] ? {...S, shut: {...S.shut, [arg]: !S.shut[arg]}} : S;
     case "styles": return {...S, styles: !S.styles};
     case "look": return arg && !LOOKS[arg] ? S : relook(S, {look: arg});
+    case "flip": case "mode": { const m = asked(S, cmd), k = seen(S), modes = {...S.modes};
+      if (m === null || k === FIRST) return S;               // the page's own theme is changed by the page
+      if (m) modes[k] = m; else delete modes[k];
+      return {...S, modes}; }
     case "ready": return READY[arg] ? {...shown(READY[arg](seen(S))), name: arg} : S;
     case "load": { const l = known(((saved || []).find(x => x.name === arg) || {}).layout);
       return l ? {...shown(l), name: arg} : S; }
@@ -168,7 +187,9 @@ const ICON = {
   fwd: '<svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><path d="m2 1 6 5-6 5"/></svg>',
   mini: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1 9h10"/></svg>',
   plus: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v10M1 6h10"/></svg>',
-  fold: '<svg width="12" height="10" viewBox="0 0 12 10" aria-hidden="true"><path d="m1 2 5 6 5-6"/></svg>'};
+  fold: '<svg width="12" height="10" viewBox="0 0 12 10" aria-hidden="true"><path d="m1 2 5 6 5-6"/></svg>',
+  Dark: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M12 8.4A5.4 5.4 0 1 1 5.6 2 4.4 4.4 0 0 0 12 8.4z"/></svg>',
+  Light: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M9.6 7A2.6 2.6 0 1 1 4.4 7a2.6 2.6 0 0 1 5.2 0zM7 .5v1.7M7 11.8v1.7M.5 7h1.7M11.8 7h1.7M2.4 2.4l1.2 1.2M10.4 10.4l1.2 1.2M11.6 2.4l-1.2 1.2M3.6 10.4l-1.2 1.2"/></svg>'};
 const has = (S, part) => !S.lay.gone.includes(part);
 
 // the model services that do not answer; a tool server whose calls failed says so in its panel
@@ -189,18 +210,32 @@ function barHtml(S, d) {
   if (S.bare) return btn("bare", "Show controls", {cls: "sm peek", more: keyed(S)}) + (S.lay.wall && has(S, "speed") ? speedHtml(d) : "");
   return `<div class="d-title">${has(S, "title") ? `<h2>${esc(headline(d))}</h2>` : ""}</div>` +
     (has(S, "speed") ? speedHtml(d) : "") +
-    `<div class="d-btns">` + (has(S, "style") ? btn("styles", "Style", {on: S.styles}) : "") + btn("edit", "Customize", {on: S.edit}) +
+    `<div class="d-btns">` + (has(S, "style") ? btn("styles", "Style", {on: S.styles}) : "") + (has(S, "mode") ? flipHtml(S) : "") + btn("edit", "Customize", {on: S.edit}) +
     (has(S, "motion") ? btn("run", S.run ? "Pause motion" : "Start motion") : "") +
     btn("bare", "Hide controls", {more: keyed(S) + ` title="Only the data stays.${S.nokey ? "" : " The H key does the same."}"`}) + "</div>";
 }
 const speedHtml = d => `<div class="d-speed"><span class="num">${d ? fmtN(d.tps) : "–"}</span>` +
   `<span class="dim">tokens a second<br>being written</span></div>`;
+/* One click to the other version of this look; it names what the click gives, as the page's theme button does. */
+function flipHtml(S) {
+  const k = seen(S), to = mode(S) === "dark" ? "Light" : "Dark";
+  const what = k === FIRST ? `${to}: the whole page` : `${to}: the style ${LOOKS[k].name}`;
+  return LOOKS[k].modes.length < 2 ? "" : btn("flip", to, {icon: ICON[to], aria: what, more: ` title="${esc(what)}"`});
+}
+function modesHtml(S) {
+  const k = seen(S), L = LOOKS[k], one = k === FIRST, now = one ? (S.page.device ? "device" : S.page.now) : S.modes[k] || "";
+  if (L.modes.length < 2) return `<div class="d-modes"><span>${esc(L.name)} is ${esc(L.modes[0])} only.</span></div>`;
+  return `<div class="d-modes" role="group" aria-label="Light or dark: ${esc(L.name)}"><b>${esc(L.name)}</b>` +
+    ["light", "dark", "device"].map(m => btn("mode:" + m, MODES[m], {on: now === m})).join("") +
+    (one ? `<span class="dim">for the whole page, menu too</span>` :
+      btn("mode:", "As the router says", {on: !now}) + `<span class="dim">${now ? "" : `now ${mode(S)}; set it under Customize`}</span>`) + "</div>";
+}
 /* The six looks as small pictures, drawn in their own colours. */
-const picture = k => `<span class="d-pic" data-look="${k}"><svg width="72" height="46" viewBox="0 0 72 46" aria-hidden="true">${LOOKS[k].pic}</svg></span>`;
+const picture = (S, k) => `<span class="d-pic" data-look="${k}" data-mode="${mode(S, k)}"><svg width="72" height="46" viewBox="0 0 72 46" aria-hidden="true">${LOOKS[k].pic}</svg></span>`;
 function stylesHtml(S) {
   if (!S.styles || S.bare || !has(S, "style")) return "";
-  return Object.keys(LOOKS).map(k => `<button type="button" class="d-style" data-do="look:${k}" aria-pressed="${S.look === k}">${picture(k)}` +
-    `<span><b>${esc(LOOKS[k].name)}</b><span class="dim">${esc(LOOKS[k].say)}</span></span></button>`).join("") +
+  return modesHtml(S) + Object.keys(LOOKS).map(k => `<button type="button" class="d-style" data-do="look:${k}" aria-pressed="${S.look === k}">${picture(S, k)}` +
+    `<span><b>${esc(LOOKS[k].name)}</b><span class="dim">${esc(LOOKS[k].say)}, ${LOOKS[k].modes.length > 1 ? "light and dark" : `${LOOKS[k].modes[0]} only`}</span></span></button>`).join("") +
     `<button type="button" class="d-style" data-do="look:" aria-pressed="${!LOOKS[S.look]}"><span><b>As the router says</b><span class="dim">now ${esc(LOOKS[LOOKS[S.std] ? S.std : FIRST].name)}; set it under Customize</span></span></button>`;
 }
 /* One moving line of figures, in the Terminal look only (it is there twice, so it runs on). It repeats what the panels say. */
@@ -250,7 +285,9 @@ function customHtml(S, saved, d, all) {
     sec("all", `<p class="dim">The page that opens first:</p>` + row(["Overview", "Dashboard"].map(p =>
       btn("first:" + p, p, {on: first === p})).join("")) +
       `<p class="dim">The style of a browser where nobody chose one:</p>` + row(Object.keys(LOOKS).map(k =>
-      btn("std:" + k, LOOKS[k].name, {on: (LOOKS[S.std] ? S.std : FIRST) === k})).join(""))) +
+      btn("std:" + k, LOOKS[k].name, {on: (LOOKS[S.std] ? S.std : FIRST) === k})).join("")) +
+      `<p class="dim">Light or dark, for a style where nobody chose. A style with one version stays as it is, and Forge goes by the theme button of the page:</p>` +
+      row(Object.keys(MODES).map(m => btn("stdmode:" + m, MODES[m], {on: S.stdMode === m})).join(""))) +
     row(btn("all", "Show everything"));
 }
 function headHtml(S, id) {
@@ -580,7 +617,7 @@ function each(m, t, speed, f) {
     for (let j = 0; j < n; j++) f(l, (t * v + l.p.len * (j / n) + i * 37) % (l.p.len || 1), i, j);
   });
 }
-LOOKS.forge = {name: "Forge", say: "glowing iron, light and dark", def: FULL,
+LOOKS.forge = {name: "Forge", say: "glowing iron", modes: ["dark", "light"], def: FULL,
   pic: '<path class="m" stroke-width="3" d="M6 12C30 12 34 30 66 30"/><path class="t" stroke-width="2" d="M6 34C28 34 36 14 66 14"/><path class="r" stroke-width="2" d="M6 23C30 23 40 38 66 38"/><circle class="ac f" cx="36" cy="21" r="3"/>',
   ink: .8,                                  // how strongly a line's core is drawn: at least 3 to 1 on the panel (held by a test)
   places: (g, W, H, now) => places(g, W, H, now),
@@ -614,13 +651,15 @@ function recall() {
   try {
     const k = JSON.parse(localStorage.getItem(STORE) || "{}") || {};
     return {k, S: state({name: typeof k.name === "string" ? k.name : START, lay: known(k.lay) || READY[START](),
-      dirty: !!k.dirty, bare: !!k.bare, nokey: !!k.nokey, look: LOOKS[k.look] ? k.look : "", std: LOOKS[k.std] ? k.std : FIRST, shut: k.shut && typeof k.shut === "object" ? k.shut : {}})};
+      dirty: !!k.dirty, bare: !!k.bare, nokey: !!k.nokey, look: LOOKS[k.look] ? k.look : "", std: LOOKS[k.std] ? k.std : FIRST,
+      modes: Object.fromEntries(Object.entries(dict(k.modes)).filter(([l, m]) => LOOKS[l] && ["light", "dark", "device"].includes(m))), stdMode: MODES[k.stdMode] ? k.stdMode : "own", shut: k.shut && typeof k.shut === "object" ? k.shut : {}})};
   } catch (e) { return {k: {}, S: state()}; }
 }
 
 async function mount(el, o) {
   unmount();
-  const kept = recall(), quiet = window.matchMedia ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+  const kept = recall(), quiet = window.matchMedia ? matchMedia("(prefers-reduced-motion: reduce)") : null,
+    sun = window.matchMedia ? matchMedia("(prefers-color-scheme: light)") : null;
   const G = page = {el, o, S: kept.S, d: null, saved: [], all: {}, feed: [], secs: {}, m: null, clock: 0, off: [], failed: 0, run: kept.k.run};
   // the person's own choice of motion wins; without one the device's wish does
   G.S.run = G.run === undefined ? !(quiet && quiet.matches) : !!G.run;
@@ -634,6 +673,10 @@ async function mount(el, o) {
   on(G.root, "click", e => { const b = e.target.closest("[data-do]"); if (b && G.root.contains(b)) run(b.dataset.do); });
   on(G.root, "keydown", e => { if (e.key === "Enter" && e.target.id === "dash-name") { e.preventDefault(); run("save"); } });
   if (quiet && quiet.addEventListener) on(quiet, "change", () => { if (G.run === undefined) { G.S = {...G.S, run: !quiet.matches}; show(""); } });
+  // how the device and the page around are now
+  const around = () => { G.S = {...G.S, device: sun && sun.matches ? "light" : "dark", page: o.theme ? o.theme.get() : G.S.page}; };
+  around();
+  if (sun && sun.addEventListener) on(sun, "change", () => { around(); show(""); });
   on(window, "keydown", e => {
     const a = e.target;
     if (G.S.nokey) return;
@@ -647,14 +690,14 @@ async function mount(el, o) {
   on(G.root, "dragover", e => { if (G.drag && e.target.closest(".d-pn")) e.preventDefault(); });
   on(G.root, "drop", e => { const s = e.target.closest(".d-pn"); if (!G.drag || !s) return; e.preventDefault(); run(`drop:${G.drag}:${s.dataset.id}`); G.drag = ""; });
   on(G.root, "dragend", () => { G.drag = ""; });
-  const theme = new MutationObserver(() => { G.C = null; G.dirty = true; });
+  const theme = new MutationObserver(() => { around(); G.C = null; G.dirty = true; show(""); });
   theme.observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
   const size = new ResizeObserver(() => { if (page === G && G.box) { mapShow(); } });
   G.off.push(() => theme.disconnect(), () => size.disconnect(), () => { clearTimeout(G.timer); cancelAnimationFrame(G.raf); });
   G.size = size;
 
   function keep() {
-    try { localStorage.setItem(STORE, JSON.stringify({name: G.S.name, lay: G.S.lay, dirty: G.S.dirty, bare: G.S.bare, shut: G.S.shut, nokey: G.S.nokey, run: G.run, look: G.S.look, std: G.S.std})); } catch (e) { /* private window */ }
+    try { localStorage.setItem(STORE, JSON.stringify({name: G.S.name, lay: G.S.lay, dirty: G.S.dirty, bare: G.S.bare, shut: G.S.shut, nokey: G.S.nokey, run: G.run, look: G.S.look, std: G.S.std, modes: G.S.modes, stdMode: G.S.stdMode})); } catch (e) { /* private window */ }
   }
   const say = t => { q(".d-say").textContent = t; };
   function put(e, html) { if (e.__html === html) return false; e.innerHTML = html; e.__html = html; return true; }
@@ -690,6 +733,12 @@ async function mount(el, o) {
         G.S = relook(G.S, {std: G.all.style}); keep(); show(cmd);
         return o.toast(`${LOOKS[name].name} is the style of every browser that did not choose one`);
       }
+      if (cmd.startsWith("stdmode:")) {
+        G.all = await o.api("dash/settings", {method: "POST", body: {mode: name}});
+        if (page !== G) return;
+        G.S = {...G.S, stdMode: name}; keep(); show(cmd);
+        return o.toast(`${MODES[name]}: for every browser that did not choose light or dark`);
+      }
       if (cmd.startsWith("first:")) {
         G.all = await o.api("dash/settings", {method: "POST", body: {first_page: name}});
         if (page === G) show(cmd);
@@ -697,6 +746,11 @@ async function mount(el, o) {
       }
     } catch (e) { return o.toast(e.stale ? "The layout was not saved: the page was left" : e.message, true); }
     if (cmd === "ask") return ask(true);
+    if ((cmd === "flip" || cmd.startsWith("mode:")) && seen(G.S) === FIRST) {        // the page's own theme, menu and all
+      const m = asked(G.S, cmd);
+      if (m && o.theme) { o.theme.set(m); around(); G.C = null; G.dirty = true; show(cmd); }
+      return;
+    }
     const was = G.S;
     G.S = act(G.S, cmd, G.saved);
     if (G.S === was) { if (cmd === "undo") o.toast(G.have ? `${was.name} is not on the router any more. Save your layout to keep it.` : "The saved layouts were not read yet: try again in a moment.", true); return; }
@@ -714,7 +768,8 @@ async function mount(el, o) {
     G.root.classList.toggle("bare", S.bare); G.root.classList.toggle("wall", S.lay.wall);
     G.root.classList.toggle("cp", S.lay.compact); G.root.classList.toggle("editing", S.edit && !S.bare);
     document.body.classList.toggle("dash-bare", S.bare || !has(S, "menu"));
-    if (G.root.dataset.look !== seen(S)) { G.root.dataset.look = el.dataset.look = seen(S); G.C = null; }
+    if (G.root.dataset.look !== seen(S) || G.root.dataset.mode !== mode(S)) {
+      G.root.dataset.look = el.dataset.look = seen(S); G.root.dataset.mode = el.dataset.mode = mode(S); G.C = null; G.dirty = true; }
     const st = q(".d-styles"), sh = stylesHtml(S); put(st, sh); st.hidden = !sh;
     tick();
     put(q(".d-top"), barHtml(S, null)); figures();
@@ -795,7 +850,7 @@ async function mount(el, o) {
     if (!G.C) {
       const st = getComputedStyle(G.root), v = k => st.getPropertyValue(k).trim();
       G.C = {light: st.colorScheme === "light", font: st.getPropertyValue("--num-font").trim() || "sans-serif"};
-      for (const k of ["m", "t", "r", "tk"]) G.C[k] = v("--d-" + k);
+      for (const k of ["m", "t", "r", "tk", "nb"]) G.C[k] = v("--d-" + k);
       for (const [k, n] of [["bg", "--bg"], ["pn", "--panel"], ["ln", "--line"], ["fg", "--fg"], ["dim", "--fg-2"], ["ac", "--accent"]]) G.C[k] = v(n);
     }
     const x = cv.getContext("2d");
@@ -856,6 +911,7 @@ async function mount(el, o) {
     Promise.all([o.api("dash/layouts"), o.api("dash/settings")]).then(([l, s]) => {
       if (page !== G) return;
       G.saved = l.layouts || []; G.all = s; G.have = true;
+      if (MODES[s.mode] && s.mode !== G.S.stdMode) { G.S = {...G.S, stdMode: s.mode}; keep(); }
       if (LOOKS[s.style] && s.style !== G.S.std) { G.S = relook(G.S, {std: s.style}); keep(); }
       if (!G.S.dirty && !READY[G.S.name]) {
         const x = G.saved.find(y => y.name === G.S.name), n = x && known(x.layout);
@@ -877,10 +933,10 @@ function unmount() {
   page = null;
   G.off.forEach(f => f());
   document.body.classList.remove("dash-bare");
-  delete G.el.dataset.look;
+  delete G.el.dataset.look; delete G.el.dataset.mode;
 }
 
-const Dash = {LOOKS, seen, stylesHtml, tickHtml, columns, curve, sprite, each, trace, KEEP, MAX_DOTS, mount, unmount, PANELS, PARTS, READY, FULL, SECTIONS, LAYERS, state, act, known, visible, barHtml, trayHtml, customHtml,
+const Dash = {LOOKS, MODES, seen, mode, stylesHtml, tickHtml, columns, curve, sprite, each, trace, KEEP, MAX_DOTS, mount, unmount, PANELS, PARTS, READY, FULL, SECTIONS, LAYERS, state, act, known, visible, barHtml, trayHtml, customHtml,
   headHtml, bodyHtml, emptyText, headline, alarm, trouble, news, graph, fold, places, route, nodesHtml, pickedHtml, fmtN, fmtMs, fmtDur, fmtB, esc, poly, along};
 if (typeof module !== "undefined" && module.exports) module.exports = Dash; else root.Dash = Dash;
 })(typeof window === "undefined" ? globalThis : window);

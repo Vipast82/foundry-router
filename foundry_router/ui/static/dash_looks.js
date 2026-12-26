@@ -140,13 +140,13 @@ function cityDraw(x, m, t, C, lit, o) {
 
 // ---- Glass: streams of light ------------------------------------------------------------------------
 function glassDraw(x, m, t, C, lit) {
-  const on = l => !lit || lit.has(l.a) && lit.has(l.b);
+  const on = l => !lit || lit.has(l.a) && lit.has(l.b), day = C.light;        // in the light a stream is coloured glass with white glints in it
   m.links.forEach((l, i) => {
     const w = 3 + Math.sqrt(l.v) * 3.2, n = l.p.pts.length - 1, sway = l.live ? 7 : 0;
     l.g = sway ? poly(l.p.pts.map((q, k) => [q[0], q[1] + Math.sin(k / n * Math.PI) * Math.sin(t * .9 + i + k * .32) * sway])) : l.p;
-    x.lineCap = "butt"; x.strokeStyle = C[l.k]; x.globalAlpha = on(l) ? (l.live ? .5 : .28) : .07; x.lineWidth = w; trace(x, l.g); x.stroke();
+    x.lineCap = "butt"; x.strokeStyle = C[l.k]; x.globalAlpha = on(l) ? (l.live ? day ? .72 : .5 : day ? .2 : .28) : .07; x.lineWidth = w; trace(x, l.g); x.stroke();
     x.globalAlpha = on(l) ? LOOKS.glass.ink : .07; x.lineWidth = 1.6; x.stroke();
-    x.strokeStyle = "#ffffff"; x.lineWidth = 1; x.globalAlpha = on(l) ? .34 : .04; x.beginPath();
+    x.strokeStyle = day ? C[l.k] : "#ffffff"; x.lineWidth = 1; x.globalAlpha = on(l) ? .34 : .04; x.beginPath();
     l.g.pts.forEach((q, k) => k ? x.lineTo(q[0], q[1] - w / 2) : x.moveTo(q[0], q[1] - w / 2)); x.stroke();
   });
   x.lineCap = "round"; x.strokeStyle = "#ffffff";
@@ -171,8 +171,8 @@ function terminalDraw(x, m, t, C, lit, o) {
   x.setLineDash([]);
   each(m, t, 150, (l, s, i) => { const h = Math.floor(s / STEP), n = Math.floor(l.p.len / STEP);
     for (let k = 0; k < 7; k++) { const z = h - k; if (z < 1 || z > n - 1) continue;
-      const q = along(l.p, z * STEP); x.globalAlpha = (on(l) ? 1 : .12) * (1 - k / 8); x.fillStyle = C.pn; x.fillRect(q[0] - 4.5, q[1] - 6, 9, 12);
-      x.fillStyle = k ? C[l.k] : "#ffffff"; x.fillText(k ? hex[Math.floor(rnd(z * 3 + i + Math.floor(t * 6)) * 16)] : "\u2588", q[0], q[1]); } });
+      const q = along(l.p, z * STEP); x.globalAlpha = (on(l) ? 1 : .12) * (1 - k / (C.light ? 16 : 8)); x.fillStyle = C.nb; x.fillRect(q[0] - 4.5, q[1] - 6, 9, 12);
+      x.fillStyle = k ? C[l.k] : C.light ? C.fg : "#ffffff"; x.fillText(k ? hex[Math.floor(rnd(z * 3 + i + Math.floor(t * 6)) * 16)] : "\u2588", q[0], q[1]); } });
   const y = t * 70 % (H + 80) - 40;
   x.fillStyle = C.ac; for (let k = 0; k < 40; k += 4) { x.globalAlpha = .07 * k / 40; x.fillRect(0, y - 40 + k, W, 4); }
 }
@@ -181,7 +181,10 @@ function terminalDraw(x, m, t, C, lit, o) {
 /* A line runs from the program that asks most, over the persona, to its busiest model and that model's service;
    a branch of the same colour goes to its busiest tool and the data of that. Every other way is a grey footpath,
    so nothing that happened is missing. Lines at one station lie side by side. */
-const LINES = ["#ef6306", "#0635ef", "#049f9f", "#7e3725", "#0692ef"], FOOT = "#7d8b99";      // told apart by colour-blind people too
+// the five lines on paper and at night: told apart by colour-blind people too, and at least 3 to 1 on the panel
+const LINES = {light: ["#ef6306", "#0635ef", "#049f9f", "#7e3725", "#0692ef"], dark: ["#fa8d2e", "#3e6cea", "#59c0af", "#aa6741", "#47b8f0"]}, FOOT = "#7d8b99";
+// a train: its body, the edge of it, its windows, its lamp
+const TRAIN = {light: ["#14202b", "", "#ffffff", "#ffd84d"], dark: ["#0d151d", "#e6edf4", "#ffe39a", "#ffffff"]};
 function metroPlaces(g, W, H, now) {
   const {f, P} = columns(g, W, H, {box: 58}), most = thick(f), id = q => q.a + ">" + q.b + ">" + q.k;
   const out = {}, into = {};
@@ -189,7 +192,7 @@ function metroPlaces(g, W, H, now) {
   const best = (qs, kind, end) => (qs || []).filter(q => P[q[end]].kind === kind).sort((a, b) => !!P[a[end]].more - !!P[b[end]].more || b.n - a.n || (a.a + a.b < b.a + b.b ? -1 : 1))[0];
   // who has a line: a persona, or a program that asks a model or a tool without one
   const owners = f.nodes.filter(n => n.kind === "persona" || n.kind === "client" && (out[n.key] || []).some(q => P[q.b].kind !== "persona"))
-    .filter(n => out[n.key] && !n.more).sort((a, b) => (b.kind === "persona") - (a.kind === "persona") || (b.n || 0) - (a.n || 0) || (a.key < b.key ? -1 : 1)).slice(0, LINES.length).sort((a, b) => P[a.key].y - P[b.key].y);
+    .filter(n => out[n.key] && !n.more).sort((a, b) => (b.kind === "persona") - (a.kind === "persona") || (b.n || 0) - (a.n || 0) || (a.key < b.key ? -1 : 1)).slice(0, LINES.light.length).sort((a, b) => P[a.key].y - P[b.key].y);
   const ways = [], used = new Set();
   owners.forEach((o, i) => {
     const a = o.kind === "persona" ? best(into[o.key], "client", "a") : null, md = best(out[o.key], "model", "b"), sv = md && best(out[md.b], "backend", "b");
@@ -209,49 +212,49 @@ function metroPlaces(g, W, H, now) {
   for (const q of f.edges) if (P[q.a] && P[q.b] && !used.has(id(q))) links.push({...base(q), foot: true, p: poly(track(lane(q.a, -1), lane(q.b, -1)))});
   for (const w of ways) {
     const pts = [], stops = [];
-    for (const q of w.qs) { const seg = track(lane(q.a, w.i), lane(q.b, w.i)); links.push({...base(q), color: LINES[w.i], p: poly(seg)});
+    for (const q of w.qs) { const seg = track(lane(q.a, w.i), lane(q.b, w.i)); links.push({...base(q), line: w.i, p: poly(seg)});
       if (!pts.length) { pts.push(seg[0]); stops.push(0); } pts.push(...seg.slice(1)); stops.push(pts.length - 1); }
     const p = poly(pts);
-    trains.push({i: w.i, color: LINES[w.i], p, stops: stops.map(k => p.d[k]), keys: w.qs.flatMap(q => [q.a, q.b]), live: w.qs.some(q => recent(q, now))});
+    trains.push({i: w.i, p, stops: stops.map(k => p.d[k]), keys: w.qs.flatMap(q => [q.a, q.b]), live: w.qs.some(q => recent(q, now))});
   }
   return {P, links, trains};
 }
 function metroDraw(x, m, t, C, lit) {
-  const on = l => !lit || lit.has(l.a) && lit.has(l.b);
+  const on = l => !lit || lit.has(l.a) && lit.has(l.b), hue = LINES[C.light ? "light" : "dark"], [body, edge, pane, lamp] = TRAIN[C.light ? "light" : "dark"];
   x.strokeStyle = FOOT; x.lineWidth = 1.6; x.setLineDash([2, 5]);
   for (const l of m.links) if (l.foot) { x.globalAlpha = on(l) ? LOOKS.metro.ink : .12; trace(x, l.p); x.stroke(); }
   x.setLineDash([]);
-  for (const l of m.links) if (!l.foot) { x.globalAlpha = on(l) ? 1 : .14; x.strokeStyle = "#ffffff"; x.lineWidth = 9; trace(x, l.p); x.stroke(); x.strokeStyle = l.color; x.lineWidth = 6; trace(x, l.p); x.stroke(); }
+  for (const l of m.links) if (!l.foot) { x.globalAlpha = on(l) ? 1 : .14; x.strokeStyle = C.pn; x.lineWidth = 9; trace(x, l.p); x.stroke(); x.strokeStyle = hue[l.line]; x.lineWidth = 6; trace(x, l.p); x.stroke(); }
   x.fillStyle = C.fg;                                                // somebody walks
   each({links: m.links.filter(l => l.foot)}, t, 60, (l, s) => { const q = along(l.p, s); x.globalAlpha = on(l) ? 1 : .12; x.beginPath(); x.arc(q[0], q[1], 2.6, 0, TAU); x.fill(); });
   for (const p of Object.values(m.P)) { x.globalAlpha = lit && !lit.has(p.key) ? .25 : 1; x.beginPath(); x.arc(p.x, p.y - p.half, 7, Math.PI, 0); x.arc(p.x, p.y + p.half, 7, 0, Math.PI); x.closePath();
-    x.fillStyle = "#ffffff"; x.fill(); x.strokeStyle = C.fg; x.lineWidth = 3; x.stroke(); }
+    x.fillStyle = C.pn; x.fill(); x.strokeStyle = C.fg; x.lineWidth = 3; x.stroke(); }
   for (const l of m.trains) { if (!l.live) continue;
     const n = l.stops.length - 1, ok = !lit || l.keys.every(k => lit.has(k)), z = (t * .34 + l.i * .37) % n, k = Math.floor(z), f = Math.min(1, (z - k) / .8), e = f * f * (3 - 2 * f);
     const s = l.stops[k] + (l.stops[k + 1] - l.stops[k]) * e;
-    if (f === 1) { const w = (z - k - .8) / .2, q = along(l.p, s); x.globalAlpha = (ok ? .6 : .05) * (1 - w); x.strokeStyle = l.color; x.lineWidth = 3; x.beginPath(); x.arc(q[0], q[1], 11 + w * 12, 0, TAU); x.stroke(); }
+    if (f === 1) { const w = (z - k - .8) / .2, q = along(l.p, s); x.globalAlpha = (ok ? .6 : .05) * (1 - w); x.strokeStyle = hue[l.i]; x.lineWidth = 3; x.beginPath(); x.arc(q[0], q[1], 11 + w * 12, 0, TAU); x.stroke(); }
     for (let c = 2; c >= 0; c--) { const q = along(l.p, s - c * 17 + 17); x.save(); x.translate(q[0], q[1]); x.rotate(q[2]); x.globalAlpha = ok ? 1 : .12;
-      x.fillStyle = C.fg; x.beginPath(); if (x.roundRect) x.roundRect(-8, -6, 16, 12, c ? 3 : 5); else x.rect(-8, -6, 16, 12); x.fill();
-      x.fillStyle = c ? "#ffffff" : "#ffd84d"; x.fillRect(c ? -5 : 1, -3, c ? 4 : 5, 6); if (c) x.fillRect(1, -3, 4, 6); x.restore(); } }
+      x.fillStyle = body; x.beginPath(); if (x.roundRect) x.roundRect(-8, -6, 16, 12, c ? 3 : 5); else x.rect(-8, -6, 16, 12); x.fill(); if (edge) { x.strokeStyle = edge; x.lineWidth = 1.5; x.stroke(); }
+      x.fillStyle = c ? pane : lamp; x.fillRect(c ? -5 : 1, -3, c ? 4 : 5, 6); if (c) x.fillRect(1, -3, 4, 6); x.restore(); } }
 }
 
 // ---- the six ---------------------------------------------------------------------------------------------------
 const small = [["usage", 3, 2], ["health", 3, 2], ["slots", 3, 2], ["latency", 3, 2]], last = [["spend", 3, 2], ["memory", 3, 2], ["queue", 3, 2], ["log", 3, 2]];
 // ink: how strongly the core of a line is drawn, at least 3 to 1 on the panel (held by a test)
 Object.assign(LOOKS, {
-  reactor: {name: "Reactor", say: "dark, everything around a dial", places: reactorPlaces, draw: reactorDraw, ink: .75,
+  reactor: {name: "Reactor", say: "everything around a dial", modes: ["dark"], places: reactorPlaces, draw: reactorDraw, ink: .75,
     def: [["models", 3, 3], ["flow", 6, 6], ["reqs", 3, 3], ["tps", 3, 3], ["data", 3, 3], ["tools", 6, 3], ["log", 3, 3], ["queue", 3, 3], ...small, ["spend", 6, 2], ["memory", 6, 2]],
     pic: '<circle cx="36" cy="22" r="8" class="m"/><circle cx="36" cy="22" r="14" class="ac" stroke-dasharray="3 3"/><path class="t" d="M6 10Q26 12 28 20M66 10Q46 12 44 20"/><path class="r" d="M6 36Q26 32 28 24M66 36Q46 32 44 24"/>'},
-  city: {name: "Night City", say: "dark, a town whose towers grow with the work", places: cityPlaces, draw: cityDraw, ink: .8,
+  city: {name: "Night City", say: "a town whose towers grow with the work", modes: ["dark"], places: cityPlaces, draw: cityDraw, ink: .8,
     def: [["flow", 12, 6], ["reqs", 4, 3], ["tps", 4, 3], ["models", 4, 3], ["tools", 6, 3], ["data", 3, 3], ["log", 3, 3], ...small, ["spend", 4, 2], ["memory", 4, 2], ["queue", 4, 2]],
     pic: '<path class="m f" d="M12 38V20l6-3 6 3v18l-6 3zM30 40V10l7-4 7 4v30l-7 3z"/><path class="t f" d="M50 38V24l5-3 5 3v14l-5 3z"/><path class="r" d="M4 42 30 30M44 34l22 8"/>'},
-  glass: {name: "Glass", say: "dark blue, round, streams of light", places: (g, W, H, now) => places(g, W, H, now, {box: 42}), draw: glassDraw, ink: .8,
+  glass: {name: "Glass", say: "round, streams of light", modes: ["dark", "light"], places: (g, W, H, now) => places(g, W, H, now, {box: 42}), draw: glassDraw, ink: .8,
     def: [["flow", 8, 6], ["reqs", 4, 3], ["tps", 4, 3], ["models", 4, 3], ["tools", 4, 3], ["data", 4, 3], ...small, ...last],
     pic: '<path class="m" stroke-width="6" stroke-opacity=".7" d="M6 12C30 12 40 20 66 14"/><path class="t" stroke-width="4" stroke-opacity=".7" d="M6 14C30 20 40 38 66 34"/><path class="fg" stroke-dasharray="6 9" d="M6 12C30 12 40 20 66 14"/><rect class="fg" x="26" y="26" width="20" height="9" rx="4.5"/>'},
-  terminal: {name: "Terminal", say: "black and green, wires with bytes", compact: true, places: (g, W, H, now) => places(g, W, H, now, {path: wire}), draw: terminalDraw, ink: .75,
+  terminal: {name: "Terminal", say: "wires with bytes", modes: ["dark", "light"], compact: true, places: (g, W, H, now) => places(g, W, H, now, {path: wire}), draw: terminalDraw, ink: .75,
     def: [["flow", 6, 6], ["reqs", 3, 3], ["log", 3, 3], ["models", 3, 3], ["tps", 3, 3], ["tools", 6, 3], ["data", 3, 3], ["queue", 3, 3], ...small, ["spend", 6, 2], ["memory", 6, 2]],
     pic: '<path class="m" d="M6 12h18v12h20v-10h22"/><path class="t" d="M6 34h26V24M44 34h22"/><path class="ac" d="m8 20 4 3-4 3M15 27h7"/><rect class="r" x="44" y="28" width="14" height="10"/>'},
-  metro: {name: "Metro", say: "light, a map of lines and stations", places: metroPlaces, draw: metroDraw, ink: 1,
+  metro: {name: "Metro", say: "a map of lines and stations", modes: ["light", "dark"], places: metroPlaces, draw: metroDraw, ink: 1,
     def: [["flow", 12, 7], ["reqs", 6, 3], ["tools", 6, 3], ["tps", 4, 3], ["models", 4, 3], ["data", 4, 3], ...small, ...last],
     pic: '<path class="m" stroke-width="4" d="M6 12h18l12 12h30"/><path class="t" stroke-width="4" d="M6 34h22l10-10"/><circle class="fg st" cx="38" cy="24" r="4"/><circle class="fg st" cx="8" cy="12" r="3.4"/><circle class="fg st" cx="8" cy="34" r="3.4"/><circle class="fg st" cx="64" cy="24" r="3.4"/>'},
 });

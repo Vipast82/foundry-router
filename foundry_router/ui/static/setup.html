@@ -124,10 +124,12 @@ function applyTheme(t) {
   $("#theme-btn").textContent = t === "light" ? "Dark" : "Light";
 }
 (() => {
-  let saved = ""; try { saved = localStorage.getItem("fr-theme") || ""; } catch (e) {}
+  // v0.181.405: "Same as the device" (chosen on the dashboard) holds on this page too, until somebody clicks here
+  let saved = "", device = false; try { saved = localStorage.getItem("fr-theme") || ""; device = !!saved && localStorage.getItem("fr-theme-device") === saved; } catch (e) {}
   const osLight = window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches;
-  applyTheme(saved || (osLight ? "light" : "dark"));
-  $("#theme-btn").onclick = () => applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+  const now = (!device && saved) || (osLight ? "light" : "dark");
+  applyTheme(now); try { if (device) localStorage.setItem("fr-theme-device", now); else localStorage.removeItem("fr-theme-device"); } catch (e) {}
+  $("#theme-btn").onclick = () => { try { localStorage.removeItem("fr-theme-device"); } catch (e) {} applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light"); };
 })();
 
 // ---------------------------------------------------------------- steps

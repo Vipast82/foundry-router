@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -69,11 +70,23 @@ def settings(config: Path) -> list:
     return sorted(out)
 
 
+def _other_kind(con) -> str:
+    """The first table whose rows SQLite does not keep in ordinary tables that can be looked at. A full-text
+    table does: its own tables beside it, which carry their numbers with them, are checked like all others."""
+    for name, sql in con.execute("SELECT name, sql FROM sqlite_master WHERE type='table' ORDER BY name").fetchall():
+        if re.match(r"\s*CREATE\s+VIRTUAL\s", str(sql), re.I) and not re.search(r"\sUSING\s+fts5\b", str(sql), re.I):
+            return name
+    return ""
+
+
 def compact_size(p: Path) -> int:
-    """How large this database is without its empty pages, or the file's size when it cannot be read."""
+    """How large the copy of this database gets: without its empty pages, or the file's size when it is
+    copied whole."""
     try:
         con = sqlite3.connect(_uri(p), uri=True)
         try:
+            if _other_kind(con):
+                return p.stat().st_size
             one = lambda q: con.execute(q).fetchone()[0]                   # noqa: E731
             n = (one("PRAGMA page_count") - one("PRAGMA freelist_count")) * one("PRAGMA page_size")
         finally:
@@ -118,15 +131,17 @@ def left_out(data: Path) -> list:
 def _numbers(con) -> dict:
     """Per table whose row numbers SQLite makes up itself: how many rows, and their numbers."""
     out = {}
+    if _other_kind(con):
+        raise CopyError(f"{_other_kind(con)} is a table of another kind", "plain")
     for name, sql in con.execute(
             "SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall():
+        if re.match(r"\s*CREATE\s+VIRTUAL\s", str(sql), re.I):
+            continue
         q = '"' + name.replace('"', '""') + '"'
         cols = con.execute(f"PRAGMA table_info({q})").fetchall()
         pk = [c for c in cols if c[5]]
         if (len(pk) == 1 and str(pk[0][2]).upper() == "INTEGER") or "WITHOUT ROWID" in str(sql).upper():
             continue
-        if str(sql).upper().startswith("CREATE VIRTUAL"):
-            raise CopyError(f"{name} is a table of another kind", "plain")
         out[name] = con.execute(
             f"SELECT COUNT(*), MIN(rowid), MAX(rowid), TOTAL(rowid), TOTAL((rowid % 1000003) * (rowid % 1009)) "
             f"FROM {q}").fetchone()

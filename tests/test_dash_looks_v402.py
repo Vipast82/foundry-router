@@ -35,9 +35,29 @@ def run(tmp_path, body):
 
 # ------------------------------------------------------------------- colours
 
-def colours(look):
-    m = re.search(r'^\[data-look="%s"\] \{(.*?)\}' % look, CSS, re.S | re.M)
-    return dict(re.findall(r"(--[\w-]+):\s*(#[0-9a-fA-F]{6,8})\b", m[1]))
+def colours(look, mode=""):
+    """Of a look, or of its second version: what that one's block leaves out is the first one's."""
+    out = {}
+    for at in ("", f'\\[data-mode="{mode}"\\]')[:2 if mode else 1]:
+        m = re.search(r'^\[data-look="%s"\]%s \{(.*?)\}' % (look, at), CSS, re.S | re.M)
+        out.update(re.findall(r"(--[\w-]+):\s*(#[0-9a-fA-F]{6,8})\b", m[1]))
+    return out
+
+
+# every version of the five: ("metro", "") as it was drawn, ("metro", "dark") the second one
+VERSIONS = [(s, "") for s in NEW] + re.findall(r'^\[data-look="(\w+)"\]\[data-mode="(\w+)"\] \{ color', CSS, re.M)
+versions = pytest.mark.parametrize("look, mode", VERSIONS, ids=["-".join(filter(None, v)) for v in VERSIONS])
+
+
+def light(look, mode=""):
+    m = re.search(r'^\[data-look="%s"\]%s \{ color-scheme: (\w+);' % (look, f'\\[data-mode="{mode}"\\]' if mode else ""), CSS, re.M)
+    return m[1] == "light"
+
+
+def grounds_of(look, mode, bg):
+    """The ground, and what lies on it where it has more than one colour (Glass, Night City)."""
+    m = re.search(r'^main\[data-look="%s"\]%s \{ background[^}]*\}' % (look, f'\\[data-mode="{mode}"\\]' if mode else ""), CSS, re.M)
+    return [bg] + ([over(c, bg) for c in re.findall(r"#[0-9a-f]{6,8}\b", m[0])] if m and (look in ("glass", "city") or mode and look == "terminal") else [])
 
 
 def over(c, ground=(0, 0, 0)):
@@ -81,13 +101,15 @@ def test_the_page_and_the_router_know_the_same_looks():
     assert css == NEW and len(store.STYLES) == 6 and store.STYLES[0] == "forge"
 
 
-@pytest.mark.parametrize("look", NEW)
-def test_every_look_can_be_read(look):
-    v = colours(look)
-    grounds = [over(v["--bg"])]
-    ground = re.search(r'^main\[data-look="%s"\] \{ background[^}]*\}' % look, CSS, re.M)
-    if look in ("glass", "city"):                    # their ground has more than one colour
-        grounds += [over(c, grounds[0]) for c in re.findall(r"#[0-9a-f]{6,8}\b", ground[0])]
+@versions
+def test_every_look_can_be_read(look, mode):
+    v = colours(look, mode)
+    grounds = grounds_of(look, mode, over(v["--bg"]))
+    assert len(grounds) > 1 or look not in ("glass", "city")
+    # a line of the map must not run through the words of a box
+    assert len(v["--panel"]) == 7 or "--d-nb" in v
+    if look != "metro":                 # its stations have their words above the line
+        assert len(v.get("--d-nb", "")) < 9 or int(v["--d-nb"][7:], 16) >= .85 * 255
     panels = [over(v["--panel"], g) for g in grounds]
     boxes = [over(v.get("--d-nb", v["--panel"]), p) for p in panels] + [over(v["--panel-2"])]
     for text in ("--fg", "--fg-2", "--dim"):
@@ -99,13 +121,17 @@ def test_every_look_can_be_read(look):
         assert min(ratio(over(v[line]), g) for g in panels) >= 3, line
 
 
-@pytest.mark.parametrize("look", store.STYLES)
-def test_the_three_kinds_of_traffic_are_told_apart_by_every_eye(look):
+EACH = [("forge", "")] + VERSIONS
+each = pytest.mark.parametrize("look, mode", EACH, ids=["-".join(filter(None, v)) for v in EACH])
+
+
+@each
+def test_the_three_kinds_of_traffic_are_told_apart_by_every_eye(look, mode):
     if look == "forge":
         css = (STATIC / "dash.css").read_text(encoding="utf-8")
         sets = [dict(re.findall(r"(--d-[mtr]):\s*(#\w{6})", part)) for part in css.split(':root[data-theme="light"]')[:2]]
     else:
-        sets = [colours(look)]
+        sets = [colours(look, mode)]
     for v in sets:
         assert apart([v["--d-m"], v["--d-t"], v["--d-r"]]) >= 20
 
@@ -113,8 +139,11 @@ def test_the_three_kinds_of_traffic_are_told_apart_by_every_eye(look):
 @node
 def test_the_lines_of_the_metro_are_told_apart_by_every_eye(tmp_path):
     lines = run(tmp_path, "out(D.LINES);")
-    assert len(lines) == 5 and apart(lines) >= 20
-    assert min(ratio(over(c), (1, 1, 1)) for c in lines) >= 3
+    assert sorted(lines) == ["dark", "light"]
+    for mode, cs in lines.items():
+        panel = over(colours("metro", mode if mode == "dark" else "")["--panel"])
+        assert len(cs) == 5 and apart(cs) >= 20
+        assert min(ratio(over(c), panel) for c in cs) >= 3, mode
 
 
 def forge():
@@ -128,8 +157,8 @@ def forge():
 
 
 @node
-@pytest.mark.parametrize("look", store.STYLES)
-def test_a_line_that_nobody_uses_now_is_still_seen_on_the_map(tmp_path, look):
+@each
+def test_a_line_that_nobody_uses_now_is_still_seen_on_the_map(tmp_path, look, mode):
     """As it is drawn, with what the panel lets through: at least 3 to 1."""
     drawn = run(tmp_path, graph() + """
 let way = [], ends = new Set(); const best = {}, end = (a, b) => [...a, ...b].map(v => Math.round(v)).join();      // only what goes from one end of a line to the other
@@ -139,15 +168,12 @@ const x = new Proxy({}, {get: (o, k) => k in o ? o[k] : k === "beginPath" ? () =
 globalThis.document = {createElement: () => ({getContext: () => x})};
 for (const e of d.map.edges) { e[4] = 0; e[5] = 1; }
 const L = D.LOOKS["%s"], m = L.places(D.graph(d, D.state()), 900, 480, 1000); for (const l of m.links) ends.add(end(l.p.pts[0], l.p.pts[l.p.pts.length - 1]));
-L.draw(x, m, 1, {m: "M", t: "T", r: "R", fg: "F", bg: "G", pn: "P"}, null, {W: 900, H: 480, d});
+L.draw(x, m, 1, {m: "M", t: "T", r: "R", fg: "F", bg: "G", pn: "P", nb: "N", light: %s}, null, {W: 900, H: 480, d});
 out(best);
-""" % look)
-    sets = forge() if look == "forge" else [colours(look)]
+""" % (look, "true" if look != "forge" and light(look, mode) else "false"))
+    sets = forge() if look == "forge" else [colours(look, mode)]
     for v in sets:
-        grounds = [over(v["--bg"])] if "--bg" in v else [[0, 0, 0]]
-        if look in ("glass", "city"):
-            ground = re.search(r'^main\[data-look="%s"\] \{ background[^}]*\}' % look, CSS, re.M)
-            grounds += [over(c, grounds[0]) for c in re.findall(r"#[0-9a-f]{6,8}\b", ground[0])]
+        grounds = grounds_of(look, mode, over(v["--bg"])) if "--bg" in v else [[0, 0, 0]]
         inks = {"#7d8b99": drawn["#7d8b99"]} if look == "metro" else {v["--d-" + k.lower()]: drawn[k] for k in "MTR"}
         for c, a in inks.items():
             for p in (over(v["--panel"], g) for g in grounds):
@@ -227,11 +253,11 @@ const pen = () => new Proxy({{}}, {{
     : (...a) => {{ calls++; if (k === "save") open++; if (k === "restore") open--; if (a.some(v => typeof v === "number" && !isFinite(v) || v === undefined)) wrong.push([k, a]); }},
   set: (o, k, v) => {{ if (v === undefined || typeof v === "number" && !isFinite(v) || /undefined|NaN/.test(String(v))) wrong.push([k, v]); o[k] = v; return true; }}}});
 globalThis.document = {{createElement: () => ({{getContext: pen}})}};
-const L = D.LOOKS["{look}"], C = {{m: "#c98500", t: "#1f9fc9", r: "#d85c98", bg: "#050d13", pn: "#0a1822", ln: "#14394c", fg: "#dff4fb", dim: "#8fb3c2", ac: "#37c8f2", tk: "#12303f", font: "x"}};
-for (const d of [...all, null]) for (const sel of ["", "model|model <0>"]) {{
+const L = D.LOOKS["{look}"], C = {{m: "#c98500", t: "#1f9fc9", r: "#d85c98", bg: "#050d13", pn: "#0a1822", ln: "#14394c", fg: "#dff4fb", dim: "#8fb3c2", ac: "#37c8f2", tk: "#12303f", nb: "#0a1a25", font: "x"}};
+for (const light of [true, false]) for (const d of [...all, null]) for (const sel of ["", "model|model <0>"]) {{
   const S = D.state({{sel}}), g = d ? D.graph(d, S) : {{nodes: [], edges: [], more: {{}}}}, m = (L.places || D.places)(g, 900, 480, 1000), x = pen();
   const lit = D.route(sel, m);
-  for (const t of [0, .4, 3.7, 1e6]) (L.draw || (() => {{}}))(x, m, t, C, lit, {{W: 900, H: 480, d}});
+  for (const t of [0, .4, 3.7, 1e6]) (L.draw || (() => {{}}))(x, m, t, {{...C, light}}, lit, {{W: 900, H: 480, d}});
 }}
 out({{wrong: wrong.slice(0, 5), calls, open}});
 """)
@@ -245,7 +271,7 @@ def test_a_line_of_the_metro_is_somebodys_and_never_the_rests(tmp_path):
     out = run(tmp_path, graph(client=6, persona=20, model=8, tool=9) + "const [few, manyModels] = [d, (() => {" + graph(persona=4, model=40, tool=40) + "return d; })()];\n" + """
 const m = D.LOOKS.metro.places(D.graph(d, D.state()), 1500, 580, d.ts);
 const poor = d => { const m = D.LOOKS.metro.places(D.graph(d, D.state()), 1500, 580, d.ts), real = new Set(m.links.filter(l => !m.P[l.b].more).map(l => l.a + m.P[l.b].kind));
-  return m.links.filter(l => l.color && m.P[l.b].more && real.has(l.a + m.P[l.b].kind)).length; };
+  return m.links.filter(l => l.line !== undefined && m.P[l.b].more && real.has(l.a + m.P[l.b].kind)).length; };
 out({rest: Object.values(m.P).filter(p => p.more).length, trains: m.trains.map(t => t.keys.map(k => [m.P[k].kind, !!m.P[k].more])),
   // where a line could go to a real box it does
   poor: poor(few) + poor(manyModels)});
@@ -417,9 +443,9 @@ def test_the_page_loads_the_looks_from_the_router_alone(client):
 
 def test_the_routers_look_is_one_of_the_six_and_leaves_the_first_page_alone(client):
     url = "/admin/api/dash/settings"
-    assert client.get(url).json() == {"first_page": "Overview", "style": "forge"}
+    assert client.get(url).json() == {"first_page": "Overview", "style": "forge", "mode": "own"}
     assert client.post(url, json={"first_page": "Dashboard"}).status_code == 200
-    assert client.post(url, json={"style": "metro"}).json() == {"first_page": "Dashboard", "style": "metro"}
+    assert client.post(url, json={"style": "metro"}).json() == {"first_page": "Dashboard", "style": "metro", "mode": "own"}
     for bad in ("hologram", "", None, 3, ["metro"]):
         assert client.post(url, json={"style": bad}).status_code == 400
-    assert client.get(url).json() == {"first_page": "Dashboard", "style": "metro"}
+    assert client.get(url).json() == {"first_page": "Dashboard", "style": "metro", "mode": "own"}

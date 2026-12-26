@@ -1,3 +1,31 @@
+## v0.181.405 - Light and dark for the dashboard's styles
+
+Metro has a dark version now, and Glass and Terminal a light one. **Apart from the new button, nothing looks different after the update until you click.**
+
+- **One button beside Style**, *Dark* or *Light*, changes the style that is shown with one click. Each style keeps its own choice in each browser: Metro can be dark on the wall screen and light on the PC.
+- **Metro, dark:** a map at night. The five lines keep their hues in lighter steps, and the trains have lit windows.
+- **Terminal, light:** the striped paper of a line printer, with dark ink on it.
+- **Glass, light:** white glass over pale blue, pink and sea green; what runs now is a stream of strong colour with white glints in it.
+- **Reactor and Night City stay dark only**, and the Style menu says so: they are made of light in the dark.
+- **Same as the device**, in the first row of the Style menu, follows the device's own light and dark, also while the page is open. *As the router says* gives a choice up again.
+- **In Forge the button changes the whole page**, menu and all, as the page's theme button does; both always say the same. New there: Same as the device; Automation and Setup follow it too. A theme changed in another tab shows at once on the main page too.
+- **Under Customize:** light or dark for every browser where nobody chose (at the start: as each style was drawn), and a switch that hides the new button. The small pictures in the Style menu show the version that opens.
+
+`/admin/api/dash/settings` has a new field `mode` (`own`, `light`, `dark` or `device`). After a going back to an older release the styles are as they were drawn. A choice kept in a browser or in this setting can be lost there when something else is saved, and a layout of your own with the new button switched off is not listed there, but kept.
+
+**The update helper** (`install/router-update.sh`) was run for real, on a throwaway machine with systemd and Docker, through good releases and bad ones, power cuts and the way back. What it does now:
+
+- **The copy before an update leaves out the empty pages of the router's own database too**, so it is quicker and takes the room that the page shows. In the run it was 56 MB for a file of 333 MB.
+- **The router counts as running only when its port on the machine is open.** When another program took the port while the router was stopped, the helper says so, with Docker's own words, and `back` works as soon as the port is free.
+- After an update made by hand with `now`, the service goes on with the helper of that release.
+- `status` says when the router does not answer.
+
+Update to this release the way you did until now, then run `sudo bash install/router-update.sh setup` once in the router's folder. Where v0.181.404's helper is set up already, run `setup` again after the update.
+
+Tests: every version of every style is held to the rules of v0.181.402: text at least 4.5 to 1 and lines at least 3 to 1 on each ground, the kinds of traffic and Metro's five lines told apart by people who see no red or no green, no line of the map through the words of a box, nothing drawn in the other version's colours. The switch, with a stand-in browser: each choice, per style, after a reload, the device changing while the page is open, what the map is drawn in after a click, the router's setting and a refused one, notes of the browser that are damaged or not readable, Automation and Setup following the device until somebody clicks there. In a real browser (Edge) with made-up data: all ten versions in the five ready-made layouts at 1600, 1366 and 390 pixels, 150 pictures without an overlap, cut text or an error, and the new ones again after the last changes. The update helper on a throwaway machine (Ubuntu 24.04, systemd, Docker 29.1, Compose 2.40), with made-up data and every row counted and compared: the published v0.181.403 to v0.181.404 with the real signature; under a throwaway key a good release, one signed by another key, one that does not build, one that ruins the data and does not start, a port that another program took, `back` by hand, a gap install, the machine cut off during the copy and during the start, `remove` and `setup` again. Not tested: other browsers, a screen reader, the helper on other distributions, a full disk outside the test suite. v0.181.405
+Independent review: one reviewer for code and looks together. What was found is fixed: lines showed through the boxes in Terminal's light version, two pages did not know Same as the device, a theme changed in another tab was not noticed, and small points of contrast, tests and wording. The fixes were tested and not read by that reviewer again; the changes to the update helper and to the copy before an update came after that review and were read by their builder only; the session that publishes reads the whole change. v0.181.405
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on the final code: 14548 passed, 339 skipped, none failed, in 66 min 21 s. On Windows, on the final code, the 137 test files that name a changed file or use a helper that does: 4106 passed, 107 skipped, none failed. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.405
+
 ## v0.181.404 - The router updates itself from its own page
 
 A new tab, **Overview -> Update**: it says when a newer signed release is out, with its notes, and installs it with one click (docs/ROUTER_UPDATE.md). This release itself is installed the way you did until now. Then run this once in the router's folder on its own machine, and from the next release on it is a click:

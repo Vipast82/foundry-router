@@ -26,10 +26,13 @@ PANELS = ("flow", "reqs", "tps", "models", "tools", "data", "usage", "health", "
           "spend", "memory", "queue", "log")
 # parts of the top of the page that can be switched off one by one. Customize and Hide controls
 # are not in here: there is always a way back.
-PARTS = ("menu", "title", "speed", "motion", "chips", "min", "style", "tick")
+PARTS = ("menu", "title", "speed", "motion", "chips", "min", "style", "mode", "tick")
 READY = ("Everything", "Speed", "Tools and data", "Sprints", "Wall screen")
 FIRST_PAGES = ("Overview", "Dashboard")
 STYLES = ("forge", "reactor", "city", "glass", "terminal", "metro")      # dash_looks.js, styles.css
+# light or dark where nobody chose: "own" is as each style was drawn, "device" as the device says
+MODES = ("own", "light", "dark", "device")
+MODE_START = "own"              # until somebody sets it
 MAX_OFF = 60                    # models and layers that are switched off
 
 
@@ -114,9 +117,10 @@ def layouts(db) -> list:
 
 def settings(db) -> dict:
     d = _load(db, SETTINGS_KEY)
-    first, style = d.get("first_page"), d.get("style")
+    first, style, mode = d.get("first_page"), d.get("style"), d.get("mode")
     return {"first_page": first if first in FIRST_PAGES else FIRST_PAGES[0],
-            "style": style if style in STYLES else STYLES[0]}
+            "style": style if style in STYLES else STYLES[0],
+            "mode": mode if mode in MODES else MODE_START}
 
 
 def _bad(text: str, status: int = 400) -> JSONResponse:
@@ -200,19 +204,21 @@ async def get_settings(request: Request):
 @router.post("/admin/api/dash/settings")
 async def set_settings(request: Request):
     """What holds for every browser: {first_page: "Overview" | "Dashboard", style: one of STYLES,
-    for the browsers where nobody chose one}. What is not sent stays as it is."""
+    mode: one of MODES, both for the browsers where nobody chose}. What is not sent stays as it is."""
     svc = request.app.state.services
     try:
         b = await _body(request)
     except BadLayout as e:
         return _bad(str(e))
-    if set(b) - {"first_page", "style"}:
+    if set(b) - {"first_page", "style", "mode"}:
         return _bad("not a setting of the dashboard: " + _words(b))
     if "first_page" in b and b["first_page"] not in FIRST_PAGES:
         return _bad("first_page is one of: " + ", ".join(FIRST_PAGES))
     if "style" in b and b["style"] not in STYLES:
         return _bad("style is one of: " + ", ".join(STYLES))
-    new = {**settings(svc.db), **b}
-    svc.db.kv_set(SETTINGS_KEY, json.dumps(new))
-    svc.db.log_event("info", "admin", f"the first page is {new['first_page']}, the dashboard's style {new['style']}")
+    if "mode" in b and b["mode"] not in MODES:
+        return _bad("mode is one of: " + ", ".join(MODES))
+    svc.db.kv_set(SETTINGS_KEY, json.dumps({**_load(svc.db, SETTINGS_KEY), **b}))      # only what somebody set
+    new = settings(svc.db)
+    svc.db.log_event("info", "admin", f"the first page is {new['first_page']}, the dashboard's style {new['style']} ({new['mode']})")
     return JSONResponse(new, headers=_HEAD)

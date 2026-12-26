@@ -11,11 +11,19 @@ thicker edge and moves. A click on a box lights everything before it and after i
 more boxes than fit, the busiest stay and the rest is one box, "and 34 more", with their numbers added up.
 
 **Style** opens six styles as small pictures: Forge, Reactor, Night City, Glass, Terminal and Metro. They show the same page
-and the same panels; each has its own colours, font, order of *Everything* and drawing of the map. Forge is first, and has a
-light and a dark version; the others have one each. The choice belongs to this browser. *As the router says* gives it up again.
+and the same panels; each has its own colours, font, order of *Everything* and drawing of the map. Forge is first.
+The choice belongs to this browser. *As the router says* gives it up again.
 A ready-made layout that nobody changed follows the style; your own layouts stay as they are in every style. Reactor and Night
 City leave the model services out of the map (the panel Services has them). In Metro the five busiest personas have a line,
 from the program that asks most to the busiest model, with a branch to the busiest tool; every other way is a grey footpath.
+
+**Light and dark** (since v0.181.405). Forge, Glass, Terminal and Metro have both; Reactor and Night City are dark only. The
+button beside Style, *Dark* or *Light*, changes the style that is shown and names what the click gives. The first row of the
+Style menu has every choice: *Light*, *Dark*, *Same as the device*, which follows the device while the page is open, and *As
+the router says*. Each style keeps its own choice in this browser. Where nobody chose, the router's setting holds: as each
+style was drawn (Metro light, the others dark), until somebody changes it. Forge is the style of the router's whole page, so there the
+same button is the page's own theme button: the menu and the router's other pages, Automation and Setup too, go with it, and the
+router's setting does not touch it. The control center has a theme setting of its own.
 
 **Customize** opens the settings of the layout:
 
@@ -24,10 +32,10 @@ from the program that asks most to the busiest model, with a branch to the busie
 | Layouts | five ready-made ones, and your own by name: save, replace, delete. A changed one says so with "Undo my changes" | your own on the router, for every browser (at most 30); which one is shown, and changes that are not saved, in this browser |
 | Spacing | roomy or compact | in the layout |
 | Data to show | models, tools, reference data, and each model | in the layout |
-| Top of the page and buttons | the router's menu, the title, the speed number, the motion button, the filters of the map, the minimize buttons, the Style button, the Terminal style's moving line | in the layout |
+| Top of the page and buttons | the router's menu, the title, the speed number, the motion button, the filters of the map, the minimize buttons, the Style button, the light and dark button, the Terminal style's moving line | in the layout |
 | Panels | each on or off, and its width (S, M, L, XL). Move one by dragging it, or with its two arrows | in the layout |
 | This browser | whether the H key hides and shows the controls | in this browser |
-| For every browser | the page that opens first: Overview or Dashboard; the style where nobody chose one | on the router |
+| For every browser | the page that opens first: Overview or Dashboard; the style where nobody chose one; light or dark where nobody chose | on the router |
 
 **Hiding.** *Hide controls*, or the H key, clears the top, Customize and every button, and the router's own menu; one button,
 *Show controls*, stays in the corner. The minimize button of a panel puts it in a strip above the panels; a click there brings
@@ -50,14 +58,15 @@ github.com/google/fonts at commit ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9. Each
 its licence with the copyright line lies beside it (`ui/static/fonts/OFL-<font>.txt`) and is part of the package.
 
 **A new style** is an entry in `ui/static/dash_looks.js` (its order, where the boxes stand, how the map is drawn), a block of
-the same name in `ui/static/styles.css`, and its name in `STYLES` of `dash_store.py`. `tests/test_dash_looks_v402.py` holds
-every style to the same rules: text at least 4.5 to 1 and lines at least 3 to 1 on every ground, the kinds of traffic told
+the same name in `ui/static/styles.css`, and its name in `STYLES` of `dash_store.py`. **A second version** of one is its word in `modes` there and a second block,
+`[data-look="<name>"][data-mode="<light or dark>"]`, that sets every colour of the first; the drawing asks `C.light`. `tests/test_dash_looks_v402.py` holds
+every version of every style to the same rules: text at least 4.5 to 1 and lines at least 3 to 1 on every ground, the kinds of traffic told
 apart by people who see no red or no green too, no box of the map over another at any size, and a drawing for every state of the data.
 
 `GET /admin/api/dash/layouts` answers `{layouts: [{name, layout, at}], max}`. `POST` to it saves `{name, layout}`, with
 `replace: true` over one of the same name; `POST /admin/api/dash/layouts/delete` takes `{name}`. A layout is
 `{panels: [[name, width, height]], mini, gone, off, compact, wall}` and holds known names and sizes only.
-`GET` and `POST /admin/api/dash/settings`: `{first_page, style}`; what a `POST` leaves out stays as it is.
+`GET` and `POST /admin/api/dash/settings`: `{first_page, style, mode}`, where `mode` is `own`, `light`, `dark` or `device`; what a `POST` leaves out stays as it is.
 
 ## `GET /admin/api/dash`
 

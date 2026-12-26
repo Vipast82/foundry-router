@@ -750,8 +750,10 @@ function applyTheme(t) {
   $("#theme-btn").textContent = t === "light" ? "🌙 Dark" : "☀ Light";
   $("#theme-btn").title = t === "light" ? "Switch to the dark theme" : "Switch to the light theme";
 }
-$("#theme-btn").onclick = () => applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
-applyTheme(store("fr-theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
+// v0.181.405: "Same as the device" (chosen on the dashboard) holds on this page too, until somebody clicks here
+$("#theme-btn").onclick = () => { store("fr-theme-device", null); applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light"); };
+{ const kept = store("fr-theme"), device = !!kept && store("fr-theme-device") === kept, t = (!device && kept) || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  applyTheme(t); store("fr-theme-device", device ? t : null); }
 
 /* ======================================================================== views */
 const VIEWS = ["ask", "routing", "settings", "rules", "queue", "tracks", "status", "quality", "walk", "pictures", "orders", "services", "memory", "prep"];

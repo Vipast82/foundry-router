@@ -545,6 +545,31 @@ def test_when_going_back_fails_nothing_runs_until_a_person_looked(m):
     assert m.now() == 0, m.out
 
 
+def test_a_router_without_its_port_does_not_count_as_running(m):
+    """Something else took the port while the router was stopped. After a start that failed on it, Docker
+    starts the container without port and network: healthy inside, and out of reach for everybody."""
+    m.release(NEXT, "dead")
+    m.docker["port_taken"] = True
+    m.save()
+    assert m.now(NEXT) == 1 and m.result["state"] == "stuck", m.out
+    assert "address already in use" in m.out
+    assert m.run("back") == 1 and m.result["state"] == "stuck", m.out
+    assert "address already in use" in m.out and not m.d["container"]["running"]
+    m.docker = m.d
+    m.docker["port_taken"] = False
+    m.save()
+    assert m.run("back") == 0, m.out
+    m.as_before()
+    assert not m.d["container"].get("portless") and m.result["state"] == "back"
+
+
+@pytest.mark.parametrize("mode", ["host", "container:0123abcd"])
+def test_a_router_in_another_network_has_no_port_of_its_own(m, mode):
+    m.docker["container"]["mode"] = mode
+    m.save()
+    assert m.now() == 0, m.out
+
+
 # ------------------------------------------------------------------ the machine goes away
 
 POINTS = ["build -t", "update_copy check", "config -q", " stop -t 60", "update_copy save", "tag foundry-router:u-",
@@ -788,6 +813,19 @@ def test_the_page_asks_and_the_service_does_it(m):
     assert lib.read_text() == f"#!/bin/bash\n# of {NEW}\n"          # the helper of the new release
 
 
+def test_the_service_makes_way_for_the_helper_of_an_update_by_hand(m):
+    assert m.run("setup") == 0
+    lib, flag = m.root / "usr/local/lib/foundry-router-update/router-update.sh", m.tmp / "new-one"
+    n = m.stub / "n"
+    stand_in(m.bin / "sleep", f"""#!/bin/sh
+n=$(cat {n} 2>/dev/null || echo 0); echo $((n+1)) > {n}
+[ "$n" != 3 ] || {{ printf '#!/bin/bash\necho "$1" > {flag}\n' > {lib}.new; mv -f {lib}.new {lib}; }}
+[ "$n" -lt 40 ] || kill -9 $PPID
+""")
+    assert m.run("serve") == 0, m.out                # (the service's process goes on as the new one)
+    assert flag.read_text() == "serve\n" and n.read_text() == "4\n"
+
+
 @pytest.mark.parametrize("line", ["update 0.181.9401", "update 0.181.9401 " + "g" * 32, "rm -rf / " + "a" * 32,
                                   "update $(touch x) " + "a" * 32, "update 0.181.9401 " + "a" * 32 + "\nupdate 1.1.1 " + "b" * 32,
                                   pytest.param("x" * 100000, id="100000 letters")])
@@ -824,4 +862,7 @@ def test_the_signature_block_is_the_installers_own():
 def test_status_and_help(m):
     assert m.run("help") == 0 and "router-update.sh setup" in m.out
     assert m.run("status") == 0 and f"v{OLD}" in m.out
+    m.docker["container"]["running"] = False
+    m.save()
+    assert m.run("status") == 0 and "it does not answer" in m.out
     assert m.run("whatever") == 2 and m.run("now", "--what") == 2 and m.run("now", "--container", "a b") == 2

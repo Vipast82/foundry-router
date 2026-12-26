@@ -1,6 +1,7 @@
 /* The looks of the dashboard (v0.181.402): colours, fonts and shapes of the five beside Forge, which is
    forge.css itself. A look is an attribute, data-look, on the part of the page it is for. It sets the same
-   variables as forge.css, and the dashboard's own (--d-*, dash.css). How the map is drawn: dash_looks.js.
+   variables as forge.css, and the dashboard's own (--d-*, dash.css). A look with a second version has a block
+   with data-mode after its first; what that one leaves out stays. How the map is drawn: dash_looks.js.
    The fonts are free ones (SIL Open Font License 1.1, unchanged files); each licence lies beside its font
    as OFL-<font>.txt. A font is loaded only when its look is shown. */
 @font-face { font-family: "Chakra Petch"; font-weight: 400; font-display: swap; src: url(/ui/fonts/ChakraPetch-Regular.ttf) format("truetype"); }
@@ -28,20 +29,34 @@
   --ui-font: Manrope, "Segoe UI", sans-serif; --num-font: Manrope, "Segoe UI", sans-serif;
   --d-m: #d8921a; --d-t: #4a9dee; --d-r: #ec6ea6; --d-tk: #ffffff26; --d-bad: #ff9d92; --d-ok: #7fd58e; --d-nb: #273065f2;
   --d-rad: 24px; --d-rb: 999px; --d-rn: 999px; --d-rs: 99px; --d-gap: 14px; }
+[data-look="glass"][data-mode="light"] { color-scheme: light;
+  --bg: #e6ecfa; --panel: #ffffffb3; --panel-2: #f6f8ff; --raised: #ffffff; --line: #ffffff; --line-2: #1c2a6640; --field: #ffffff; --field-line: #6a77ad;
+  --fg: #17204a; --fg-2: #3f4a78; --dim: #3f4a78; --accent: #263372; --accent-2: #263372; --on-accent: #ffffff; --focus: #a13d00;
+  --d-m: #bd4b00; --d-t: #156dd1; --d-r: #c42d78; --d-tk: #1c2a6621; --d-bad: #a81e18; --d-ok: #17663a; --d-nb: #fffffff2; }
 [data-look="terminal"] { color-scheme: dark;
   --bg: #050806; --panel: #0a100c; --panel-2: #111b14; --raised: #111b14; --line: #24382a; --line-2: #3a5a44; --field: #050806; --field-line: #5d8f6c;
   --fg: #d7f5df; --fg-2: #8db59a; --dim: #8db59a; --accent: #63e08d; --accent-2: #ffc233; --on-accent: #04180b; --focus: #ffc233;
   --ui-font: "JetBrains Mono", Consolas, monospace; --num-font: "JetBrains Mono", Consolas, monospace;
   --d-m: #c89200; --d-t: #0f9f6e; --d-r: #5b8def; --d-tk: #17251b; --d-bad: #ff7b6e; --d-ok: #63e08d;
   --d-rad: 0; --d-rb: 0; --d-rn: 0; --d-rs: 0; --d-gap: 6px; }
+[data-look="terminal"][data-mode="light"] { color-scheme: light;
+  --bg: #f7faf3; --panel: #fdfefab8; --panel-2: #f4f8f0; --raised: #fdfefa; --line: #a9c4ae; --line-2: #7d9c84; --field: #fdfefa; --field-line: #5d7a65;
+  --fg: #16241b; --fg-2: #415647; --dim: #415647; --accent: #16241b; --accent-2: #8a3b00; --on-accent: #f7faf3; --focus: #8a3b00;
+  --d-m: #945900; --d-t: #0b6350; --d-r: #345ed1; --d-tk: #cfdfd1; --d-bad: #a81e18; --d-ok: #17663a; --d-nb: #fdfefa; }
 [data-look="metro"] { color-scheme: light;
   --bg: #e9edf1; --panel: #ffffff; --panel-2: #ffffff; --raised: #ffffff; --line: #d3dae1; --line-2: #aab5c0; --field: #ffffff; --field-line: #6d7d8c;
   --fg: #14202b; --fg-2: #506070; --dim: #506070; --accent: #14202b; --accent-2: #14202b; --on-accent: #ffffff; --focus: #1769c2;
   --ui-font: Overpass, "Segoe UI", sans-serif; --num-font: Overpass, "Segoe UI", sans-serif;
   --d-m: #c2410c; --d-t: #1769c2; --d-r: #a21f7d; --d-tk: #dde4ea; --d-bad: #b3261e; --d-ok: #1e6c33; --d-nb: #ffffffd9;
   --d-rad: 0; --d-rb: 6px; --d-rn: 4px; --d-rs: 3px; }
+[data-look="metro"][data-mode="dark"] { color-scheme: dark;
+  --bg: #0d151d; --panel: #16212c; --panel-2: #1d2a37; --raised: #1d2a37; --line: #2a3947; --line-2: #44586b; --field: #0d151d; --field-line: #6f879d;
+  --fg: #e6edf4; --fg-2: #9fb0c0; --dim: #9fb0c0; --accent: #e6edf4; --accent-2: #e6edf4; --on-accent: #14202b; --focus: #ffc65c;
+  --d-m: #f28136; --d-t: #2f8aee; --d-r: #e588c6; --d-tk: #2a3947; --d-bad: #ff8a7e; --d-ok: #6cc47c; --d-nb: #16212cd9; }
 /* the small picture of Forge, also while another look is shown */
 .d-pic[data-look="forge"] { --bg: #14110e; --fg: #ebe5db; --accent: #ff8a1e; --d-m: #e07a14; --d-t: #4aa6de; --d-r: #d56a9a; }
+.d-pic[data-look="forge"][data-mode="light"] { --bg: #eef0ed; --fg: #1d211e; --accent: #9c4805; --d-m: #b4560a; --d-t: #1f6fa8; --d-r: #a83a70; }
+.dash .d-pic[data-look="glass"][data-mode="light"] path.fg { --c: #ffffff; }
 
 /* the ground: the whole part of the page beside the menu */
 main[data-look]:not([data-look="forge"]) { background-color: var(--bg); color: var(--fg); min-height: 100vh; }
@@ -49,10 +64,18 @@ main[data-look="reactor"] { background-image: radial-gradient(circle at 1px 1px,
 main[data-look="city"] { background-image: linear-gradient(#1c0f38, #0d0619 700px); }
 main[data-look="glass"] { background: radial-gradient(520px 420px at 14% 160px, #2b6fc4cc, transparent), radial-gradient(520px 520px at 88% 420px, #8b3f8fcc, transparent),
   radial-gradient(640px 440px at 46% 1000px, #0f7f86cc, transparent), #141b3c; }
+main[data-look="glass"][data-mode="light"] { background: radial-gradient(520px 420px at 14% 160px, #a9ccf7, transparent), radial-gradient(520px 520px at 88% 420px, #f5bfe0, transparent),
+  radial-gradient(640px 440px at 46% 1000px, #a5e4dc, transparent), #e6ecfa; }
 main[data-look="terminal"] { position: relative; }
 main[data-look="terminal"]::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 7; background: repeating-linear-gradient(0deg, #0000 0 2px, #00000030 2px 3px); }
+/* in the light: the striped paper of a line printer, and no picture tube */
+main[data-look="terminal"][data-mode="light"] { background: repeating-linear-gradient(#cfe8d3 0 30px, #f7faf3 30px 60px); }
+main[data-look="terminal"][data-mode="light"]::after { content: none; }
 
 /* shapes */
+/* the second versions: a scroll bar and a finished step that are seen on their ground */
+.dash:is([data-look="metro"][data-mode="dark"], [data-look="glass"][data-mode="light"], [data-look="terminal"][data-mode="light"]) .d-pb { scrollbar-color: var(--field-line) transparent; }
+.dash:is([data-look="metro"][data-mode="dark"], [data-look="glass"][data-mode="light"], [data-look="terminal"][data-mode="light"]) .d-steps .done { opacity: .85; }
 .dash[data-look="reactor"] .d-pn { background: linear-gradient(var(--accent) 0 0) 0 0 / 18px 2px no-repeat, linear-gradient(var(--accent) 0 0) 0 0 / 2px 18px no-repeat,
   linear-gradient(var(--accent) 0 0) 100% 100% / 18px 2px no-repeat, linear-gradient(var(--accent) 0 0) 100% 100% / 2px 18px no-repeat, var(--d-pn); }
 .dash[data-look="reactor"] .d-nd { padding: 2px 7px; }
@@ -60,6 +83,7 @@ main[data-look="terminal"]::after { content: ""; position: absolute; inset: 0; p
 .dash[data-look="city"] .d-nd { border-width: 0 0 2px; text-align: center; padding: 1px 4px; box-shadow: none; }
 .dash[data-look="city"] .d-nd[aria-pressed="true"] { background: var(--d-pn2); }
 .dash[data-look="glass"] .d-pn { box-shadow: inset 0 1px 0 #ffffff40, 0 14px 30px -18px #000; }
+.dash[data-look="glass"][data-mode="light"] .d-pn { box-shadow: 0 0 0 1px #1c2a661a, 0 16px 30px -20px #35427fb3; }
 .dash[data-look="glass"] :is(.d-styles .d-style, .d-queue > div, .d-picked, .d-lost) { border-radius: 14px; }
 .dash[data-look="glass"] .d-nd { padding: 2px 14px; }
 .dash[data-look="terminal"] .d-ph { border-bottom: 1px solid var(--d-ln); padding-bottom: 4px; }
@@ -68,6 +92,7 @@ main[data-look="terminal"]::after { content: ""; position: absolute; inset: 0; p
 .dash[data-look="terminal"] .dot, .dash[data-look="reactor"] .dot { border-radius: 0; }
 .dash[data-look="terminal"] .dot.is-bad, .dash[data-look="reactor"] .dot.is-bad { transform: rotate(45deg); }      /* where the others are square */
 .dash[data-look="metro"] .d-pn { border-width: 4px 0 0; border-color: var(--fg); }
+.dash[data-look="metro"][data-mode="dark"] .d-pn { border-color: #7f93a6; }        /* as white as the letters it would shine */
 .dash[data-look="metro"] .d-nd { border-color: transparent; text-align: center; padding: 0 4px; box-shadow: none; }
 .dash[data-look="metro"] .d-nd:hover, .dash[data-look="metro"] .d-nd[aria-pressed="true"] { border-color: var(--fg); }
 .dash[data-look="metro"] .d-chips .dot { display: none; }        /* its lines have the colours of the personas */

@@ -107,6 +107,12 @@ def module(name, args, env=None, stdin=None):
 
 def start():
     im = image(C["image"])
+    if C.pop("lame", False):                 # as Docker does it: the start after one that failed on the port
+        C["portless"] = True                 # goes through, without the port and without the network
+    elif S.get("port_taken"):
+        C["lame"] = True
+        sys.stderr.write("failed to bind host port 0.0.0.0:11435/tcp: address already in use\n")
+        return 1
     C["started"] = True
     C["running"] = im["behave"] != "wontstart"
     if im["behave"] == "crash":
@@ -165,6 +171,12 @@ def fmt(f):
         return "2026-01-01T00:00:00Z" if C.get("started", True) else "0001-01-01T00:00:00Z"
     if ".Config.Env" in f:
         return "\n".join(C["env"])
+    if f == "{{.HostConfig.NetworkMode}}":
+        return C.get("mode", "router_default")
+    if "println $n" in f and "NetworkSettings.Networks" in f and "PortBindings" not in f or ".NetworkSettings.Ports" in f:
+        return "" if C.get("portless") or C.get("mode") or not C["running"] else "router_default" if "Networks" in f else "11435/tcp"
+    if "println $p" in f and "PortBindings" in f:
+        return "11435/tcp"
     if "PortBindings" in f:
         return f"port 0.0.0.0 {C['port']} 11435/tcp\nmount {C['data']} /data\nmount {C['config']} /config" + "".join(
             "\nnetwork " + n for n in C.get("networks", []))
@@ -265,8 +277,9 @@ if A[0] == "compose":
         end()
     if "up" in A:
         made = compose_made()
-        if made != {**C, "restarts": 0} or "--no-start" in A:
+        if made != {**C, "restarts": 0} or "--no-start" in A or "--force-recreate" in A:
             made["running"] = False
+            made.pop("lame", None), made.pop("portless", None)
             C = S["container"] = made
         if "--no-start" not in A and not C["running"]:
             end(start())

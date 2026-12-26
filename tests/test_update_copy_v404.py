@@ -98,10 +98,47 @@ def test_a_copy_that_would_renumber_rows_is_made_whole(w, monkeypatch):
     assert q(k / "data" / "foundry.sqlite", "SELECT rowid, * FROM named") == q(d / "foundry.sqlite", "SELECT rowid, * FROM named")
 
 
-def test_a_full_text_table_is_copied_whole(w):
+def test_a_full_text_table_goes_along_and_finds_the_same_rows(w):
     d, c, k = dirs(w)
-    db(d / "foundry.sqlite", "CREATE VIRTUAL TABLE ft USING fts5(x);")
-    assert {x["name"]: x["how"] for x in uc.save(d, c, k)["files"]}["foundry.sqlite"] == "whole"
+    main = d / "foundry.sqlite"
+    db(main, "CREATE VIRTUAL TABLE ft USING fts5(k UNINDEXED, body);"
+             "INSERT INTO ft (k, body) VALUES ('1','red fox'), ('2','blue fox'), ('3','red hen'), ('4','grey hen');"
+             "DELETE FROM ft WHERE k = '2';")
+    find = "SELECT rowid, k FROM ft WHERE ft MATCH 'red OR grey' ORDER BY rowid"
+    assert q(main, find) == [(1, "1"), (3, "3"), (4, "4")]
+    f = {x["name"]: x for x in uc.save(d, c, k)["files"]}["foundry.sqlite"]
+    assert f["how"] == "compact" and f["bytes"] < f["was"] / 5
+    assert q(k / "data" / "foundry.sqlite", find) == q(main, find)
+    con = sqlite3.connect(k / "data" / "foundry.sqlite")
+    con.execute("INSERT INTO ft (ft) VALUES ('integrity-check')")          # (raises when the index does not fit)
+    con.close()
+
+
+def test_the_routers_own_database_is_copied_without_its_empty_pages(w):
+    from foundry_router.db import Database
+    d, c, k = dirs(w)
+    main = d / "foundry.sqlite"
+    main.unlink()
+    Database(main).close()
+    con = sqlite3.connect(main)
+    con.executescript("CREATE TABLE much (x); INSERT INTO much VALUES (zeroblob(30000000)); DROP TABLE much;")
+    con.close()
+    need = next(x["need"] for x in uc.plan(d, c)["files"] if x["name"] == "foundry.sqlite")
+    f = {x["name"]: x for x in uc.save(d, c, k)["files"]}["foundry.sqlite"]
+    assert f["how"] == "compact" and f["was"] > 30_000_000 and f["bytes"] < 10_000_000
+    assert f["bytes"] <= need * 1.1                       # what the page says before the click
+
+
+def test_a_table_of_another_kind_is_copied_whole_and_the_plan_says_so(w):
+    d, c, k = dirs(w)
+    main = d / "foundry.sqlite"
+    try:
+        db(main, "CREATE VIRTUAL TABLE box USING rtree(id, a, b);")
+    except sqlite3.OperationalError:
+        pytest.skip("no rtree in this SQLite")
+    need = next(x["need"] for x in uc.plan(d, c)["files"] if x["name"] == "foundry.sqlite")
+    f = {x["name"]: x for x in uc.save(d, c, k)["files"]}["foundry.sqlite"]
+    assert f["how"] == "whole" and need == f["was"]
 
 
 def test_a_damaged_database_is_kept_byte_by_byte(w):

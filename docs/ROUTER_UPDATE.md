@@ -37,7 +37,7 @@ The owner, by the same proof as for a stop of the usage safeguards (USAGE_GUARD.
 4. **Move.** The checkout goes to the release.
 5. **Stop and copy.** From here the router does not answer. Its databases and settings are copied.
 6. **Make the container** of the new version, with the ports, folders, networks and variables the old one had. If one would be missing, the version before starts again.
-7. **Start it and wait** until `/health` says the new version, and a minute more. A version that is busy converting its databases is waited for, up to half an hour, as long as it does not crash.
+7. **Start it and wait** until `/health` says the new version and its port on the machine is open, and a minute more. A version that is busy converting its databases is waited for, up to half an hour, as long as it does not crash.
 
 When 1, 2 or 3 fails, nothing was changed. When a later step fails, the version before starts again; once the new one was started (7), with its databases and settings as they were in the copy. The page shows the step it is at, waits while the router is away, loads itself again when the new version answers, and says how it ended, with the last lines of the log.
 
@@ -88,7 +88,7 @@ Whoever can change the compose files or `.env` on the machine already decides wh
 
 When going back failed too, the helper stops, the page says "needs a person", and no further update starts. The reason is on the page (when the router answers) and in `status`. The databases from before are in `/var/lib/foundry-router-update/keep`, and the image of the version before is `foundry-router:previous` (or your image's name with `:previous`).
 
-1. `docker logs foundry-router` and `/var/lib/foundry-router-update/failed.log` say why it does not start. Often it is the disk or Docker itself: put that right.
+1. `docker logs foundry-router` and `/var/lib/foundry-router-update/failed.log` say why it does not start. Often it is the disk, Docker itself, or another program that took the router's port meanwhile ("address already in use"): put that right.
 2. `sudo bash install/router-update.sh back` does the way back again: the databases and settings from the copy, the checkout, the old image. It can be run as often as needed; the copy is only read.
 3. Or you put the router in order yourself. When it answers again: `sudo bash install/router-update.sh clear`. If the copy was never put back, `clear` sets it aside in a folder of its own and names it, so that no later update replaces it.
 
