@@ -74,8 +74,15 @@ def _rel(p: Path, root: Path) -> str:
     return p.relative_to(root).as_posix()
 
 
+def is_cache(rel) -> bool:
+    """What Python writes beside a kit tool that was run or imported: never a file of the kit."""
+    p = Path(rel)
+    return "__pycache__" in p.parts or p.suffix in (".pyc", ".pyo")
+
+
 def _files(root: Path) -> list:
-    return sorted(p for p in root.rglob("*") if p.is_file())
+    """The kit's files under `root`, without what Python left there."""
+    return sorted(p for p in root.rglob("*") if not is_cache(p.relative_to(root)) and p.is_file())
 
 
 def _match(rel: str, globs) -> bool:

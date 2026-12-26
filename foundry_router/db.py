@@ -455,6 +455,7 @@ class Database:
         self._init_schema()
         self._migrate()
         self._fix_negative_costs()
+        self._forget_burst_speeds()
         self._seed_personas()
 
     # -- setup ----------------------------------------------------------------
@@ -476,6 +477,24 @@ class Database:
             self.execute("UPDATE models SET cost_per_1k_input=NULL, cost_per_1k_output=NULL, "
                          "relative_cost_tier=NULL WHERE cost_per_1k_input<0 OR cost_per_1k_output<0")
         self.kv_set("negative_costs_fixed", "1")
+
+    def _forget_burst_speeds(self) -> None:
+        """Once (v0.181.402): an answer that arrived in one go was taken for a very fast one, and
+        a model's average speed held it for good. The averages of models whose speed the router
+        works out itself start over; every call that is recorded stays as it is."""
+        if self.kv_get("burst_speeds_forgotten"):
+            return
+        try:
+            # (the newest calls only: the table has millions of rows on a busy router)
+            self.execute(
+                "UPDATE models SET eval_tps_avg=NULL, eval_samples=0, last_eval_tps=NULL, "
+                "decode_ms_avg=NULL, last_decode_ms=NULL WHERE id IN (SELECT model FROM "
+                "perf_samples WHERE id > (SELECT MAX(id) FROM perf_samples) - 20000 "
+                "AND timing_src='estimated')")
+        except sqlite3.OperationalError:                          # tried again at the next start
+            log.warning("could not start the average speeds over", exc_info=True)
+            return
+        self.kv_set("burst_speeds_forgotten", "1")
 
     def _migrate(self) -> None:
         """Additive column migrations. schema.sql's CREATE TABLE IF NOT EXISTS

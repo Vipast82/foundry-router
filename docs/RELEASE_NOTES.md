@@ -1,3 +1,41 @@
+## v0.181.402 - A live dashboard in six styles, and read-only release checks
+
+A new tab, **Dashboard**, in the router's own page; Overview and Live stay as they are. It needs nothing from you: the first page stays Overview until you change it. (There is no v0.181.401: its release checks are in this release.)
+
+The page:
+
+- **A moving map of the traffic:** programs, personas, models and their services, tools and the reference data they bring. What runs now moves; a click on a box lights its whole route. With very many models or tools the busiest are shown and the rest is one box with its number.
+- **Thirteen panels with graphs** beside it: running requests, writing speed, models, tools, reference data, subscription use, services, Studio slots, the wait for the first word, tokens by persona, memory and disk, the sprint queue and what just happened. Each says so when it has nothing to show or its source does not answer.
+- **A Style button** opens six styles as small pictures: Forge (light and dark), Reactor (everything around a dial), Night City (towers that grow with the work), Glass (streams of light), Terminal (wires with bytes, and a moving line of figures) and Metro (a light map of lines and stations). A click changes the page at once. The choice belongs to the browser; the style for browsers where nobody chose one is a setting under Customize, and is Forge until you change it.
+- **Customize:** panels on and off, four widths, moved by dragging or with buttons; layers and single models on and off; roomy or compact. Five layouts come ready (Everything, Speed, Tools and data, Sprints, Wall screen); up to 30 of your own are kept on the router by name for every browser, and work in every style. Each browser remembers which one it shows.
+- **Everything can be hidden and comes back with one click:** Hide controls (or the H key) leaves only the data and a Show controls button, also without the router's menu; a panel can be minimized to a strip and returns to its place; each part of the top has a switch; Show everything undoes it all.
+- **Which page opens first** is a setting under Customize, for every browser: Overview (as before) or Dashboard.
+- Motion can be paused, starts paused where the device asks for less motion, and the map stops while the page is not in sight. The page asks the router every two seconds, and nothing else of anybody.
+- **The same rules for every style, held by tests:** text and lines have enough contrast, models, tools and reference data can be told apart by people who see no red or no green and are never marked by colour alone, and no box of the map covers another at any size.
+- **Five free fonts are part of the router now** (1 MB, SIL Open Font License, each with its licence): Chakra Petch, Oxanium, Manrope, JetBrains Mono and Overpass. A browser loads a font only for the style that uses it.
+
+What it reads (docs/DASHBOARD.md):
+
+- **`GET /admin/api/dash`** answers everything a dashboard shows in one piece of at most 60 KB. It is kept for a second for everyone who asks. Slow figures are read in the background on timers of their own, and only while somebody asks. The logs of the last 24 hours are read once, then only their new rows.
+- **Words are counted while they are written**, for cloud models too: a number per running call and ten minutes of speed per model, in memory. No text is kept. `/admin/api/activity` has it as `written` and `tps` of each running call, and says who started each running tool call.
+- **A speed is shown only where the stream gives one.** An answer that arrived in one go, or with a hidden part, is kept with its times and without a writing speed (`timing_src` = `burst`). Tokens over the whole call are kept for every call. The clients that read `timing_source` in the router's own statistics can see the new value.
+- **On the update:** the average writing speed on the Live page starts over, once, for models whose speed the router works out itself (the cloud models). The recorded calls stay as they are.
+- New addresses for admins beside it: `/admin/api/dash/layouts` (read, save, delete) and `/admin/api/dash/settings` (`first_page`, `style`). They are kept in the router's database; an older release leaves them alone. The router's chat does not change them; a Full admin chat may, with a card.
+
+Release checks for the Foundry repository itself. Nothing is switched on, nothing is enforced, and nothing in how releases are made changes:
+
+- **`python -m foundry_selfbuild guarded <base> <head>`** lists the guarded files that differ between two commits: the files that decide what passes, that package or sign, that install, or that carry the owner's answer. The list is in code, in five groups (docs/SELFBUILD.md), and it only reports.
+- **`python -m foundry_selfbuild relcheck <base> <head>`** checks what is checked by hand before a push today: the new version follows the old one, the three version places agree, the notes have one new entry at the top with its three paragraphs. It also prints the guarded files that differ and what the guards on tests say.
+- **`python -m foundry_selfbuild count`** goes over past releases. Of the 50 up to v0.181.400, 44 changed a guarded file other than the version places and the notes, 42 tripped a guard on tests, and 49 did one or both. With this list, nearly every release has something to look at.
+- The package imports the standard library and itself, nothing else, and reads the commits it is given with git only; it never imports or runs their files. It writes nothing, fetches nothing, tags nothing, pushes nothing.
+- No setting. The package is used from a checkout; it is not part of the installed parts yet.
+
+And one thing for new games: what Python leaves beside a tool of the game kit (`__pycache__`, `*.pyc`) is no kit file. `new-game` and `kit upgrade` neither copy nor count it.
+
+Tests: the answer of the dashboard's address from made-up logs, calls and stand-in services, through the router's own app: every field, its size with 40 models and 200 tools, one reading for many who ask, a source that fails or hangs, users on and off. The count of words with streams of every kind the router passes on. The page's own functions in Node: every click on every state of a layout, that nothing hidden is ever without a visible way back, the boxes and lines of the map at six sizes in every style, every style's colours on every ground it has for ordinary and for colour-blind eyes, the open page on a small stand-in for a browser. In a real browser, on a test router with made-up data: every style with every ready layout on desktop, laptop and phone, also with 40 models; every hidden or minimized state brought back by mouse and by keyboard in all six styles; an hour open while the style changed. No model was called and no live router was asked. The release checks on small git repositories and on the releases of this one; the game kit with cache files in it. v0.181.402
+Independent review: the data behind the dashboard, its page and its styles were each read by two independent reviewers, the release checks by two and then a third, who also read the kit fix. All of them asked for changes first; the answers were read again until each said ready. Not read again after that: the map's smallest width, two pixels of space in front of the services' marks, the renaming of files and versions when the parts were joined, the last wording of the release checks' document, and the three lines that put the dashboard's addresses on the list of what the chat may not change. v0.181.402
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 14162 passed, 339 skipped, in 63 min 40 s. On Windows the 430 test files that name a changed file or use a helper that does: 9383 passed, 10 skipped. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.402
+
 ## v0.181.400 - Checks first: a building session is held to the agreed checks (switched off)
 
 Part 3 of docs/plans/CHECKS_FIRST_PLAN.md, the lock. It acts only for a sprint whose checks were agreed, so only where `checks_first` is `trial` or `on`; that setting stays off by default. The measurement of part 1 has still not been run.

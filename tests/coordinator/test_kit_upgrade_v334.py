@@ -351,6 +351,32 @@ def test_the_real_kit_seeds_a_game_that_is_up_to_date(tmp_path):
     assert (NG.KIT_DIR / "template" / "docs" / "runbooks" / "KIT_UPGRADE.md").is_file()
 
 
+CACHES = {"tools/__pycache__/lock.cpython-312.pyc": "x", "tools/hooks/__pycache__/note.txt": "x",
+          "tools/old.pyc": "x", "tools/old.pyo": "x"}
+
+
+def test_what_python_leaves_beside_a_kit_tool_is_no_kit_file(tmp_path, kit):
+    """A tool of the kit that was run or imported leaves cache files in the template."""
+    kd, root = kit
+    before = KU.plan(str(seed(tmp_path, kd)), kd)
+    _write(kd / "template", CACHES)
+    (tmp_path / "second").mkdir()
+    g = seed(tmp_path / "second", kd)
+    assert not [p for p in g.rglob("*") if NG.is_cache(p.relative_to(g))]
+    lock = json.loads((g / NG.LOCK_REL).read_text(encoding="utf-8"))
+    assert not set(CACHES) & set(lock["files"]) and "tools/hooks/pre-commit" in lock["files"]
+    p = KU.plan(str(g), kd)
+    assert KU.changes(p) == 0 and p["unchanged"] == before["unchanged"] > 0
+    assert not any(KU.kit_shipped(rel, kd) for rel in CACHES) and KU.kit_shipped("docs/A.md", kd)
+    # a game that was given one earlier: an upgrade takes none along and deletes none
+    lock["files"]["tools/old.pyc"] = KU.sha(b"x")
+    _write(g, {NG.LOCK_REL: json.dumps(lock), "tools/old.pyc": "x"})
+    git(g, "add", "-A", "-f")
+    git(g, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "an older seed")
+    p = KU.plan(str(g), kd)
+    assert p["ignored"] == ["tools/old.pyc"] and not p["delete"] and not p["take"]
+
+
 # --------------------------------------------------------------------------- the CLI
 
 def test_the_cli_runs_without_a_coordinator(tmp_path, kit, capsys):

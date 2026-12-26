@@ -1024,6 +1024,8 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   .tb .grow { flex:1; }
 </style>
 <link rel="stylesheet" href="/ui/kit.css?v=126">
+<link rel="stylesheet" href="/ui/dash.css?v=402">
+<link rel="stylesheet" href="/ui/styles.css?v=402">
 </head>
 <body>
 <aside id="side" aria-label="Sections"></aside>
@@ -1053,6 +1055,8 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   <div class="pfoot">↑ ↓ to move · Enter to open · Esc to close</div></div></div>
 
 <script src="/ui/kit.js?v=126"></script>
+<script src="/ui/dash.js?v=402"></script>
+<script src="/ui/dash_looks.js?v=402"></script>
 <script>
 "use strict";
 // v0.181.319: a signed-in user (users on) gets a My account link: a user has no admin pages
@@ -2500,6 +2504,7 @@ async function openClearDialog(pre) {
 // self-cleaning timers compare against, so keep these stable.
 const TABS = {
   "Overview":       tabOverview,
+  "Dashboard":      tabDashboard,
   "Live":           tabLive,
   "Active Use":     tabActiveUse,
   "Performance":    tabPerformance,
@@ -2542,6 +2547,7 @@ const TABS = {
 // first, then watching (Monitor), then what you configure, then records.
 const GROUPS = [
   ["Overview",    ["Overview"]],
+  ["Dashboard",   ["Dashboard"]],
   ["Monitor",     ["Live", "Active Use", "Performance", "Cost", "Scoreboard", "Compare", "Work", "Alerts & digest"]],
   ["Backends",    ["Pool", "OpenRouter", "Model Registry", "Host Admin"]],
   ["Routing",     ["Personas", "Guardrails", "Routes"]],
@@ -2561,6 +2567,7 @@ const GROUPS = [
 const TAB_LABEL = {"Work": "Coordinator work", "Pool": "Backend pool", "Usage Log": "Request log", "Fleet setup": "Setup"};
 const GROUP_HELP = {
   Overview: "Is everything healthy? Key numbers and anything that needs attention, on one page.",
+  Dashboard: "The traffic as a moving picture, with graphs you can arrange, hide and save.",
   Monitor: "Watch traffic as it happens: live activity, speed and latency history, cost and model comparisons.",
   Backends: "The inference servers Foundry sends work to, the models they serve, and host administration.",
   Routing: "How requests pick a model: personas, spending guardrails and the route map.",
@@ -2573,6 +2580,7 @@ const GROUP_HELP = {
   Client: "The Foundry Client workstation app: download the installer, see connected clients, and the install guide."};
 const TAB_HELP = {
   Overview: "Health, throughput, latency, tokens and budget at a glance.",
+  Dashboard: "A live map of who uses which model and tool, with panels you can arrange, hide and save.",
   Live: "What is generating right now, refreshed every 2 s.",
   "Active Use": "Who is using the router: each client key (or untracked IP), what it runs right now and its traffic over time.",
   Performance: "Speed, latency and context history per call, with charts.",
@@ -2605,6 +2613,8 @@ window.addEventListener("hashchange", () => { const h = _hashTab(); if (h && h !
 // resized window redraws the open tab (not while you are typing or a dialog is open).
 if (window.FK) FK.onResize(() => {
   if (FK.busy()) return;
+  // the dashboard fits itself to its place; only the menu may have to change its side
+  if (current === "Dashboard" && (navMode() === "side") === document.body.classList.contains("nav-side")) return;
   const y = window.scrollY;
   render();
   setTimeout(() => window.scrollTo(0, y), 450);
@@ -2646,7 +2656,20 @@ function renderSide(activeGroup) {
   top.onclick = () => setNavMode("top");
   foot.appendChild(top); side.appendChild(foot);
 }
+// v0.181.402: the live dashboard (dash.js), its layouts and the page that opens first
+async function tabDashboard() {
+  if (!window.Dash) throw new Error("dash.js was not loaded: reload the page");
+  Dash.mount($("#main"), {api, toast, busy: () => FK.busy() || $("#pal-back").classList.contains("show")});
+}
+async function firstPage() {
+  if (_hashTab()) return;
+  try {
+    const s = await Promise.race([api("dash/settings"), new Promise((_, no) => setTimeout(() => no(new Error("late")), 1500))]);
+    if (!_hashTab() && TABS[s.first_page]) current = s.first_page;
+  } catch (e) { /* the overview, as always */ }
+}
 function render() {
+  if (window.Dash && current !== "Dashboard") Dash.unmount();
   const nav = $("#nav");
   // v0.181.301 (UIUX-12): the nav is rebuilt on every change; focus goes back to the
   // button for the page now open instead of falling to the top of the document
@@ -3810,7 +3833,7 @@ async function tabPerformance() {
       { xUnit: "k", yUnit: "%", yMin: 0, yMax: 100, color: cCache, xlabel: "context (prompt tokens)", ylabel: "cache hit %" });
     // rich recent table (newest first)
     const rev = rows.slice().reverse().slice(0, 60);
-    const est = r => r.timing_src === "estimated" ? ' <span class="est" title="Estimated by the router from the stream — the backend reports no timings">≈</span>' : "";
+    const est = r => ["estimated", "burst"].includes(r.timing_src) ? ' <span class="est" title="Estimated by the router from the stream — the backend reports no timings">≈</span>' : "";
     $("#perf-table").innerHTML = rev.length
       ? `<table><tr><th>time</th><th>model</th><th title="Backend that served the call">backend</th>
           <th title="How the request was dispatched: direct (client tools, e.g. Cline), agent (routing brain), passthrough (raw model name), worker-tools">mode</th>
@@ -14561,7 +14584,7 @@ async function tabDevLog() {
 
 initTheme();
 initBranding();
-render();
+if (_hashTab()) render(); else firstPage().then(render);
 fetch("/admin/api/status", {headers: _authHeaders()})
   .then(r => r.ok ? r.json() : null).then(st => {
     if (!st) return;

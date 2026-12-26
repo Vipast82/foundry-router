@@ -1009,6 +1009,12 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(slot_pool_router)
     from .slot_access import router as slot_access_router
     app.include_router(slot_access_router)
+    # the live dashboard's one answer (dash.py, v0.181.402)
+    from .dash import router as dash_router
+    app.include_router(dash_router)
+    # its saved layouts and what holds for every browser (v0.181.402)
+    from .dash_store import router as dash_store_router
+    app.include_router(dash_store_router)
     # Access → Agent assignments and the lease API (agent_leases.py; plan 8.3, v0.181.309)
     from .agent_leases import router as agent_leases_router
     app.include_router(agent_leases_router)

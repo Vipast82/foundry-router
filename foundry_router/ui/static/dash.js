@@ -1,0 +1,886 @@
+/* The live dashboard (v0.181.402, docs/DASHBOARD.md): a moving map of the traffic and panels
+   with graphs, from one answer of the router (GET /admin/api/dash).
+
+   Two halves. The first is plain functions: what a layout is, what a click does to it (act), where
+   the boxes of the map stand, and the HTML of every part. They touch no page, so the tests run
+   them in Node. The second half (mount) puts them on the page, asks for the data and draws.
+   Every name that comes from data goes through esc(). */
+(function (root) {
+"use strict";
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
+  c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+
+const dict = o => Object.assign(Object.create(null), o);   // a name like "constructor" finds nothing in it
+const PANELS = dict({flow: "Live traffic", reqs: "Requests right now", tps: "Writing speed, last 10 minutes",
+  models: "Models", tools: "Tools (MCP), last 24 hours", data: "Reference data, last 24 hours",
+  usage: "Subscription use", health: "Services", slots: "Studio slots", latency: "Wait for the first word",
+  spend: "Tokens by persona, last 24 hours", memory: "Memory and disk", queue: "Sprint queue",
+  log: "What just happened"});
+const PARTS = dict({menu: "Router menu", title: "Title", speed: "Speed number", motion: "Motion button",
+  chips: "Traffic filters", min: "Minimize buttons", style: "Style button", tick: "Ticker (Terminal style)"});
+const LAYERS = {m: "Models", t: "Tools", r: "Reference data"};
+const WIDTHS = [["S", 3], ["M", 4], ["L", 6], ["XL", 12]];
+const SECTIONS = dict({layouts: "Layouts", space: "Spacing", data: "Data to show", parts: "Top of the page and buttons",
+  panels: "Panels: switch them on or off and set the width", keys: "This browser", all: "For every browser"});
+const FULL = [["flow", 7, 6], ["reqs", 5, 3], ["tps", 5, 3], ["models", 4, 3], ["tools", 4, 3], ["data", 4, 3],
+  ["usage", 3, 2], ["health", 3, 2], ["slots", 3, 2], ["latency", 3, 2], ["spend", 3, 2], ["memory", 3, 2],
+  ["queue", 3, 2], ["log", 3, 2]];
+const lay = (panels, more) => ({panels: panels.map(p => [...p]), mini: [], gone: [], off: [], compact: false,
+  wall: false, ...more});
+/* The looks: Forge here, the other five in dash_looks.js. {name, say, def, compact, places, draw, pic} */
+const LOOKS = dict();
+const FIRST = "forge";
+const READY = dict({                                           // every look has its own order for everything
+  "Everything": l => { const k = LOOKS[l] || {}; return lay(k.def || FULL, {compact: !!k.compact}); },
+  "Speed": () => lay([["flow", 8, 6], ["tps", 4, 3], ["models", 4, 3], ["reqs", 4, 3], ["latency", 4, 3], ["memory", 4, 3]]),
+  "Tools and data": () => lay([["flow", 8, 6], ["tools", 4, 3], ["data", 4, 3], ["log", 6, 3], ["reqs", 6, 3]]),
+  "Sprints": () => lay([["queue", 6, 3], ["slots", 6, 3], ["reqs", 4, 3], ["log", 4, 3], ["usage", 4, 3], ["flow", 12, 6]]),
+  "Wall screen": () => lay([["flow", 12, 7], ["tps", 4, 3], ["models", 4, 3], ["usage", 4, 3]], {wall: true}),
+});
+const START = "Everything";
+
+// ---- small words ---------------------------------------------------------------------------
+const num = v => typeof v === "number" && isFinite(v);
+function fmtN(v) {
+  if (!num(v)) return "–";
+  const a = Math.abs(v);
+  if (a < 1000) return String(a < 10 && v % 1 ? Math.round(v * 10) / 10 : Math.round(v));
+  if (a < 999500) return (v / 1e3).toFixed(a < 9950 ? 1 : 0) + "k";
+  if (a < 999.5e6) return (v / 1e6).toFixed(a < 9.95e6 ? 1 : 0) + "M";
+  return (v / 1e9).toFixed(1) + "B";
+}
+function fmtMs(v) {
+  if (!num(v)) return "–";
+  if (v < 1000) return Math.round(v) + " ms";
+  if (v < 60000) return (v / 1000).toFixed(v < 9950 ? 1 : 0) + " s";
+  return fmtDur(v / 1000);
+}
+function fmtDur(s, short) {
+  if (!num(s)) return "–";
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return s + " s";
+  if (s < 3600) return Math.floor(s / 60) + " min";
+  if (s < 86400) return Math.floor(s / 3600) + " h" + (short ? "" : " " + (Math.floor(s / 60) % 60) + " min");
+  return Math.floor(s / 86400) + " d" + (short ? "" : " " + (Math.floor(s / 3600) % 24) + " h");
+}
+function fmtB(v) {
+  if (!num(v)) return "–";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (v >= 1000 && i < 4) { v /= 1024; i++; }
+  return (v < 10 && i ? v.toFixed(1) : Math.round(v)) + " " + u[i];
+}
+const clock = t => { const d = new Date(t * 1000), z = n => String(n).padStart(2, "0");
+  return `${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`; };
+const many = (n, one, more) => `${fmtN(n)} ${n === 1 ? one : more || one + "s"}`;
+const pct = v => Math.max(0, Math.min(100, num(v) ? v : 0));
+
+// ---- the state of the page, and what a click does to it ------------------------------------
+/* lay: the layout shown (kept on the router when it is saved); name: which one it is; dirty: it
+   was changed since. bare, run, edit, shut and sel belong to this browser. */
+function state(o) {
+  return {name: START, lay: READY[START](), dirty: false, bare: false, run: true, edit: false, shut: {}, sel: "", nokey: false, look: "", std: FIRST, styles: false, ...o};
+}
+/* The look that is shown: this browser's own choice, else the router's, else Forge. */
+const seen = S => LOOKS[S.look] ? S.look : LOOKS[S.std] ? S.std : FIRST;
+/* Another look; a ready-made layout nobody changed follows it. */
+function relook(S, more) {
+  const T = {...S, ...more};
+  return seen(T) !== seen(S) && !S.dirty && READY[S.name] ? {...T, lay: READY[S.name](seen(T))} : T;
+}
+const copy = l => lay(l.panels || [], {mini: [...l.mini || []], gone: [...l.gone || []], off: [...l.off || []],
+  compact: !!l.compact, wall: !!l.wall});
+/* A layout from the router or from this browser's store, with what this page knows of it. */
+function known(l) {
+  if (!l || !Array.isArray(l.panels)) return null;
+  const seen = dict(), out = copy(l);
+  out.panels = out.panels.filter(p => PANELS[p[0]] && !seen[p[0]] && (seen[p[0]] = 1))
+    .map(([id, w, h]) => [id, Math.max(3, Math.min(12, Math.round(w) || 3)), Math.max(1, Math.min(9, Math.round(h) || 2))]);
+  out.mini = out.mini.filter(x => PANELS[x]);
+  out.gone = out.gone.filter(x => PARTS[x]);
+  out.off = out.off.filter(x => typeof x === "string");
+  return out;
+}
+const flip = (a, x) => a.includes(x) ? a.filter(y => y !== x) : [...a, x];
+const usual = id => { const p = FULL.find(z => z[0] === id); return [...p]; };
+
+function act(S, cmd, saved) {
+  const i = cmd.indexOf(":"), what = i < 0 ? cmd : cmd.slice(0, i), arg = i < 0 ? "" : cmd.slice(i + 1);
+  const L = copy(S.lay), at = id => L.panels.findIndex(p => p[0] === id);
+  const changed = more => ({...S, lay: L, dirty: true, ...more});
+  const shown = l => ({...S, lay: l, dirty: false, sel: "", bare: l.wall ? true : S.bare});
+  switch (what) {
+    case "edit": return {...S, edit: !S.edit};
+    case "bare": return {...S, bare: !S.bare};
+    case "run": return {...S, run: !S.run};
+    case "sel": return {...S, sel: S.sel === arg ? "" : arg};
+    case "fold": return SECTIONS[arg] ? {...S, shut: {...S.shut, [arg]: !S.shut[arg]}} : S;
+    case "styles": return {...S, styles: !S.styles};
+    case "look": return arg && !LOOKS[arg] ? S : relook(S, {look: arg});
+    case "ready": return READY[arg] ? {...shown(READY[arg](seen(S))), name: arg} : S;
+    case "load": { const l = known(((saved || []).find(x => x.name === arg) || {}).layout);
+      return l ? {...shown(l), name: arg} : S; }
+    case "nokey": return {...S, nokey: !S.nokey};
+    case "undo": { const l = READY[S.name] ? READY[S.name](seen(S)) : known(((saved || []).find(x => x.name === S.name) || {}).layout);
+      return l ? {...S, lay: l, dirty: false, sel: ""} : S; }        // it is not there any more: nothing is taken back
+    case "roomy": L.compact = false; return changed();
+    case "compact": L.compact = true; return changed();
+    case "off": L.off = flip(L.off, arg); return changed({sel: ""});
+    case "gone": if (!PARTS[arg]) return S; L.gone = flip(L.gone, arg); return changed(arg === "style" ? {styles: false} : undefined);
+    case "panel": if (!PANELS[arg]) return S;
+      L.mini = L.mini.filter(x => x !== arg);
+      if (at(arg) >= 0) L.panels.splice(at(arg), 1); else L.panels.push(usual(arg));
+      return changed();
+    case "width": { const [id, w] = arg.split(":");
+      if (!PANELS[id] || !WIDTHS.some(z => z[1] === +w)) return S;
+      if (at(id) < 0) L.panels.push(usual(id));
+      L.panels[at(id)][1] = +w; L.mini = L.mini.filter(x => x !== id);
+      return changed(); }
+    case "back": case "fwd": { const d = what === "fwd" ? 1 : -1, a = at(arg);
+      let b = a + d;                          // over a minimized one: it is not to be seen
+      while (L.panels[b] && L.mini.includes(L.panels[b][0])) b += d;
+      if (a < 0 || !L.panels[b]) return S;
+      [L.panels[a], L.panels[b]] = [L.panels[b], L.panels[a]];
+      return changed(); }
+    case "drop": { const [from, to] = arg.split(":"), a = at(from), b = at(to);
+      if (a < 0 || b < 0 || a === b) return S;
+      const [p] = L.panels.splice(a, 1);
+      L.panels.splice(b, 0, p);
+      return changed(); }
+    case "mini": if (at(arg) < 0 || L.mini.includes(arg)) return S; L.mini.push(arg); return changed({sel: ""});
+    case "restore": if (!L.mini.includes(arg)) return S; L.mini = L.mini.filter(x => x !== arg); return changed();
+    case "restoreall": L.mini = []; return changed();
+    case "all": L.mini = []; L.gone = []; L.off = [];      // order and widths stay
+      for (const p of FULL) if (at(p[0]) < 0) L.panels.push([...p]);
+      return changed({shut: {}, bare: false});
+  }
+  return S;
+}
+const visible = S => S.lay.panels.filter(p => !S.lay.mini.includes(p[0]));
+
+// ---- the parts around the panels -----------------------------------------------------------
+const btn = (cmd, label, o) => { o = o || {};
+  return `<button type="button" class="db ${o.cls || ""}" data-do="${esc(cmd)}"` +
+    (o.on === undefined ? "" : ` aria-pressed="${!!o.on}"`) + (o.aria ? ` aria-label="${esc(o.aria)}"` : "") +
+    (o.more || "") + `>${o.icon || ""}${esc(label)}</button>`; };
+const ICON = {
+  back: '<svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><path d="M8 1 2 6l6 5"/></svg>',
+  fwd: '<svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><path d="m2 1 6 5-6 5"/></svg>',
+  mini: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1 9h10"/></svg>',
+  plus: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v10M1 6h10"/></svg>',
+  fold: '<svg width="12" height="10" viewBox="0 0 12 10" aria-hidden="true"><path d="m1 2 5 6 5-6"/></svg>'};
+const has = (S, part) => !S.lay.gone.includes(part);
+
+// the model services that do not answer; a tool server whose calls failed says so in its panel
+const downNow = d => ((d || {}).services || []).filter(s => s.kind === "models" && s.ok === false).map(s => s.name);
+function headline(d) {
+  if (!d) return "Asking the router…";
+  const down = downNow(d);
+  const n = (d.requests || []).length;
+  const run = n ? `${many(n, "request")} running` : "nothing is running";
+  if (!down.length) return `Everything is up, ${run}`;
+  return `${down.length > 3 ? `${down.length} services are` : down.join(", ") + (down.length > 1 ? " are" : " is")} not answering, ${run}`;
+}
+/* While the controls are hidden the title is too, except when a service is down. */
+const alarm = (S, d) => S.bare && has(S, "title") && downNow(d).length ? headline(d) : "";
+const keyed = S => S.nokey ? "" : ' aria-keyshortcuts="h"';
+function barHtml(S, d) {
+  // a wall screen keeps the big number: it is data, not a control
+  if (S.bare) return btn("bare", "Show controls", {cls: "sm peek", more: keyed(S)}) + (S.lay.wall && has(S, "speed") ? speedHtml(d) : "");
+  return `<div class="d-title">${has(S, "title") ? `<h2>${esc(headline(d))}</h2>` : ""}</div>` +
+    (has(S, "speed") ? speedHtml(d) : "") +
+    `<div class="d-btns">` + (has(S, "style") ? btn("styles", "Style", {on: S.styles}) : "") + btn("edit", "Customize", {on: S.edit}) +
+    (has(S, "motion") ? btn("run", S.run ? "Pause motion" : "Start motion") : "") +
+    btn("bare", "Hide controls", {more: keyed(S) + ` title="Only the data stays.${S.nokey ? "" : " The H key does the same."}"`}) + "</div>";
+}
+const speedHtml = d => `<div class="d-speed"><span class="num">${d ? fmtN(d.tps) : "–"}</span>` +
+  `<span class="dim">tokens a second<br>being written</span></div>`;
+/* The six looks as small pictures, drawn in their own colours. */
+const picture = k => `<span class="d-pic" data-look="${k}"><svg width="72" height="46" viewBox="0 0 72 46" aria-hidden="true">${LOOKS[k].pic}</svg></span>`;
+function stylesHtml(S) {
+  if (!S.styles || S.bare || !has(S, "style")) return "";
+  return Object.keys(LOOKS).map(k => `<button type="button" class="d-style" data-do="look:${k}" aria-pressed="${S.look === k}">${picture(k)}` +
+    `<span><b>${esc(LOOKS[k].name)}</b><span class="dim">${esc(LOOKS[k].say)}</span></span></button>`).join("") +
+    `<button type="button" class="d-style" data-do="look:" aria-pressed="${!LOOKS[S.look]}"><span><b>As the router says</b><span class="dim">now ${esc(LOOKS[LOOKS[S.std] ? S.std : FIRST].name)}; set it under Customize</span></span></button>`;
+}
+/* One moving line of figures, in the Terminal look only (it is there twice, so it runs on). It repeats what the panels say. */
+function tickHtml(S, d) {
+  if (!d || seen(S) !== "terminal" || !has(S, "tick")) return "";
+  const t = d.models.filter(m => num(m.now)).slice(0, 8).map(m => `${m.model.split("/").pop()} ${fmtN(m.now)}/s`);
+  for (const a of d.usage || []) for (const w of a.windows) if (num(w.pct)) t.push(`${a.name} ${w.name} ${Math.round(w.pct)}%`);
+  if (d.day) t.push(`${fmtN(d.day.requests)} requests today, ${fmtN(d.day.failed)} failed`);
+  if (d.disk) t.push(`disk ${fmtB(d.disk.free)} free`);
+  if (!t.length) return "";
+  return t.map(x => `<i>${esc(x)}</i>`).join("");
+}
+function trayHtml(S) {
+  const m = S.lay.panels.filter(p => S.lay.mini.includes(p[0]));
+  if (S.bare || !m.length) return "";
+  return `<span class="dim">Minimized:</span>` + m.map(p => btn("restore:" + p[0], PANELS[p[0]],
+    {icon: ICON.plus, aria: "Bring back " + PANELS[p[0]]})).join("") +
+    (m.length > 1 ? btn("restoreall", "Bring all back") : "");
+}
+function customHtml(S, saved, d, all) {
+  if (!S.edit || S.bare) return "";
+  const sec = (k, body) => `<div class="d-sec" data-sec="${k}"><h3><button type="button" class="d-fold" data-do="fold:${k}" ` +
+    `aria-expanded="${!S.shut[k]}">${ICON.fold}${esc(SECTIONS[k])}</button></h3>${S.shut[k] ? "" : body}</div>`;
+  const row = x => `<div class="d-row">${x}</div>`;
+  const own = (saved || []).find(x => x.name === S.name);
+  const models = [...new Set(((d || {}).models || []).map(m => m.model))];
+  for (const o of S.lay.off) if (o.startsWith("model:") && !models.includes(o.slice(6))) models.push(o.slice(6));
+  models.sort((a, b) => a.toLowerCase() < b.toLowerCase() ? -1 : 1);      // by name: a switch does not move away under the pointer
+  const first = (all || {}).first_page;
+  return sec("layouts",
+      row(Object.keys(READY).map(k => btn("ready:" + k, k, {on: S.name === k && !S.dirty})).join("")) +
+      ((saved || []).length ? `<p class="dim">Your own, kept on the router for every browser:</p>` + row(saved.map(x =>
+        btn("load:" + x.name, x.name, {on: S.name === x.name && !S.dirty}) +
+        btn("delete:" + x.name, "Delete", {cls: "sm", aria: "Delete the layout " + x.name})).join("")) : "") +
+      row(`<label class="d-name">Name <input id="dash-name" maxlength="40" autocomplete="off" value="${esc(own ? S.name : "")}"></label>` +
+        btn("save", "Save this layout") + (S.dirty ? btn("undo", "Undo my changes") : ""))) +
+    sec("space", row(btn("roomy", "Roomy", {on: !S.lay.compact}) + btn("compact", "Compact", {on: S.lay.compact}))) +
+    sec("data", row(Object.keys(LAYERS).map(k => btn("off:" + k, LAYERS[k], {on: !S.lay.off.includes(k), cls: "tg"})).join("") +
+      models.map(m => btn("off:model:" + m, m, {on: !S.lay.off.includes("model:" + m), cls: "tg"})).join(""))) +
+    sec("parts", row(Object.keys(PARTS).map(k => btn("gone:" + k, PARTS[k], {on: has(S, k), cls: "tg"})).join(""))) +
+    sec("panels", `<div class="d-choose">` + Object.keys(PANELS).map(id => {
+      const p = S.lay.panels.find(z => z[0] === id);
+      return `<div>${btn("panel:" + id, PANELS[id], {on: !!p, cls: "wide tg"})}` + WIDTHS.map(([t, w]) =>
+        btn(`width:${id}:${w}`, t, {on: !!p && p[1] === w, cls: "sq", aria: `${PANELS[id]}: width ${t}`})).join("") + "</div>";
+    }).join("") + "</div>") +
+    sec("keys", row(btn("nokey", "The H key hides and shows the controls", {on: !S.nokey, cls: "tg"}))) +
+    sec("all", `<p class="dim">The page that opens first:</p>` + row(["Overview", "Dashboard"].map(p =>
+      btn("first:" + p, p, {on: first === p})).join("")) +
+      `<p class="dim">The style of a browser where nobody chose one:</p>` + row(Object.keys(LOOKS).map(k =>
+      btn("std:" + k, LOOKS[k].name, {on: (LOOKS[S.std] ? S.std : FIRST) === k})).join(""))) +
+    row(btn("all", "Show everything"));
+}
+function headHtml(S, id) {
+  const name = PANELS[id];
+  return `<h3 class="cut" id="dash-h-${id}">${esc(name)}</h3>` +
+    (id === "flow" && !S.bare && has(S, "chips") ? `<span class="d-chips">` + Object.keys(LAYERS).map(k =>
+      btn("off:" + k, LAYERS[k], {on: !S.lay.off.includes(k), cls: "sm tg", icon: `<i class="dot k-${k}"></i>`})).join("") + "</span>" : "") +
+    (S.edit && !S.bare ? btn("back:" + id, "", {cls: "sm", icon: ICON.back, aria: `Move ${name} back`}) +
+      btn("fwd:" + id, "", {cls: "sm", icon: ICON.fwd, aria: `Move ${name} forward`}) +
+      btn("panel:" + id, "Hide", {cls: "sm", aria: `Hide ${name}`}) : "") +
+    (!S.bare && has(S, "min") ? btn("mini:" + id, "", {cls: "sm mn", icon: ICON.mini, aria: "Minimize " + name}) : "");
+}
+function emptyText(S) {
+  return S.lay.panels.length ? "Every panel is minimized. Bring them back from the strip above, or with Show controls."
+    : "Every panel is switched off. Open Customize and switch some on.";
+}
+
+// ---- the panels ----------------------------------------------------------------------------
+const none = t => `<p class="d-none">${esc(t)}</p>`;
+const bar = (p, k) => `<span class="d-bar"><span class="k-${k}" style="width:${pct(p).toFixed(1)}%"></span></span>`;
+const cells = (hours, k, label) => { const mx = Math.max(1, ...hours);
+  return `<span class="d-cells" role="img" aria-label="${esc(label)}">` + hours.map(v =>
+    `<i class="${v ? "k-" + k : ""}" style="opacity:${v ? (.3 + .7 * v / mx).toFixed(2) : 1}"></i>`).join("") + "</span>"; };
+const cols = (vals, k, label) => { const mx = Math.max(1, ...vals);
+  return `<span class="d-cols" role="img" aria-label="${esc(label)}">` + vals.map(v =>
+    `<i class="${v ? "k-" + k : ""}" style="height:${Math.max(4, 100 * v / mx).toFixed(0)}%"></i>`).join("") + "</span>"; };
+const adding = "The router is adding up the day.";
+const hidden = "Switched off here, under Customize, Data to show.";
+const modelOff = (S, m) => S.lay.off.includes("m") || S.lay.off.includes("model:" + m);
+
+function doing(r) {
+  const p = r.phase || "";
+  if (p === "generating" || p === "writing tool call")
+    return [2, r.written == null ? `writing, ${fmtDur(r.s)}` : `${fmtN(r.written)} written${num(r.tps) ? `, ${fmtN(r.tps)}/s` : ""}`];
+  if (p === "reading prompt")
+    return [1, r.to_read ? `reading ${fmtN(r.read || 0)} of ${fmtN(r.to_read)}` : "reading", r.to_read ? 100 * (r.read || 0) / r.to_read : null];
+  return [0, num(r.ahead) && r.ahead > 0 ? `${r.ahead} ahead, ${fmtDur(r.s)}` : `waiting, ${fmtDur(r.s)}`];
+}
+const BODY = {
+  reqs(d, S) {
+    const rows = d.requests.filter(r => !modelOff(S, r.model));
+    if (!rows.length) return none(d.requests.length ? `${many(d.requests.length, "request")} running. ${hidden}` : "Nothing is running.");
+    return rows.map(r => { const [step, text, part] = doing(r);
+      return `<div class="d-req"><div class="d-two"><span class="cut"><b>${esc(r.persona || r.who || "?")}</b> ` +
+        `<span class="dim">${esc(r.model)}</span></span><span class="num">${esc(text)}</span></div>` +
+        `<div class="d-steps" role="img" aria-label="${["Waiting", "Reading", "Writing"][step]}">` + [0, 1, 2].map(i =>
+          `<i class="${i < step ? "done" : i === step ? "now" : ""} s${i}"${i === step && num(part) ? ` style="--part:${pct(part).toFixed(0)}%"` : ""}></i>`).join("") + "</div></div>"; }).join("");
+  },
+  tps(d, S) {
+    const rows = d.series.filter(s => !modelOff(S, s.model) && s.tps.some(v => v > 0));
+    if (d.series_rest && !S.lay.off.includes("m") && d.series_rest.some(v => v > 0)) rows.push({model: "The other models", tps: d.series_rest});
+    if (!rows.length) return none(d.series.some(s => s.tps.some(v => v > 0)) ? hidden : "Nothing was written in the last 10 minutes.");
+    return rows.map(s => { const m = d.models.find(x => x.model === s.model && x.backend === s.backend);
+      const now = m ? m.now : s.tps[s.tps.length - 1], line = [...s.tps.slice(0, -1), Math.max(now || 0, s.tps[s.tps.length - 1])];
+      const peak = Math.max(...line), top = Math.max(10, peak), n = line.length - 1 || 1;      // the last ten seconds are not over yet
+      const pts = line.map((v, i) => `${(i * 300 / n).toFixed(1)},${(38 - v / top * 35).toFixed(1)}`);
+      return `<div class="d-line"><div class="d-two"><span class="cut">${esc(s.model)}</span><span><b class="num big">${fmtN(now)}</b> ` +
+        `<span class="dim">peak ${fmtN(peak)}</span></span></div><svg viewBox="0 0 300 40" preserveAspectRatio="none" role="img" ` +
+        `aria-label="${esc(s.model)}: ${fmtN(now)} tokens a second now, at most ${fmtN(peak)} in ten minutes">` +
+        `<path d="M0,40 L${pts.join(" L")} L300,40 Z"/><polyline points="${pts.join(" ")}"/></svg></div>`; }).join("");
+  },
+  models(d, S) {
+    const rows = d.models.filter(m => !modelOff(S, m.model));
+    if (!rows.length) return none(d.models.length ? hidden : d.day ? "No model was used in the last 24 hours." : adding);
+    return rows.map(m => { const top = Math.max(m.usual || 0, m.now || 0) * 1.25 || 1, part = 157 * (m.now || 0) / top;
+      return `<div class="d-model"><svg width="60" height="60" viewBox="0 0 60 60" role="img" aria-label="${m.now == null ? "no speed known" : fmtN(m.now) + " tokens a second"}">` +
+        `<circle cx="30" cy="30" r="25"/><circle class="on" cx="30" cy="30" r="25" stroke-dasharray="${part.toFixed(1)} 200" transform="rotate(-90 30 30)"/>` +
+        `<text x="30" y="36" text-anchor="middle">${fmtN(m.now)}</text></svg><div><div class="cut"><b>${esc(m.model)}</b></div>` +
+        `<div class="cut dim">${esc(m.backend)}</div>` +
+        (m.seats ? `<div class="d-kv"><span class="dim">seats</span>${bar(100 * (m.busy || 0) / m.seats, "m")}<span class="num">${m.busy || 0} of ${m.seats}</span></div>` : "") +
+        `<div class="d-two"><span class="dim">${m.usual ? `usually ${fmtN(m.usual)}/s${m.measured ? "" : ", worked out"}` : "no usual speed yet"}</span>` +
+        `<span class="num">${m.live ? `${m.live} running` : m.n == null ? "" : `${fmtN(m.n)} calls${rows.some(o => o !== m && o.model === m.model) ? " in all" : ""}`}</span></div></div></div>`; }).join("") +
+      (d.models_more ? `<p class="dim">and ${d.models_more} more</p>` : "");
+  },
+  tools(d, S) {
+    if (!d.day) return none(adding);
+    if (!d.day.servers.length) return none("No tool was called in the last 24 hours.");
+    return `<div class="d-tool dim"><span></span><span class="d-two"><span>24 h ago</span><span>now</span></span><span>calls</span><span>time</span><span>failed</span></div>` +
+      d.day.servers.map(([name, n, bad, ms, h]) => `<div class="d-tool"><b class="cut">${esc(name)}</b>${cells(h, "t", "Calls by the hour, last 24 hours")}` +
+        `<span class="num">${fmtN(n)}</span><span class="num dim">${fmtMs(ms)}</span><span class="num ${bad ? "d-bad" : "dim"}">${fmtN(bad)}</span></div>`).join("") +
+      (d.day.servers_more ? `<p class="dim">and ${d.day.servers_more} more servers</p>` : "");
+  },
+  data(d) {
+    if (!d.day) return none(adding);
+    return d.day.refs.map(([, name, n, h, at]) => `<div class="d-ref"><div><b class="cut">${esc(name)}</b><div class="cut dim">` +
+      `${at ? "last " + fmtDur(d.ts - at) + " ago" : "not used"}</div></div>${cols(h, "r", "Uses by the hour, last 24 hours")}` +
+      `<b class="num big">${fmtN(n)}</b></div>`).join("");
+  },
+  usage(d) {
+    if (!d.usage) return none("Asking the providers.");
+    const g = [];
+    for (const a of d.usage) for (const w of a.windows)
+      g.push([a.name + (a.accounts > 1 ? ` ${w.account}` : ""), w.name, w.pct, w.resets_at]);
+    const quiet = d.usage.filter(a => !a.windows.length);
+    if (!g.length && !quiet.length) return none("No subscription is set up.");
+    return `<div class="d-gauges">` + g.map(([who, w, p, at]) => `<div><svg viewBox="0 0 80 48" role="img" aria-label="${esc(who)}, ${esc(w)}: ${num(p) ? Math.round(p) + " percent used" : "unknown"}">` +
+      `<path d="M8 44a32 32 0 0 1 64 0"/><path class="on${num(p) && p >= 90 ? " hot" : ""}" pathLength="100" stroke-dasharray="${pct(p).toFixed(1)} 200" d="M8 44a32 32 0 0 1 64 0"/>` +
+      `<text x="40" y="43" text-anchor="middle">${num(p) ? Math.round(p) + "%" : "–"}</text></svg><div class="cut">${esc(who)}, ${esc(w)}</div>` +
+      `<div class="cut dim">${at ? "resets in " + fmtDur(at - d.ts, true) : ""}</div></div>`).join("") + "</div>" +
+      quiet.map(a => `<p class="dim">${esc(a.name)}: ${esc(a.note)}</p>`).join("");
+  },
+  health(d) {
+    if (!d.services.length) return none("No service is set up.");
+    return `<div class="d-health">` + d.services.map(s => { const w = s.ok === false ? "is-bad" : s.ok ? "is-ok" : "";
+      const say = s.ok === false ? (s.kind === "tools" ? "failing" : "down") : s.kind === "tools" ? (s.calls ? `${fmtN(s.calls)} calls` : s.calls === 0 ? "not used" : "")
+        : s.ok ? (s.busy ? `${s.busy} busy` : "up") : "not asked yet";
+      return `<div title="${esc(s.note || "")}"><i class="dot ${w}"></i><span class="cut">${esc(s.name)}</span><span class="num ${s.ok === false ? "d-bad" : "dim"}">${esc(say)}</span></div>`; }).join("") + "</div>" +
+      (d.services_more ? `<p class="dim">and ${d.services_more} more</p>` : "");
+  },
+  slots(d) {
+    if (!d.slots) return none("Reading the slots.");
+    if (!d.slots.length) return none("No Studio slot is set up.");
+    return d.slots.map(s => `<div class="d-slot"><div class="d-two"><span class="cut"><b>${esc(s.name)}</b> ${esc(s.sprints.join(", ") || s.project || "")}</span>` +
+      `<span class="num ${/refused|failed/.test(s.state) ? "d-bad" : "dim"}">${esc(s.use === "gate" ? "running checks" : s.use === "bound" ? "in use" : s.state)}</span></div></div>`).join("");
+  },
+  latency(d) {
+    if (!d.day) return none(adding);
+    const w = d.day.wait;
+    if (!w.n || !w.bars.length) return none("No answer was timed in the last 24 hours.");
+    return `<div class="d-tall">${cols(w.bars, "m", "How long requests waited for the first word")}</div><div class="d-two d-ax dim"><span>0 s</span>` +
+      `<span><b class="num">${fmtMs(w.p50)}</b> typical, <b class="num">${fmtMs(w.p95)}</b> slowest 5%</span><span>${fmtMs(w.step_ms * w.bars.length)}+</span></div>`;
+  },
+  spend(d) {
+    if (!d.day) return none(adding);
+    const t = d.day.tokens.map(([k, a, b]) => [k || "no persona", a + b, b]), mx = Math.max(1, ...t.map(x => x[1]));
+    if (!t.length) return none("No tokens were counted in the last 24 hours.");
+    const [a, b] = d.day.tokens_more;
+    return t.map(([k, n, w]) => `<div class="d-spend" title="${fmtN(w)} of them written"><span class="cut">${esc(k)}</span>${bar(100 * n / mx, "m")}<span class="num">${fmtN(n)}</span></div>`).join("") +
+      (a + b ? `<p class="dim">the others: ${fmtN(a + b)}</p>` : "");
+  },
+  memory(d) {
+    const rows = [];
+    if (d.disk) rows.push(["Router disk", `${fmtB(d.disk.free)} free`, d.disk.used_pct]);
+    for (const e of d.engines || []) {
+      if (num(e.ram)) rows.push([`Main memory, ${e.backend}`, `${Math.round(e.ram)}%`, e.ram]);
+      if (num(e.kv)) rows.push([`Text kept in memory, ${e.backend}`, `${Math.round(e.kv)}%`, e.kv]);
+    }
+    return (rows.length ? rows.map(([k, v, p]) => `<div class="d-mem"><div class="d-two"><span class="cut">${esc(k)}</span><span class="num">${v}</span></div>${bar(p, "t")}</div>`).join("")
+      : none(d.disk === null && d.engines === null ? "Reading." : "Nothing reports its memory.")) +
+      `<p class="dim">No engine reports the memory of its graphics card.</p>`;
+  },
+  queue(d) {
+    if (!d.queue) return none("Reading the queue.");
+    if (!d.queue.length) return none("No sprint in the last 3 days.");
+    return `<div class="d-queue">` + d.queue.map(q => { const st = q.state || "", w = /fail|block|error/i.test(st) ? "is-bad" : /await|pause|changes_required/i.test(st) ? "is-wait" : /^(implementing|verifying|reviewing|closing)$/i.test(st) ? "is-run" : "";
+      return `<div class="${w}" title="${esc([q.project, q.phase, q.why].filter(Boolean).join(" · "))}"><b class="cut">${esc(q.id)}</b><span class="cut">${esc(st.replace(/_/g, " ").toLowerCase())}</span></div>`; }).join("") + "</div>";
+  },
+  log(d, S, feed) {
+    const rows = [...feed || [], ...(d.events || []).map(e => ({at: e.at, k: /err|crit/i.test(e.level) ? "bad" : /warn/i.test(e.level) ? "warn" : "", text: e.text}))]
+      .sort((a, b) => b.at - a.at).slice(0, 14);
+    if (!rows.length) return none("Nothing yet.");
+    return rows.map(e => `<div class="d-ev"><span class="num dim">${clock(e.at)}</span><i class="dot ${e.k === "bad" || e.k === "warn" ? "is-" + e.k : "k-" + (e.k || "n")}"></i><span class="cut" title="${esc(e.text)}">${esc(e.text)}</span></div>`).join("");
+  },
+};
+// which timer of the router a panel lives on: its last error is said in the panel
+const SOURCE = {tools: "day", data: "day", latency: "day", spend: "day", usage: "usage", slots: "slots", memory: "disk engines", queue: "queue", log: "events"};
+/* What is wrong with the sources of a panel, and whether it has figures all the same. */
+function trouble(d, names) {
+  const bad = names.split(" ").map(k => (d.sources || {})[k] || {}).filter(s => s.error);
+  return {say: bad.map(s => `${s.at ? `Not read since ${clock(s.at)}: ` : "Could not be read: "}${s.error}`).join(". "), blank: bad.length === names.split(" ").length && !bad.some(s => s.at)};
+}
+function bodyHtml(id, d, S, feed) {
+  if (!d) return none("Asking the router…");
+  const src = SOURCE[id] ? trouble(d, SOURCE[id]) : {say: "", blank: false};
+  const note = src.say ? `<p class="d-err">${esc(src.say)}</p>` : "";
+  let html;
+  try { html = src.blank ? "" : BODY[id](d, S, feed); }
+  catch (e) { html = none("This panel cannot show the router's answer."); }
+  return note + html;
+}
+
+/* What happened between two answers: requests that began and ended, tools that began. */
+function news(a, b) {
+  if (!a || !b) return [];
+  const out = [], key = r => r.id || `${r.who}|${r.persona}|${r.model}`, old = new Map(a.requests.map(r => [key(r), r]));
+  const cur = new Set(b.requests.map(key)), who = r => r.persona || r.who || "A request";
+  for (const r of b.requests) if (!old.has(key(r))) out.push({at: b.ts, k: "m", text: `${who(r)} started on ${r.model}`});
+  // a list that was cut says nothing about the ones it left out
+  if (a.requests.length < 40 && b.requests.length < 40) for (const [k, r] of old) if (!cur.has(k))
+    out.push({at: b.ts, k: "m", text: `${who(r)} ended${r.written ? `, about ${fmtN(r.written)} tokens` : ""}`});
+  const was = new Set((a.tools_now || []).map(t => `${t.server}|${t.tool}|${t.from}`));
+  for (const t of b.tools_now || []) if (!was.has(`${t.server}|${t.tool}|${t.from}`))
+    out.push({at: b.ts, k: "t", text: `${t.from[1] || "Someone"} called ${t.tool} on ${t.server}`});
+  return out;
+}
+
+// ---- the map ---------------------------------------------------------------------------------
+const KIND = {client: ["request", "programs"], persona: ["request", "personas"], model: ["call", "models"],
+  backend: ["call", "services"], tool: ["call", "tool servers"], ref: ["use", "kinds of data"]};
+const colour = k => k === "tool" ? "t" : k === "ref" ? "r" : "m";
+/* Boxes and lines that are switched on: {nodes: [{key, kind, name, n, live, bad}], edges: [{a, b, k, n, live, at}], more} */
+function graph(d, S) {
+  const off = S.lay.off, all = d.map.nodes, drop = new Set();
+  all.forEach((n, i) => {
+    if (off.includes("m") && (n.kind === "model" || n.kind === "backend") || off.includes("t") && n.kind === "tool" ||
+        off.includes("r") && n.kind === "ref" || n.kind === "model" && off.includes("model:" + n.name)) drop.add(i);
+  });
+  all.forEach((n, i) => {                 // a service with only switched-off models goes with them
+    if (n.kind !== "backend") return;
+    const from = d.map.edges.filter(e => e[1] === i).map(e => e[0]);
+    if (from.length && from.every(j => drop.has(j))) drop.add(i);
+  });
+  const key = n => n.kind + "|" + n.name;
+  return {nodes: all.filter((n, i) => !drop.has(i)).map(n => ({key: key(n), kind: n.kind, name: n.name, n: n.n, live: n.live, bad: n.bad})),
+    edges: d.map.edges.filter(e => !drop.has(e[0]) && !drop.has(e[1])).map(e =>
+      ({a: key(all[e[0]]), b: key(all[e[1]]), k: e[2], n: e[3] || 0, live: e[4], at: e[5]})), more: d.map.more || {}};
+}
+/* At most `cap` boxes of a kind: the busiest, by name so that a box keeps its place, and one box
+   for the rest. Lines of the rest go to that box. */
+function fold(g, caps) {
+  const by = {}, to = {}, nodes = [];
+  for (const n of g.nodes) (by[n.kind] = by[n.kind] || []).push(n);
+  for (const kind of Object.keys(by)) {
+    const ns = by[kind], cap = Math.max(2, caps[kind] || 8), extra = g.more[kind] || 0;
+    let shown = ns, rest = [];
+    if (ns.length + (extra ? 1 : 0) > cap) {
+      const rank = [...ns].sort((a, b) => (b.live > 0) - (a.live > 0) || (b.n || 0) - (a.n || 0) || (a.name < b.name ? -1 : 1));
+      shown = rank.slice(0, cap - 1); rest = rank.slice(cap - 1);
+    }
+    shown = [...shown].sort((a, b) => a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1);
+    if (rest.length || extra) {
+      const m = {key: "more|" + kind, kind, more: true, name: `and ${rest.length + extra} more`, bad: 0,
+        n: extra || rest.some(x => x.n == null) ? null : rest.reduce((s, x) => s + x.n, 0), live: rest.reduce((s, x) => s + x.live, 0)};
+      rest.forEach(x => { to[x.key] = m.key; });
+      shown.push(m);
+    }
+    nodes.push(...shown);
+  }
+  const es = new Map();
+  for (const e of g.edges) {
+    const a = to[e.a] || e.a, b = to[e.b] || e.b, id = a + ">" + b + ">" + e.k, x = es.get(id);
+    if (x) { x.n += e.n; x.live += e.live; x.at = Math.max(x.at || 0, e.at || 0) || null; } else es.set(id, {...e, a, b});
+  }
+  return {nodes, edges: [...es.values()]};
+}
+function poly(pts) {
+  let s = 0; const d = [0];
+  for (let i = 1; i < pts.length; i++) { s += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); d.push(s); }
+  return {pts, d, len: s};
+}
+function along(p, s) {
+  s = Math.max(0, Math.min(p.len, s));
+  let i = 1;
+  while (i < p.d.length - 1 && p.d[i] < s) i++;
+  const a = p.pts[i - 1], b = p.pts[i] || a, k = (s - p.d[i - 1]) / ((p.d[i] - p.d[i - 1]) || 1);
+  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, Math.atan2(b[1] - a[1], b[0] - a[0])];
+}
+const curve = (a, b, c, d, n) => Array.from({length: (n || 22) + 1}, (_, i) => { const t = i / (n || 22), u = 1 - t;
+  return [0, 1].map(k => u * u * u * a[k] + 3 * u * u * t * b[k] + 3 * u * t * t * c[k] + t * t * t * d[k]); });
+
+/* Where every box stands, and the lines between them. Four columns: programs, personas, models
+   over tools, services over reference data. */
+function columns(g, W, H, o) {
+  const BOX = o && o.box || 40, count = k => g.nodes.filter(n => n.kind === k).length;
+  const top = Math.max(count("model"), count("backend")), low = Math.max(count("tool"), count("ref"));
+  const cut = !low ? H : !top ? 0 : H * Math.max(.38, Math.min(.62, top / (top + low)));
+  const room = {client: [0, H], persona: [0, H], model: [0, cut], backend: [0, cut], tool: [cut, H], ref: [cut, H]};
+  const caps = {};
+  for (const k of Object.keys(room)) caps[k] = Math.max(2, Math.floor((room[k][1] - room[k][0]) / BOX));
+  const f = fold(g, caps), P = {}, w = Math.max(104, Math.min(156, W * .19)), e = w / 2 + 3;
+  const x = {client: e, persona: e + (W - 2 * e) * .33, model: e + (W - 2 * e) * .67, tool: e + (W - 2 * e) * .67, backend: W - e, ref: W - e};
+  for (const k of Object.keys(room)) {
+    const ns = f.nodes.filter(n => n.kind === k), [a, b] = room[k], step = (b - a) / Math.max(1, ns.length);
+    ns.forEach((n, i) => { P[n.key] = {...n, x: x[k], y: a + step * (i + .5), w, step}; });
+  }
+  return {f, P, w};
+}
+const KEEP = 20;                                            // seconds a line counts as used just now
+function places(g, W, H, now, o) {
+  const {f, P, w} = columns(g, W, H, o);
+  const most = Math.max(1, ...f.edges.map(q => q.n));
+  const links = f.edges.filter(q => P[q.a] && P[q.b]).map(q => {
+    const a = P[q.a], b = P[q.b], x1 = a.x + w / 2, x2 = b.x - w / 2, m = (x1 + x2) / 2;
+    // two boxes in one column (a tool a model's service runs): a bow beside them
+    const pts = x2 > x1 && o && o.path ? o.path([x1, a.y], [x2, b.y], q) : x2 > x1 ? curve([x1, a.y], [m, a.y], [m, b.y], [x2, b.y]) : curve([x1, a.y], [x1 + 30, a.y], [x1 + 30, b.y], [b.x + w / 2, b.y]);
+    return {a: q.a, b: q.b, k: q.k, n: q.n, v: 1 + 49 * q.n / most, live: q.live > 0 || !!q.at && now - q.at < KEEP, p: poly(pts)};
+  });
+  return {P, links};
+}
+/* The whole route of a box: everything before it and after it. null when nothing is picked. */
+function route(sel, m) {
+  if (!sel || !m.P[sel]) return null;
+  const go = (f, t) => { const s = new Set([sel]), todo = [sel];
+    while (todo.length) { const id = todo.pop(); for (const l of m.links) if (l[f] === id && !s.has(l[t])) { s.add(l[t]); todo.push(l[t]); } }
+    return s; };
+  return new Set([...go("a", "b"), ...go("b", "a")]);
+}
+function nodeSay(p) {
+  if (p.live) return `${p.live} running`;
+  return p.n == null ? "" : many(p.n, (KIND[p.kind] || ["use"])[0]);
+}
+function nodesHtml(S, m) {
+  const lit = route(S.sel, m);
+  return Object.values(m.P).map(p => `<button type="button" class="d-nd k-${colour(p.kind)}${lit && !lit.has(p.key) ? " off" : ""}${p.live ? " live" : ""}" ` +
+    `style="left:${p.x.toFixed(1)}px;top:${(p.ly === undefined ? p.y : p.ly).toFixed(1)}px;width:${p.w.toFixed(0)}px" data-do="${esc("sel:" + p.key)}" aria-pressed="${S.sel === p.key}" title="${esc(p.name)}">` +
+    `<span class="cut">${esc(p.kind === "model" ? p.name.split("/").pop() : p.name)}</span><span class="cut dim">${esc(nodeSay(p))}</span></button>`).join("");
+}
+function pickedHtml(S, m, d) {
+  const p = m.P[S.sel];
+  if (!p) return "";
+  const rows = p.kind === "model" ? d.models.filter(x => x.model === p.name && num(x.now)) : [];
+  return `<b>${esc(p.more ? `${p.name} ${(KIND[p.kind] || ["", ""])[1]}` : p.name)}</b><span>${esc([
+    p.n == null ? "" : `${many(p.n, (KIND[p.kind] || ["use"])[0])} in the last 24 hours`, p.live ? `${p.live} running now` : "",
+    rows.length ? `${fmtN(rows.reduce((s, x) => s + x.now, 0))} tokens a second` : "", p.bad ? `${fmtN(p.bad)} failed` : ""].filter(Boolean).join(", "))}</span>`;
+}
+
+// ---- drawing ---------------------------------------------------------------------------------
+const glow = {};
+function sprite(c) {
+  if (!glow[c]) {
+    const g = document.createElement("canvas"); g.width = g.height = 48;
+    const x = g.getContext("2d"), r = x.createRadialGradient(24, 24, 0, 24, 24, 24);
+    r.addColorStop(0, c); r.addColorStop(.35, c + "88"); r.addColorStop(1, c + "00");
+    x.fillStyle = r; x.fillRect(0, 0, 48, 48); glow[c] = g;
+  }
+  return glow[c];
+}
+const MAX_DOTS = 160;
+const trace = (x, p) => { x.beginPath(); p.pts.forEach((q, i) => i ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1])); };
+/* f(line, how far along, number of the line, number of the dot) for everything that moves now, at most MAX_DOTS. */
+function each(m, t, speed, f) {
+  let left = MAX_DOTS;
+  m.links.forEach((l, i) => {
+    if (!l.live || left <= 0) return;
+    const n = Math.min(left, Math.max(1, Math.round(Math.sqrt(l.v) * l.p.len / 420))), v = speed * (.7 + Math.sqrt(l.v) / 9);
+    left -= n;
+    for (let j = 0; j < n; j++) f(l, (t * v + l.p.len * (j / n) + i * 37) % (l.p.len || 1), i, j);
+  });
+}
+LOOKS.forge = {name: "Forge", say: "glowing iron, light and dark", def: FULL,
+  pic: '<path class="m" stroke-width="3" d="M6 12C30 12 34 30 66 30"/><path class="t" stroke-width="2" d="M6 34C28 34 36 14 66 14"/><path class="r" stroke-width="2" d="M6 23C30 23 40 38 66 38"/><circle class="ac f" cx="36" cy="21" r="3"/>',
+  ink: .8,                                  // how strongly a line's core is drawn: at least 3 to 1 on the panel (held by a test)
+  places: (g, W, H, now) => places(g, W, H, now),
+  draw(x, m, t, C, lit) {
+    const on = l => !lit || lit.has(l.a) && lit.has(l.b);
+    for (const l of m.links) {
+      x.globalAlpha = on(l) ? (l.live ? .6 : .32) : .08; x.strokeStyle = C[l.k] || C.m; x.lineWidth = 1.2 + Math.sqrt(l.v) * 1.4;
+      trace(x, l.p); x.stroke();
+      x.globalAlpha = on(l) ? LOOKS.forge.ink : .08; x.lineWidth = 1.4; x.stroke();
+    }
+    x.globalCompositeOperation = C.light ? "source-over" : "lighter";
+    each(m, t, 130, (l, s) => {
+      x.globalAlpha = on(l) ? 1 : .15;
+      if (C.light) {                      // a glow is not to be seen on paper: a bead with a white rim
+        const q = along(l.p, s); x.beginPath(); x.arc(q[0], q[1], 4.6, 0, 7); x.fillStyle = "#fff"; x.fill();
+        x.beginPath(); x.arc(q[0], q[1], 3.2, 0, 7); x.fillStyle = C[l.k] || C.m; x.fill();
+        return;
+      }
+      const g = sprite(C[l.k] || C.m);
+      for (let k = 0; k < 7; k++) { const q = along(l.p, s - k * 4), z = 16 - k * 1.8; x.globalAlpha *= .86; x.drawImage(g, q[0] - z / 2, q[1] - z / 2, z, z); }
+    });
+    x.globalCompositeOperation = "source-over";
+  },
+};
+
+// ---- on the page -----------------------------------------------------------------------------
+const STORE = "fr.dash";
+let page = null;                                            // the one that is open
+
+function recall() {
+  try {
+    const k = JSON.parse(localStorage.getItem(STORE) || "{}") || {};
+    return {k, S: state({name: typeof k.name === "string" ? k.name : START, lay: known(k.lay) || READY[START](),
+      dirty: !!k.dirty, bare: !!k.bare, nokey: !!k.nokey, look: LOOKS[k.look] ? k.look : "", std: LOOKS[k.std] ? k.std : FIRST, shut: k.shut && typeof k.shut === "object" ? k.shut : {}})};
+  } catch (e) { return {k: {}, S: state()}; }
+}
+
+async function mount(el, o) {
+  unmount();
+  const kept = recall(), quiet = window.matchMedia ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+  const G = page = {el, o, S: kept.S, d: null, saved: [], all: {}, feed: [], secs: {}, m: null, clock: 0, off: [], failed: 0, run: kept.k.run};
+  // the person's own choice of motion wins; without one the device's wish does
+  G.S.run = G.run === undefined ? !(quiet && quiet.matches) : !!G.run;
+  el.innerHTML = `<div class="dash"><div class="d-top"></div><div class="d-in"><p class="d-alarm" hidden></p><div class="d-say sr-only" role="status"></div><div class="d-lost" role="alert" hidden></div>` +
+    `<div class="d-tick" aria-hidden="true" hidden><div><span></span><span></span></div></div><section class="d-styles" aria-label="Style" hidden></section>` +
+    `<section class="d-custom" aria-label="Customize" hidden></section><div class="d-tray" role="group" aria-label="Minimized panels" hidden></div>` +
+    `<div class="d-grid"></div><p class="d-empty" hidden></p></div></div>`;
+  const q = s => el.querySelector(s);
+  G.root = q(".dash");
+  const on = (t, e, f, op) => { t.addEventListener(e, f, op); G.off.push(() => t.removeEventListener(e, f, op)); };
+  on(G.root, "click", e => { const b = e.target.closest("[data-do]"); if (b && G.root.contains(b)) run(b.dataset.do); });
+  on(G.root, "keydown", e => { if (e.key === "Enter" && e.target.id === "dash-name") { e.preventDefault(); run("save"); } });
+  if (quiet && quiet.addEventListener) on(quiet, "change", () => { if (G.run === undefined) { G.S = {...G.S, run: !quiet.matches}; show(""); } });
+  on(window, "keydown", e => {
+    const a = e.target;
+    if (G.S.nokey) return;
+    if ((e.key !== "h" && e.key !== "H") || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName || "")) || o.busy && o.busy()) return;
+    run("bare");
+  });
+  on(document, "visibilitychange", () => { if (!document.hidden) ask(); });
+  on(G.root, "dragstart", e => { const s = e.target.closest && e.target.closest(".d-pn"); if (!s || !G.S.edit) return;
+    G.drag = s.dataset.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", PANELS[G.drag] || ""); });
+  on(G.root, "dragover", e => { if (G.drag && e.target.closest(".d-pn")) e.preventDefault(); });
+  on(G.root, "drop", e => { const s = e.target.closest(".d-pn"); if (!G.drag || !s) return; e.preventDefault(); run(`drop:${G.drag}:${s.dataset.id}`); G.drag = ""; });
+  on(G.root, "dragend", () => { G.drag = ""; });
+  const theme = new MutationObserver(() => { G.C = null; G.dirty = true; });
+  theme.observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
+  const size = new ResizeObserver(() => { if (page === G && G.box) { mapShow(); } });
+  G.off.push(() => theme.disconnect(), () => size.disconnect(), () => { clearTimeout(G.timer); cancelAnimationFrame(G.raf); });
+  G.size = size;
+
+  function keep() {
+    try { localStorage.setItem(STORE, JSON.stringify({name: G.S.name, lay: G.S.lay, dirty: G.S.dirty, bare: G.S.bare, shut: G.S.shut, nokey: G.S.nokey, run: G.run, look: G.S.look, std: G.S.std})); } catch (e) { /* private window */ }
+  }
+  const say = t => { q(".d-say").textContent = t; };
+  function put(e, html) { if (e.__html === html) return false; e.innerHTML = html; e.__html = html; return true; }
+
+  /* One click. The ones that need the router come first; the rest is act(). */
+  async function run(cmd) {
+    const name = cmd.slice(cmd.indexOf(":") + 1);
+    try {
+      if (cmd === "save") {
+        const want = ((q("#dash-name") || {}).value || "").trim().split(/\s+/).join(" ");
+        if (!want) { (q("#dash-name") || el).focus(); return o.toast("Give the layout a name first", true); }
+        const find = l => l.find(x => x.name.toLowerCase() === want.toLowerCase()), knew = find(G.saved);
+        const there = (await o.api("dash/layouts")).layouts;  // another browser may have been here
+        if (page !== G) return;                               // G.saved stays as it was until a yes, or the next Save would not ask
+        const same = find(there), new2 = same && knew && same.at !== knew.at;
+        if (same && (same.name !== G.S.name || new2 || !knew) && !confirm(new2 ? `${same.name} was changed by another browser since. Replace it?` : `Replace the layout ${same.name}?`)) return;
+        G.saved = (await o.api("dash/layouts", {method: "POST", body: {name: want, layout: G.S.lay, replace: !!same}})).layouts;
+        if (page !== G) return;
+        G.S = {...G.S, name: want, dirty: false}; keep(); show(cmd);
+        return o.toast(`Saved as ${G.S.name}`);
+      }
+      if (cmd.startsWith("delete:")) {
+        if (!confirm(`Delete the layout ${name} for every browser? This cannot be undone.`)) return;
+        G.saved = (await o.api("dash/layouts/delete", {method: "POST", body: {name}})).layouts;
+        if (page !== G) return;
+        if (G.S.name === name) G.S = {...G.S, name: START, dirty: true};      // what is shown stays
+        keep(); show(cmd);
+        return o.toast(`${name} is deleted`);
+      }
+      if (cmd.startsWith("std:")) {
+        G.all = await o.api("dash/settings", {method: "POST", body: {style: name}});
+        if (page !== G) return;
+        G.S = relook(G.S, {std: G.all.style}); keep(); show(cmd);
+        return o.toast(`${LOOKS[name].name} is the style of every browser that did not choose one`);
+      }
+      if (cmd.startsWith("first:")) {
+        G.all = await o.api("dash/settings", {method: "POST", body: {first_page: name}});
+        if (page === G) show(cmd);
+        return o.toast(`${name} opens first now, in every browser`);
+      }
+    } catch (e) { return o.toast(e.stale ? "The layout was not saved: the page was left" : e.message, true); }
+    if (cmd === "ask") return ask(true);
+    const was = G.S;
+    G.S = act(G.S, cmd, G.saved);
+    if (G.S === was) { if (cmd === "undo") o.toast(G.have ? `${was.name} is not on the router any more. Save your layout to keep it.` : "The saved layouts were not read yet: try again in a moment.", true); return; }
+    if (cmd === "run") G.run = G.S.run;                    // only this click is a choice of motion
+    keep(); show(cmd);
+    if (cmd.startsWith("mini:")) say(`${PANELS[name]} is minimized`);
+    else if (cmd.startsWith("restore:")) say(`${PANELS[name]} is back`);
+    else if (cmd === "bare") say(G.S.bare ? "Controls are hidden. The button Show controls brings them back." : "Controls are shown");
+  }
+
+  /* Everything but the numbers. The focus goes to the same button, or to the one that undoes it. */
+  function show(cmd) {
+    const S = G.S, had = document.activeElement && G.root.contains(document.activeElement) ? document.activeElement : null;
+    const typed = q("#dash-name") ? q("#dash-name").value : null;
+    G.root.classList.toggle("bare", S.bare); G.root.classList.toggle("wall", S.lay.wall);
+    G.root.classList.toggle("cp", S.lay.compact); G.root.classList.toggle("editing", S.edit && !S.bare);
+    document.body.classList.toggle("dash-bare", S.bare || !has(S, "menu"));
+    if (G.root.dataset.look !== seen(S)) { G.root.dataset.look = el.dataset.look = seen(S); G.C = null; }
+    const st = q(".d-styles"), sh = stylesHtml(S); put(st, sh); st.hidden = !sh;
+    tick();
+    put(q(".d-top"), barHtml(S, null)); figures();
+    const c = q(".d-custom"), html = customHtml(S, G.saved, G.d, G.all);
+    if (put(c, html) && typed !== null && q("#dash-name") && cmd !== "save" && !/^(load|ready|delete):/.test(cmd || "")) q("#dash-name").value = typed;
+    c.hidden = !html;
+    const t = q(".d-tray"), tray = trayHtml(S); put(t, tray); t.hidden = !tray;
+    const grid = q(".d-grid"), vis = visible(S);
+    for (const id of Object.keys(G.secs)) if (!vis.some(p => p[0] === id)) {
+      if (id === "flow") { size.disconnect(); G.box = G.cv = G.m = null; }
+      G.secs[id].remove(); delete G.secs[id];
+    }
+    vis.forEach(([id, w, h], i) => {
+      let s = G.secs[id];
+      if (!s) {
+        s = G.secs[id] = document.createElement("section");
+        s.className = "d-pn p-" + id; s.dataset.id = id; s.setAttribute("aria-labelledby", "dash-h-" + id);
+        s.innerHTML = `<div class="d-ph"></div><div class="d-pb"${id === "flow" ? "" : ' tabindex="0" role="group" aria-labelledby="dash-h-' + id + '"'}></div>`;
+        if (id === "flow") {
+          s.lastChild.innerHTML = `<div class="d-map"><canvas aria-hidden="true"></canvas><div class="d-nodes"></div><p class="d-none" hidden></p><p class="d-err" hidden></p><div class="d-picked" hidden></div></div>`;
+          G.box = s.querySelector(".d-map"); G.cv = s.querySelector("canvas"); size.observe(G.box);
+        }
+      }
+      if (grid.children[i] !== s) grid.insertBefore(s, grid.children[i] || null);
+      s.style.setProperty("--w", w); s.style.setProperty("--h", h);
+      s.dataset.w = w >= 6 ? "wide" : "small"; s.dataset.half = w <= 6 ? "yes" : "no"; s.draggable = S.edit && !S.bare;
+      put(s.firstChild, headHtml(S, id));
+    });
+    const e = q(".d-empty"); e.hidden = vis.length > 0; e.textContent = vis.length ? "" : emptyText(S);
+    bodies();
+    // a button that was rebuilt, or that stands in a panel that moved, has lost it
+    if (had && had.isConnected && !had.closest("[hidden]")) { if (document.activeElement !== had) had.focus({preventScroll: true}); } else if (had) {
+      const id = (cmd || "").slice((cmd || "").indexOf(":") + 1), undo = {mini: "restore:", restore: "mini:"}[(cmd || "").split(":")[0]];
+      const to = had.id === "dash-name" ? q("#dash-name") : button(had.dataset.do) || undo && button(undo + id) || button("edit") || button("bare");
+      if (to) to.focus();
+    }
+  }
+  /* The figures of the top alone, so that its buttons stay the same ones. */
+  function figures() {
+    const set = (e, t) => { if (e && e.textContent !== t) e.textContent = t; }, a = q(".d-alarm"), al = alarm(G.S, G.d);
+    set(q(".d-title h2"), headline(G.d)); set(q(".d-speed .num"), G.d ? fmtN(G.d.tps) : "–"); set(a, al); a.hidden = !al;
+  }
+  /* Its text changes in place, so that the line does not start over with every answer. */
+  function tick() { const t = q(".d-tick"), h = tickHtml(G.S, G.d), run = t.firstChild; put(run.firstChild, h); put(run.lastChild, h); run.classList.toggle("run", G.S.run && !G.failed); t.hidden = !h; }
+  function bodies() {
+    const sel = window.getSelection && getSelection(), held = Object.values(G.secs).some(s => sel && !sel.isCollapsed && s.lastChild.contains(sel.anchorNode));
+    G.held = held ? G.held || Date.now() : 0;
+    for (const id of Object.keys(G.secs)) {
+      if (id === "flow") { mapShow(); continue; }
+      const b = G.secs[id].lastChild;
+      // text somebody is selecting is left alone, for half a minute
+      if (held && b.contains(sel.anchorNode) && Date.now() - G.held < 30000) continue;
+      put(b, bodyHtml(id, G.d, G.S, G.feed));
+    }
+  }
+  function mapShow() {
+    if (!G.box) return;
+    const W = G.box.clientWidth, H = G.box.clientHeight, no = G.box.querySelector(".d-none"), pk = G.box.querySelector(".d-picked");
+    if (!W || !H) return;
+    const g = G.d ? graph(G.d, G.S) : {nodes: [], edges: [], more: {}};
+    G.m = LOOKS[seen(G.S)].places(g, W, H, G.d ? G.d.ts : 0);
+    if (G.S.sel && !G.m.P[G.S.sel]) G.S = {...G.S, sel: ""};
+    const nd = G.box.querySelector(".d-nodes"), a = document.activeElement, had = nd.contains(a) ? a.dataset.do : "";
+    if (put(nd, nodesHtml(G.S, G.m)) && had) { const b = [...nd.children].find(x => x.dataset.do === had); if (b) b.focus(); }
+    const src = G.d ? trouble(G.d, "day") : {say: ""}, err = G.box.querySelector(".d-err");
+    err.textContent = src.say; err.hidden = !src.say;
+    no.hidden = g.nodes.length > 0 || src.blank;
+    no.textContent = !G.d ? "Asking the router…" : G.d.map.nodes.length ? hidden : G.d.day ? "No traffic in the last 24 hours." : adding;
+    const pick = G.d ? pickedHtml(G.S, G.m, G.d) : ""; put(pk, pick); pk.hidden = !pick;
+    G.lit = route(G.S.sel, G.m); G.dirty = true;
+  }
+  function paint() {
+    const cv = G.cv, m = G.m;
+    if (!cv || !m) return;
+    const W = G.box.clientWidth, H = G.box.clientHeight, dpr = Math.min(1.5, window.devicePixelRatio || 1), w = Math.round(W * dpr), h = Math.round(H * dpr);
+    if (!w || !h) return;
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    if (!G.C) {
+      const st = getComputedStyle(G.root), v = k => st.getPropertyValue(k).trim();
+      G.C = {light: st.colorScheme === "light", font: st.getPropertyValue("--num-font").trim() || "sans-serif"};
+      for (const k of ["m", "t", "r", "tk"]) G.C[k] = v("--d-" + k);
+      for (const [k, n] of [["bg", "--bg"], ["pn", "--panel"], ["ln", "--line"], ["fg", "--fg"], ["dim", "--fg-2"], ["ac", "--accent"]]) G.C[k] = v(n);
+    }
+    const x = cv.getContext("2d");
+    x.setTransform(dpr, 0, 0, dpr, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = "source-over"; x.setLineDash([]);
+    x.clearRect(0, 0, W, H); x.lineCap = "round"; x.lineJoin = "round";
+    x.textAlign = "left"; LOOKS[seen(G.S)].draw(x, m, G.clock, G.C, G.lit, {W, H, d: G.d});
+  }
+  // at most 30 pictures a second, none while nothing moves; a hidden page gets no frames at all
+  function frame(ts) {
+    if (page !== G) return;
+    G.raf = requestAnimationFrame(frame);
+    if (ts - (G.at || 0) < 31) return;
+    const dt = Math.min(.1, (ts - (G.at || ts)) / 1000);
+    G.at = ts;
+    const moves = G.S.run && !G.failed && G.m && G.m.links.some(l => l.live);
+    if (moves) G.clock += dt;
+    if (moves || G.dirty) { G.dirty = false; paint(); }
+  }
+  async function ask(again) {
+    clearTimeout(G.timer);
+    if (page !== G) return;
+    if ((!G.asking || again === true) && !document.hidden) {
+      const my = G.turn = (G.turn || 0) + 1;                // "Try again" does not wait for one that hangs
+      G.asking = true;
+      let wait;
+      try {
+        // a router that takes the question and never answers is lost too
+        const ctl = typeof AbortController === "undefined" ? null : new AbortController();
+        const late = new Promise((_, no) => (function arm(from) { wait = setTimeout(() => {
+          if (Date.now() - from > 12000) return arm(Date.now());        // the page stood still, for instance while it asked for the key
+          no(new Error("nothing came back in 10 seconds")); if (ctl) ctl.abort(); }, 10000); })(Date.now()));
+        const d = await Promise.race([o.api("dash", ctl ? {signal: ctl.signal} : {}), late]);
+        if (page !== G || my !== G.turn) return;
+        if (!d.map || !d.requests) throw new Error("the answer is not a dashboard");
+        G.feed = [...news(G.d, d), ...G.feed].slice(0, 30);
+        const same = G.d && JSON.stringify(G.d.models.map(m => m.model)) === JSON.stringify(d.models.map(m => m.model));
+        G.d = d; G.failed = 0; G.denied = false;
+        figures(); tick();
+        if (!G.have) loadSaved();
+        if (G.S.edit && !same && !(document.activeElement && document.activeElement.id === "dash-name")) show("data"); else bodies();
+      } catch (e) {
+        if (e && e.stale || page !== G || my !== G.turn) return;
+        G.failed = G.failed || Date.now() / 1000; G.why = e.message;
+        G.denied = e.status === 401 || e.status === 403;     // asking again would only ask for the key again
+      } finally { clearTimeout(wait); if (my === G.turn) G.asking = false; }
+      const lost = q(".d-lost"), there = lost.contains(document.activeElement);
+      if (there && !G.failed) (button("edit") || button("bare")).focus();
+      lost.hidden = !G.failed; G.root.classList.toggle("lost", !!G.failed);
+      put(lost, G.failed ? `No answer from the router since ${clock(G.failed)}: ${esc(G.why)}. ${G.d ? "The numbers are the last ones it gave." : ""} ${btn("ask", "Try again", {cls: "sm"})}` : "");
+    }
+    if (!G.denied) G.timer = setTimeout(ask, G.failed ? 5000 : 2000);
+    if (G.failed) tick();                                   // its line stands still too
+  }
+  /* The saved layouts and the settings: another browser may have changed them. */
+  function loadSaved() {
+    if (Date.now() - (G.tried || 0) < 20000) return;
+    G.tried = Date.now();
+    Promise.all([o.api("dash/layouts"), o.api("dash/settings")]).then(([l, s]) => {
+      if (page !== G) return;
+      G.saved = l.layouts || []; G.all = s; G.have = true;
+      if (LOOKS[s.style] && s.style !== G.S.std) { G.S = relook(G.S, {std: s.style}); keep(); }
+      if (!G.S.dirty && !READY[G.S.name]) {
+        const x = G.saved.find(y => y.name === G.S.name), n = x && known(x.layout);
+        G.S = n ? {...G.S, lay: n} : {...G.S, name: START, dirty: true};
+        keep();
+      }
+      show("");
+    }).catch(e => { if (!(e && e.stale) && page === G && !G.told) { G.told = true; o.toast("The saved layouts could not be read: " + e.message, true); } });
+  }
+  function button(cmd) { return [...G.root.querySelectorAll("[data-do]")].find(b => b.dataset.do === cmd); }
+
+  show("");
+  G.raf = requestAnimationFrame(frame);
+  ask();
+}
+function unmount() {
+  if (!page) return;
+  const G = page;
+  page = null;
+  G.off.forEach(f => f());
+  document.body.classList.remove("dash-bare");
+  delete G.el.dataset.look;
+}
+
+const Dash = {LOOKS, seen, stylesHtml, tickHtml, columns, curve, sprite, each, trace, KEEP, MAX_DOTS, mount, unmount, PANELS, PARTS, READY, FULL, SECTIONS, LAYERS, state, act, known, visible, barHtml, trayHtml, customHtml,
+  headHtml, bodyHtml, emptyText, headline, alarm, trouble, news, graph, fold, places, route, nodesHtml, pickedHtml, fmtN, fmtMs, fmtDur, fmtB, esc, poly, along};
+if (typeof module !== "undefined" && module.exports) module.exports = Dash; else root.Dash = Dash;
+})(typeof window === "undefined" ? globalThis : window);

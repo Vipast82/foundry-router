@@ -189,6 +189,47 @@ async def ui_forge_css():
                         headers={"cache-control": "no-cache"})
 
 
+# v0.181.402: the live dashboard
+@router.get("/ui/dash.css")
+async def ui_dash_css():
+    return FileResponse(STATIC_DIR / "dash.css", media_type="text/css",
+                        headers={"cache-control": "no-cache"})
+
+
+@router.get("/ui/dash.js")
+async def ui_dash_js():
+    return FileResponse(STATIC_DIR / "dash.js", media_type="text/javascript",
+                        headers={"cache-control": "no-cache"})
+
+
+# v0.181.402: its looks, and the free fonts of five of them (SIL Open Font License, each with its
+# licence): the page asks the internet for nothing
+@router.get("/ui/dash_looks.js")
+async def ui_dash_looks_js():
+    return FileResponse(STATIC_DIR / "dash_looks.js", media_type="text/javascript",
+                        headers={"cache-control": "no-cache"})
+
+
+@router.get("/ui/styles.css")
+async def ui_styles_css():
+    return FileResponse(STATIC_DIR / "styles.css", media_type="text/css",
+                        headers={"cache-control": "no-cache"})
+
+
+FONTS = ("ChakraPetch-Regular.ttf", "ChakraPetch-SemiBold.ttf", "Oxanium.ttf", "Manrope.ttf",
+         "JetBrainsMono.ttf", "Overpass.ttf", "OFL-ChakraPetch.txt", "OFL-Oxanium.txt",
+         "OFL-Manrope.txt", "OFL-JetBrainsMono.txt", "OFL-Overpass.txt")
+
+
+@router.get("/ui/fonts/{name}")
+async def ui_font(name: str):
+    if name not in FONTS:
+        return JSONResponse({"error": "no such font"}, status_code=404)
+    return FileResponse(STATIC_DIR / "fonts" / name,
+                        media_type="font/ttf" if name.endswith(".ttf") else "text/plain",
+                        headers={"cache-control": "public, max-age=604800"})
+
+
 @router.get("/ui/kit.js")
 async def ui_kit_js():
     return FileResponse(STATIC_DIR / "kit.js", media_type="text/javascript",
@@ -635,6 +676,7 @@ async def activity(request: Request):
         "SELECT ts, persona, client_model, mode, status, duration_ms, models_used "
         "FROM request_log ORDER BY id DESC LIMIT 8")
 
+    from ..perf_history import MAX_ESTIMATED_DECODE_TPS
     # Measured performance per model (decode + prefill tok/s, cold-load, and the
     # last-call snapshot), joined onto what's active/loaded so the Live view shows
     # it at a glance. Backend-agnostic: identical numbers whether the call was
@@ -664,11 +706,16 @@ async def activity(request: Request):
         a = _eff.get(model_id)
         return round(a["tok"] / (a["ms"] / 1000), 1) if a and a["ms"] else 0.0
 
+    def _real(model_id, tps):
+        """0 for a speed worked out from an answer that arrived in one go (v0.181.402)."""
+        return 0.0 if tps > MAX_ESTIMATED_DECODE_TPS and _tsrc.get(model_id) != "server" else tps
+
     def _perf(model_id):
         row = svc.registry.get(model_id) or {}
 
         def r1(k):
-            return round(row.get(k) or 0.0, 1)
+            v = row.get(k) or 0.0
+            return round(_real(model_id, v) if k in ("eval_tps_avg", "last_eval_tps") else v, 1)
         return {
             "decode_tps": r1("eval_tps_avg"),
             "prompt_tps": r1("prompt_tps_avg"),
@@ -782,7 +829,7 @@ async def activity(request: Request):
     # measured decode rate; models with no rate yet just don't contribute.
     dec_tok = dec_time = 0.0
     for mid, agg in _eff.items():
-        dtps = (svc.registry.get(mid) or {}).get("eval_tps_avg") or 0
+        dtps = _real(mid, (svc.registry.get(mid) or {}).get("eval_tps_avg") or 0)
         if dtps and agg["tok"]:
             dec_tok += agg["tok"]
             dec_time += agg["tok"] / dtps
@@ -967,6 +1014,8 @@ async def perf_clear(request: Request):
             (f"{model} %" if model else "%",))
     if want["requests"] and not model:
         out["requests"] = await asyncio.to_thread(svc.db.delete_in_steps, "request_log", "1=1")
+    from ..dash import forget
+    forget(svc)
     scope = f"model {model}" if model else "all models"
     if backend:
         scope += f", backend {backend}"
@@ -1035,6 +1084,8 @@ async def mcp_metrics_clear(request: Request):
     from .. import mcp_metrics
     b = await request.json() if (await request.body()) else {}
     n = await asyncio.to_thread(mcp_metrics.clear, svc.db, server=(b.get("server") or None))
+    from ..dash import forget
+    forget(svc)
     svc.db.log_event("info", "admin", f"MCP metrics cleared ({n} call(s)"
                      + (f", server {b['server']}" if b.get("server") else "") + ")")
     return {"ok": True, "removed": n}
@@ -5067,6 +5118,8 @@ async def clear_usage(request: Request):
     (separate) event log so the clear itself is accountable."""
     svc = _svc(request)
     n = await asyncio.to_thread(svc.db.delete_in_steps, "request_log", "1=1")
+    from ..dash import forget
+    forget(svc)
     svc.db.log_event("info", "admin", f"usage log cleared ({n} request(s) removed)")
     return {"ok": True, "removed": n}
 

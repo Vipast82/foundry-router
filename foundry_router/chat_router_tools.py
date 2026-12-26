@@ -147,6 +147,9 @@ WRITE_DENY = [
      "dashboard"),
     (re.compile(r"^/admin/api/config/agent_leases"), "who may use which agents is set on "
      "Access -> Agent assignments"),
+    # v0.181.402: a layout is a picture of the page, made where it is seen
+    (re.compile(r"^/admin/api/dash/"), "layouts, the first page and the router's style are set "
+     "on the Dashboard page (Customize)"),
 ]
 # v0.181.371: every other admin write the chat may make, one per line. A write route that is on
 # neither list is refused, also with Full admin: a new route starts closed. Adding one here is a

@@ -88,7 +88,8 @@ class ChatResult:
     # Where the duration fields came from: "server" (the backend measured them —
     # Ollama ns timings, llama.cpp `timings`), "estimated" (the router timed the
     # stream itself because the server reports nothing — vLLM/OpenRouter; the
-    # prefill figure then includes network + queue time), or "" (no timing).
+    # prefill figure then includes network + queue time), "burst" (such an estimate that gives no
+    # writing speed; set by the pool, livecount.py), or "" (no timing).
     timing_source: str = ""
     # Where the time before the first token went (streaming llama.cpp only;
     # 0 = unknown). headers_ms: request sent -> HTTP response headers back.

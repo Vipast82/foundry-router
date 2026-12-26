@@ -22,6 +22,7 @@ import httpx
 from ..config import BackendConfig, BackendPoolConfig
 from ..db import Database
 from ..errors import describe_exception
+from ..livecount import BURST, Count, meter_of, note_whole
 from ..openrouter import is_openrouter, visible as openrouter_visible
 from .base import AllBackendsFailed, BackendPool
 from .protocols import BaseProtocol, ChatResult, ProtocolError, make_protocol
@@ -697,6 +698,9 @@ class InternalPool(BackendPool):
                         "client": c.get("client", ""), "addr": c.get("addr", ""),
                         "persona": c.get("persona", ""),
                         "progress": c.get("progress"),
+                        # v0.181.402: what it has written so far (None: asked for in one piece)
+                        "written": round(c["count"].tokens) if c.get("count") else None,
+                        "tps": c["count"].speed() if c.get("count") else None,
                         "phase": ("generating" if c.get("generating") else
                                   "reading prompt" if (c.get("progress") or {}).get("prefill")
                                   else "writing tool call" if c.get("progress")
@@ -779,9 +783,11 @@ class InternalPool(BackendPool):
                 csettings = {"options": options, "max_tokens": max_tokens, "think": think,
                              "format": fmt, "keep_alive": keep_alive}
                 try:
+                    sent = time.monotonic()
                     result = await s.protocol.chat(model, messages, tools=tools,
                                                    options=options, max_tokens=max_tokens,
                                                    keep_alive=keep_alive, think=think, fmt=fmt)
+                    note_whole(meter_of(self), (model, s.config.name), result, sent)
                     self._live_ok(s)
                     from ..budget import ended_final
                     self._settle(eid, "settled", result.prompt_tokens, result.completion_tokens,
@@ -1060,6 +1066,9 @@ class InternalPool(BackendPool):
         s.busy += 1
         self._claim_trial(s)
         calls = getattr(self, "_calls", None) or {}
+        count = Count(meter_of(self), (model, s.config.name))
+        if call_id in calls:
+            calls[call_id]["count"] = count
         try:
             if reported:
                 # admitted: clear the "queued behind N" status the client was shown
@@ -1075,9 +1084,15 @@ class InternalPool(BackendPool):
                 elif (chunk.get("content") or chunk.get("thinking")) and call_id in calls:
                     calls[call_id].pop("progress", None)
                     calls[call_id]["generating"] = True
+                count.chunk(chunk)
                 if chunk.get("tool_calls"):
                     tools_seen.extend(chunk["tool_calls"])
                 if chunk.get("done"):
+                    if chunk.get("timing_source") == "estimated" and \
+                            count.not_a_speed(chunk.get("completion_tokens") or 0,
+                                              chunk.get("reasoning_tokens") or 0,
+                                              (chunk.get("eval_duration_ns") or 0) / 1e9):
+                        chunk = {**chunk, "timing_source": BURST}
                     usage.update(pt=chunk.get("prompt_tokens") or 0,
                                  ct=chunk.get("completion_tokens") or 0)
                 if ctok is not None:

@@ -27,6 +27,7 @@ import threading
 from typing import Any, Optional
 
 from .db import Database, since, utcnow
+from .livecount import BURST, MAX_ESTIMATED
 from .objkey import key_of
 
 # Retention: how far back samples are kept (config `perf.retention_days`,
@@ -88,6 +89,10 @@ def set_run_label(db: Database, label: str) -> str:
 # No GPU this router drives prefills faster than this; a rate above it is an
 # unreported prompt-cache hit, not throughput (v0.181.211).
 MAX_PLAUSIBLE_PREFILL_TPS = 50_000.0
+# The same for a writing speed the router worked out itself from a stream (v0.181.402): about
+# 3,700 t/s was on the Live page for Claude, whose answer had arrived in one go. Such a call is
+# marked when it ends (livecount.py); figures from before are not shown above this.
+MAX_ESTIMATED_DECODE_TPS = MAX_ESTIMATED
 
 # The absolute ceiling catches only the big cache hits. Probing the brain lane
 # directly (v0.181.212) showed its server reports timings.prompt_n as the WHOLE
@@ -213,6 +218,9 @@ def record_sample(db: Database, *, model: str, backend: str = "", persona: str =
     timings.prompt_n — excludes cache hits). Prefill tok/s divides THAT by the
     prefill time; 0 falls back to prompt_tokens (Ollama reports them as one)."""
     decode_tps = _rate(completion_tokens, eval_duration_ns)
+    if timing_source == BURST:
+        # handed over at once, or a part of it hidden: the time is kept, no speed (v0.181.402)
+        decode_tps = None
     prefill_tps = _rate(prefill_tokens or prompt_tokens, prompt_eval_duration_ns)
     if prefill_tps is not None and prefill_tps > MAX_PLAUSIBLE_PREFILL_TPS:
         # Not a speed: a prompt served from the KV cache by a backend that did
@@ -391,14 +399,14 @@ def query_history(db: Database, hours: float = 72, model: Optional[str] = None,
         f"SUM(CASE WHEN finish_reason='length' THEN 1 ELSE 0 END) AS truncations, "
         f"COALESCE(SUM(completion_tokens),0) AS out_tokens, "
         f"COALESCE(SUM(prompt_tokens),0) AS in_tokens, "
-        f"SUM(CASE WHEN timing_src='estimated' THEN 1 ELSE 0 END) AS estimated "
+        f"SUM(CASE WHEN timing_src IN ('estimated','burst') THEN 1 ELSE 0 END) AS estimated "
         f"FROM perf_samples WHERE {clause}", tuple(params)) or {}
     summary = {k: agg.get(k) for k in ("samples", *_AVG_KEYS, "truncations",
                                        "out_tokens", "in_tokens", "estimated",
                                        "wait_ms", "wait_s_total", "wall_s_total")}
     tb = db.query(
-        f"SELECT CASE WHEN timing_src='server' THEN 'measured' WHEN timing_src='estimated' "
-        f"THEN 'estimated' ELSE 'unknown' END AS bucket, COUNT(*) AS n, {est_sql} "
+        f"SELECT CASE WHEN timing_src='server' THEN 'measured' WHEN timing_src IN "
+        f"('estimated','burst') THEN 'estimated' ELSE 'unknown' END AS bucket, COUNT(*) AS n, {est_sql} "
         f"FROM perf_samples WHERE {clause} GROUP BY bucket", tuple(params))
     summary["by_timing"] = {r["bucket"]: {k: r[k] for k in ("n", *_EST_KEYS)} for r in tb}
     summary["measured"] = (summary["by_timing"].get("measured") or {}).get("n", 0)
@@ -415,7 +423,7 @@ def query_history(db: Database, hours: float = 72, model: Optional[str] = None,
         f"SUM(CASE WHEN finish_reason='length' THEN 1 ELSE 0 END) AS truncations, "
         f"COALESCE(SUM(completion_tokens),0) AS out_tokens, "
         f"MAX(prompt_tokens) AS max_prompt_tokens, "
-        f"SUM(CASE WHEN timing_src='estimated' THEN 1 ELSE 0 END) AS estimated, "
+        f"SUM(CASE WHEN timing_src IN ('estimated','burst') THEN 1 ELSE 0 END) AS estimated, "
         f"MIN(ts) AS first_ts, MAX(ts) AS last_ts "
         f"FROM perf_samples WHERE {clause} "
         f"GROUP BY model, backend, COALESCE(run_label,'') "
@@ -438,7 +446,7 @@ def query_history(db: Database, hours: float = 72, model: Optional[str] = None,
     # The same speeds for the samples that were NOT measured, kept apart.
     est_rows = db.query(
         f"SELECT model, backend, COALESCE(run_label,'') AS run_label, "
-        f"CASE WHEN timing_src='estimated' THEN 'estimated' ELSE 'unknown' END AS bucket, "
+        f"CASE WHEN timing_src IN ('estimated','burst') THEN 'estimated' ELSE 'unknown' END AS bucket, "
         f"COUNT(*) AS n, {est_sql} FROM perf_samples WHERE {clause} AND "
         f"COALESCE(timing_src,'') != 'server' "
         f"GROUP BY model, backend, COALESCE(run_label,''), bucket", tuple(params))

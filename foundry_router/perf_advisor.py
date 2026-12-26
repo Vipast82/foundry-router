@@ -444,7 +444,7 @@ def _model_rules(model: str, backend: str, rows: list[dict], ctx_len: Optional[i
                 {"typical": _s(t50), "p95": _s(t95)}, scope))
 
     # 11. estimated timings
-    est = sum(1 for r in rows if r.get("timing_src") == "estimated")
+    est = sum(1 for r in rows if r.get("timing_src") in ("estimated", "burst"))
     if est / n > 0.5 and flavor not in ("", None):
         out.append(_f(
             "info", "estimated_timing", "Speed numbers for this model are estimates",

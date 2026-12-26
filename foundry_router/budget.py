@@ -682,23 +682,10 @@ def rule_usage(ledger: Ledger, rule, now: Optional[float] = None) -> dict:
             "window_note": None if window else "no window (totals shown for the last 7 days)"}
 
 
-async def monitor(svc) -> dict:
-    """Everything the Usage tab's budget monitor shows. Each figure says where
-    it comes from; values nobody reports are None ("unknown"), never 0."""
-    ledger: Ledger = svc.ledger
-    cfg = ledger.cfg
-    now = time.time()
-    # v0.181.138: a week of the ledger, read on a worker thread and the second
-    # connection (it held the one lock 2.6 s on the event loop each time the page asked)
-    import asyncio
-    read = getattr(ledger.db, "ro_query", None) or ledger.db.query
-    rows_7d = await asyncio.to_thread(read, "SELECT * FROM usage_events WHERE ts >= ?",
-                                      (now - 7 * 86400,))
-    calls = [r for r in rows_7d if r["status"] in COUNTED]
-    in5 = [r for r in calls if r["ts"] >= now - 5 * 3600]
-    in24 = [r for r in calls if r["ts"] >= now - 86400]
-
-    # accounts: every backend, plus provider accounts seen in the ledger
+async def provider_accounts(svc) -> tuple:
+    """(accounts, acct): every backend's account with what its provider says of its limits.
+    Reads nothing of the ledger; the dashboard asks for it every minute (v0.181.402).
+    acct(key, backend, kind) is the account of that key, made when it is new."""
     accounts: dict = {}
 
     def acct(key, backend, kind):
@@ -752,6 +739,27 @@ async def monitor(svc) -> dict:
         for a in accounts.values():
             if a["backend"] == c.name and caps:
                 a["foundry_caps"] = caps
+    return accounts, acct
+
+
+async def monitor(svc) -> dict:
+    """Everything the Usage tab's budget monitor shows. Each figure says where
+    it comes from; values nobody reports are None ("unknown"), never 0."""
+    ledger: Ledger = svc.ledger
+    cfg = ledger.cfg
+    now = time.time()
+    # v0.181.138: a week of the ledger, read on a worker thread and the second
+    # connection (it held the one lock 2.6 s on the event loop each time the page asked)
+    import asyncio
+    read = getattr(ledger.db, "ro_query", None) or ledger.db.query
+    rows_7d = await asyncio.to_thread(read, "SELECT * FROM usage_events WHERE ts >= ?",
+                                      (now - 7 * 86400,))
+    calls = [r for r in rows_7d if r["status"] in COUNTED]
+    in5 = [r for r in calls if r["ts"] >= now - 5 * 3600]
+    in24 = [r for r in calls if r["ts"] >= now - 86400]
+
+    # accounts: every backend, plus provider accounts seen in the ledger
+    accounts, acct = await provider_accounts(svc)
     for r in calls:
         if r["account"] and r["account"] not in accounts:
             acct(r["account"], r["backend"], "subscription" if r["paid"] else "local")

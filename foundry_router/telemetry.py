@@ -15,6 +15,7 @@ import logging
 from typing import Any, Optional
 
 from . import perf_history
+from .livecount import BURST
 
 log = logging.getLogger("foundry.telemetry")
 
@@ -29,6 +30,8 @@ def record_call(db: Any, registry: Any, *, model: str, backend: str, result: Any
     (Performance tab). A truncated reply (finish_reason=length) also raises a
     warning in the Events log. Best-effort: telemetry never breaks a request."""
     r = result
+    # v0.181.402: a stream that was handed over at once, or hid a part, gives a time but no speed
+    burst = (getattr(r, "timing_source", "") or "") == BURST
     try:
         from . import request_context
         names = [tc.get("name") for tc in (getattr(r, "tool_calls", None) or []) if tc.get("name")]
@@ -37,7 +40,7 @@ def record_call(db: Any, registry: Any, *, model: str, backend: str, result: Any
         pass
     try:
         registry.note_inference(
-            model, r.completion_tokens, r.eval_duration_ns, r.load_duration_ns,
+            model, r.completion_tokens, 0 if burst else r.eval_duration_ns, r.load_duration_ns,
             prompt_count=r.prompt_tokens,
             prompt_eval_duration_ns=r.prompt_eval_duration_ns,
             draft_n=r.draft_n, draft_n_accepted=r.draft_n_accepted,
