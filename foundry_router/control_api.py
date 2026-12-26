@@ -495,7 +495,10 @@ async def queue(request: Request, project: str):
     edits go through POST /control/api/actions (queue_approve, queue_reorder,
     queue_deps, queue_requeue)."""
     s = _op(request)
-    return _cc(request).queue_view(s["projects"], project)
+    out = _cc(request).queue_view(s["projects"], project)
+    if s.get("role") != "user" and isinstance(out, dict):
+        out["usage_hold"] = request.app.state.services.usage_guard.hold()   # v0.181.403
+    return out
 
 
 @router.get("/control/api/inbox")

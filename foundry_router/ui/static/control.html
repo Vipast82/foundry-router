@@ -3936,7 +3936,7 @@ async function qFetch(proj) {
   const [q, tr] = await Promise.all([api("queue?project=" + encodeURIComponent(proj)),
                                      api("tracks?project=" + encodeURIComponent(proj)).catch(() => null)]);
   const st = ((tr || {}).tracks || {})[proj] || null;
-  return {rows: q.tasks || [], tracks: st ? (st.tracks || []) : null};
+  return {rows: q.tasks || [], tracks: st ? (st.tracks || []) : null, usage_hold: q.usage_hold || null};
 }
 function qMergeLive(rows, proj) {
   return (rows || []).map(x => {
@@ -3961,6 +3961,7 @@ async function loadQueueBoard(force) {
     const f = await qFetch(proj);
     if (proj !== S.project) return;
     Object.assign(S.qb, {raw: f.rows, project: proj, err: "", at: nowS()});
+    S.qb.hold = f.usage_hold || null;
     if (f.tracks) S.qb.tracks = f.tracks; else if (!S.qb.tracks) S.qb.tracks = [];
     qSettleAll(f.rows);
     qRebuild();
@@ -4038,6 +4039,10 @@ function qLaneHtml(L, i) {
     ${L.next.length ? `<ol class="lane-list q-next" data-lane="${esc(L.name)}">${L.next.map((x, k) => qNextCard(x, k, L)).join("")}</ol>` : `<p class="lane-empty">No sprint waiting.</p>`}
     ${L.done ? `<div class="lane-foot">${L.done} finished or cancelled</div>` : ""}</section>`;
 }
+// v0.181.403: Claude is stopped for what runs by itself; only the owner, on the dashboard, lets it go on
+function usageHoldHtml(h) {
+  return h && h.hold ? `<div class="errbox" role="status"><b>${esc(h.reason)}.</b> The sprints keep their work and their sessions and wait. It does not end by itself. <a href="/ui#Alerts%20%26%20digest" target="_blank" rel="noopener">See why, and let it go on</a></div>` : "";
+}
 function renderQueueBoard() {
   if (QD) return;                                     // never redraw under a drag
   const projects = [...new Set([...knownProjects(), S.project].filter(Boolean))].sort();
@@ -4054,7 +4059,7 @@ function renderQueueBoard() {
   $("#qb-sum").textContent = `${started} started, ${waiting} waiting, ${lanes.length} lane${lanes.length === 1 ? "" : "s"}`;
   const focusTid = document.activeElement && document.activeElement.closest ? (document.activeElement.closest("[data-task]") || {}).dataset : null;
   const focusSel = focusTid && focusTid.task ? (document.activeElement.dataset.qmove ? `[data-qmove="${document.activeElement.dataset.qmove}"]` : document.activeElement.dataset.qgrip ? "[data-qgrip]" : document.activeElement.dataset.qopen ? ".qc-id" : "") : "";
-  body.innerHTML = (S.qb.err ? `<div class="errbox" role="alert">${esc(S.qb.err)}</div>` : "")
+  body.innerHTML = (S.qb.err ? `<div class="errbox" role="alert">${esc(S.qb.err)}</div>` : "") + usageHoldHtml(S.qb.hold)
     + (!S.project ? `<div class="ib-empty"><h2>No project reported yet.</h2><p>The lanes show here once a coordinator reports a project to Foundry.</p></div>`
       : started + waiting ? `<div class="qb-board">${lanes.map(qLaneHtml).join("")}</div>`
       : `<div class="ib-empty"><h2>The queue is empty.</h2><p>Approve sprints onto the queue in Automation; they show here in the order they will start.</p><a class="btnlink" href="/ui/automation#queue">Open the queue editor</a></div>`);
@@ -5500,7 +5505,7 @@ async function renderAllQueues() {
   }
   const got = await Promise.all(games.map(pid => qFetch(pid).then(f => ({pid, f}), e => ({pid, err: e.message}))));
   if (seq !== _aqSeq || !S.allGames || S.view !== "queue") return;      // a newer read, or left
-  const html = filter + `<div class="ag-grid">${got.map(({pid, f, err}) => {
+  const html = filter + usageHoldHtml((got.map(x => (x.f || {}).usage_hold).find(Boolean))) + `<div class="ag-grid">${got.map(({pid, f, err}) => {
     if (err) return `<section class="ag-game"><h2>${gameChip(pid)}${ownerChip(pid)}</h2><div class="errbox" role="alert">${esc(err)}</div></section>`;
     const lanes = qLanes(qMergeLive(f.rows, pid), f.tracks || []);
     return `<section class="ag-game" aria-label="Game ${esc(pid)} queue"><h2>${gameChip(pid)}${ownerChip(pid)}

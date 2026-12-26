@@ -1022,6 +1022,13 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   .clamp2 { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
             min-width:200px; max-width:520px; }
   .tb .grow { flex:1; }
+/* v0.181.403: what stops Claude (Alerts & digest, usage) */
+.ug-stop + .ug-stop { margin-top:18px; border-top:1px solid var(--line-2); padding-top:6px; }
+#usage-guard .errbox, .ug-loose { border:1px solid var(--bad); border-radius:6px; padding:8px 12px; margin:8px 0;
+  background:color-mix(in srgb, var(--bad) 12%, transparent); }
+#usage-guard fieldset { margin:10px 0; padding:6px 12px 10px; border:1px solid var(--line-2); border-radius:6px; }
+#usage-guard fieldset label { margin-right:6px; }
+#usage-guard .tscroll { overflow-x:auto; }
 </style>
 <link rel="stylesheet" href="/ui/kit.css?v=126">
 <link rel="stylesheet" href="/ui/dash.css?v=402">
@@ -1093,6 +1100,19 @@ function _authHeaders() {
 }
 function _toLogin() { location.href = "/ui/login?next=" + encodeURIComponent(location.pathname + location.search + location.hash); }
 let _keyAskedAt = 0;             // several refused requests at once ask for the key once
+function askOwnerKey() {
+  return new Promise(done => {
+    const d = document.createElement("dialog");
+    d.setAttribute("aria-labelledby", "ok-title");
+    d.innerHTML = `<form method="dialog"><h3 id="ok-title">Only the owner can do this</h3>
+      <p>Enter an admin key of this router. It is used for this one step and is not saved.</p>
+      <p><label>Admin key <input type="password" autocomplete="off" style="width:min(360px,100%)" required></label></p>
+      <p><button class="act primary" value="ok">Go on</button> <button class="act" value="" formnovalidate>Cancel</button></p></form>`;
+    d.onclose = () => { const v = d.returnValue === "ok" ? d.querySelector("input").value.trim() : ""; d.remove(); done(v); };
+    document.body.append(d);
+    d.showModal();
+  });
+}
 async function api(path, opts={}) {
   const seq = _renderSeq, sentKey = _adminKey();
   const headers = {"Content-Type": "application/json", ...(opts.headers || {}), ..._authHeaders()};
@@ -1121,6 +1141,12 @@ async function api(path, opts={}) {
         }
       }
     }
+  }
+  if (r.status === 403 && (data.code || (data.error || {}).code) === "admin_key_needed" && !(opts.headers || {})["X-Foundry-Admin-Proof"]) {
+    // usage_stop.the_owner: only the owner may do this. The key goes with this one request, is
+    // never kept, and is never taken from the one this browser has saved.
+    const key = await askOwnerKey();
+    if (key) return api(path, {...opts, headers: {...(opts.headers || {}), "X-Foundry-Admin-Proof": key}});
   }
   if (!r.ok) {
     // Never a blank message: the server's error, else its status line or body,
@@ -1947,6 +1973,8 @@ const BE_FIELDS = [
   {s: "Lane for short jobs", key: "lane_thinking", label: "thinking on", t: "check"},
   {s: "Subscription and plan limits", key: "subscription", label: "this is a paid subscription, not a local server", t: "check",
    kinds: ["openai", "llamacpp", "vllm", "unsloth"], hint: "Its models then count as paid for the guardrails. Its usage is read through a Meridian or CLIProxyAPI backend at the same address when there is one (a Meridian reading for Claude models only). With none it has no usage reading, and optional work is not admitted on it."},
+  {s: "Subscription and plan limits", key: "no_plan", label: "no subscription behind it", t: "check",
+   kinds: ["openai", "llamacpp", "vllm", "unsloth", "ollama"], hint: "For a server with models named like Claude's or ChatGPT's that is a local one, or is paid by the token. Without this tick such a server has no usage guard, and what runs by itself gets no Claude or ChatGPT from it. Only the owner can set it."},
   {s: "Subscription and plan limits", key: "call_budget_5h", label: "calls per 5 hours", t: "int", ph: "no cap",
    kinds: ["openai", "llamacpp", "vllm", "unsloth", "cliproxyapi", "meridian"]},
   {s: "Subscription and plan limits", key: "call_budget_daily", label: "calls per day", t: "int", ph: "no cap",
@@ -1971,8 +1999,9 @@ function beSummary(b) {
   return out.join(" · ") || "no limits";
 }
 async function beSave(list, msg) {
-  await api("config/backends", {method: "POST", body: list});
-  toast(msg);
+  const r = await api("config/backends", {method: "POST", body: list});
+  const notes = r.notes || [];
+  toast([msg, ...notes].join(". "), notes.length > 0);
 }
 function beRenderList(list, status) {
   const box = $("#be-list");
@@ -2013,7 +2042,7 @@ async function beTest(name, btn) {
   if (btn) { btn.disabled = true; btn.textContent = "Testing…"; }
   try {
     const r = await api("backends/test", {method: "POST", body: {name}});
-    toast(r.ok ? `${name}: answering, ${r.models} model${r.models === 1 ? "" : "s"}, ${r.latency_ms} ms` : `${name}: ${r.error}`, !r.ok);
+    toast(r.ok ? `${name}: answering, ${r.models} model${r.models === 1 ? "" : "s"}, ${r.latency_ms} ms${r.note ? ". " + r.note : ""}` : `${name}: ${r.error}`, !r.ok || !!r.note);
   } catch (e) { toast(`${name}: ${e.message}`, true); }
   if (btn) { btn.disabled = false; btn.textContent = "Test"; }
 }
@@ -7487,8 +7516,134 @@ async function tabAgentAssignments() {
 
 // Alerts & digest (alerts.py): the coordinator-down alert, which alert classes
 // are pushed to a webhook (a phone via ntfy), and the daily digest.
+// The usage safeguards (usage_guard.py, usage_stop.py): what warns, from when on, and the stop
+// that an alarm about Claude or ChatGPT sets, each its own. Only the owner may change any of it: an
+// admin's own sign-in, or without users the admin key, asked for again each time (askOwnerKey).
+const UG_FIELDS = [
+  ["cache_window_minutes", "over the last", "minutes", 5, 240, 1],
+  ["cache_min_calls", "from", "follow-up calls on", 3, 100, 1],
+  ["cache_share_pct", "when more than", "% of them read their history again", 10, 95, 1],
+  ["cache_fresh_tokens", "and that is at least", "tokens", 0, 1000000000, 10000],
+  ["trial_calls", "A new or changed backend is judged after", "follow-up calls (ChatGPT: twice as many), with no minimum of tokens", 2, 50, 1],
+  ["daily_share_pct", "more than", "% of the week within 24 hours", 1, 100, 1],
+  ["runout_from_pct", "or a pace that uses the week up before it starts over, from", "% used on", 0, 100, 1],
+  ["reading_gap_minutes", "The last usage figure counts for", "minutes when none can be read; then nothing that runs by itself gets that provider there", 10, 1440, 5],
+  ["watch_minutes", "In the first", "minutes after a passed check,", 10, 1440, 10],
+  ["watch_pct", "it stops again at a further", "% of the week", 0.5, 100, 0.5],
+  ["watch_tokens", "or at", "tokens read again (in half the share of calls above)", 0, 1000000000, 10000],
+  ["again_after_pct", "Let go on without a check, or while a pace alarm is on, it stops again at a further", "% of the week", 0.5, 100, 0.5]];
+const ugDay = t => t ? new Date(t * 1000).toLocaleString() : "—", ugN = v => Number(v || 0).toLocaleString("en-US");
+// what the router found by itself about a stop that is on, or about one that is over
+function usageFoundHtml(st, who) {
+  const ev = st.evidence || {}, c = ev.cache || {}, b = ev.backend || {};
+  const users = (ev.users || []).map(r => `<tr><td>${esc(r.who)}</td><td>${esc(r.persona || "—")}</td><td>${esc(r.client || "—")}</td><td>${esc(r.backend)}</td><td>${ugN(r.sessions)}</td><td>${ugN(r.calls)}</td><td>${ugN(r.fresh)}</td><td>${ugN(r.cached)}</td></tr>`).join("");
+  const changes = (ev.changes || []).map(x => `<li>${esc(new Date(x.ts).toLocaleString())}: ${esc(x.what || "settings")} <span class="hint">(${esc(x.how || "")})</span></li>`).join("");
+  const mer = ev.meridian ? (ev.meridian.error ? `<p>Meridian's own log: ${esc(ev.meridian.error)}</p>`
+    : `<p>Meridian's own log says why it began conversations: ${Object.entries(ev.meridian.reasons || {}).map(([k, n]) => `<code>${esc(k)}</code> ${ugN(n)} times`).join(", ") || "nothing"}</p>`) : "";
+  if (!ev.ts) return `<p class="hint">Being collected. Open this page again in a minute.</p>`;
+  return `${b.name ? `<p>Backend <b>${esc(b.name)}</b>, kind ${esc(b.type)}${b.address ? `, address ${esc(b.address)}` : ""}${b.names_conversations == null ? "" : b.names_conversations ? ", names each conversation" : ", does <b>not</b> name the conversation"}.</p>` : ""}
+      <p>Last 6 hours: ${c.cached_pct == null ? "no follow-up calls" : `${esc(c.cached_pct)}% of the tokens in ${ugN(c.calls)} follow-up calls came from the cache; ${ugN(c.again)} calls read ${ugN(c.fresh)} tokens again`}.</p>${mer}
+      ${users ? `<div class="tscroll"><table><tr><th>who, in the 24 h before</th><th>persona</th><th>key</th><th>backend</th><th>sessions</th><th>calls</th><th>new tokens</th><th>from the cache</th></tr>${users}</table></div>` : `<p>No ${esc(who)} call in the 24 hours before went through Foundry.</p>`}
+      ${changes ? `<p>Changed in the 48 hours before:</p><ul>${changes}</ul>` : `<p>No settings were changed in the 48 hours before.</p>`}`;
+}
+function usageCheckHtml(ck) {
+  const calls = (ck.calls || []).map((x, i) => `call ${i + 1}: ${ugN(x.prompt)} tokens, ${ugN(x.cached)} from the cache`).join("; ");
+  return ck.ts ? `<p>${ck.ok ? "The check passed" : "<b>The check failed</b>: " + esc(ck.why)} <span class="hint">(${esc(ugDay(ck.ts))}, ${esc(ck.backend)}, ${esc(ck.model)}; ${esc(calls)})</span></p>` : "";
+}
+function usageStopHtml(u, st) {
+  const ck = st.check || {}, ca = st.cause || {}, p = esc(st.provider), who = esc(u.names[st.provider]);
+  const pace = st.kind !== "cache";
+  const steps = [["stopped", "1. Stopped"], ["cause", "2. Cause written down"], ["checked", "3. Checked"]];
+  const at = steps.findIndex(x => x[0] === st.state);
+  return `<section class="ug-stop" data-ugstop="${p}"><div class="errbox" role="alert"><b>${who} is stopped since ${esc(ugDay(st.since))}: ${esc(st.title)}</b>
+    <p>${esc(st.detail)}</p><p>Sprints, reviews, helpers and the Lead get no ${who} and keep their work. Your own chats go on. This never ends by itself.</p>
+    ${(st.also || []).length ? `<p>Since then also: ${st.also.map(x => esc(x.title)).join("; ")}</p>` : ""}</div>
+    <p>${steps.map((x, i) => `<span class="pill ${i <= at ? "ok" : ""}">${x[1]}</span>`).join(" ")}</p>
+    <details open><summary><b>What the router found</b></summary>${usageFoundHtml(st, u.names[st.provider])}</details>
+    ${u.may ? `<fieldset><legend>Let ${who} go on</legend>
+      <p><label>What was the cause?<br><textarea data-ugi="cause" rows="3" style="width:min(720px,100%)">${esc(ca.text || "")}</textarea></label></p>
+      <p><label>What did you change${pace ? "" : " (optional)"}? For example fewer agents, a fix, or a new limit below.<br><textarea data-ugi="change" rows="2" style="width:min(720px,100%)">${esc(ca.change || "")}</textarea></label></p>
+      <p><button class="act" data-ugdo="cause">Save the cause</button>
+        <button class="act" data-ugdo="check" ${at < 1 ? "disabled" : ""}>Run the check</button>
+        <button class="act primary" data-ugdo="resume" ${at < 2 ? "disabled" : ""}>Let ${who} go on</button></p>
+      <p class="hint">The check is four short ${who} calls on that backend, about 45,000 tokens. Each must read the history before it from the cache${st.provider === "gpt" ? "; one may miss it" : ""}.</p>
+      ${usageCheckHtml(ck)}
+      <details><summary>Let it go on without a check</summary><p>It is written down, and ${who} stops again at a further ${esc(u.settings.again_after_pct)}% of the week. Type <code>${esc(st.confirm)}</code></p>
+        <p><input data-ugi="confirm" style="width:min(420px,100%)" autocomplete="off" aria-label="The sentence to type"> <button class="act danger" data-ugdo="override">Let it go on without a check</button></p></details></fieldset>`
+    : `<p><b>To let ${who} go on:</b> ${esc(u.need)}. ${u.code === "protect_first" ? `<a href="#Clients%20%26%20Keys">Open Clients &amp; Keys</a>` : ""}</p>`}
+    <p class="hint">When the sign-in or the key is lost: on the router's own machine, <code>${esc(u.command)}</code> does it. It asks for the cause and is written down here.</p></section>`;
+}
+function usageGuardCard(u) {
+  const s = u.settings, pct = v => v == null ? "—" : Math.round(v * 10) / 10 + "%", off = u.may ? "" : "disabled";
+  const num = keys => UG_FIELDS.filter(f => keys.includes(f[0])).map(([k, before, after, min, max, step]) =>
+    `<label>${before} <input type="number" data-ug="${k}" min="${min}" max="${max}" step="${step}" ${off} style="width:${/tokens/.test(k) ? 120 : 70}px" value="${esc(s[k])}"> ${after}</label>`).join(" ");
+  const box = (k, text) => `<label style="display:block"><input type="checkbox" data-ug="${k}" ${off} ${s[k] ? "checked" : ""}> ${text}</label>`;
+  const alarms = (u.alarms || []).filter(a => !(u.stops || []).some(s => s.alarm === a.id)).map(a => `<li><b>${esc(a.title)}</b> <span class="hint">since ${esc(ugDay(a.since))}</span><br>${esc(a.detail)}</li>`).join("");
+  const pace = Object.entries(u.pace || {}).map(([who, p]) => `<tr><td>${esc(who)}</td><td>${pct(p.used)}</td><td>${pct(p.day)}</td><td class="nw">${esc(ugDay(p.runs_out_at))}</td><td class="nw">${esc(ugDay(p.resets_at))}</td></tr>`).join("");
+  const loose = (u.readings || []).filter(r => r.unguarded).map(r => `<div class="errbox" role="alert"><b>${esc(r.backend)} is unguarded for ${esc(u.names[r.provider])}:</b> its weekly usage cannot be read (${esc(r.unguarded)}). Nothing that runs by itself gets ${esc(u.names[r.provider])} there until it can.</div>`).join("");
+  const trials = Object.entries(u.trials || {}).map(([n, t]) => `${esc(n)} (${esc(t.why)})`).join(", ");
+  const went = Object.entries(u.allow || {}).map(([p, al]) => `<p><span class="pill warn">${esc(u.names[p])} was let go on</span> by ${esc(al.by)} ${esc(ugDay(al.ts))}${al.how === "override" ? " without a check" : ""}.</p>`).join("");
+  const past = (u.past || []).map(st => `<details><summary>${esc(u.names[st.provider])}, ${esc(ugDay(st.since))} to ${esc(ugDay(st.ended))}: ${esc(st.title)} <span class="hint">(${st.how === "override" ? "let go on without a check" : "checked"}, ${esc(st.by)})</span></summary>
+    <p>${esc(st.detail)}</p><p><b>Cause:</b> ${esc((st.cause || {}).text || "none written down")}${(st.cause || {}).change ? `<br><b>Changed:</b> ${esc(st.cause.change)}` : ""}</p>${usageCheckHtml(st.check || {})}${usageFoundHtml(st, u.names[st.provider])}</details>`).join("");
+  const log = (u.log || []).map(l => `<tr><td class="nw">${esc(ugDay(l.ts))}</td><td>${esc(l.actor)}</td><td>${esc(l.what)}</td><td class="hint">${esc(String(l.detail || "").slice(0, 300))}</td></tr>`).join("");
+  return `<div class="card" id="usage-guard"><div class="card-h">Usage safeguards</div>
+    ${(u.stops || []).map(st => usageStopHtml(u, st)).join("")}${loose}
+    <p class="hint">An alarm about Claude or ChatGPT stops that one for everything that runs by itself, until you let it go on here. The other one goes on, and no stopped call is sent to it.</p>
+    ${went}
+    ${alarms ? `<ul>${alarms}</ul>` : (u.stops || []).length ? "" : `<p>No alarm is on.</p>`}
+    ${trials ? `<p>On trial: ${trials}.</p>` : ""}
+    ${box("enabled", "Usage safeguards on")}
+    <fieldset><legend>History read again</legend>
+      ${box("cache_alarm", "Stop when conversations are paid for again on every call instead of coming from the prompt cache")}
+      <p>${num(["cache_window_minutes", "cache_min_calls", "cache_share_pct", "cache_fresh_tokens"])}</p><p>${num(["trial_calls"])}</p></fieldset>
+    <fieldset><legend>The week used up too fast</legend>
+      ${box("pace_alarm", "Stop at a pace the week cannot carry, whatever the reason")}
+      <p>${num(["daily_share_pct", "runout_from_pct"])}</p><p>${num(["reading_gap_minutes"])}</p></fieldset>
+    <fieldset><legend>After you let it go on</legend><p>${num(["watch_minutes", "watch_pct", "watch_tokens"])}</p><p>${num(["again_after_pct"])}</p></fieldset>
+    <p>${u.may ? `<button class="act primary" id="ug-save">Save usage safeguards</button>` : `<span class="hint">To change these: ${esc(u.need)}.</span>`}</p>
+    ${pace ? `<div class="tscroll"><table><tr><th>subscription</th><th>week used</th><th>in the last 24 h</th><th>used up at this pace</th><th>starts over</th></tr>${pace}</table></div>` : `<p class="hint">No weekly usage read yet.</p>`}
+    ${past ? `<h4>Stops that are over</h4>${past}` : ""}
+    ${log ? `<details><summary>What was stopped, checked and let go on</summary><div class="tscroll"><table>${log}</table></div></details>` : ""}
+  </div>`;
+}
+function usageGuardWire() {
+  const on = (id, fn) => { const b = $(id); if (b) b.onclick = () => fn(b); };
+  on("#ug-save", () => {
+    const body = {};
+    document.querySelectorAll("[data-ug]").forEach(i => { body[i.dataset.ug] = i.type === "checkbox" ? i.checked : +i.value; });
+    run(api("usage-guard", {method: "PUT", body}));
+  });
+  document.querySelectorAll("[data-ugstop]").forEach(box => box.querySelectorAll("[data-ugdo]").forEach(b => { b.onclick = async () => {
+    const what = b.dataset.ugdo, body = {provider: box.dataset.ugstop}, label = b.textContent;
+    if (what === "cause") box.querySelectorAll('[data-ugi="cause"],[data-ugi="change"]').forEach(i => { body[i.dataset.ugi] = i.value; });
+    if (what === "override") body.confirm = box.querySelector('[data-ugi="confirm"]').value;
+    b.disabled = true;
+    if (what === "check") b.textContent = "Checking, up to a few minutes";
+    const mine = _ugTyped[body.provider] || {};
+    try {
+      const v = await api("usage-guard/" + what, {method: "POST", body});
+      const ck = ((v.stops || []).find(s => s.provider === body.provider) || {}).check || {};
+      toast(what === "cause" ? "Cause saved" : what === "check" ? (ck.ok ? "The check passed" : "The check failed: " + (ck.why || "")) : "It goes on", what === "check" && !ck.ok);
+      if (what === "cause") { delete mine.cause; delete mine.change; } else if (what !== "check") delete _ugTyped[body.provider];
+      if (current === "Alerts & digest") render();
+    } catch (e) {
+      b.disabled = false; b.textContent = label;
+      if (!e.stale) toast(e.message, true);
+      // the server went back a step, or somebody else ended it: show what is true now
+      if (e.status === 409 && current === "Alerts & digest") render();
+    }
+  }; }));
+  // what is being typed stays when the page is drawn again (a check that ends, another panel)
+  document.querySelectorAll("[data-ugstop]").forEach(box => box.querySelectorAll("[data-ugi]").forEach(i => {
+    const had = (_ugTyped[box.dataset.ugstop] || {})[i.dataset.ugi];
+    if (had !== undefined) i.value = had;
+    i.oninput = () => { (_ugTyped[box.dataset.ugstop] = _ugTyped[box.dataset.ugstop] || {})[i.dataset.ugi] = i.value; };
+  }));
+}
+const _ugTyped = {};
+
 async function tabAlerts() {
-  const [d, g] = await Promise.all([api("alerts/settings"), api("alerts/digests?limit=7")]);
+  const [d, g, ug] = await Promise.all([api("alerts/settings"), api("alerts/digests?limit=7"), api("usage-guard")]);
   const s = d.settings, labels = d.labels || {};
   const fmtTs = t => t ? new Date(t * 1000).toLocaleString() : "—";
   const co = s.coordinator || {};
@@ -7518,8 +7673,10 @@ async function tabAlerts() {
         <button class="act" id="al-test" title="One alert in the control center, and a push to the webhook right now">Send test alert</button>
         <button class="act" id="al-digest" title="Build a digest of the last 24 h now">Build digest now</button></p>
     </div>
+    ${usageGuardCard(ug)}
     <div class="card"><div class="card-h">Recent pushes</div>${outbox ? `<div class="tscroll"><table><tr><th>when</th><th>class</th><th>title</th><th>status</th><th>last error</th></tr>${outbox}</table></div>` : '<p class="hint">Nothing pushed yet.</p>'}</div>
     <div class="card"><div class="card-h">Last 7 digests</div>${digests || '<p class="hint">No digest yet.</p>'}</div>`;
+  usageGuardWire();
   $("#al-save").onclick = () => {
     const classes = {};
     document.querySelectorAll("[data-cls]").forEach(i => { classes[i.dataset.cls] = i.checked; });
@@ -11569,6 +11726,8 @@ function quotaCard(q) {
      problem. To get the real 5h/weekly window (Pro included), set a
      <b>usage profile</b> under Backends → Meridian re-authentication → Auth
      companion service; Foundry then reads Anthropic's usage directly.</span></div>`);
+  q.backends.filter(b => b.unguarded).forEach(b => alerts.unshift(`<div class="ug-loose" role="alert"><b>${esc(b.backend)} is unguarded:</b>
+     its weekly usage cannot be read (${esc(b.unguarded)}), so no cutoff can protect it. Nothing that runs by itself gets its models until it can.</div>`));
   const credits = q.backends.filter(b => b.credits_used_usd !== null && b.credits_used_usd !== undefined)
     .map(b => `<div class="row"><label>${esc(b.backend)} · purchased credits</label>
      <b>$${b.credits_used_usd.toFixed(2)} used</b>

@@ -1219,6 +1219,8 @@ class ChatEngine:
         tool = self.tools[call["tool"]]
         ctx.call_id = uid
         t0 = self.clock()
+        from .usage_stop import BY_TOOL
+        token = BY_TOOL.set(True)        # v0.181.403: it is no admin's own click on a page
         try:
             out = await tool.run(ctx, call["args"])
             if not isinstance(out, dict):
@@ -1245,6 +1247,8 @@ class ChatEngine:
                         f"{tool.name}: {type(e).__name__}: {e}")
             return {"id": call["id"], "tool": tool.name, "ok": False,
                     "error": f"{type(e).__name__}: {str(e)[:300]}", "changed": [], "call": call}
+        finally:
+            BY_TOOL.reset(token)
 
     # ------------------------------------------------------------------ confirm cards
 

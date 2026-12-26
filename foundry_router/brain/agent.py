@@ -1150,6 +1150,10 @@ class AgentRunner:
 
             verdict = await self.guardrails.check_paid_call(
                 model_id, backend_info, meta, ctx.guard, effective)
+            if getattr(verdict, "code", "") == "usage_hold":     # v0.181.403: it goes to no other model
+                emit("error", verdict.reason)
+                flags["finalized"] = True
+                return "", True
             if not verdict.allowed:
                 emit("think", f"Guardrail blocked {model_id}: {verdict.reason}")
                 ctx.logger.record_guardrail(f"denied {model_id}: {verdict.reason}")
@@ -1795,6 +1799,9 @@ class AgentRunner:
                 verdict = await self.guardrails.check_paid_call(
                     judge_model, self.pool.backend_info(judge_model),
                     self.model_registry.get(judge_model), ctx.guard, effective)
+                if getattr(verdict, "code", "") == "usage_hold":     # nobody judges it instead
+                    emit("think", f"Outcome check skipped: {verdict.reason}")
+                    return True, "", ""
                 if not verdict.allowed:
                     emit("think", f"Paid judge unavailable ({verdict.reason}) — "
                                   f"falling back to a large local judge.")
@@ -1914,6 +1921,8 @@ class AgentRunner:
                 mid, info, meta, ctx.guard, effective)
             if verdict.allowed:
                 return mid, meta, info
+            if getattr(verdict, "code", "") == "usage_hold":     # it waits; no other model is taken instead
+                return None, {"held": verdict.reason}, None
             ctx.logger.record_guardrail(f"worker-tools: {mid} denied ({verdict.reason})")
         return None, None, None
 
@@ -1961,7 +1970,10 @@ class AgentRunner:
         effective = self.guardrails.effective(persona)
         yield AgentEvent("think", "Worker-side tool mode: selecting a worker to "
                                   "own the tool loop for this request...")
-        worker, _, _ = await self._select_tool_worker(ctx, persona, effective)
+        worker, why, _ = await self._select_tool_worker(ctx, persona, effective)
+        if worker is None and why:
+            yield AgentEvent("error", why["held"])
+            return
         if worker is None:
             yield AgentEvent("think", "No worker cleared selection — handing to the "
                                       "brain to handle tools itself.")
@@ -2064,6 +2076,9 @@ class AgentRunner:
                 continue
             verdict = await self.guardrails.check_paid_call(
                 mid, info, self.model_registry.get(mid), ctx.guard, effective)
+            if not verdict.allowed and getattr(verdict, "code", "") == "usage_hold":
+                yield AgentEvent("error", verdict.reason)
+                return                           # it waits; no other model is taken instead
             if not verdict.allowed:
                 ctx.logger.record_guardrail(f"main: {mid} denied ({verdict.reason})")
                 last_why = f"{mid} is not allowed right now ({verdict.reason})"
@@ -2123,6 +2138,8 @@ class AgentRunner:
                 m, info, self.model_registry.get(m), ctx.guard, effective)
             if not verdict.allowed:
                 skipped.append(f"{m} is not allowed right now ({verdict.reason})")
+                if getattr(verdict, "code", "") == "usage_hold":
+                    break                # nobody else helps instead
                 continue
             return m, skipped
         return None, skipped
@@ -2516,6 +2533,9 @@ class AgentRunner:
                     result, backend = await task
                 except AllBackendsFailed as e:
                     err = e
+            if getattr(err, "code", "") == "usage_hold":     # it waits, and moves to no other model
+                yield AgentEvent("error", str(err))
+                return
             if err is not None:
                 self.model_registry.record_call_outcome(worker, ok=False)
                 if _flag_if_not_chat(self.model_registry, worker, err):
@@ -2830,6 +2850,9 @@ class AgentRunner:
             try:
                 result, backend = await task
             except AllBackendsFailed as e:
+                if getattr(e, "code", "") == "usage_hold":
+                    yield AgentEvent("error", str(e))
+                    return
                 on_fail(f"{worker} dispatch failed ({describe_exception(e)})")
                 return
             _, clean = prompts.split_think(result.content)

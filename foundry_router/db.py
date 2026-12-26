@@ -609,6 +609,9 @@ class Database:
             ("perf_samples", "first_token_at", "TEXT"),
             ("perf_samples", "prev_reply_at", "TEXT"),
             ("perf_samples", "clock_diff_ms", "REAL"),
+            # v0.181.403: tokens written to the prompt cache, and the conversation (a hash)
+            ("perf_samples", "cache_write_tokens", "INTEGER"),
+            ("perf_samples", "conversation", "TEXT"),
             # time the call waited in Foundry for a backend stream / queue
             # slot before it was sent (router time, not server wait)
             ("perf_samples", "queue_ms", "REAL"),

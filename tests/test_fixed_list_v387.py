@@ -363,7 +363,8 @@ def test_over_http_a_refused_model_hands_over_to_another_of_the_personas_own(str
     async def deny_local_first(mid, info, meta, guard, eff, **k):
         v = await real(mid, info, meta, guard, eff, **k)
         if mid == "qwen-local":
-            return SimpleNamespace(allowed=False, reason="held for this test", needs_confirmation=False)
+            return SimpleNamespace(allowed=False, reason="held for this test", code="",
+                                   needs_confirmation=False)
         return v
     monkeypatch.setattr(strict.guardrails, "check_paid_call", deny_local_first)
     monkeypatch.setattr(OA, "_local_fallback", lambda svc, persona: None)        # no local model to land on

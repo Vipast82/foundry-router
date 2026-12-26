@@ -74,6 +74,13 @@ class ChatResult:
     # prompt_tokens is the cache-hit rate — a direct read on whether the chat
     # template is keeping the prefix cache warm across turns. 0 when unavailable.
     cached_tokens: int = 0
+    # v0.181.403: tokens this call WROTE to the prompt cache (Anthropic's
+    # cache_creation_input_tokens). They are part of prompt_tokens and not of cached_tokens:
+    # a conversation that writes its whole history on every call reads nothing back.
+    # 0 when the backend does not say.
+    cache_write_tokens: int = 0
+    # which conversation the call belongs to (a hash, conversation_id below; set by the pool)
+    conversation: str = ""
     # Prompt tokens the server actually PREFILLED this call (i.e. excluding the
     # ones served from the KV prefix cache). llama.cpp reports this separately
     # as timings.prompt_n; usage.prompt_tokens is the FULL prompt. Prefill tok/s
@@ -121,6 +128,8 @@ class ChatResult:
                 "draft_n": self.draft_n,
                 "draft_n_accepted": self.draft_n_accepted,
                 "cached_tokens": self.cached_tokens,
+                "cache_write_tokens": self.cache_write_tokens,
+                "conversation": self.conversation,
                 "prefill_tokens": self.prefill_tokens,
                 "reasoning_tokens": self.reasoning_tokens,
                 "timing_source": self.timing_source,
@@ -151,6 +160,8 @@ class ChatResult:
                    draft_n=int(c.get("draft_n") or 0),
                    draft_n_accepted=int(c.get("draft_n_accepted") or 0),
                    cached_tokens=int(c.get("cached_tokens") or 0),
+                   cache_write_tokens=int(c.get("cache_write_tokens") or 0),
+                   conversation=str(c.get("conversation") or ""),
                    prefill_tokens=int(c.get("prefill_tokens") or 0),
                    reasoning_tokens=int(c.get("reasoning_tokens") or 0),
                    timing_source=c.get("timing_source") or "",
@@ -1488,6 +1499,11 @@ def _anthropic_usage(u: Any) -> tuple[int, int, int]:
     return int(u.get("input_tokens") or 0) + cr + cc, cr, int(u.get("output_tokens") or 0)
 
 
+def _cache_write(u: Any) -> int:
+    """Tokens an Anthropic call wrote to the prompt cache."""
+    return int((u if isinstance(u, dict) else {}).get("cache_creation_input_tokens") or 0)
+
+
 def _merge_turns(msgs: list[dict]) -> list[dict]:
     """Anthropic wants alternating turns, and every tool_result for one
     assistant turn in the SINGLE user message that follows it. Merge
@@ -1772,6 +1788,7 @@ class AnthropicProtocol(BaseProtocol):
             prompt_tokens=pt,
             completion_tokens=ct,
             cached_tokens=cache_read,
+            cache_write_tokens=_cache_write(data.get("usage")),
             cut_call=cut_call,
             # Normalize Anthropic's "max_tokens" onto "length" so a truncated
             # reply reads the same across every backend.
@@ -1793,7 +1810,7 @@ class AnthropicProtocol(BaseProtocol):
                                 max_tokens or 4096, think, fmt)
         payload["stream"] = True
         blocks: dict = {}         # content-block index -> {type,name,id,json(str)}
-        pt = ct = cached = 0
+        pt = ct = cached = written = 0
         finish = ""
         t_start = time.perf_counter_ns()   # not monotonic_ns: see OpenAI chat_stream
         t_first = t_last = 0
@@ -1818,9 +1835,11 @@ class AnthropicProtocol(BaseProtocol):
                     raise ProtocolError(
                         f"anthropic-compat {self.url} stream error: {_anthropic_error_text(ev)}")
                 if etype == "message_start":
-                    p, cr, _ = _anthropic_usage((ev.get("message") or {}).get("usage"))
+                    u = (ev.get("message") or {}).get("usage")
+                    p, cr, _ = _anthropic_usage(u)
                     pt = p or pt
                     cached = cr or cached
+                    written = _cache_write(u) or written
                 elif etype == "content_block_start":
                     cb = ev.get("content_block") or {}
                     blocks[ev.get("index")] = {"type": cb.get("type"),
@@ -1862,6 +1881,7 @@ class AnthropicProtocol(BaseProtocol):
                     p, cr, _ = _anthropic_usage(u)
                     if p:
                         pt, cached = p, cr or cached
+                        written = _cache_write(u) or written
                     sr = (ev.get("delta") or {}).get("stop_reason")
                     if sr:
                         finish = "length" if sr == "max_tokens" else sr
@@ -1883,9 +1903,42 @@ class AnthropicProtocol(BaseProtocol):
             source = "estimated"
         yield {"content": "", "done": True, "tool_calls": tool_calls,
                "prompt_tokens": pt, "completion_tokens": ct,
-               "cached_tokens": cached, "prefill_tokens": max(0, pt - cached),
+               "cached_tokens": cached, "cache_write_tokens": written,
+               "prefill_tokens": max(0, pt - cached),
                "eval_duration_ns": eval_ns, "prompt_eval_duration_ns": prompt_ns,
                "timing_source": source, "cut_call": cut_call, "finish_reason": finish}
+
+
+# the client headers that name ONE conversation (the others say who its parent is, or how it runs)
+_SESSION_IDS = ("x-session-affinity", "x-opencode-session", "x-session-id",
+                "x-litellm-session-id")
+
+
+def _client_session() -> str:
+    """The session id the client itself sent with this request, or ""."""
+    from .. import request_context
+    h = request_context.client_headers() or {}
+    return next((str(h[k]) for k in _SESSION_IDS if h.get(k)), "")
+
+
+def conversation_id(model: str, messages: list) -> str:
+    """v0.181.403: which conversation a call belongs to, for the cache watch (usage_guard.py):
+    a hash of the client's own session id, else of how the conversation starts. No text."""
+    import hashlib
+    own = _client_session()
+    if own:
+        return hashlib.sha256(own.encode("utf-8", "replace")).hexdigest()[:24]
+    return _conversation_key(model, messages or [])[8:32]
+
+
+def anthropic_address(url: str) -> bool:
+    """Is this Anthropic's own API (and not a proxy that speaks its dialect)?"""
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(str(url or "").strip()).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    return host == "anthropic.com" or host.endswith(".anthropic.com")
 
 
 def _conversation_key(model: str, messages: list) -> str:
@@ -1909,7 +1962,10 @@ class AnthropicAPIProtocol(AnthropicProtocol):
     and what the current API requires:
 
       * auth is `x-api-key` only (a Bearer header would be read as an OAuth token);
-        no Meridian headers, no forwarded client headers;
+        no Meridian headers, no forwarded client headers. At any OTHER address (a proxy that
+        speaks this dialect) every call names its conversation in `x-session-affinity`
+        (v0.181.403): a proxy that keeps sessions, such as Meridian, takes a call without one
+        for a new conversation and writes the whole history to the cache again;
       * prompt caching: a breakpoint on the last system block (covers tools +
         system) and top-level automatic caching for the growing conversation,
         both with the backend's `cache_ttl` ("1h" survives a Studio gate wait);
@@ -1926,6 +1982,13 @@ class AnthropicAPIProtocol(AnthropicProtocol):
         h = {"Content-Type": "application/json", "anthropic-version": "2023-06-01"}
         if self.api_key:
             h["x-api-key"] = self.api_key
+        if messages is not None and not anthropic_address(self.url):
+            import uuid
+            own = _client_session()
+            if not (own.isascii() and own.isprintable()):
+                own = ""                 # a header takes plain characters only
+            h["x-session-affinity"] = (own or _conversation_key(model, messages)
+                                       or f"foundry-{uuid.uuid4().hex}")
         return h
 
     def _payload(self, model, messages, tools, options, max_tokens, think, fmt) -> dict:

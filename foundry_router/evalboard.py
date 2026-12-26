@@ -287,6 +287,8 @@ async def run_campaign(svc, personas: list, repeats: int = 3,
     does not hand all of that to whichever model happened to run then.
     """
     from .evalharness import EvalHarness
+    from .usage_stop import UNATTENDED
+    UNATTENDED.set(True)                 # v0.181.403: a usage stop stops it too
     reps = max(1, min(10, int(repeats or 1)))
     names = [p for p in personas if p]
     if not names:

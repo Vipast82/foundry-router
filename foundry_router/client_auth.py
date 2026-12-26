@@ -536,6 +536,11 @@ class ClientAuthMiddleware:
             info["personas"] = list(getattr(ua, "keyless_personas", None) or []) or [NO_PERSONA]
         if users_on and client is not None:
             info["owner_user"] = owner_user     # read once here (agent_guard, request_context)
+        if not users_on and path.startswith("/admin"):
+            # v0.181.403: the admin key typed again for this one request (usage_stop.the_owner)
+            from .usage_stop import PROOF_HEADER, owner_proof
+            if headers.get(PROOF_HEADER):
+                info.update(owner_proof(cfg, headers))
         info.pop("csrf", None)                  # never in the request context or the logs
         token = _client.set(info)
         from .capture import reset_request

@@ -46,6 +46,7 @@ def describe_exception(e: BaseException, limit: int = 500) -> str:
 DENIAL_CATEGORIES = {
     "budget_denied": "budget", "usage_limit": "budget", "quota_exhausted": "budget",
     "optional_deferred": "budget",    # helper policy: optional work over the quota cutoff
+    "usage_hold": "budget",           # v0.181.403: a usage alarm stopped the sprints' Claude work
     "paused": "pause",
     "route_unavailable": "route", "queue_timeout": "route",
     "list_unavailable": "route",      # v0.181.387: none of a persona's own models can answer

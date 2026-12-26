@@ -1022,6 +1022,11 @@ class Coordinator:
             if give:
                 self.store.release(P.id, t["task_id"], give)
             return self._note(P, t, why)
+        from . import usage_hold                   # v0.181.403: a usage alarm, before any lock
+        why = usage_hold.why(P, P.profile.persona("implementer", tid))
+        if why:
+            self._give_back(P, t)
+            return self._note(P, t, why)
         from . import agent_lease                  # v0.181.310: the router's agent, before any lock
         try:
             agent_lease.ask(self, P, tid, f"a{attempt}", "implementer",
@@ -2280,6 +2285,8 @@ class Coordinator:
                 build_journal.observe(self, P, t, sid)
             except Exception as e:                                # noqa: BLE001
                 self.log(f"{pid}/{tid}: build journal failed: {type(e).__name__}: {e}")
+            from . import usage_hold
+            s.denial = s.denial or usage_hold.child_refused(self, P, sid, directory)
             if s.denial:
                 P.client.abort(sid, directory=directory)
                 return self._on_denial(P, t, s.denial, s.error, resume=t["state"], session=sid)
@@ -2605,8 +2612,19 @@ class Coordinator:
         pid, tid = P.id, t["task_id"]
         cat = denial.get("category")
         retry = denial.get("retry_after")
-        self.frontier.on_refusal(P, tid, str(cat))
         self._release_session(P, t)
+        from . import usage_hold
+        if usage_hold.refused(denial):
+            # v0.181.403: between two calls. The session keeps its work and goes on (_paused)
+            persona = denial.get("persona") or (self.store.session(session) or {}).get(
+                "persona") or P.profile.persona("implementer", tid)
+            self.store.transition(pid, tid, S.PAUSED, {
+                "reason": usage_hold.STOPPED, "resume_state": resume, "category": cat,
+                "session_id": session}, pause_until=self.clock() + usage_hold.again(P, persona),
+                data={**self.store.task(pid, tid)["data"], "resume_action": "continue",
+                      "resume_session": session, "usage_hold": persona})
+            return None
+        self.frontier.on_refusal(P, tid, str(cat))
         code = str(denial.get("code") or "")
         if cat == "config" and code == "persona_disabled":
             # v0.181.336 (gap audit): only the owner can enable the persona; a paid Lead
@@ -3352,6 +3370,12 @@ class Coordinator:
             key = f"blind-{key}:{blind}"
         if (self.store.op(key) or {}).get("status") == "done":
             return None
+        from . import usage_hold                     # v0.181.403, before anything is charged
+        why = usage_hold.why(P, persona)
+        if why:
+            if not early:
+                usage_hold.pause(self, P, t, persona)
+            return None
         if lc_calls and not self._lc_charged(P, tid, "review_calls", key):
             # [lifecycle] the budget ledger's limit (base + authorized extensions);
             # a call already charged under this key (a retried error) is not refused
@@ -3601,7 +3625,8 @@ class Coordinator:
             self.store.x("DELETE FROM ops WHERE key=?", (key,))
             if early:
                 return None
-            self._on_denial(P, t, {"category": err.category, "retry_after": err.retry_after},
+            self._on_denial(P, t, {"category": err.category, "code": err.code,
+                                   "retry_after": err.retry_after},
                             err.message, resume=S.REVIEWING, session=rsid)
             return None
         if err is not None:
@@ -4249,6 +4274,10 @@ class Coordinator:
                                             f"drain)")
                 locks = self._workspace_locks(P) + self._session_locks(P, t)
                 close_persona = self._closeout_frontier(P, t, locks)
+                from . import usage_hold
+                who = close_persona or P.profile.persona("implementer", tid)
+                if usage_hold.why(P, who):
+                    return usage_hold.pause(self, P, t, who)
                 if close_persona:
                     locks = [r for r in locks if r.split("#", 1)[0] != "gpu"]
                 # 2026-11-01 AS-D08 / AS-F30: CLOSE writes docs only. It took a Blender unit
@@ -4753,7 +4782,40 @@ class Coordinator:
         if t["pause_until"] and self.clock() >= t["pause_until"]:
             if self._held(P, t, "budget/route retry"):
                 return                   # the resume sends a continue prompt: not while paused
+            from . import usage_hold     # v0.181.403: nor while a usage alarm stops its model
+            d = t["data"]
+            who = str(d.get("usage_hold") or (P.profile.persona("implementer", t["task_id"])
+                                              if d.get("resume_action") == "continue" else ""))
+            why = usage_hold.why(P, who)
+            if why:
+                if d.get("usage_hold"):  # taken to go on, and stopped again before it could
+                    self._release_session(P, t)
+                return self._note(P, t, why)
+            if d.get("usage_hold"):
+                if self._acquire(P, t, self._held_locks(P, t), writer=self._own_session(t)):
+                    return               # it goes on in its own session once they are free
+                self.helpers.waited(P.id, t["task_id"])
+                return self.resume(P.id, t["task_id"], actor="engine",
+                                   note="the usage stop is over")
             self.resume(P.id, t["task_id"], actor="engine", note="budget/route retry time reached")
+
+    def _own_session(self, t: dict) -> bool:
+        """Does this stopped sprint go on in a coding session? (A review starts anew.)"""
+        return bool(t["data"].get("resume_session")) and t["resume_state"] in (S.IMPLEMENTING,
+                                                                               S.CLOSING)
+
+    def _held_locks(self, P: Project, t: dict) -> list[str]:
+        """What a sprint that a usage alarm stopped needs to go on: its checkout, and for a
+        session the resources that session runs with."""
+        d = t["data"]
+        if not self._own_session(t):
+            return []                    # a review or close-out takes its own when it starts
+        locks = self._session_locks(P, t)
+        if d.get("usage_hold") != P.profile.persona("implementer", t["task_id"]):
+            locks = [r for r in locks if r.split("#", 1)[0] != "gpu"]    # not its own model
+        if t["resume_state"] == S.CLOSING:
+            locks = self._close_locks(P, t, locks)
+        return self._workspace_locks(P) + locks
 
     # ======================================================================= operator
 
@@ -4768,6 +4830,9 @@ class Coordinator:
         data.pop("pause_forgotten_noticed", None)
         sid = data.pop("resume_session", None)
         action = data.pop("resume_action", None)
+        held = kept = data.pop("usage_hold", None)
+        if actor != "engine" and target != S.CLOSING:
+            held = None                  # a person's resume goes by the persona chosen now
         if target in (S.IMPLEMENTING, S.CLOSING) and action == "continue" and sid:
             # Continue the same session (its context holds the work so far),
             # unless it is gone: then a fresh session starts from the recorded state.
@@ -4778,10 +4843,18 @@ class Coordinator:
                 gone = P.client.state(sid, directory=P.profile.workspace,
                                       since_ts=0).status == "missing"
             except AgentServerError as e:
+                if kept and actor == "engine":       # it only waited: its session is still there
+                    raise ValueError(f"the agent server does not answer ({str(e)[:200]}); "
+                                     f"{task_id} goes on in its session once it does") from e
                 self.store.event(project_id, task_id, "resume_session_unreachable",
                                  session_id=sid, detail={"error": str(e)[:300]})
                 gone = True
-            if gone or self._acquire(P, t, self._session_locks(P, t), writer=True):
+            busy = None if gone else self._acquire(
+                P, t, self._held_locks(P, t) if kept else self._session_locks(P, t), writer=True)
+            if busy and kept:            # its session is kept: it goes on when they are free
+                raise ValueError(f"{busy['resource']} is in use; {task_id} goes on in its session "
+                                 "by itself once it is free")
+            if gone or busy:
                 target = S.CHANGES_REQUIRED if target == S.IMPLEMENTING else S.CLOSING
                 self._notes_undeliverable(project_id, task_id, sid)
                 data["findings"] = data.get("findings") or ["continue the interrupted work"]
@@ -4805,11 +4878,14 @@ class Coordinator:
                         project_id, task_id,
                         P.adapter.continue_prompt(spec, t["pause_reason"] or "paused"), sid)
                     try:
-                        persona = P.profile.persona("implementer", task_id)
+                        # a usage alarm moves no session to another model
+                        persona = held or P.profile.persona("implementer", task_id)
+                        purpose = self.frontier.purpose(P, t) if held else ""
                         # The resumed turn may use a newly authorized task override.
                         # Bind before inference, and retain every previous author.
                         if P.foundry is not None:
-                            self._bind(P, sid, task_id, t["run_id"], "implementer", persona)
+                            self._bind(P, sid, task_id, t["run_id"], "implementer", persona,
+                                       purpose=purpose)
                         session = self.store.session(sid)
                         if session and session["persona"] != persona:
                             history = set(session["data"].get("persona_history", []))
@@ -8644,6 +8720,8 @@ class Coordinator:
         2026-10-30: GF-LOOP1 waited 4 s on its visual check and AS-E09 took the checkout for
         1.5 h; AS-P7's stale-sync block let AS-J08 in the same way."""
         st = o.get("state")
+        if st == S.PAUSED:               # v0.181.403: its session goes on where it stopped
+            return bool((o.get("data") or {}).get("usage_hold"))
         if st == S.AWAITING_HUMAN:
             aw = str(o.get("awaiting") or "")
             if not aw.startswith("approval:"):
@@ -9186,6 +9264,13 @@ class Coordinator:
             return False
         limit = int(P.profile.limit("infra_retry_abort_seconds", 300) or 0)
         return bool(limit) and now - float(mark.get("ts") or now) >= limit
+
+    def _give_back(self, P: Project, t: dict) -> None:
+        """The checkout and session locks this waiting sprint still holds go to others."""
+        held = set(self.store.holds(P.id, t["task_id"]))
+        give = [r for r in self._workspace_locks(P) + self._session_locks(P, t) if r in held]
+        if give:
+            self.store.release(P.id, t["task_id"], give)
 
     def _release_session(self, P: Project, t: dict) -> None:
         pid, tid = P.id, t["task_id"]

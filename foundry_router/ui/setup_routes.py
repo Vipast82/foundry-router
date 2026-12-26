@@ -434,7 +434,15 @@ async def set_client_auth(request: Request):
         ca = raw.get("client_auth") or {}
         ca.update(upd)
         raw["client_auth"] = ca
+    was = cfg.client_auth.protect_admin
     new = svc.config_store.save(mutate)
+    if new.client_auth.protect_admin and not was and svc.usage_guard.stops():
+        svc.control.raise_alert(         # v0.181.403: whoever has the key can end the stop now
+            f"protected_while_stopped:{int(time.time())}", "usage", "warning",
+            "The page was protected while Claude or ChatGPT is stopped",
+            f"With the admin key {client_auth.current().get('client_id')}. Whoever has it may let "
+            "Claude and ChatGPT go on. If that was not you, change the keys (Access -> Clients & "
+            "Keys).", {})
     return {"ok": True, "auth": new.client_auth.model_dump(), "warnings": warnings}
 
 

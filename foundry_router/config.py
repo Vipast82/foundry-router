@@ -331,6 +331,10 @@ class BackendConfig(BaseModel):
     subscription: bool = False
     call_budget_5h: Optional[int] = None
     call_budget_daily: Optional[int] = None
+    # The owner says: no Claude or ChatGPT subscription is behind this server, although it
+    # serves models of those names (a local model, or an API paid by the token). Without it
+    # such a server has no usage guard and gets no automated calls (usage_stop.disguised).
+    no_plan: bool = False
     # CLIProxyAPI usage readings (flavor "cliproxyapi"): its management key
     # lets Foundry read the usage windows each signed-in account reported
     # (ChatGPT 5-hour / weekly %, Claude Code 5h / 7d utilization) from
@@ -1748,7 +1752,7 @@ class OwnerToolsConfig(BaseModel):
 # the classes that may push an alert (alerts.py); everything else is digest-only
 ALERT_CLASSES = ("product_decision", "user_action", "image_ask", "stack_down",
                  "self_repair_exhausted", "prep_failed", "pause_forgotten", "watch",
-                 "training")
+                 "training", "usage")
 
 
 class AlertsConfig(BaseModel):
@@ -1772,6 +1776,34 @@ class AlertsConfig(BaseModel):
 
     def class_on(self, cls: str) -> bool:
         return bool(self.classes.get(cls, True)) if cls in ALERT_CLASSES else False
+
+
+class UsageGuardConfig(BaseModel):
+    """Safeguards against runaway subscription usage (usage_guard.py; Admin -> Alerts &
+    digest)."""
+    enabled: bool = True
+    # the cache watch: most follow-up calls of a backend read their history again
+    cache_alarm: bool = True
+    cache_window_minutes: int = Field(default=30, ge=5, le=240)
+    cache_min_calls: int = Field(default=6, ge=3, le=100)
+    # more than this share of the follow-up calls, and this many tokens in them
+    cache_share_pct: float = Field(default=50.0, ge=10, le=95)
+    cache_fresh_tokens: int = Field(default=500_000, ge=0, le=1_000_000_000)
+    # the pace watch: a subscription's weekly window
+    pace_alarm: bool = True
+    daily_share_pct: float = Field(default=20.0, ge=1, le=100)
+    # "used up before the week starts over" counts from this much of the week on
+    runout_from_pct: float = Field(default=30.0, ge=0, le=100)
+    # Claude was let go on without a check: stop again once this much more of the week is used
+    again_after_pct: float = Field(default=5.0, ge=0.5, le=100)
+    # a new or changed Claude backend is judged after so many follow-up calls
+    trial_calls: int = Field(default=4, ge=2, le=50)
+    # the first time after a stop: this much of the week, or this many tokens read again
+    watch_minutes: int = Field(default=60, ge=10, le=1440)
+    watch_pct: float = Field(default=2.0, ge=0.5, le=100)
+    watch_tokens: int = Field(default=100_000, ge=0, le=1_000_000_000)
+    # how long the last usage figure of a Claude backend counts while none can be read
+    reading_gap_minutes: int = Field(default=60, ge=10, le=1440)
 
 
 class QueueClassConfig(BaseModel):
@@ -1853,6 +1885,7 @@ class AppConfig(BaseModel):
     owner_tools: OwnerToolsConfig = Field(default_factory=OwnerToolsConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
     alerts: AlertsConfig = Field(default_factory=AlertsConfig)
+    usage_guard: UsageGuardConfig = Field(default_factory=UsageGuardConfig)
     queue: QueueConfig = Field(default_factory=QueueConfig)
 
 
@@ -2095,11 +2128,15 @@ class ConfigStore:
             mutate(self.raw)
             self._refresh_file_env()
             config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
+            from .usage_stop import guard_save
+            kept = getattr(self, "owner_cutoffs", None)      # v0.181.403: a looser usage limit
+            keys = getattr(self, "keys_open", None)
+            guard_save(self.config, config, kept() if kept else None, bool(keys and keys()))
             self._write_raw()
         except BaseException:
             self.raw = before            # never keep a document that wasn't saved
             raise
-        self.config = config
+        self.before_save, self.config = self.config, config
         for cb in list(getattr(self, "on_saved", [])):
             try:
                 cb(before, self.raw)

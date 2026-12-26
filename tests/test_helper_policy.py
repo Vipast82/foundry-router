@@ -659,10 +659,10 @@ def _second_backend(fake, **kw):
 
 
 def test_a_subscription_backend_is_judged_by_the_reading_at_its_address(app):
-    """A second backend in front of the same Meridian has no usage source of its own."""
+    """A second backend in front of the same Meridian, of a kind that cannot be asked itself."""
     gate, fake, clock = make_gate(app, decision_cache_seconds=0)
     meridian_companion(fake, 16, 45, fetched=clock[0])
-    _second_backend(fake)
+    _second_backend(fake, type="openai-compatible")
     d = run(gate.evaluate("meridian-2", "claude-sonnet-5-5"))
     first = run(gate.evaluate("meridian", "claude-sonnet-5-5"))
     assert d["state"] == ADMIT and first["state"] == ADMIT
@@ -672,6 +672,15 @@ def test_a_subscription_backend_is_judged_by_the_reading_at_its_address(app):
     meridian_companion(fake, 99, 45, fetched=clock[0])
     assert run(gate.evaluate("meridian-2", "claude-sonnet-5-5"))["state"] == \
         run(gate.evaluate("meridian", "claude-sonnet-5-5"))["state"] != ADMIT
+
+
+def test_a_claude_backend_of_the_api_kind_is_judged_by_its_own_reading(app):
+    """v0.181.403: the plan behind the address counts, not what the kind says."""
+    gate, fake, clock = make_gate(app, decision_cache_seconds=0)
+    meridian_companion(fake, 99, 45, fetched=clock[0])
+    _second_backend(fake)
+    d = run(gate.evaluate("meridian-2", "claude-sonnet-5-5"))
+    assert d["state"] != ADMIT and "read through" not in d["source"]
 
 
 def test_claudes_windows_judge_no_other_model(app):
@@ -686,7 +695,7 @@ def test_claudes_windows_judge_no_other_model(app):
 def test_a_subscription_backend_with_no_reading_at_its_address_says_so(app):
     gate, fake, clock = make_gate(app, decision_cache_seconds=0)
     meridian_companion(fake, 16, 45, fetched=clock[0])
-    _second_backend(fake, url="http://elsewhere:3456")
+    _second_backend(fake, type="openai-compatible", url="http://elsewhere:3456")
     d = run(gate.evaluate("meridian-2", "claude-sonnet-5-5"))
     assert d["state"] == UNKNOWN
     assert "no backend at the same address has one" in json.dumps(d)

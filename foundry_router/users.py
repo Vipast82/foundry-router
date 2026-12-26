@@ -1149,6 +1149,18 @@ async def users_save(request: Request):
             raise UserError(f"unknown field(s): {', '.join(extra)}", "unknown_field")
         svc = request.app.state.services
         users = store(request)
+        from .usage_stop import by_program, proof_need, the_owner, who_may
+        about_admin = b.get("role") == "admin" or any(
+            u["name"] == str(b.get("name") or "").strip().lower() and u["role"] == "admin"
+            for u in users.list())
+        if about_admin and svc.usage_guard.stops() and not the_owner() \
+                and users.admins_with_password():
+            # v0.181.403: no key makes itself the sign-in that lets Claude or ChatGPT go on
+            who = who_may(svc.config_store.config)
+            raise UserError(f"while Claude or ChatGPT is stopped: {who['need']}", who["code"], 403)
+        if about_admin and not the_owner() and by_program(svc.config_store.config) \
+                and not svc.usage_guard.keys_open():
+            raise UserError(proof_need("an admin's account"), "own_key_needed", 403)
         before: dict = {}
 
         def _save():
@@ -1177,6 +1189,12 @@ async def users_save(request: Request):
                         raise UserError(why, "signin", 409)
                 return users.save(b, bool(_ua(request).enabled))
         out = await run_sync(_save)
+        if about_admin and _ua(request).enabled and not the_owner():
+            svc.control.raise_alert(
+                f"admin_by_key:{out['name']}:{int(time.time())}", "usage", "warning",
+                f"The admin account {out['name']} was made or changed with a key",
+                f"By {actor.get('client_id')}. An admin who signs in may let Claude and ChatGPT "
+                "go on after a usage stop and raise their limits.", {})
     except UserError as e:
         return _err(e)
     was = before.get("cur")
@@ -1206,6 +1224,12 @@ async def users_delete(request: Request, name: str):
         from .owners import owned_by
         users = store(request)
         users_on = bool(_ua(request).enabled)
+        from .usage_stop import the_owner, who_may
+        svc = request.app.state.services
+        if svc.usage_guard.stops() and not the_owner() and any(
+                u["name"] == name.strip().lower() and u["role"] == "admin" for u in users.list()):
+            who = who_may(svc.config_store.config)               # v0.181.403
+            raise UserError(f"while Claude or ChatGPT is stopped: {who['need']}", who["code"], 403)
 
         def _delete():             # in a thread: the lock is never held on the event loop
             with users._wlock:     # v0.181.316: no owner can be set between check and delete
@@ -1322,6 +1346,12 @@ async def save_settings(request: Request):
             ua = UsersAuthConfig.model_validate(new)
         except Exception as e:                           # noqa: BLE001
             raise UserError(f"invalid settings: {e}", "invalid") from None
+        if cur.enabled and not ua.enabled:
+            from .usage_stop import the_owner, who_may
+            if not the_owner():          # v0.181.403: a key alone would count as the owner then
+                who = who_may(svc.config_store.config)
+                raise UserError(f"the usage safeguards know the owner by the sign-in: "
+                                f"{who['need']}", who["code"], 403)
         if ua.enabled and not cur.enabled:
             users = store(request)
             if not _keyed_admin(actor):

@@ -310,7 +310,8 @@ class QuotaGate:
                     "management_key": cfg.management_key, "management_url": cfg.management_url,
                     "usage_limit_pct": cfg.usage_limit_pct}
         try:
-            if cfg.type == "anthropic-compatible":
+            from .usage_stop import takes_plan
+            if takes_plan(cfg) == "meridian":                    # v0.181.403: whatever its type
                 src = await self._meridian_windows(cfg, model, now)
             elif cfg.effective_flavor == "cliproxyapi":
                 src = await self._cliproxy_windows(cfg, info, model, now)

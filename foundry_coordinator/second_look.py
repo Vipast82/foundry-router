@@ -456,12 +456,16 @@ def _judge(c, P, t: dict, key: str, found: dict) -> dict:
             c.store.release(pid, tid)
             c.store.transition(pid, tid, S.BLOCKED, {"blocker": why}, blocker=why)
             return {"wait": ""}
+        from . import usage_hold
+        if usage_hold.why(P, persona):                            # v0.181.403
+            usage_hold.pause(c, P, t, persona)
+            return {"wait": ""}
         sid = f"second-look-{t['run_id']}-{key}"
         parts, foundry = packets(P, tid, found), P.foundry
         try:
             c._bind(P, sid, tid, t["run_id"], ROLE, persona)
         except Exception as e:                                    # noqa: BLE001
-            return _failed(c, P, t, sid, e)
+            return _failed(c, P, t, sid, e, persona)
         fn = lambda: ask(foundry, persona, sid, parts)             # noqa: E731
         c.__dict__.setdefault("_second_look_calls", {})[ck] = (sid, persona)
     sid, persona = c._second_look_calls[ck]
@@ -472,7 +476,7 @@ def _judge(c, P, t: dict, key: str, found: dict) -> dict:
                         f"({persona})"}
     except Exception as e:                                        # noqa: BLE001
         c._second_look_calls.pop(ck, None)
-        return _failed(c, P, t, sid, e)
+        return _failed(c, P, t, sid, e, persona)
     calls.done(ck)
     c._second_look_calls.pop(ck, None)
     c._end_review_binding(P, sid, "done")
@@ -490,13 +494,14 @@ def _judge(c, P, t: dict, key: str, found: dict) -> dict:
             "findings": bad[:30], "ts": c.clock()}
 
 
-def _failed(c, P, t: dict, sid: str, e: Exception) -> dict:
+def _failed(c, P, t: dict, sid: str, e: Exception, persona: str = "") -> dict:
     pid, tid = P.id, t["task_id"]
     if sid:
         c._end_review_binding(P, sid, "error")
     if isinstance(e, FoundryDenied):
         from . import states as S
-        c._on_denial(P, t, {"category": e.category, "retry_after": e.retry_after}, e.message,
+        c._on_denial(P, t, {"category": e.category, "code": e.code,
+                               "retry_after": e.retry_after, "persona": persona}, e.message,
                      resume=S.REVIEWING, session=sid)
         return {"wait": ""}
     n = int((t["data"].get("second_look_errors") or {}).get("n") or 0) + 1

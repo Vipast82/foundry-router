@@ -104,6 +104,7 @@ REASON_CODES = {
     "admission_unavailable": "the admission check failed",
     "binding_failed": "Foundry binding failed",
     "provider_retry": "Kilo is retrying the provider (no Foundry denial)",
+    "usage_hold": "a usage alarm has stopped its provider; it goes on when the owner lets it",
     "capacity_full": "helper capacity is full",
     "model_config": "the Kilo model preflight failed",
     "local_route": "the persona routes to the local backend",
@@ -121,7 +122,7 @@ _PHASES_FOR = {"pending": ("queued",), "deferred": ("queued", "waiting_provider"
                "skipped": ("cancelled",), "cancelled": ("cancelled",)}
 _TIMEOUT_CODES = ("startup_failed", "timeout", "poll_unreadable", "handoff_timeout")
 _WAITING_CODES = ("denied_deferred", "admission_denied", "admission_unavailable",
-                  "binding_failed", "provider_retry")
+                  "binding_failed", "provider_retry", "usage_hold")
 # a duplicate investigation is matched against units that are live or answered
 DUPLICATE_STATUSES = ("pending", "deferred", "running", "done", "delivered")
 DISPOSITIONS = ("integrated", "rejected", "superseded", "pending", "expired", "display_only")
@@ -203,7 +204,7 @@ def _phase_for(status: str, reason_code: Optional[str], u: Optional[dict] = None
             return "waiting_provider"
         return "queued"
     if status == "running":
-        return "waiting_provider" if reason_code == "provider_retry" else "executing"
+        return "waiting_provider" if reason_code in ("provider_retry", "usage_hold") else "executing"
     if status in ("done", "delivered"):
         return "completed"
     if status == "timed_out":
@@ -215,7 +216,7 @@ def _phase_for(status: str, reason_code: Optional[str], u: Optional[dict] = None
     return "queued"
 
 
-_RUNNING_CODES = (None, "", "provider_retry", "abort_unconfirmed", "poll_unreadable")
+_RUNNING_CODES = (None, "", "provider_retry", "usage_hold", "abort_unconfirmed", "poll_unreadable")
 
 
 def _consistent(u: dict) -> bool:
@@ -225,13 +226,13 @@ def _consistent(u: dict) -> bool:
         return False
     if status == "running":
         return code in _RUNNING_CODES and \
-            (phase != "waiting_provider" or code == "provider_retry")
+            (phase != "waiting_provider" or code in ("provider_retry", "usage_hold"))
     if status in ("pending", "done", "delivered"):
         return not code
     if status in ("failed", "timed_out", "skipped", "cancelled"):
         return bool(code) and code not in _RUNNING_CODES and code not in _WAITING_CODES
     if status == "deferred":
-        return code not in ("abort_unconfirmed", "provider_retry", "poll_unreadable")
+        return code not in ("abort_unconfirmed", "provider_retry", "usage_hold", "poll_unreadable")
     return True
 
 
@@ -719,6 +720,9 @@ class HelperManager:
             if not adm.get("admit"):
                 reasons.append(f"{backend}: {adm.get('state', '?').upper()} — {adm.get('reason')}")
                 codes.add("admission_denied")
+                if adm.get("usage_hold"):              # v0.181.403: it waits, it does not go to
+                    open_ended = True                  # another backend instead
+                    break
                 if adm.get("next_eligible"):
                     nexts.append(float(adm["next_eligible"]))
                 else:
@@ -913,6 +917,14 @@ class HelperManager:
         # message is the prompt itself, which already reads as busy
         st = P.client.state(sid, directory=directory, since_ts=0)
         if st.status == "busy":
+            from . import usage_hold
+            if usage_hold.refused(st.denial):
+                # v0.181.403: a usage alarm. Its client asks again by itself: the session keeps
+                # what it read, and its time limits stand still
+                self._mark(u["unit_id"], "waiting_provider", "usage_hold")
+                self.store.x("UPDATE helper_units SET updated_ts=? WHERE unit_id=?",
+                             (now, u["unit_id"]))
+                return
             if st.denial:
                 # Foundry refused this optional call (e.g. quota cutoff) and Kilo is
                 # retrying: stop now and defer, instead of holding it until timeout
@@ -943,6 +955,10 @@ class HelperManager:
             self._stop(P, u, "failed", "the helper asked for input; helpers can't wait",
                        "needs_input")
             return
+        if st.status == "error":
+            from . import usage_hold
+            if usage_hold.refused(st.denial):    # its client gave up asking: again later
+                return self._defer_running(P, u, h, st.denial)
         if st.status in ("missing", "error"):
             self._finish(P, u, "failed", (st.error or st.status)[:300], None,
                          reason_code="session_missing" if st.status == "missing"
@@ -952,6 +968,11 @@ class HelperManager:
         self._finish(P, u, "done" if text else "failed",
                      "proposal returned" if text else "no proposal text", text,
                      tokens=st.tokens, reason_code=None if text else "empty_result")
+
+    def waited(self, pid: str, tid: str) -> None:
+        """The task was paused by a usage alarm: its running units' time starts over."""
+        self.store.x("UPDATE helper_units SET updated_ts=? WHERE project_id=? AND task_id=? AND "
+                     "status='running'", (self.clock(), pid, tid))
 
     def _stop(self, P, u: dict, status: str, reason: str,
               reason_code: Optional[str] = None) -> bool:

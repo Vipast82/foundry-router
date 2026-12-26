@@ -356,7 +356,8 @@ ACTIVE_STATES = ("IMPLEMENTING", "VERIFYING", "REVIEWING", "CLOSING")
 def active_seconds(c, t: dict, now: Optional[float] = None) -> float:
     """Seconds the task spent in ACTIVE_STATES since its started_ts, summed from its
     transitions (their timestamps are wall time). Idle, parked, paused, blocked and
-    waiting time never counts against max_task_minutes."""
+    waiting time never counts against max_task_minutes, nor does what a check waited for a usage
+    alarm (v0.181.403, `usage_held_s`)."""
     import time as _time
     started = float(t.get("started_ts") or 0)
     rows = c.store.history(t["project_id"], t["task_id"])
@@ -370,7 +371,7 @@ def active_seconds(c, t: dict, now: Optional[float] = None) -> float:
         a = max(a, started)
         if b > a:
             total += b - a
-    return total
+    return max(0.0, total - float((t.get("data") or {}).get("usage_held_s") or 0))
 
 
 _RESETS_IN = re.compile(r"denied by the usage budget.*?resets in\s+(?:(\d+)\s*d\s*)?"

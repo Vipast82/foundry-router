@@ -75,6 +75,8 @@ def record_call(db: Any, registry: Any, *, model: str, backend: str, result: Any
         reasoning_tokens=getattr(r, "reasoning_tokens", 0) or 0,
         load_duration_ns=r.load_duration_ns,
         timing_source=getattr(r, "timing_source", "") or "",
+        cache_write_tokens=getattr(r, "cache_write_tokens", 0) or 0,
+        conversation=getattr(r, "conversation", "") or "",
         headers_ms=getattr(r, "headers_ms", 0) or 0,
         start_ms=getattr(r, "start_ms", 0) or 0,
         tcp_retrans=getattr(r, "tcp_retrans", None),

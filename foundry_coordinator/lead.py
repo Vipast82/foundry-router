@@ -1151,6 +1151,10 @@ class _ReviewUncertain(RuntimeError):
     pass
 
 
+class _UsageWaits(RuntimeError):
+    """A usage alarm keeps this review waiting (v0.181.403): nothing was asked or charged."""
+
+
 class _JournaledFoundry:
     """P.foundry for the repair gate: the paid review chat is journaled under
     one op key BEFORE it is sent and its response stored after; a re-entry
@@ -1176,7 +1180,10 @@ class _JournaledFoundry:
                 raise _ReviewUncertain("the independent review may already have been sent "
                                        "(its outcome was not recorded): it is not repeated")
             raise _ReviewUncertain(f"the independent review failed earlier: {a['result']}")
+        from . import usage_hold
         case = L.case(self._case["case_id"])
+        if usage_hold.why(self._P, persona) or L._usage_later(case):
+            raise _UsageWaits(usage_hold.STOPPED)
         if L._bound_exhausted(case, self._s, "quota_calls"):
             raise _ReviewUncertain("max_quota_calls is exhausted: no independent review")
         with L.store.tx():
@@ -1186,6 +1193,13 @@ class _JournaledFoundry:
         try:
             text, meta = self._P.foundry.chat(persona, messages, **kw)
         except Exception as e:                                   # noqa: BLE001
+            if getattr(e, "code", "") == usage_hold.CODE:
+                with L.store.tx():
+                    L._bump(case["case_id"], quota_calls=-1)
+                    L.store.x("DELETE FROM recovery_actions WHERE op_key=?", (key,))
+                    L._merge_validation(case["case_id"], usage_not_before=L.clock()
+                                        + usage_hold.again(self._P, persona))
+                raise _UsageWaits(usage_hold.STOPPED) from e
             L._upd(key, status="failed", result=f"review call failed: {e}"[:500])
             raise
         L._upd(key, status="done", result="review received",
@@ -1373,6 +1387,27 @@ class LeadManager:
             self.store.event(P.id, case["task_id"], "lead_waiting", detail={
                 "case_id": case["case_id"], "why": why[:300]})
         return case
+
+    def _usage_waits(self, case: dict) -> None:
+        """A usage alarm keeps this case waiting (v0.181.403): that time is off its clock, as an
+        operator's pause is, and it is no stuck case."""
+        cid = case.get("case_id")
+        case = self.case(cid) if cid else None
+        if not case:
+            return
+        now, last = self.clock(), float((case.get("validation") or {}).get("usage_wait_ts") or 0)
+        span = now - last
+        if last and span < 30:
+            return
+        if last and span <= 600:         # (a longer gap: another wait, or nobody looked)
+            self._save(cid, **{k: float(case[k]) + span for k in
+                               ("deadline_ts", "state_ts", "paused_total")
+                               if case.get(k) or k == "paused_total"})
+        self._merge_validation(cid, usage_wait_ts=now)
+
+    def _usage_later(self, case: dict) -> bool:
+        """Was this case's review refused a moment ago (usage_hold.LATER_S)?"""
+        return self.clock() < float((case.get("validation") or {}).get("usage_not_before") or 0)
 
     def _merge_validation(self, case_id: str, **kv) -> dict:
         with self.store.tx():
@@ -2259,12 +2294,20 @@ class LeadManager:
         a = self._action(key)
         marker = (a or {}).get("detail", {}).get("marker") or f"[{key}.{uuid.uuid4().hex[:4]}]"
         if a is None:
+            from . import usage_hold                              # v0.181.403
+            why = usage_hold.why(P, persona)
+            if why:
+                self._usage_waits(case)
+                return {"status": "pending", "waiting": why}
             # the game workspace lock for the session's lifetime: no other writer
             # runs while the lead / repair session can see the workspace, so the
             # post-session guard can attribute any change to the session
             locks = self._ws_locks(P) if locks is None else list(locks)
             held = self.store.acquire(locks, P.id, t["task_id"])
             if held:
+                other = self.store.task(held.get("project_id"), held.get("task_id")) or {}
+                if other.get("state") == "PAUSED" and (other.get("data") or {}).get("usage_hold"):
+                    self._usage_waits(case)      # the checkout is kept by a stopped sprint
                 return {"status": "pending", "waiting": f"workspace lock held by "
                         f"{held.get('project_id')}/{held.get('task_id')}"}
             guard = self._guard_snapshot(P, t["task_id"])
@@ -2398,6 +2441,16 @@ class LeadManager:
             d = self._upd(key, poll_error_since=0)["detail"]
         now = self.clock()
         if st.status == "busy":
+            from . import usage_hold
+            if usage_hold.refused(st.denial):
+                # v0.181.403: a usage alarm. Its client asks again by itself: the session keeps
+                # its work, and neither its time nor the case's runs
+                self._usage_waits(case)
+                self._upd(key, usage_from=d.get("usage_from") or now)
+                return {"status": "pending", "waiting": "waiting: " + usage_hold.STOPPED}
+            if d.get("usage_from"):
+                d = self._upd(key, usage_from=0, usage_held_s=float(d.get("usage_held_s") or 0)
+                              + now - float(d["usage_from"]))["detail"]
             if st.denial and st.denial.get("category") in ("budget", "pause", "route"):
                 self._abort(P, sid, directory)
                 self._upd(key, status="failed", result=f"Foundry refused: {st.denial}")
@@ -2417,7 +2470,7 @@ class LeadManager:
             wrap = self._lead_context_guard(P, case, key, d, sid, persona, directory, now)
             if wrap is not None:
                 return wrap
-            if now - prompt_ts > timeout_s:
+            if now - prompt_ts - float(d.get("usage_held_s") or 0) > timeout_s:
                 self._abort(P, sid, directory)
                 self._upd(key, status="failed", result=f"timeout after {int(timeout_s / 60)} min")
                 self._end_session(P, key, "timeout")
@@ -2449,6 +2502,10 @@ class LeadManager:
                 not (st.status == "error" and sig and sig != "kilo_aborted"):
             # the coordinator's own context stop ended the turn: one wrap-up prompt
             return self._lead_wrapup_prompt(P, case, key, sid, directory, persona, agent, cw)
+        from . import usage_hold
+        if st.status == "error" and usage_hold.refused(st.denial):
+            # v0.181.403: its client gave up asking. The call is not counted
+            return self._infra_defer(P, case, key, sid, directory, usage_hold.STOPPED, abort=False)
         if sig:
             # a dead lead session (Kilo lost it, or it died on infrastructure, e.g.
             # ContextOverflowError) while the coordinator still had it running
@@ -3861,6 +3918,9 @@ class LeadManager:
             st, val = "done", e
         if st != "done":
             return None
+        if isinstance(val, _UsageWaits):
+            self._usage_waits(case)
+            return None
         if isinstance(val, BaseException):
             return {"approved": False, "verdict": "", "findings": [], "persona": reviewer,
                     "retry": not isinstance(val, _ReviewUncertain),
@@ -4322,16 +4382,27 @@ class LeadManager:
                 def gate():
                     try:
                         return rw.validate(journal, path, **kw)
+                    except _UsageWaits:
+                        return {"ok": False, "usage_waits": True}
                     except _ReviewUncertain as e:
                         return {"ok": False, "reasons": [str(e)]}
                     except Exception as e:                       # noqa: BLE001
                         return {"ok": False, "reasons": [f"validation error: {e}"]}
 
+                from . import usage_hold
+                job = validation_job_key(P.id, case["task_id"], n, rep.get("candidate_sha") or "")
+                bg = getattr(self.c, "bg_checks", None)
+                if job not in getattr(bg, "_jobs", {}) and (usage_hold.why(P, reviewer)
+                                                           or self._usage_later(case)):
+                    self._usage_waits(case)      # not the tests without the review after them
+                    return self.case(case["case_id"])
                 # 2026-11-02: off the tick (GF-LOBBY1's candidate pytest froze the whole
                 # coordinator for 16 minutes); the case stays here until the job is done
                 res = self._validate_in_background(P, case, n, rep.get("candidate_sha") or "",
                                                    gate)
-                if res is None:
+                if res is None or res.get("usage_waits"):
+                    if res:
+                        self._usage_waits(case)
                     return self.case(case["case_id"])
                 case = self._note_wait(P, self.case(case["case_id"]), "")
                 slow = [r for r in _test_runs(res) if r["timed_out"]]

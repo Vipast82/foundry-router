@@ -60,6 +60,7 @@ def ended_final(tool_calls) -> bool:
     names = {(t.get("name") or (t.get("function") or {}).get("name") or "")
              for t in (tool_calls or []) if isinstance(t, dict)}
     return names <= ENDING_TOOLS
+USAGE_HOLD_S = 120               # a session stopped by a usage alarm may ask again after this
 SLOT_EXEMPT_CLIENTS = ("foundry:health",)     # health probes never take a stream
 
 
@@ -224,6 +225,8 @@ class Ledger:
         # quota_gate.QuotaGate (helper policy): optional-purpose calls are
         # admitted only on fresh, below-cutoff quota. None = not wired (tests).
         self.gate = None
+        # usage_guard.UsageGuard.holds_call: why a usage alarm stops this call ("" = it does not)
+        self.usage_hold = None
         # finish anything a previous process left reserved
         db.execute("UPDATE usage_events SET status='error', detail='Foundry restarted during "
                    "the call', settled_ts=? WHERE status='reserved'", (time.time(),))
@@ -296,6 +299,9 @@ class Ledger:
         """The denial this call would get right now, or None. Observe-mode
         rules never deny (they're recorded as 'observed'). slots=False skips
         the backend session slots (waited for at reservation)."""
+        why = self.usage_hold(ctx) if self.usage_hold else ""
+        if why:                          # a safeguard of its own: also with the budgets off
+            return BudgetDenied(why, rule="usage_hold", code="usage_hold", reset_s=USAGE_HOLD_S)
         cfg = self.cfg
         if not cfg or not cfg.enabled:
             return None
@@ -518,7 +524,7 @@ class Ledger:
                         f"backend {ctx.backend!r}: {ahead} request(s) ahead in the queue for "
                         f"its stream (this request is class {cls}).", rule="backend-helpers")
                 limit = queue_wait if denial.rule == "backend-helpers" else rule_wait
-                slot = (denial.rule != "paused" and limit > 0
+                slot = (denial.rule not in ("paused", "usage_hold") and limit > 0
                         and (denial.reset_s is None or denial.reset_s <= limit))
                 if not slot or time.monotonic() >= min(deadline, start + limit):
                     self.record(ctx, "denied", denial.rule, denial.message)
@@ -699,10 +705,11 @@ async def provider_accounts(svc) -> tuple:
         paid = is_paid(c)
         kind = "subscription" if (c.type == "anthropic-compatible" or c.is_subscription) \
             else "paid API" if paid else "local"
-        if c.type == "anthropic-compatible":
+        from .usage_stop import takes_plan, usage_root
+        if takes_plan(c) == "meridian":                          # v0.181.403: whatever its type
             a = acct(account_of(c, "claude"), c.name, kind)
             try:
-                snap = await svc.meridian_usage.snapshot(c.url, c.api_key)
+                snap = await svc.meridian_usage.snapshot(usage_root(c.url), c.api_key)
                 bk = [b for b in snap.get("buckets") or [] if b.get("used") is not None]
                 a["provider_windows"] = [{"name": b.get("label") or b.get("type"),
                                           "used_pct": round(b["used"] * 100, 1),

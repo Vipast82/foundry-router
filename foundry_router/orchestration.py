@@ -86,6 +86,9 @@ def current_pinned_route() -> Optional[dict]:
     return reg.pinned_route(sid) if sid else None
 
 
+BOUND_S = 3 * 86400              # a session's binding counts for its key this long
+
+
 class WorkRegistry:
     """Session bindings (cached in memory: looked up on every request),
     task snapshots and coordinator events."""
@@ -132,7 +135,8 @@ class WorkRegistry:
             "parent_session_id=excluded.parent_session_id, persona=excluded.persona, "
             "meta=excluded.meta, updated_ts=excluded.updated_ts, ended_ts=NULL, "
             "purpose=excluded.purpose, assignment=excluded.assignment, "
-            "worker_client=excluded.worker_client",
+            "worker_client=excluded.worker_client, client_id=CASE WHEN excluded.client_id<>'' "
+            "THEN excluded.client_id ELSE work_sessions.client_id END",
             (sid, row["project_id"], row["task_id"], row["run_id"], row["role"],
              row["parent_session_id"], row["persona"], client_id, meta, now, now, purpose,
              assignment, worker_client))
@@ -149,6 +153,17 @@ class WorkRegistry:
         with self._lock:
             self._cache.pop(sid, None)
         return bool(n)
+
+    def binds(self, client_id: str) -> bool:
+        """Has this client sessions of sprints that are open now (it coordinates)? One that is
+        days older than the newest of anybody was left open by mistake. (Not days older than now:
+        while everything waits nothing is bound.)"""
+        with self._lock:
+            since = max((float(r.get("updated_ts") or 0) for r in self._cache.values()),
+                        default=0.0) - BOUND_S
+            return bool(client_id) and any(r.get("client_id") == client_id
+                                           and float(r.get("updated_ts") or 0) >= since
+                                           for r in self._cache.values())
 
     def lookup(self, session_id: str) -> Optional[dict]:
         if not session_id:

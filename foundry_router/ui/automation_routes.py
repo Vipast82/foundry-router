@@ -68,9 +68,10 @@ async def live_usage(svc) -> dict:
     from .routes import _cliproxy_infos
     status = _status_with_models(svc)
     mer = []
-    for s in getattr(svc.pool, "backends_of_type", lambda t: [])("anthropic-compatible"):
+    from ..usage_stop import claude_backends, usage_root
+    for s in claude_backends(svc):                               # v0.181.403: whatever its type
         try:
-            snap = await svc.meridian_usage.snapshot(s.config.url, s.config.api_key)
+            snap = await svc.meridian_usage.snapshot(usage_root(s.config.url), s.config.api_key)
         except Exception as e:                                   # noqa: BLE001
             snap = {"buckets": [], "note": f"usage unreadable: {str(e)[:120]}"}
         mer.append({"backend": s.config.name, **snap})

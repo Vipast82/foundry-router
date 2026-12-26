@@ -846,6 +846,12 @@ async def restore_backup(request: Request):
     from .secrets_api import _need_transport
     from .secret_store import SecretStoreError
     svc = _svc(request)
+    from .usage_stop import the_owner, who_may
+    ug = svc.usage_guard                 # (owner_cutoffs: also of backends that are gone)
+    if (ug.stops() or ug.plans() or ug.owner_cutoffs()) and not the_owner():
+        who = who_may(svc.config_store.config)      # v0.181.403: it brings old limits back
+        return JSONResponse({"error": "it brings the subscriptions' old limits back: " + who["need"],
+                             "code": who["code"]}, status_code=403)
     try:
         _need_transport(request)
     except SecretStoreError as e:

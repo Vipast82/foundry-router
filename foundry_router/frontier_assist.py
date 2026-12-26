@@ -156,6 +156,8 @@ async def call_frontier(svc, cfg: dict, persona: dict, conversation_key: str,
                                                  RequestGuardState(), eff)
         if not v.allowed:
             reasons.append(f"{m}: {v.reason}")
+            if getattr(v, "code", "") == "usage_hold":   # v0.181.403: a stopped call goes to no other model
+                break
             continue
         try:
             from . import capture as _capture

@@ -1,0 +1,135 @@
+# Usage safeguards
+
+Two watches over the subscriptions (Claude and ChatGPT), and a stop for each of the two that only the owner ends. Code: `foundry_router/usage_guard.py` (measures), `foundry_router/usage_stop.py` (stops), `foundry_coordinator/usage_hold.py` (waits). Settings: Admin → **Alerts & digest** → Usage safeguards (`usage_guard` in config.yaml). Since v0.181.403.
+
+In short: when the usage of Claude or ChatGPT goes wrong, everything that runs by itself gets no more of it, at once. It stays that way until the owner has written down the cause, a short check has passed, and the owner lets it go on. There is one stop per provider: a Claude stop leaves ChatGPT open, and the other way round.
+
+## History read again
+
+A conversation's next call should take what the call before it sent from the prompt cache. When it does not, the whole history is paid for again on every call, and a week's allowance can go in hours without a single error.
+
+The router looks at the finished calls of the last 30 minutes, once a minute, for every backend whose tokens cost something (a local model's never do). A call counts as a **follow-up** when
+
+- the same conversation asked the same model on the same backend before,
+- that call was over, not longer ago than the cache keeps (the backend's 5 minutes or 1 hour for the kind Anthropic API, 5 minutes for all others),
+- the earlier prompt had at least 8,000 tokens, and the prompt did not shrink.
+
+So a first call, a compaction, a change of model, a long pause and calls side by side are never held against a backend. A follow-up call **read its history again** when less than half of the earlier prompt came from the cache.
+
+| setting | default | meaning |
+| --- | --- | --- |
+| `enabled` | on | both watches |
+| `cache_alarm` | on | this watch |
+| `cache_window_minutes` | 30 | how far back it looks |
+| `cache_min_calls` | 6 | from this many follow-up calls on |
+| `cache_share_pct` | 50 | more than this share of them read their history again |
+| `cache_fresh_tokens` | 500000 | and that was at least this many tokens |
+
+The alarm names the backend, the share, the tokens and the likely reason. It is over when the newest follow-up calls come from the cache again, or when the backend's settings change: calls from then on are judged anew. The **stop** it set stays all the same.
+
+A backend that serves both Claude and ChatGPT is judged for each of them. A backend of the OpenAI kind is judged, per model, only once its answers have named cached tokens; that is remembered.
+
+Not seen: a program that sends no session id and whose system prompt changes on every call. Each of its calls looks like a new conversation.
+
+What is stored for it with each call: `cache_write_tokens` (tokens written to the cache; they are part of the prompt and not of `cached_tokens`) and `conversation`, a hash of the client's session id or of how the conversation starts. No text.
+
+## The week used up too fast
+
+Whatever the reason. The weekly window of every subscription is read every 10 minutes (every 2 in the first hour after a passed check, every minute while one cannot be read) and kept for 8 days (a reading that came late counts only for the part within the 24 hours). An alert is raised when
+
+- more than `daily_share_pct` (20) of the week is used within 24 hours, or
+- the pace of the last 24 hours uses the week up at least 6 hours before it starts over; from `runout_from_pct` (30) used on, and with readings over at least 12 hours, and counted over the whole 24 hours, so the first reading after an update raises none of this second kind. The first one does count for the daily share when the week began less than a day ago. A single odd low figure between two others is ignored. `pace_alarm` switches this watch.
+
+A week that started over begins at nothing: the alarm is then over, a stop is not.
+
+An account is known by a hash of its name. Two backends for one Meridian address are one subscription.
+
+The alert also says what went through Foundry on that subscription in the last 24 hours: calls, new and cached tokens, and the sprints or personas that used the most. The weekly window counts everything, also what is used without Foundry, for example a chat in Claude Code.
+
+When one check of the guard itself fails three times in a row, the others go on and an alert says which one does not work.
+
+## The stop
+
+An alarm about Claude stops Claude, an alarm about ChatGPT stops ChatGPT. An alarm about anything else only tells you. Several ChatGPT accounts count as one provider: one account over the limit stops ChatGPT as a whole.
+
+**What is stopped:** every call to a model of that provider, on every backend (the ones paid by the token too), that runs by itself: a session bound to a project's work (also a sub-agent of one), every call with the coordinator's key, evaluation runs, and the router's own timed work. The router answers `Claude is stopped: <reason>` or `ChatGPT is stopped: <reason>` (HTTP 429, code `usage_hold`) before anything is sent.
+
+- It is no fault of the backend, and no other model is tried instead: a persona never answers from another model because of the stop.
+- No attempt of a sprint is used, and no minute.
+- **Your own chats go on**, so that you can look into it. They are named in the alert when they are among the largest users. A question to the launch assistant is yours too. A program that uses a person's key without being bound to a project (a Kilo or OpenCode you started yourself) counts as yours.
+
+The stop is a row in the router's database. No better numbers, no new week and no restart end it, and a restored backup does not either.
+
+### On trial
+
+A backend with Claude or ChatGPT models that is new, or whose address, kind or settings change, and one that a persona's changed route leads to, is on trial. It is judged before each call: from `trial_calls` (4) follow-up calls on, more than `cache_share_pct` percent of them reading their history again stop Claude, without the 500,000 tokens. ChatGPT's cache may miss now and then, so its trial takes twice as many calls. A trial is over after twice as many calls as it takes to judge, with at most half of that share bad.
+
+### Letting it go on
+
+On the page Alerts & digest, by the owner. What counts as the owner:
+
+| the router | proof |
+| --- | --- |
+| users are on | an admin who signed in on the page with name and password |
+| users are off, the page is protected | the admin key, typed again for each step. The page asks for it and keeps it nowhere. A key that a program only sends along does not count |
+| users are off, the page is open to everyone | none. The stop works all the same, and the page says *protect the page first*: make a key with the admin scope and tick *protect the web UI* (Access → Clients & Keys), or switch on users |
+
+A coordinator's own key is none, also when it has the admin scope, and a coordinator, a session or a chat can make no key or account that is one. When the router's only admin key is a coordinator's, the same command with `--new-key` lets the page make another one for ten minutes. A session, a chat (Full admin too, also behind a card you confirmed) and the control center cannot do any of it. With users off, whoever knows the admin key counts as the owner.
+
+**When the sign-in is lost**, a command on the router's own machine does it. It needs a terminal, asks for the cause and the sentence, and is written down like every other step:
+
+```
+docker compose exec foundry-router python -m foundry_router.usage_go_on
+```
+
+The steps on the page:
+
+1. **Look at what the router found** by itself: the backend and its kind, the cached share, the tokens read again, who used the most in the last 24 hours, the settings changed in the 48 hours before, and for a Meridian the reasons in its own log.
+2. **Write down the cause.** For the week used up too fast, also what you changed: fewer agents, a fix, a new limit.
+3. **Run the check:** four short calls to that provider on that backend (or on another one that serves it, when that one is gone), with a tool's result in the history, about 45,000 tokens. Each of the last three must read at least 70% of the call before it from the cache; ChatGPT may miss once. A backend whose answers never name cached tokens cannot pass. It fits the settings it was made with, and counts for a day.
+4. **Let it go on.** For `watch_minutes` (60) the limits are tighter: a further `watch_pct` (2) percent of the week, or `watch_tokens` (100,000) read again by more than half of `cache_share_pct` of the follow-up calls, stop it again.
+
+**Without a check** it goes on when you type the sentence the page shows. That is written down too, and it stops again when a further `again_after_pct` (5) percent of the week is used (without weekly figures, or on a backend that has no plan: when another `cache_fresh_tokens` were read again).
+
+**Stops that are over** stay readable below, with what the router found, the cause, the check and who let it go on (the newest 10; 50 are kept).
+
+After a normal resume a pace that is still too high does not stop it again at once, but at a further `again_after_pct` percent too.
+
+### Who may change the limits
+
+A looser setting of the guard, a higher or removed cutoff of a subscription, another kind for a subscription's backend that takes it out of the guard, a later start of Meridian's saving steps and purchased credits need the same proof, on every way a configuration can be saved. A backend that is taken out and added again has the cutoff it had. A stricter one does not. When a project's saving mode ends, the cutoff goes back to what you had set last, whoever ends it, and not above. Switching users off, another pool mode and, on a router with subscriptions, restoring a backup need the owner too. While something is stopped, so do adding, changing and deleting an admin's account; an alert says when the page was protected during a stop. At other times an alert says when a key made or changed an admin's account.
+
+## The cutoff for every Claude backend
+
+A backend in front of a Claude plan has the plan's reading and the Claude cutoff, whatever its kind says: *Meridian*, *Anthropic API* at an address that is not Anthropic's own, and an OpenAI-style subscription backend that serves Claude models.
+
+A backend with ChatGPT accounts (CLIProxyAPI) has the ChatGPT cutoff and needs its management key, or its usage cannot be read. CLIProxyAPI tells the figures of the last answer it got, so they are as old as that answer, and a new sign-in has none: its first 10 calls go through to bring them. A ChatGPT subscription behind another kind of server tells no usage at all: a call budget on that backend is its guard. A provider that CLIProxyAPI calls with an API key has no plan and is paid by the token.
+
+A server of no known kind that serves Claude's or ChatGPT's own models (set up as a local one, or as "any other server") counts as one whose usage cannot be read, and a stop holds for it too. Set the kind that fits, or, for a local model with such a name or an API paid by the token, tick **no subscription behind it** in the backend's settings; that is the owner's to say. Anthropic's, OpenAI's, OpenRouter's, Azure's, Amazon's and Google's own addresses need no tick.
+
+One whose weekly usage cannot be read is **unguarded**. The last figure counts for `reading_gap_minutes` (60); after that there is an alert, the pages say so, and what runs by itself gets nothing from that plan there. This one ends by itself when the usage can be read again, for nothing was used too fast.
+
+## What a sprint does
+
+| what | does |
+| --- | --- |
+| a sprint, review, close-out, helper or Lead session that would start | waits. The queue shows why; a review and a close-out show as paused |
+| a sprint's session that runs | finishes its call, and the next one is refused. The sprint is paused with its session, its context and its files, and goes on in the same session |
+| a helper or Lead session that runs | finishes its call and stays as it is; its program asks again every two minutes |
+| a single check (pictures, an asset, advice for a retry) | is asked again later |
+
+**A stopped sprint keeps its checkout**, with the files it was writing, and its place in the line. Sprints that need the same checkout wait behind it, also those of another model; tracks with a checkout of their own go on. It gives back everything else (Blender, the local model, its writer slot) and takes it again before it goes on; when something is in use, it waits for it and still goes on in the same session. A Lead session keeps the checkout it repairs in the same way.
+
+The time spent waiting does not count: not in a sprint's minutes, not in a helper's or Lead session's limit, not in a Lead case's deadline, and a waiting Lead case is not taken for a stuck one. When a sprint has a subagent that is stopped, its session is stopped with it, also when the sprint's own model is of the other provider, and the subagent's part may be done again.
+
+Everything goes on by itself, within a minute or two, once you let it go on.
+
+The coordinator asks the router (`GET /v1/foundry/usage-hold?persona=`, answers kept for 30 seconds). When the router does not answer, its last yes stands for a day. A persona whose first model is another one, and which came to Claude because that one was busy, is asked again after five minutes. An older router stops nothing; it is asked again after an hour.
+
+**A coordinator older than v0.181.403** is stopped too, because the router refuses the calls. It takes the answer for a limit: the sprint is paused, no attempt is used, the session is kept, and it is prompted again every half hour. If something else has taken the sprint's checkout by then, it starts in a fresh session. Update the coordinator together with the router.
+
+## A session id for every address that is not Anthropic's own
+
+A backend of the kind **Anthropic API** can point at a proxy. Every call to an address that is not Anthropic's own now names its conversation in the header `x-session-affinity`: the client's own session id, or else one derived from how the conversation starts. A proxy that keeps sessions then goes on with the same one. Calls to Anthropic's own address are as they were.
+
+When **Meridian** answers at such an address, the kind that fits is *Meridian (Claude subscription)*: then its usage windows are read, and its calls are not counted as paid per token. Save and Test on the Backends page say so, and so do the findings of the Performance advisor (also on Overview) for a backend that is already saved. Nothing is refused or changed by itself.

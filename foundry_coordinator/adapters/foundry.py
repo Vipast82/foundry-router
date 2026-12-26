@@ -111,6 +111,8 @@ class FoundryClient:
                 code, msg = str((body or {}).get("code") or ""), str(err or "")
                 cat = str((body or {}).get("category") or "")
                 retry = (body or {}).get("reset_seconds")
+            if code == "usage_hold":     # the body's time is for a coordinator before v0.181.403
+                retry = None
             if not retry and e.headers.get("retry-after", "").isdigit():
                 retry = int(e.headers["retry-after"])
             if cat:
@@ -154,6 +156,12 @@ class FoundryClient:
         if purpose:
             q["purpose"] = purpose
         return self._req("GET", "/v1/foundry/helpers/admission", query=q, timeout=20)[0]
+
+    def usage_hold(self, persona: str) -> dict:
+        """May a session of this persona start now? {hold, reason} (router usage_guard.py,
+        v0.181.403)."""
+        return self._req("GET", "/v1/foundry/usage-hold", query={"persona": persona},
+                         timeout=10)[0]
 
     # -- agent leases (router agent_leases.py; plan 8.3, v0.181.310) ------------------
 

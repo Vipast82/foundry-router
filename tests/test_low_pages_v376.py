@@ -206,7 +206,10 @@ def test_a_restore_never_brings_a_revoked_key_back(app):
     store.save(lambda raw: raw.update(clients=[{"name": "old", "api_key": "k" * 40}],
                                       users_auth={"enabled": True}, logging={"level": "debug"}))
     vid = svc.config_history.versions()[0]["id"]
-    store.save(lambda raw: raw.update(clients=[], users_auth={"enabled": False}, logging={"level": "info"}))
+    from unittest import mock
+    with mock.patch("foundry_router.usage_stop.the_owner", lambda: "victor"):    # (v0.181.403)
+        store.save(lambda raw: raw.update(clients=[], users_auth={"enabled": False},
+                                          logging={"level": "info"}))
     out = asyncio.run(svc.config_history.restore(vid))
     assert store.raw["clients"] == [] and store.raw["users_auth"] == {"enabled": False}
     assert store.raw["logging"] == {"level": "debug"}

@@ -790,6 +790,23 @@ def _gather(svc, hours: float) -> tuple[list, int]:
     return findings, len(rows)
 
 
+async def _wrong_kind_rules(svc) -> list[dict]:
+    """A saved backend whose kind does not fit the server that answers (v0.181.403)."""
+    from .usage_guard import wrong_kind
+    out = []
+    for name, s in (getattr(svc.pool, "backends", None) or {}).items():
+        why = await wrong_kind(svc, s.config)
+        if why:
+            out.append(_f(
+                "warning", "backend_kind", f"Backend {name} is set to the wrong kind", why,
+                "The router treats it as Anthropic's own API: it reads no usage windows for it "
+                "and counts its calls as paid per token.",
+                ["Backends -> Edit: change the kind of server to Meridian (Claude subscription) "
+                 "and switch on 'keep one Claude session per conversation'."],
+                {"kind": s.config.type}, name))
+    return out
+
+
 async def advise(svc, hours: float = 24) -> dict:
     """Kept for 45 s per window: Live asks every few seconds."""
     import asyncio
@@ -803,6 +820,10 @@ async def advise(svc, hours: float = 24) -> dict:
         findings += _server_rules(await svc.pool.server_metrics())
     except Exception:
         log.exception("perf advisor: server rules failed")
+    try:
+        findings += await _wrong_kind_rules(svc)
+    except Exception:
+        log.exception("perf advisor: backend kinds failed")
     findings.sort(key=lambda f: (_SEV_ORDER.get(f["severity"], 9), f["title"]))
     out = {"hours": hours, "requests_analysed": analysed, "findings": findings,
            "counts": {s: sum(1 for f in findings if f["severity"] == s)

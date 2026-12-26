@@ -986,6 +986,8 @@ def stale_locks(c, P) -> list[dict]:
         t = c.store.task(P.id, tid)
         if t is None or (t["state"] not in LOCKLESS_STATES and not _paused_idle(c, P, t)):
             continue                 # a track lease / a live state: not ours to judge
+        if t["state"] == S.PAUSED and (t.get("data") or {}).get("usage_hold"):
+            continue                 # v0.181.403: its session goes on in this checkout
         if _task_busy(c, P, t) or not _allowed(c, P, tid):
             continue
         if t["state"] == S.BLOCKED and all(str(r).split("#", 1)[0] == "gpu" for r in res):

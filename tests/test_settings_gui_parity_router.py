@@ -130,6 +130,7 @@ class Owner:
     regions: list = field(default_factory=list)
     page_keys: bool = True                     # False: a JSON editor posts the whole object / list
     attr_keys: tuple = ()                      # data-* attributes whose values are keys (data-qf)
+    page_rx: tuple = ()                        # more patterns of a key within the regions
     static: Optional[Callable[[], str]] = None # handler source / key list, for owners not POSTed here
     body: Optional[Callable[[dict, dict], Any]] = None   # (values by relative path, ctx) -> body
     read: Optional[Callable[[dict], dict]] = None         # raw -> the object the fields land in
@@ -224,6 +225,11 @@ OWNERS = [
         Region(I, '$("#mer-auth-save").onclick', '$("#save-backends").onclick')]),
     Owner("subscription_usage", ("POST", "/admin/api/config/subscription_usage"), [
         Region(I, "function bindSubUsageCard()", '$("#su-refresh").onclick')]),
+    Owner("usage_guard", ("PUT", "/admin/api/usage-guard"), [
+        Region(I, "const UG_FIELDS = [", "function usageFoundHtml("),
+        Region(I, "function usageGuardCard(", "async function tabAlerts()")],
+        # the controls are written by box("key", ...) and from the UG_FIELDS table
+        page_rx=(r'(?:box\(|^ *\[)"([a-z_]+)"',)),
     Owner("helper_policy", ("PUT", "/control/api/helpers/policy"), [
         Region("control.html", '$("#hp-save").onclick', 'api("helpers/policy", {method: "PUT"')],
         static=_helper_policy_src),
@@ -591,6 +597,8 @@ def page_keys(o: Owner) -> set:
         text = region_text(r)
         for rx in _KEY_RES:
             keys |= set(rx.findall(text))
+        for rx in o.page_rx:
+            keys |= set(re.findall(rx, text, re.M))
     for attr in o.attr_keys:
         for r in o.regions:
             keys |= set(re.findall(attr + r'="([A-Za-z_]\w*)"', _page(r.page)))
@@ -678,6 +686,8 @@ def test_handler_accepts_every_owned_field(o, client, tmp_path, monkeypatch):
     """Every owned field changed in one request lands in config_store.raw."""
     import logging
     svc = client.app.state.services
+    # v0.181.403: a looser limit of a subscription is the owner's to save, as the page asks
+    monkeypatch.setattr("foundry_router.usage_stop.the_owner", lambda: "the owner")
     ctx = {"tmp": tmp_path}
     overrides = _values(ctx)
     leaves = [x for x in owned(o) if rel(o, x.path).rsplit(".", 1)[-1] not in o.static_only]

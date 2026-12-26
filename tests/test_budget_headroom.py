@@ -278,7 +278,9 @@ def test_effective_cutoff_resolver(app):
     assert svc.cliproxy_usage.limit_for({"usage_limit_pct": 80}) == 80
 
 
-def test_cutoffs_admin_endpoints(app, client):
+def test_cutoffs_admin_endpoints(app, client, monkeypatch):
+    # v0.181.403: only an admin who signed in raises one (tests/test_usage_stop_v403.py)
+    monkeypatch.setattr("foundry_router.usage_stop.the_owner", lambda: "victor")
     svc = app.state.services
     r = client.post("/admin/api/config/backends", json=[
         {"name": "meridian", "type": "anthropic-compatible", "url": "http://mer-host:3456"},

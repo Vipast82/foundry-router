@@ -71,6 +71,7 @@ CLASS_LABELS = {
     "pause_forgotten": "Forgotten pause or hold",
     "watch": "Coordinator watch: something it could not fix itself",
     "training": "Training data: archive, dataset build, capture, retention kept",
+    "usage": "Subscription usage: history read again, the week used up too fast",
 }
 MAX_ATTEMPTS = 6
 RETRY_BASE_S = 30
@@ -258,6 +259,8 @@ class AlertService:
             return "stack_down"
         if kind in ("self_repair_exhausted", "prep_failed", "pause_forgotten", "watch"):
             return kind
+        if kind in ("usage", "usage_over"):        # v0.181.403: usage_guard.py
+            return "usage"
         if kind == "training":                     # v0.181.297: training_alerts.py
             return "training"
         if kind == "approval":

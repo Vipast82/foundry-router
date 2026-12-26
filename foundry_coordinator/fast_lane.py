@@ -1710,6 +1710,10 @@ class FastLane:
         key = u["key"]
         if err is not None:
             if isinstance(err, FoundryDenied):
+                if err.code == "usage_hold":         # v0.181.403: this wait costs no minutes
+                    waited = float((t["data"] or {}).get("usage_held_s") or 0)
+                    self.store.merge_data(P.id, tid, usage_held_s=waited + max(
+                        60, int(err.retry_after or 300)))
                 self.store.op_update(key, "deferred", {"retry_at": self.clock() + max(
                     60, int(err.retry_after or 300)), "reason": str(err)[:300]})
                 self.c._note(P, t, f"fast-lane vision approval deferred: {err}"[:500])

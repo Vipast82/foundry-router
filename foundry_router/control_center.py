@@ -731,7 +731,7 @@ def compat_state(payload: dict, server_version: str = "") -> tuple[str, str]:
 _TIMEOUT_CODES = ("startup_failed", "timeout", "poll_unreadable", "handoff_timeout",
                   "execution_timeout")
 _WAITING_CODES = ("denied_deferred", "admission_denied", "admission_unavailable",
-                  "binding_failed", "provider_retry")
+                  "binding_failed", "provider_retry", "usage_hold")
 
 
 def helper_phase(u: dict) -> str:
@@ -1602,7 +1602,8 @@ class ControlCenter:
         if state == "COMPLETE" and prev != "COMPLETE":
             out.append(("raise", f"complete:{pid}:{tid}", "completion", "info",
                         f"{tid} COMPLETE (coordinator verdict)", _s(o.get("published"), 300), ref))
-        if state == "PAUSED" and o.get("pause_until"):
+        if state == "PAUSED" and o.get("pause_until") and \
+                "usage alarm" not in str(o.get("pause_reason") or ""):   # (it has its own alert)
             out.append(("raise", f"budget_wait:{pid}:{tid}:{int(_f(o.get('pause_until')) or 0)}",
                         "budget_wait", "info", f"{tid} paused until a reset",
                         _s(o.get("pause_reason"), 400), ref))

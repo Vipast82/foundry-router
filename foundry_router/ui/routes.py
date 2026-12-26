@@ -113,8 +113,11 @@ def _str_map(v, key: str) -> dict:
 def _save_or_400(svc, mutate):
     """config_store.save(mutate); a document the config model refuses is
     answered 400 with the reason (the store has already put the old one back)."""
+    from ..usage_stop import UsageLimitRefused
     try:
         svc.config_store.save(mutate)
+    except UsageLimitRefused:
+        raise                                    # main.py answers it: the page asks for the key
     except Exception as e:                                        # noqa: BLE001
         from ..errors import describe_exception
         return JSONResponse({"error": describe_exception(e)}, status_code=400)
@@ -343,7 +346,23 @@ async def set_backends(request: Request):
     except ValueError as e:
         return JSONResponse({"error": str(e)[:600]}, status_code=400)
     await svc.rebuild_pool()
-    return {"ok": True, "backends": svc.pool.backend_status()}
+    return {"ok": True, "backends": svc.pool.backend_status(),
+            "notes": await _kind_notes(svc)}
+
+
+async def _kind_notes(svc) -> list[str]:
+    """What a person who just saved the backends should know: a kind that does not fit
+    (v0.181.403). Nothing is refused or changed."""
+    from ..usage_guard import wrong_kind
+    out = []
+    for name, s in (getattr(svc.pool, "backends", None) or {}).items():
+        try:
+            why = await wrong_kind(svc, s.config)
+        except Exception:                                          # noqa: BLE001
+            why = ""
+        if why:
+            out.append(f"{name}: {why}")
+    return out
 
 
 @router.post("/admin/api/backends/enabled")
@@ -1303,10 +1322,12 @@ async def quota(request: Request):
     from ..usage import observed_subscription_usage
     svc = _svc(request)
     backends = []
-    for s in getattr(svc.pool, "backends_of_type", lambda t: [])("anthropic-compatible"):
-        snap = await svc.meridian_usage.snapshot(s.config.url, s.config.api_key)
+    from ..usage_stop import claude_backends, usage_root
+    for s in claude_backends(svc):                   # v0.181.403: whatever its type
+        snap = await svc.meridian_usage.snapshot(usage_root(s.config.url), s.config.api_key)
         backends.append({"backend": s.config.name, "healthy": s.healthy, **snap,
-                         "raw": svc.meridian_usage.last_raw(s.config.url)})
+                         "unguarded": svc.usage_guard.unguarded(s.config.name),
+                         "raw": svc.meridian_usage.last_raw(usage_root(s.config.url))})
     return {"backends": backends,
             "observed": observed_subscription_usage(svc.db),
             "thresholds": {
@@ -1467,7 +1488,8 @@ async def set_cutoffs(request: Request):
     try:
         return cutoffs.apply(_svc(request), body)
     except cutoffs.CutoffError as e:
-        return JSONResponse({"error": str(e)}, status_code=e.status)
+        return JSONResponse({"error": str(e), "code": getattr(e, "code", "invalid")},
+                            status_code=e.status)
 
 
 # --------------------------------------------------------------------------- #
@@ -1492,11 +1514,14 @@ async def config_version_detail(request: Request, vid: int):
 
 @router.post("/admin/api/config/versions/{vid}/restore")
 async def config_version_restore(request: Request, vid: int):
+    from ..usage_stop import UsageLimitRefused
     svc = _svc(request)
     try:
         r = await svc.config_history.restore(vid)
     except KeyError:
         return JSONResponse({"error": "no such version"}, status_code=404)
+    except UsageLimitRefused:
+        raise                                    # the page asks for the key
     except Exception as e:                                        # noqa: BLE001
         return JSONResponse({"error": f"that version doesn't load: {e}"}, status_code=400)
     svc.db.log_event("warning", "config", f"config restored from version {vid}",
@@ -1545,12 +1570,15 @@ async def export_bundle(request: Request, secrets: int = 0):
 async def import_bundle(request: Request):
     """{bundle, sections: [...], persona_mode: merge|add}."""
     from .. import configops
+    from ..usage_stop import UsageLimitRefused
     svc = _svc(request)
     body = await request.json()
     try:
         r = await configops.import_bundle(svc, body.get("bundle") or {},
                                           body.get("sections") or list(configops.EXPORT_SECTIONS),
                                           body.get("persona_mode") or "merge")
+    except UsageLimitRefused:
+        raise
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     except Exception as e:                                        # noqa: BLE001
@@ -5028,8 +5056,11 @@ async def test_backend(request: Request):
                 "note": "" if models else "no models picked yet: Backends -> OpenRouter"}
     try:
         models = await asyncio.wait_for(state.protocol.list_models(), timeout=15)
+        ms = int((time.monotonic() - t0) * 1000)
+        from ..usage_guard import wrong_kind
         return {"ok": True, "models": len(models), "sample": models[:8],
-                "latency_ms": int((time.monotonic() - t0) * 1000), "error": ""}
+                "latency_ms": ms, "error": "",
+                "note": await wrong_kind(svc, getattr(state, "config", None))}
     except asyncio.TimeoutError:
         return {"ok": False, "models": 0, "sample": [], "error": "timed out after 15s"}
     except Exception as e:

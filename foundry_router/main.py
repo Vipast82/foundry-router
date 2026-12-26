@@ -204,6 +204,9 @@ class Services:
         # stack-down alert, alert policy, webhook push and the daily digest
         from .alerts import AlertService
         self.alerts = AlertService(self.control, lambda: self.config_store.config.alerts)
+        from .usage_guard import UsageGuard                      # v0.181.403
+        self.usage_guard = UsageGuard(self)
+        self.ledger.usage_hold = self.usage_guard.holds_call
         from .automation_store import AutomationStore
         self.automation = AutomationStore(db)
         # the central secret store: its own file beside the DB, locked until the
@@ -216,6 +219,9 @@ class Services:
         self.machines = Machines(db)
         self.config_store.on_saved = getattr(self.config_store, "on_saved", [])
         self.config_store.on_saved.append(keys_saved(self))
+        self.config_store.on_saved.append(self.usage_guard.saved)
+        self.config_store.owner_cutoffs = self.usage_guard.owner_cutoffs
+        self.config_store.keys_open = self.usage_guard.keys_open
         # the slot pool (plan 8.2): Assign to finishes a move on the coordinator's slot_release
         from .slot_pool import install as install_slot_pool
         install_slot_pool(self)
@@ -570,6 +576,10 @@ class Services:
                     await asyncio.to_thread(self.alerts.tick)
                 except Exception:
                     log.exception("alerts tick failed")
+                try:
+                    await self.usage_guard.tick()
+                except Exception:
+                    log.exception("the usage check failed")
                 if n % 4 == 0:
                     try:
                         from . import slot_pool                   # v0.181.375: a move that waits
@@ -842,11 +852,12 @@ class Services:
                 continue
             await asyncio.sleep(max(30, interval))
             try:
-                for s in getattr(self.pool, "backends_of_type",
-                                 lambda t: [])("anthropic-compatible"):
+                from .usage_stop import claude_backends, usage_root
+                for s in claude_backends(self):
                     # snapshot's 30s cache is far shorter than any sane poll
                     # interval, so this always reaches the endpoint.
-                    await self.meridian_usage.snapshot(s.config.url, s.config.api_key)
+                    await self.meridian_usage.snapshot(usage_root(s.config.url),
+                                                       s.config.api_key)
             except Exception:
                 log.exception("quota poll loop error")
 
@@ -901,7 +912,10 @@ def create_app(config_path: Optional[Path] = None,
     _fastjson.install()
     # a restore staged from a backup (backup.py) goes in place before anything is opened
     from . import backup as _backup
+    from . import usage_stop as _usage_stop
     _data = Path(database_path).parent if database_path else data_dir()
+    _file = Path(database_path or (_data / "foundry.sqlite"))
+    _stops = _usage_stop.read_kept(_file) if _backup.pending_dir(_data).is_dir() else []
     try:
         restored = _backup.apply_pending(_data, Path(config_store.path).parent)
     except Exception:                                            # noqa: BLE001
@@ -913,6 +927,10 @@ def create_app(config_path: Optional[Path] = None,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     db = Database(database_path or (data_dir() / "foundry.sqlite"))
+    if restored:
+        _usage_stop.put_back(db, _stops)         # v0.181.403: a restore ends no usage stop
+        if any(k.startswith("stop:") for k, _ in _stops) and not cfg.usage_guard.enabled:
+            config_store.save(lambda raw: raw.setdefault("usage_guard", {}).update(enabled=True))
     services = Services(config_store, db)
     services.restored_from = restored
 
@@ -956,6 +974,13 @@ def create_app(config_path: Optional[Path] = None,
     # proxy reports (Access → Secrets → Transport); nothing changes while none is set.
     from .proxy_trust import ProxyTrustMiddleware
     app.add_middleware(ProxyTrustMiddleware, get_config=lambda: config_store.config)
+
+    from .usage_stop import UsageLimitRefused
+
+    @app.exception_handler(UsageLimitRefused)
+    async def _limit_refused(request, exc):                      # v0.181.403
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"error": str(exc), "code": exc.code}, status_code=403)
 
     @app.exception_handler(Exception)
     async def _unhandled(request, exc):
