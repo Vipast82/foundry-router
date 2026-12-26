@@ -47,6 +47,7 @@ from .tools.mcp_client import MCPManager
 from .agents import AgentManager
 from .facade.mcp_aggregator import MCPAggregator
 from .tools.sync import ToolRegistry
+from . import self_update as _self_update
 from .ui import router as ui_router
 from .cliproxy_usage import CliproxyUsage
 from .usage import MeridianUsage
@@ -512,6 +513,7 @@ class Services:
             asyncio.create_task(self._server_samples_loop()),
             asyncio.create_task(self._control_watchdog_loop()),
             asyncio.create_task(self.health.loop()),
+            asyncio.create_task(_self_update.loop(self)),
         ]
         # The slow, network-bound start-up work (agent probes, MCP handshakes,
         # context lengths) must not hold the port closed: it runs after the app
@@ -912,10 +914,11 @@ def create_app(config_path: Optional[Path] = None,
     _fastjson.install()
     # a restore staged from a backup (backup.py) goes in place before anything is opened
     from . import backup as _backup
+    from . import self_update as _self_update
     from . import usage_stop as _usage_stop
     _data = Path(database_path).parent if database_path else data_dir()
     _file = Path(database_path or (_data / "foundry.sqlite"))
-    _stops = _usage_stop.read_kept(_file) if _backup.pending_dir(_data).is_dir() else []
+    _before, _again = _backup.before_restore(_data, _file, Path(config_store.path))
     try:
         restored = _backup.apply_pending(_data, Path(config_store.path).parent)
     except Exception:                                            # noqa: BLE001
@@ -927,12 +930,24 @@ def create_app(config_path: Optional[Path] = None,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     db = Database(database_path or (data_dir() / "foundry.sqlite"))
-    if restored:
+    if restored or _again:                       # (again: the start that restored was cut off right after)
+        _stops = _before["stops"]
         _usage_stop.put_back(db, _stops)         # v0.181.403: a restore ends no usage stop
         if any(k.startswith("stop:") for k, _ in _stops) and not cfg.usage_guard.enabled:
             config_store.save(lambda raw: raw.setdefault("usage_guard", {}).update(enabled=True))
+        _self_update.after_restore(config_store, db, _before["by_itself"])
+    _backup.before_restore_done(_data)
+    try:
+        kept = _usage_stop.keep_limits(config_store, db, _data)  # v0.181.404: over an update
+    except Exception:                                            # noqa: BLE001
+        logging.getLogger("foundry_router").exception("the usage limits from before the update")
+        kept = ["they could not be compared: look at Alerts & digest, Usage safeguards"]
     services = Services(config_store, db)
     services.restored_from = restored
+    if kept:
+        services.control.raise_alert(
+            f"usage_limits_kept:{__version__}:{int(time.time())}", "usage", "warning",
+            "The usage limits from before the update were put back", "; ".join(kept)[:900], {})
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -1053,6 +1068,9 @@ def create_app(config_path: Optional[Path] = None,
     # Fleet → Setup → Releases and the open release source (releases.py; phase 8 R1, v0.181.357)
     from .releases import router as releases_router
     app.include_router(releases_router)
+    # Overview -> Update (self_update.py, v0.181.404)
+    from .self_update import router as update_router
+    app.include_router(update_router)
     # Access → Users, /ui/login and /auth/* (users.py; plan 10.1-10.2, v0.181.315)
     from .users import router as users_router
     app.include_router(users_router)

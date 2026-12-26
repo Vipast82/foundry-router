@@ -1,3 +1,41 @@
+## v0.181.404 - The router updates itself from its own page
+
+A new tab, **Overview -> Update**: it says when a newer signed release is out, with its notes, and installs it with one click (docs/ROUTER_UPDATE.md). This release itself is installed the way you did until now. Then run this once in the router's folder on its own machine, and from the next release on it is a click:
+
+    sudo bash install/router-update.sh setup
+
+The page:
+
+- **A line under the header** says when a newer release is out, for admins, on the admin page, the control center, Automation and the two wizards. The router looks every six hours, and when you press Check now.
+- Before the click it shows what would be interrupted (sprints and calls by name), what the copy holds and leaves out, how large it is and what is free. **Update now**, or **Wait for a gap**: then it starts as soon as nothing runs.
+- It shows each step, waits while the router is away, loads itself again when the new version answers, and says how it ended, with the last lines of the log.
+- **Install it by itself** is a switch with a time of day, off until you turn it on. Only when nothing runs, there is room, and neither Claude nor ChatGPT is stopped; a release that failed is not tried again by itself.
+
+What does the work:
+
+- **A small helper on the router's machine**, a systemd service. The router can hand it a version number and nothing else, and gets no Docker socket. The helper checks the release key's signature itself, that the release is newer, and that its tag is the one signed commit. It works for an install with `router.sh` and for a git checkout with `docker compose`.
+- It builds the new version beside the running router and tries it without data and without network. Until then nothing has changed.
+- Then it stops the router, copies its databases and settings, and starts the new version with the same ports, folders, networks and settings. **When that one does not come back, the version before starts again with its databases as they were.** If the machine goes off in the middle, it goes on or goes back when it is on again; a router that was changed by hand meanwhile is left as it is. If even going back fails, `router-update.sh back` does it again.
+- **No update from the page without a copy.** Without room the page says how much is missing. Databases are copied without their empty pages where that changes nothing in them, which is quicker and smaller.
+- The copy is made and put back by a container without network, as the user the router runs as. What the helper runs as root must not lie where the router can write; it says so and stops.
+- It keeps the image of the version before and removes the older ones it built itself.
+- On a machine without systemd the page shows the command for it: `sudo bash install/router-update.sh now`.
+
+Who may:
+
+- **Only the owner starts an update or lets it install by itself**: an admin signed in on the page, or the admin key typed again on a protected page. On a page that is open to everyone there is no button; it says how to protect it. No session, coordinator, chat or Full admin chat can, whichever way they save the configuration.
+- **Restoring a backup asks for the owner on every protected page**, as it already did with a subscription, and so does a provider key's value where the configuration uses it for a limit or a switch of theirs. A restored backup starts no update and does not switch "by itself" on.
+- **A stop of Claude or ChatGPT outlives an update and a going back**, and so do the stricter of the limits and cutoffs. After a new version every backend with Claude or ChatGPT models is on trial again.
+
+And:
+
+- The router's image holds the folders that the Releases and New game pages use, and a test runs the router with exactly the folders of the image.
+- After an update the secret store is locked until you unlock it, as after every restart. The page says so.
+
+Tests: the helper's script runs as shipped, with real git and real signatures of a throwaway key; Docker, systemd and the network are stand-ins. Refused with nothing changed: an unsigned release, one signed by another key or for another version, a tag on another commit, an older release (also when the router names a false version of itself), a build that fails, an image that does not load, no room, a checkout with its own commits, a file changed on both sides, folders that the router or everybody can write, compose files that name others. A new version that is dead, crashes or does not start: the version before runs again with its databases, settings and checkout. The machine switched off at nine points of an update and in the way back; Ctrl-C, a lost connection and a stop signal at four points, and a second Ctrl-C at five points of the way back; a router changed by hand in between; a copy that is too old to be put back by itself. The copy: every row keeps its number, a full-text table and a damaged database, links and pipes, a full disk, a way back that is cut off and run again. A usage stop, a cutoff and a limit through an update, a going back and a restored backup, each time the stricter one. Starting one: refused for a key, a wrong key, the chat and Full admin chat, on an open page, and for each way to save a configuration; waiting for a gap, by itself in its time only, a stop in between, a result told once. The page with a stand-in browser, and by hand in a browser with made-up data on a wide and a narrow screen, light and dark. **The helper has not run against a real Docker yet**: every Docker and compose command in these tests met a stand-in. Not tested either: other kinds of Linux, a screen reader. v0.181.404
+Independent review: two reviewers, one for who may start an update and the page (two rounds), one for the helper, the copy and the way back (three rounds). Everything they found is fixed in this release, each with a test, or said in docs/ROUTER_UPDATE.md. The fixes after the last round (what a second Ctrl-C reaches, a file of settings outside the checkout, and small points of the page) were tested and then read once more by the session that publishes, which found nothing to change. v0.181.404
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 14512 passed, 339 skipped, 3 failed, in 64 min 16 s. The three were rules for the tests themselves (a list of the scripts that carry the release key, a stand-in script, a way to take a patch back); after them only tests and one line of a document's list changed, and the 29 test files concerned ran again on Linux on the final tree: 1231 passed, 92 skipped, none failed. On Windows, on the final tree, the 322 test files that name a changed file or use a helper that does: 7711 passed, 107 skipped, none failed. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.404
+
 ## v0.181.403 - Usage safeguards: Claude or ChatGPT stops when usage goes wrong, and only the owner lets it go on
 
 On after the update. Two watches over the subscriptions, and a hard stop for each provider (docs/USAGE_GUARD.md). Everything is on **Alerts & digest**, under Usage safeguards. Before the update: have the page protected with an admin key, or users and sign-in on, because letting it go on needs one of the two. ChatGPT accounts behind CLIProxyAPI need the backend's management key, a ChatGPT subscription behind another server a call budget, and a server of no known kind with Claude's or ChatGPT's own models its right kind or the owner's tick *no subscription behind it*, or their usage cannot be read and what runs by itself gets no ChatGPT.

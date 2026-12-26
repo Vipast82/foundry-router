@@ -103,6 +103,14 @@ A restore keeps the files it replaced in `data/restore/previous/`, until the nex
 
 ## 5. Upgrades
 
+From v0.181.404 on the router can update itself from its page (Overview -> Update), also a plain git
+checkout that runs with `docker compose`. Run this once in the router's folder on its machine:
+
+    sudo bash install/router-update.sh setup
+
+docs/ROUTER_UPDATE.md says what it does, who may start it and how it goes back. Use one way or the
+other for an update, not both at once. By hand, for an install made with `router.sh`:
+
     bash /opt/foundry-router/app/install/router.sh --upgrade
 
 It fetches the newest release (or `--version X.Y.Z`), rebuilds and restarts; config and data are

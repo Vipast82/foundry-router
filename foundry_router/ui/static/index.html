@@ -855,7 +855,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   /* -- v0.181.121 shell: a side menu on wide windows (Top tabs remains a choice) ------- */
   #side { display:none; }
   body.nav-side { display:grid; grid-template-columns:214px minmax(0, 1fr);
-                  grid-template-areas:"hdr hdr" "side main"; align-items:start; }
+                  grid-template-areas:"hdr hdr" "note note" "side main"; align-items:start; }
   body.nav-side > header { grid-area:hdr; }
   body.nav-side > nav { display:none; }
   body.nav-side > main { grid-area:main; min-width:0; }
@@ -1062,6 +1062,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   <div class="pfoot">↑ ↓ to move · Enter to open · Esc to close</div></div></div>
 
 <script src="/ui/kit.js?v=126"></script>
+<script src="/ui/update.js?v=404"></script>
 <script src="/ui/dash.js?v=402"></script>
 <script src="/ui/dash_looks.js?v=402"></script>
 <script>
@@ -2533,6 +2534,7 @@ async function openClearDialog(pre) {
 // self-cleaning timers compare against, so keep these stable.
 const TABS = {
   "Overview":       tabOverview,
+  "Update":         () => UpdateUI.mount($("#main"), {api, toast}),
   "Dashboard":      tabDashboard,
   "Live":           tabLive,
   "Active Use":     tabActiveUse,
@@ -2575,7 +2577,7 @@ const TABS = {
 // Primary nav groups -> their leaf tabs (the secondary row): the overview
 // first, then watching (Monitor), then what you configure, then records.
 const GROUPS = [
-  ["Overview",    ["Overview"]],
+  ["Overview",    ["Overview", "Update"]],
   ["Dashboard",   ["Dashboard"]],
   ["Monitor",     ["Live", "Active Use", "Performance", "Cost", "Scoreboard", "Compare", "Work", "Alerts & digest"]],
   ["Backends",    ["Pool", "OpenRouter", "Model Registry", "Host Admin"]],
@@ -2609,6 +2611,7 @@ const GROUP_HELP = {
   Client: "The Foundry Client workstation app: download the installer, see connected clients, and the install guide."};
 const TAB_HELP = {
   Overview: "Health, throughput, latency, tokens and budget at a glance.",
+  Update: "Newer releases of this router: what is new, install one from here, or let it install them by itself.",
   Dashboard: "A live map of who uses which model and tool, with panels you can arrange, hide and save.",
   Live: "What is generating right now, refreshed every 2 s.",
   "Active Use": "Who is using the router: each client key (or untracked IP), what it runs right now and its traffic over time.",

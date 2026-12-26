@@ -1133,6 +1133,17 @@ class ReleasesConfig(BaseModel):
     release_copy_auto: bool = False
 
 
+class UpdatesConfig(BaseModel):
+    """v0.181.404 (self_update.py, Overview -> Update): newer releases of this router."""
+    # ask GitHub every check_hours which release is the newest. Nothing about this router is sent.
+    check: bool = True
+    check_hours: int = Field(default=6, ge=1, le=168)
+    # install a newer signed release without a click, in a gap within two hours of auto_at (the
+    # router's own clock). Only the owner can switch it on or move its time.
+    auto: bool = False
+    auto_at: str = Field(default="04:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
 class SetupConfig(BaseModel):
     """The first-run wizard (/ui/setup). A config.yaml made from the example on a fresh
     install gets `completed: false`, so the web UI opens the wizard until it is finished
@@ -1864,6 +1875,7 @@ class AppConfig(BaseModel):
     agent_leases: AgentLeasesConfig = Field(default_factory=AgentLeasesConfig)
     machine_specs: MachineSpecsConfig = Field(default_factory=MachineSpecsConfig)
     releases: ReleasesConfig = Field(default_factory=ReleasesConfig)
+    updates: UpdatesConfig = Field(default_factory=UpdatesConfig)
     users_auth: UsersAuthConfig = Field(default_factory=UsersAuthConfig)
     setup: SetupConfig = Field(default_factory=SetupConfig)
     media: MediaConfig = Field(default_factory=MediaConfig)
@@ -2062,6 +2074,8 @@ class ConfigStore:
         _FILE_ENV.clear()
         _FILE_ENV.update(read(self.path.parent))
 
+    refresh_keys = _refresh_file_env
+
     def load(self) -> AppConfig:
         self.fresh = False
         if not self.path.exists():
@@ -2104,10 +2118,21 @@ class ConfigStore:
         return self.config
 
     def reexpand(self) -> AppConfig:
-        """Expand ${NAME} again after provider-keys.env changed (no file write)."""
-        self._refresh_file_env()
-        self.config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
+        """Expand ${NAME} again after provider-keys.env changed (no file write). What a save
+        would be refused for is refused here too: the caller puts the file back."""
+        with _SAVE_LOCK:
+            self._refresh_file_env()
+            config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
+            self._guard(config)
+            self.config = config
         return self.config
+
+    def _guard(self, config: AppConfig) -> None:
+        """v0.181.403: a looser usage limit, and what the owner alone may switch, need the owner."""
+        from .usage_stop import guard_save
+        kept = getattr(self, "owner_cutoffs", None)
+        keys = getattr(self, "keys_open", None)
+        guard_save(self.config, config, kept() if kept else None, bool(keys and keys()))
 
     def save(self, mutate) -> AppConfig:
         """Apply ``mutate(raw_dict)`` to the raw document, persist, reload.
@@ -2128,10 +2153,7 @@ class ConfigStore:
             mutate(self.raw)
             self._refresh_file_env()
             config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
-            from .usage_stop import guard_save
-            kept = getattr(self, "owner_cutoffs", None)      # v0.181.403: a looser usage limit
-            keys = getattr(self, "keys_open", None)
-            guard_save(self.config, config, kept() if kept else None, bool(keys and keys()))
+            self._guard(config)
             self._write_raw()
         except BaseException:
             self.raw = before            # never keep a document that wasn't saved

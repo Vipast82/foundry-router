@@ -58,11 +58,11 @@ An alarm about Claude stops Claude, an alarm about ChatGPT stops ChatGPT. An ala
 - No attempt of a sprint is used, and no minute.
 - **Your own chats go on**, so that you can look into it. They are named in the alert when they are among the largest users. A question to the launch assistant is yours too. A program that uses a person's key without being bound to a project (a Kilo or OpenCode you started yourself) counts as yours.
 
-The stop is a row in the router's database. No better numbers, no new week and no restart end it, and a restored backup does not either.
+The stop is a row in the router's database. No better numbers, no new week and no restart end it, and a restored backup does not either. An update of the router does not, nor going back from one: the stops and the stricter of the limits before and after are kept (ROUTER_UPDATE.md).
 
 ### On trial
 
-A backend with Claude or ChatGPT models that is new, or whose address, kind or settings change, and one that a persona's changed route leads to, is on trial. It is judged before each call: from `trial_calls` (4) follow-up calls on, more than `cache_share_pct` percent of them reading their history again stop Claude, without the 500,000 tokens. ChatGPT's cache may miss now and then, so its trial takes twice as many calls. A trial is over after twice as many calls as it takes to judge, with at most half of that share bad.
+A backend with Claude or ChatGPT models that is new, or whose address, kind or settings change, and one that a persona's changed route leads to, is on trial. It is judged before each call: from `trial_calls` (4) follow-up calls on, more than `cache_share_pct` percent of them reading their history again stop Claude, without the 500,000 tokens. ChatGPT's cache may miss now and then, so its trial takes twice as many calls. After an update of the router every such backend is on trial again, once. A trial is over after twice as many calls as it takes to judge, with at most half of that share bad.
 
 ### Letting it go on
 
@@ -97,7 +97,7 @@ After a normal resume a pace that is still too high does not stop it again at on
 
 ### Who may change the limits
 
-A looser setting of the guard, a higher or removed cutoff of a subscription, another kind for a subscription's backend that takes it out of the guard, a later start of Meridian's saving steps and purchased credits need the same proof, on every way a configuration can be saved. A backend that is taken out and added again has the cutoff it had. A stricter one does not. When a project's saving mode ends, the cutoff goes back to what you had set last, whoever ends it, and not above. Switching users off, another pool mode and, on a router with subscriptions, restoring a backup need the owner too. While something is stopped, so do adding, changing and deleting an admin's account; an alert says when the page was protected during a stop. At other times an alert says when a key made or changed an admin's account.
+A looser setting of the guard, a higher or removed cutoff of a subscription, another kind for a subscription's backend that takes it out of the guard, a later start of Meridian's saving steps and purchased credits need the same proof, on every way a configuration can be saved, also when only the value of a provider key that it names is changed. A backend that is taken out and added again has the cutoff it had. A stricter one does not. When a project's saving mode ends, the cutoff goes back to what you had set last, whoever ends it, and not above. Starting an update of the router from its page, letting it install releases by itself, switching users off, another pool mode and, on a protected page or a router with subscriptions, restoring a backup need the owner too. While something is stopped, so do adding, changing and deleting an admin's account; an alert says when the page was protected during a stop. At other times an alert says when a key made or changed an admin's account.
 
 ## The cutoff for every Claude backend
 

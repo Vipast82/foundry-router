@@ -138,6 +138,8 @@ WRITE_DENY = [
      "on the Alerts page"),
     (re.compile(r"^/admin/api/usage-guard"), "what guards the subscriptions is set, and "
      "Claude let go on after a stop, on the Alerts page by an admin's own sign-in"),
+    (re.compile(r"^/admin/api/(update|config/updates)(/|$)"), "the router is updated by its owner, on "
+     "Overview -> Update"),
     (re.compile(r"^/admin/api/gateway/inspect_config"), "the inspect service's address and "
      "token are set in MCP Servers"),
     (re.compile(r"^/admin/api/setup/retired-names"), "a deleted key's name is freed in "
@@ -295,7 +297,7 @@ _ALLOWED = [re.compile("^" + re.sub(r"\\\{\w+\\\}", "[^/]+", re.escape(p)) + "/?
 # as the admin themself) - except these: a file goes up or comes down, or a typed tool does it
 FULL_ADMIN_KEEP = re.compile(
     r"^/admin/api/(import|branding/logo|backup|personas/?$|personas/clone|backends/enabled|"
-    r"config/cutoffs|eval/run|models/research$|automation/|usage-guard)")
+    r"config/cutoffs|eval/run|models/research$|automation/|usage-guard|update/|config/updates)")
 # config.yaml sections set_router_config never writes, and the route that does (its page's own
 # checks: the address you are on, the last admin, the release repository's typed confirm)
 ADMIN_SECTIONS = {
@@ -308,6 +310,7 @@ ADMIN_SECTIONS = {
     "code_checks": ("the dashboard", "POST /admin/api/code-checks"),
     "releases": ("Fleet -> Setup -> Releases", "POST /admin/api/config/releases"),
     "server": ("the dashboard", "POST /admin/api/config/server"),
+    "updates": ("Overview -> Update", "PUT /admin/api/config/updates"),
     "agent_leases": ("Access -> Agent assignments", "POST /admin/api/config/agent_leases"),
 }
 # keys whose value is a secret wherever it stands (configops.is_secret_key, and these)

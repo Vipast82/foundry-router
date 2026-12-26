@@ -31,6 +31,7 @@ import logging
 import re
 import secrets
 import time
+from pathlib import Path
 from typing import Any, Optional
 
 log = logging.getLogger(__name__)
@@ -341,6 +342,10 @@ def guard_save(old, new, kept: Optional[dict] = None, keys_open: bool = False) -
     if what:
         who = who_may(old)
         raise UsageLimitRefused(f"{what} guards the subscriptions: {who['need']}", who["code"])
+    a, b = getattr(old, "updates", None), getattr(new, "updates", None)     # v0.181.404
+    if b is not None and b.auto and (a is None or not a.auto or a.auto_at != b.auto_at):
+        who = who_may(old)
+        raise UsageLimitRefused(f"the router installing releases by itself: {who['need']}", who["code"])
     what = "" if keys_open else _new_proof(old, new)
     if what:
         raise UsageLimitRefused(proof_need(what), "own_key_needed")
@@ -568,6 +573,13 @@ class StopRules:
                 seen["trial"] = {"from": float(seen.get("from") or 0),
                                  "why": "new settings" if seen.get("from") else "a new backend"}
             self._put(f"seen:{name}", seen)
+        # v0.181.404: another version of the router can change how calls are cached, too
+        from . import __version__
+        if self._get("version").get("v") != __version__:
+            for name in self._saved_backends() if trial else ():
+                if not self._get(f"seen:{name}").get("trial"):
+                    self.put_on_trial(name, now, f"the router is v{__version__} now")
+            self._put("version", {"v": __version__})
         rows = self.svc.personas.list() if getattr(self.svc, "personas", None) else []
         was, sigs = self._get("personas"), {}
         for p in rows:
@@ -1044,6 +1056,72 @@ def put_back(db, rows: list) -> None:
         db.execute("DELETE FROM ug_state WHERE key LIKE ?", (k + "%",))
     for k, v in rows:
         db.execute("INSERT OR REPLACE INTO ug_state (key, value) VALUES (?,?)", (k, v))
+
+
+def stricter(a: dict, b: dict) -> dict:
+    """The guard's settings `b` with every limit that `a` has tighter."""
+    out = dict(b)
+    for k, x in a.items():
+        if k in out and x is not None and out[k] is not None:
+            if k in _GUARD_UP:
+                out[k] = min(x, out[k])
+            elif k in _GUARD_DOWN:
+                out[k] = max(x, out[k])
+    return out
+
+
+def keep_limits(config_store, db, data: Any) -> list:
+    """The first start after an update, or after a going back (update_copy.py): every stop, cutoff
+    and limit that was there before is still there, or is put back. Only ever tighter. Returns
+    what had to be put back."""
+    from .update_copy import LIMITS, read_limits
+    snap, done = read_limits(data), []
+    if not snap:
+        return done
+    db.execute("CREATE TABLE IF NOT EXISTS ug_state (key TEXT PRIMARY KEY, value TEXT)")
+    have = {r["key"]: r["value"] for r in db.query("SELECT key, value FROM ug_state")}
+
+    def put(k: str, v: str) -> None:
+        db.execute("INSERT OR REPLACE INTO ug_state (key, value) VALUES (?,?)", (k, v))
+    for row in snap.get("rows") or []:
+        k, v = str(row[0]), str(row[1])
+        if k.startswith("stop:") and k[5:] in PROVIDERS and k not in have and _known(v):
+            put(k, v)
+            db.execute("DELETE FROM ug_state WHERE key=?", ("allow:" + k[5:],))
+            done.append(f"{PROVIDERS[k[5:]]} is stopped, as before")
+        elif k.startswith("cut:"):
+            old, new = _known(v).get("ok"), _known(have.get(k)).get("ok")
+            if old and (not new or float(old) < float(new)):
+                put(k, json.dumps({**_known(v), **_known(have.get(k)), "ok": old}))
+                if new:
+                    done.append(f"your cutoff of {k[4:]}: {float(old):g}% and not {float(new):g}%")
+    cfg = config_store.config
+    now = cfg.usage_guard.model_dump()
+    was = {k: v for k, v in (snap.get("usage_guard") or {}).items() if type(v) in (int, float, bool)}
+    tight = {k: v for k, v in stricter(was, now).items() if v != now[k]}
+    cuts = {n: float(pct) for n, pct in (snap.get("cutoffs") or {}).items()
+            if type(pct) in (int, float) and 0 < pct < plan_cutoffs(cfg).get(n, 0)}
+
+    def mutate(raw):
+        if tight:
+            raw["usage_guard"] = {**(raw.get("usage_guard") or {}), **tight}
+        for b in (((raw.get("backend_pool") or {}).get("internal") or {}).get("backends") or []):
+            if b.get("name") in cuts:
+                b["usage_limit_pct"] = cuts[b["name"]]
+    if tight or cuts:
+        config_store.save(mutate)
+        done += [f"usage_guard.{k}: {v} and not {now[k]}" for k, v in tight.items()]
+        done += [f"the cutoff of {n}: {v:g}%" for n, v in cuts.items()]
+    (Path(data) / "update" / LIMITS).unlink(missing_ok=True)
+    return done
+
+
+def _known(value: Any) -> dict:
+    try:
+        v = json.loads(value) if value else {}
+    except (TypeError, ValueError):
+        v = {}
+    return v if isinstance(v, dict) else {}
 
 
 def settings_sig(b: Any) -> str:

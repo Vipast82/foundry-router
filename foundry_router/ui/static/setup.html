@@ -73,6 +73,7 @@
 <div id="toast" role="status" aria-live="polite"></div>
 <!-- the kit for FK.busyButton only: setup does not load kit.css, so its tables stay as they are -->
 <script src="/ui/kit.js?v=126" data-no-sort="1" data-no-tools="1" data-no-tables="1"></script>
+<script src="/ui/update.js?v=404"></script>
 <script>
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
@@ -99,6 +100,11 @@ async function api(path, opts = {}) {
   if (r.status === 401 || (r.status === 403 && (data.error || {}).code === "admin_key_required")) {
     const k = prompt("This router's web UI needs an admin key:");
     if (k) { try { localStorage.setItem("foundryAdminKey", k.trim()); } catch (e) {} return api(path, opts); }
+  }
+  if (r.status === 403 && data.code === "admin_key_needed" && !(opts.headers || {})["X-Foundry-Admin-Proof"]) {
+    // usage_stop.the_owner: for this one step the admin key again. It is not kept.
+    const k = prompt("Only the owner can do this. Enter an admin key of this router, for this one step (it is not saved):");
+    if (k) return api(path, {...opts, headers: {...(opts.headers || {}), "X-Foundry-Admin-Proof": k.trim()}});
   }
   if (!r.ok) {
     const e = data.error;

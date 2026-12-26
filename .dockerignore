@@ -4,8 +4,10 @@
 config/
 data/
 tests/
-__pycache__/
-*.py[cod]
+**/__pycache__/
+**/*.py[cod]
+# a machine's own project files
+foundry_coordinator/projects/*/project.toml
 .venv/
 venv/
 .pytest_cache/

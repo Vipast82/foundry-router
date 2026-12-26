@@ -367,6 +367,10 @@ OWNERS = [
         static_only={"release_source": "R1 saves only github (local and both answer 409 "
                                        "not_ready, D67), checked in the handler source"},
         admin_key=True),
+    # v0.181.404 Overview → Update (self_update.py): switching "by itself" on needs the owner's proof
+    Owner("updates", ("PUT", "/admin/api/config/updates"), [
+        Region("update.js", 'const n = v.newest', 'function ask(v)')],
+        page_rx=(r'data-upd="([a-z_]+)"',), admin_key=True),
     # v0.181.315 Access → Users (users.py): turning users on needs an admin user with a
     # password and the HTTPS listener, so `enabled` is checked in the handler source
     Owner("users_auth", ("POST", "/admin/api/config/users_auth"), [
@@ -413,6 +417,7 @@ def _values(ctx: dict) -> dict:
         # v0.181.338: turning the host name check on must keep the saving page's own name
         "users_auth.host_names": ["testserver", "router.home.lan"],
         "users_auth.keyless_personas": ["Foundry-Chat"],            # v0.181.371: one that exists
+        "updates.auto_at": "05:30",                                 # v0.181.404: a time of day
         "agent_brain.routing_mode": "brain",
         "agent_brain.provider": "openrouter",
         "agent_brain.endpoint": "http://127.0.0.1:8",

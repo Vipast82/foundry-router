@@ -381,6 +381,7 @@ _LIVE = {"budgets", "media", "health", "subscription_usage", "clients", "client_
          "persona_profiles", "data_retention", "config_version", "turn_assist",
          "training_capture", "perf", "operator_chat", "helper_policy",
          "releases",               # v0.181.357 (R1): release_source.py reads it per call
+         "updates",                # v0.181.404: self_update.py reads it every 15 seconds
          "owner_tools"}            # v0.181.382: owner_door.py reads it at every request
 _RESTART = {"server", "mcp_servers", "agents", "mcp_aggregator", "logging", "registry",
             "tool_sync", "semantic_cache"}

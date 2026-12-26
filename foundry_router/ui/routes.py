@@ -233,6 +233,12 @@ async def ui_font(name: str):
                         headers={"cache-control": "public, max-age=604800"})
 
 
+@router.get("/ui/update.js")
+async def ui_update_js():
+    return FileResponse(STATIC_DIR / "update.js", media_type="text/javascript",
+                        headers={"cache-control": "no-cache"})
+
+
 @router.get("/ui/kit.js")
 async def ui_kit_js():
     return FileResponse(STATIC_DIR / "kit.js", media_type="text/javascript",
