@@ -40,8 +40,8 @@ def view(**over):
                   "left_out": ["training/raw.sqlite"]},
          "busy": {"calls": [], "sprints": [], "other": []}, "may": True, "need": "", "clock": "08:34", "stops": [], "folder": "/srv/router",
          "settings": {"check": True, "check_hours": 6, "auto": False, "auto_at": "04:00"},
-         "command": "sudo bash install/router-update.sh now",
-         "setup_command": "sudo bash install/router-update.sh setup"}
+         "command": "bash install/router-update.sh now",
+         "setup_command": "bash install/router-update.sh setup"}
     v.update(over)
     return v
 
@@ -112,10 +112,10 @@ def test_no_button_where_nothing_can_start(tmp_path):
         tmp_path, blocked={"code": "no_room", "text": "x"}, room={**view()["room"], "missing": 5 << 30})
     setup = html(tmp_path, blocked={"code": "no_helper", "text": "the helper is not set up"}, helper={
         "there": False, "beat": None, "facts": {}, "last": {}, "stuck": ""})
-    assert 'id="fru-now"' not in setup and "cd /srv/router &amp;&amp; sudo bash install/router-update.sh setup" in setup
+    assert 'id="fru-now"' not in setup and "cd /srv/router &amp;&amp; bash install/router-update.sh setup" in setup
     opened = html(tmp_path, may=False, need="protect the page first")
     assert 'id="fru-now"' not in opened and "protect the page first" in opened
-    assert "sudo bash install/router-update.sh now" in opened
+    assert "bash install/router-update.sh now" in opened
     assert 'data-upd="auto"  disabled' in opened                    # nor "by itself"
     odd = html(tmp_path, may=False, folder="/srv/a b'; rm")
     assert "cd &#39;/srv/a b&#39;\\&#39;&#39;; rm&#39; &amp;&amp;" in odd

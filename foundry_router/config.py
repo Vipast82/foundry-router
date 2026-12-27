@@ -1766,6 +1766,10 @@ ALERT_CLASSES = ("product_decision", "user_action", "image_ask", "stack_down",
 MAIL_CLASSES = ("usage", "money", "router")
 
 
+# (install/ntfy.sh takes the same)
+_OUTSIDE = re.compile(r"https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9](:[0-9]{2,5})?")
+
+
 class AlertWay(BaseModel):
     """One place alerts go to (alert_ways.py). A token stands in provider-keys.env and is named
     here as ${NAME}; a mail server's password is in the secret store and never named here."""
@@ -1776,6 +1780,9 @@ class AlertWay(BaseModel):
     # {title, text, class, severity, ts}
     webhook_url: str = ""
     webhook_token: Optional[str] = None
+    # ntfy: where the phone finds the same server from outside (its owner's https proxy); alerts
+    # go to webhook_url all the same. Empty = the phone uses that one too
+    outside_url: str = Field(default="", max_length=200)
     # e-mail: always encrypted, the certificate always checked (foundry_platform/mailer.py)
     server: str = ""
     port: int = Field(default=465, ge=1, le=65535)
@@ -1803,6 +1810,11 @@ class AlertWay(BaseModel):
                 raise ValueError("the user holds a line break or a control character")
         elif self.webhook_url and not self.webhook_url.lower().startswith(("http://", "https://")):
             raise ValueError("the address must start with http:// or https://")
+        if self.kind == "ntfy" and self.outside_url:
+            self.outside_url = self.outside_url.strip().lower().removesuffix("/")
+            if self.outside_url and not _OUTSIDE.fullmatch(self.outside_url):
+                raise ValueError("the address from outside is one like https://ntfy.example.com: https, a "
+                                 "name, nothing behind it")
         return self
 
     @property

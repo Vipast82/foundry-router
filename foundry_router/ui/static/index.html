@@ -1030,7 +1030,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 #usage-guard fieldset label { margin-right:6px; }
 #usage-guard .tscroll { overflow-x:auto; }
 .al-way { margin:10px 0; padding:6px 12px 10px; border:1px solid var(--line-2); border-radius:6px; min-width:0; }
-.al-way label { margin-right:8px; }
+.al-way label { margin-right:8px; } .al-way pre { overflow-x:auto; }
 .al-unread li { margin:6px 0; overflow-wrap:anywhere; }
 .al-phone { display:flex; flex-wrap:wrap; gap:16px; align-items:center; }
 .al-phone ol { flex:1 1 260px; margin:0; } .al-phone code { overflow-wrap:anywhere; }
@@ -7718,6 +7718,7 @@ function alertWayHtml(w, i, d) {
         <label>at most <input type="number" ${f("max_per_hour", w.max_per_hour || 6)} min="1" max="60" style="width:64px"> mails an hour</label></p>
       <p class="hint">Always encrypted, and the server's certificate is always checked. The password is kept in the secret store${w.secret_why ? `. <b>${esc(w.secret_why)}</b>` : ""}. A mail names the kind of alert, the provider or connection, figures, the time and what to do. The alert's own text stays on this page.</p>`
     : `<p><label>Address <input type="url" ${f("webhook_url", w.webhook_url || "")} placeholder="${w.kind === "ntfy" ? "http://192.0.2.10:8090/your-topic" : "https://hooks.example.com/…"}" style="width:min(520px,100%)"></label></p>
+      ${w.kind === "ntfy" ? `<p><label>Address from outside <input type="url" ${f("outside_url", w.outside_url || "")} placeholder="https://ntfy.example.com" style="width:min(320px,100%)"></label> <span class="hint">optional: where the phone finds the same ntfy when it is not at home. Foundry keeps using the address above.</span></p>` : ""}
       <p>${secret}${w.secret_set ? ` ${box("clear_secret", w.clear_secret, "remove the stored token")}` : ""}</p>${w.kind === "json" ? `<p class="hint">Gets JSON: {title, text, class, severity, ts, link}.</p>` : ""}`}
     <p>${box("critical_only", w.critical_only, "only critical ones")} ${box("digest", w.digest, "the daily digest too")}</p>
     <details><summary>Which alerts (${d.classes.filter(c => (w.classes || {})[c]).length} of ${d.classes.length})</summary>${d.classes.map(c => `<label style="display:block"><input type="checkbox" data-way="${i}" data-way-cls="${esc(c)}" ${off} ${(w.classes || {})[c] ? "checked" : ""}> ${esc((d.labels || {})[c] || c)} <span class="hint">(${esc(c)})</span></label>`).join("")}</details>
@@ -7728,24 +7729,46 @@ function alertWayHtml(w, i, d) {
 // what to type into the app, and the same as a link and a QR code the router draws itself
 function alertPhoneHtml(w, n) {
   let u; try { u = new URL(w.webhook_url); } catch (e) { return ""; }
-  const topic = u.pathname.slice(1), mine = n.way === w.name;
+  const topic = u.pathname.slice(1), mine = n.way === w.name, out = w.outside_url || "", server = out || u.origin;
   return `<details ${w.connected ? "" : "open"}><summary>On the phone</summary><div class="al-phone">
       <img data-al-qr="${esc(w.name)}" alt="QR code of the link that adds this topic to the ntfy app" width="180" height="180">
-      <ol><li>Install the ntfy app.</li>${mine ? `<li>In its settings, under "Manage users", add: server <code>${esc(u.origin)}</code>, user <code>${esc(n.phone_user || "")}</code>, and the password the script showed.</li>` : ""}
-        <li>Subscribe to topic <code>${esc(topic)}</code> with "Use another server" <code>${esc(u.origin)}</code>. On Android the QR code does this step.</li>
+      <ol><li>Install the ntfy app.</li>${mine ? `<li>In its settings, under "Manage users", add: server <code>${esc(server)}</code>, user <code>${esc(n.phone_user || "")}</code>, and the password the script showed.</li>` : ""}
+        <li>Subscribe to topic <code>${esc(topic)}</code> with "Use another server" <code>${esc(server)}</code>. On Android the QR code does this step.</li>
         <li>Press "Send a test" here.</li></ol></div>
-    ${mine ? `<p class="hint">Alerts reach the phone while it is at home, or when it is back: ntfy keeps them for three days. Nothing is open to the internet. An iPhone shows them later than an Android phone, sometimes only when the app is opened: Apple lets no server at home wake an app.</p>` : ""}</details>`;
+    <p><b>The app says "WebSocket not supported"?</b> Usually ntfy refused the sign-in. Look at these in the app: the server's address under "Manage users" is exactly <code>${esc(server)}</code>, with no slash at the end; user${mine ? ` <code>${esc(n.phone_user || "")}</code>` : ""} and password are right; and there is no other topic of this server, which this user may not read: remove it.</p>
+    ${mine ? `<p class="hint">${out || n.outside || n.found_outside ? "Alerts reach the phone at home and away. Only your proxy is reached from the internet, and ntfy answers nobody without a sign-in." : "Alerts reach the phone while it is at home, or when it is back. Foundry has opened nothing to the internet."} ntfy keeps them for three days. An iPhone shows them later than an Android phone, sometimes only when the app is opened: Apple lets no server at home wake an app.</p>` : ""}</details>
+    ${mine ? alertOutsideHtml(w, n, u) : ""}`;
+}
+// the phone away from home: the owner's own proxy in front of ntfy
+function alertOutsideHtml(w, n, u) {
+  const out = w.outside_url || "", same = out === (n.outside || ""), cmd = "bash /opt/foundry-router/app/install/ntfy.sh";
+  const block = `location / {
+    proxy_set_header ${n.proxy_header} $realip_remote_addr;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $http_connection;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    include conf.d/include/proxy.conf;
+}`;
+  return `<details ${same ? "" : "open"}><summary>Alerts when the phone is not at home</summary>
+    ${same ? "" : `<p><b>${out ? "ntfy itself does not know this address yet." : `ntfy itself still has the address ${esc(n.outside)}.`}</b> Run on the router's machine, as root: <code>${esc(out ? `${cmd} --outside ${out}` : `${cmd} --no-outside`)}</code></p>`}
+    <ol><li>You need a name like <code>ntfy.example.com</code> and a proxy with a certificate. On the router's machine, as root (the folder is where the router is installed): <code>${esc(`${cmd} --outside ${out || "https://ntfy.example.com"}`)}</code>. Topic, user and password stay. Then "Take it over" appears on this page.</li>
+      <li>In Nginx Proxy Manager, add a proxy host for that name: scheme http, forward to <code>${esc(u.hostname)}</code>, port <code>${esc(u.port || "80")}</code>, "Websockets Support" on, "Cache Assets" off, Access List "Publicly Accessible" (ntfy asks for the sign-in itself). Under SSL: a certificate and "Force SSL" on.</li>
+      <li>${n.proxy_header ? `Paste this under Advanced:<pre><code>${esc(block)}</code></pre>` : `Under Advanced goes a short text that the command shows, and this page after step 1. `}It tells ntfy who is calling. Without it all callers from outside count as one, and a stranger who tries passwords locks your phone out for a while.</li>
+      <li>In your internet router, do not forward port <code>${esc(u.port || "80")}</code>. Only the proxy is reached from outside.</li>
+      <li>In the phone's app, change the server under "Manage users" and subscribe again, as above.</li></ol>
+    <p class="hint">To go back: the same command with <code>--no-outside</code>, and delete the proxy host: until then ntfy is still reached from outside.</p></details>`;
 }
 function alertWaysCard(d) {
   const n = d.ntfy || {}, s = d.settings, mail = _alWays.some(w => w.kind === "email");
   return `<div class="card" id="al-ways"><div class="card-h">Where alerts go</div>
     ${d.may ? "" : `<p>To change these: ${esc(d.need)}.</p>`}
-    ${n.found ? `<div class="al-found al-way"><b>ntfy is installed at ${esc(n.found_url)}.</b> ${d.may ? `<button class="act primary" id="al-ntfy">Connect it</button>` : ""}</div>` : ""}
+    ${n.found ? `<div class="al-found al-way"><b>${n.found_change ? (n.found_outside ? `ntfy has the address ${esc(n.found_outside)} from outside.` : "ntfy has no address from outside any more.") : `ntfy is installed at ${esc(n.found_url)}.`}</b> ${d.may ? `<button class="act primary" id="al-ntfy">${n.found_change ? "Take it over" : "Connect it"}</button>` : ""}</div>` : ""}
     ${_alWays.map((w, i) => alertWayHtml(w, i, d)).join("") || `<p>No phone and no mailbox yet.</p>`}
     ${d.may ? `<p>Add: ${Object.entries(AL_KINDS).map(([k, t]) => `<button class="act" data-al-add="${k}">${esc(t)}</button>`).join(" ")}</p>` : ""}
     ${n.way || n.found ? "" : `<details ${_alWays.length ? "" : "open"}><summary>Your own ntfy at home</summary>
       <p>On the router's machine, as root (the folder is where the router is installed):</p><pre><code>bash /opt/foundry-router/app/install/ntfy.sh</code></pre>
-      <p class="hint">It starts a small ntfy container that only answers in your network, makes a topic and two users, and shows the phone's password once. Then "Connect it" appears here. The same command with <code>--remove</code> takes it away.</p></details>`}
+      <p class="hint">It starts a small ntfy container that answers on that machine's home address only, makes a topic and two users, and shows the phone's password once. Then "Connect it" appears here. The same command with <code>--remove</code> takes it away.</p></details>`}
     <p class="hint">${!d.client.watches ? "When the router itself is down, nobody tells you: no Foundry Client on a workstation watches it."
       : `When the router itself is down, the Foundry Client on the workstation tells you${n.way ? " through ntfy" : ""}. ${d.client.mail ? "It can also send an e-mail." : mail ? `It can send no e-mail until you type the mail settings on its page too (Settings, "Router down").` : ""}`} When that PC is off as well, nobody notices.${n.way ? " ntfy runs on the router's machine: when the whole machine is off, only an e-mail from that PC reaches your phone." : ""}</p>
     <p><button class="act primary" data-al-save>Save</button> <span class="hint">saves this and the settings below</span></p></div>`;
@@ -7780,7 +7803,7 @@ function alertWaysRead() {
   });
 }
 function alertWaysBody() {
-  const keep = ["name", "kind", "enabled", "webhook_url", "server", "port", "security", "user", "sender", "to", "max_per_hour", "classes", "critical_only", "digest", "secret", "clear_secret"];
+  const keep = ["name", "kind", "enabled", "webhook_url", "outside_url", "server", "port", "security", "user", "sender", "to", "max_per_hour", "classes", "critical_only", "digest", "secret", "clear_secret"];
   return _alWays.map(w => Object.fromEntries(keep.filter(k => w[k] !== undefined).map(k => [k, w[k]])));
 }
 
@@ -7874,7 +7897,7 @@ async function tabAlerts(again) {
       classes: Object.fromEntries(d.classes.map(c => [c, !mail || ["usage", "money", "router"].includes(c)]))});
     tabAlerts(true);
   });
-  if ($("#al-ntfy")) $("#al-ntfy").onclick = () => run(api("alerts/ntfy", {method: "POST", body: {}}).then(r => { if (r.note) alert(r.note); return r; }), "ntfy connected. Send a test next");
+  if ($("#al-ntfy")) $("#al-ntfy").onclick = () => run(api("alerts/ntfy", {method: "POST", body: {}}).then(r => { if (r.note) alert(r.note); return r; }), d.ntfy.found_change ? "Taken over. Change the server on the phone, then send a test" : "ntfy connected. Send a test next");
   $("#al-digest").onclick = async () => {
     try { await api("alerts/digest", {method: "POST", body: {}}); toast("Digest built"); render(); }
     catch (e) { if (!e.stale) toast(e.message, true); }

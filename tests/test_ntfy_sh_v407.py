@@ -23,7 +23,11 @@ case "$1" in
   pull) [ -z "${NO_PULL:-}" ] || exit 1 ;;
   inspect) exit 1 ;;
   run) [ -z "${NO_START:-}" ] || exit 1 ;;
+  port) echo "8090/tcp -> ${PORT_AT:-$(sed -n 's/^run .* -p \([^ ]*\):8090 .*/\1/p' "$STUB/docker.log" | tail -n 1)}" ;;
   exec) case "$*" in
+      *"ntfy access "*) set -- "${@:5}"; [ $# -gt 1 ] && exit 0
+         t=$(sed -n "s/.*ntfy access $1 \([^ ]*\) \([a-z-]*\)$/\2 access to topic \1/p" "$STUB/docker.log" | tail -n 1)
+         echo "user $1 (role: user, tier: none)"; echo "- ${RIGHT:-$t}" ;;
       *"token add router"*) echo "token tk_rrrrrrrrrrrrrrrrrrrrrrrrrrrrr created for user router, never expires" ;;
       *"token add client"*) echo "token tk_ccccccccccccccccccccccccccccc created for user client, never expires" ;;
       *"user add"*) echo "${!#} $NTFY_PASSWORD" >> "$STUB/users.log" ;;
@@ -40,6 +44,7 @@ case "$*" in
       'header = "Authorization: Bearer tk_r'*) printf '%s' "${TOKEN_READS:-403}" ;;
       *) printf 401 ;;
     esac ;;
+  *"-d  "*) printf '%s' "${ANYBODY_WRITES:-403}" ;;
   *) printf '%s' "${ANYBODY:-403}" ;;
 esac
 '''
@@ -127,6 +132,9 @@ def test_only_a_home_address_is_taken(m, addr):
 
 
 @pytest.mark.parametrize("env,words", [({"ANYBODY": "200"}, "without a sign-in"),
+                                       ({"ANYBODY_WRITES": "200"}, "sign-in write"),
+                                       ({"RIGHT": "read-write access to topic x"}, "something else"),
+                                       ({"PORT_AT": "0.0.0.0:8090"}, "somewhere else"),
                                        ({"TOKEN_READS": "200"}, "can read"),
                                        ({"NO_START": "1"}, "did not start"),
                                        ({"NO_PULL": "1"}, "nothing changed")])

@@ -649,7 +649,9 @@ class AlertService:
 
     def _where(self, way: AlertWay) -> str:
         """The place as a hash: a "Yes, it arrived" counts for this one only."""
-        return hashlib.sha256(f"{W.belongs_to(way)}|{way.webhook_url}|{way.to}".encode(
+        # (another address for the phone: it may no longer arrive there)
+        out = f"|{way.outside_url}" if way.outside_url else ""
+        return hashlib.sha256(f"{W.belongs_to(way)}|{way.webhook_url}|{way.to}{out}".encode(
             "utf-8", "replace")).hexdigest()[:32]
 
     def arrived(self, name: str, yes: bool, actor: str = "") -> bool:

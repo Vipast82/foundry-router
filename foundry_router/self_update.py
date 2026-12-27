@@ -45,7 +45,7 @@ GAP_LOOKS = 3                      # so many looks in a row (15 s each) with not
 GAP_WAIT_S = 24 * 3600             # "wait for a gap" gives up after a day
 BUILD_ROOM = 4 << 30               # Docker's disk: the image and its build
 RUNNING = ("IMPLEMENTING", "VERIFYING", "REVIEWING", "CLOSING")   # foundry_coordinator's active states
-COMMAND = "sudo bash install/router-update.sh "
+COMMAND = "bash install/router-update.sh "
 ALERT = "router_update"
 
 

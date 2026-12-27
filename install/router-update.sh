@@ -5,12 +5,12 @@
 # machine. `setup` installs it once as a service. From then on "Update now" on the router's page
 # leaves a request, and the service does the work and writes back how it goes.
 #
-#   sudo bash install/router-update.sh setup      install the service (run it in the router's folder)
-#   sudo bash install/router-update.sh now        update now, from this machine (no service needed)
-#   sudo bash install/router-update.sh status     what it found here, and the last update
-#   sudo bash install/router-update.sh back       after "a person has to look": try the way back again
-#   sudo bash install/router-update.sh clear      the router runs again: allow updates again
-#   sudo bash install/router-update.sh remove     take the service away (the router stays as it is)
+#   bash install/router-update.sh setup      install the service (run it in the router's folder)
+#   bash install/router-update.sh now        update now, from this machine (no service needed)
+#   bash install/router-update.sh status     what it found here, and the last update
+#   bash install/router-update.sh back       after "a person has to look": try the way back again
+#   bash install/router-update.sh clear      the router runs again: allow updates again
+#   bash install/router-update.sh remove     take the service away (the router stays as it is)
 #
 # Options: --container NAME   the router's container (default foundry-router)
 #          now X.Y.Z          that release instead of the newest one
@@ -601,7 +601,7 @@ prepare() { install -d -m 700 "$ST"; }
 helper_file() { stat -c '%i %Y' "$LIB" 2>/dev/null || true; }
 
 # ---- commands
-[ "$CMD" = help ] || [ "$CMD" = -h ] || [ "$CMD" = --help ] || [ "$(id -u)" = 0 ] || die "run this as root (sudo bash router-update.sh $CMD)"
+[ "$CMD" = help ] || [ "$CMD" = -h ] || [ "$CMD" = --help ] || [ "$(id -u)" = 0 ] || die "run this as root (bash router-update.sh $CMD)"
 for x in docker git curl awk sed setpriv flock timeout ssh-keygen; do
     [ "$CMD" = help ] || type -P "$x" >/dev/null || die "$x is missing on this machine"
 done
@@ -618,7 +618,7 @@ case "$CMD" in
         printf 'C=%s\n' "$C" > "$ST/conf"
         if ! command -v systemctl >/dev/null 2>&1 || ! [ -d "$ROOT/run/systemd/system" ]; then
             warn "this machine has no systemd, so the router's page cannot start an update. Do it here:"
-            say "sudo bash $APP/install/router-update.sh now"; exit 0
+            say "bash $APP/install/router-update.sh now"; exit 0
         fi
         install -d -m 755 "$(dirname "$LIB")"
         install -m 755 "$0" "$LIB.new" && mv -f -- "$LIB.new" "$LIB"

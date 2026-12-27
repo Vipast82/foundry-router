@@ -76,7 +76,7 @@ def test_an_open_page_shows_the_command_and_starts_nothing(u):
     assert r.status_code == 403 and r.json()["code"] == "protect_first"
     v = u.c.get(A, headers=H).json()
     assert v["available"] and not v["may"] and v["code"] == "protect_first"
-    assert v["command"] == "sudo bash install/router-update.sh now" and v["folder"] == "/srv/router"
+    assert v["command"] == "bash install/router-update.sh now" and v["folder"] == "/srv/router"
 
 
 def test_with_users_on_only_an_admins_own_sign_in(u):

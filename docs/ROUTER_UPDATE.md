@@ -6,9 +6,9 @@ The router runs in Docker and cannot replace itself, and it does not get Docker'
 
 ## Once: set up the helper
 
-In the folder the router was installed in, on its own machine:
+In the folder the router was installed in, on its own machine, as root:
 
-    sudo bash install/router-update.sh setup
+    bash install/router-update.sh setup
 
 It works for an install with `router.sh` (the folder is `/opt/foundry-router/app`) and for a git checkout that is started with `docker compose`. The router has to run v0.181.404 or later: update to that one the way you did before. It needs systemd; on a machine without it the page shows the command below instead of the button. `setup` stops with a reason when something does not fit, and changes nothing then.
 
@@ -23,7 +23,7 @@ What it installs: the service `foundry-router-update`, a copy of itself in `/usr
 | `clear` | the router runs again: allow updates again |
 | `remove` | take the service away. The router stays as it is |
 
-All start with `sudo bash install/router-update.sh`. `--container NAME` is for a container that is not called `foundry-router`.
+All start with `bash install/router-update.sh`, as root. `--container NAME` is for a container that is not called `foundry-router`.
 
 ## Who may start one
 
@@ -89,8 +89,8 @@ Whoever can change the compose files or `.env` on the machine already decides wh
 When going back failed too, the helper stops, the page says "needs a person", and no further update starts. The reason is on the page (when the router answers) and in `status`. The databases from before are in `/var/lib/foundry-router-update/keep`, and the image of the version before is `foundry-router:previous` (or your image's name with `:previous`).
 
 1. `docker logs foundry-router` and `/var/lib/foundry-router-update/failed.log` say why it does not start. Often it is the disk, Docker itself, or another program that took the router's port meanwhile ("address already in use"): put that right.
-2. `sudo bash install/router-update.sh back` does the way back again: the databases and settings from the copy, the checkout, the old image. It can be run as often as needed; the copy is only read.
-3. Or you put the router in order yourself. When it answers again: `sudo bash install/router-update.sh clear`. If the copy was never put back, `clear` sets it aside in a folder of its own and names it, so that no later update replaces it.
+2. `bash install/router-update.sh back` does the way back again: the databases and settings from the copy, the checkout, the old image. It can be run as often as needed; the copy is only read.
+3. Or you put the router in order yourself. When it answers again: `bash install/router-update.sh clear`. If the copy was never put back, `clear` sets it aside in a folder of its own and names it, so that no later update replaces it.
 
 Do not only run `docker compose up -d` when the databases could not be put back: that starts the new version, on databases that may be partly the old ones.
 

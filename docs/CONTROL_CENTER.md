@@ -262,6 +262,32 @@ Settings: dashboard → Monitor → **Alerts & digest** (stored under `alerts:` 
   password once, and leaves the rest for "Connect it" on this page. `--again` makes new
   passwords, `--remove` takes it away. Messages wait three days for a phone that is away. An
   iPhone shows them late: only a server on the internet can wake an app there.
+- **The phone away from home** (`alerts.ways[].outside_url`, since v0.181.409; optional). With a
+  name and a proxy with a certificate of your own, run the script once more with `--outside
+  https://ntfy.example.com`, then "Take it over" on this page. Topic, user and password stay, and
+  so do the tokens: the router and the Client go on using the home address. The QR code and the
+  steps for the phone then name the outside address. `--no-outside` forgets it.
+  - *Proxy* (Nginx Proxy Manager): forward to the machine's home address and port over http,
+    "Websockets Support" and "Force SSL" on, "Cache Assets" off, no access list (ntfy asks for
+    the sign-in itself, and the app cannot answer a second one), and the text that the script and
+    the page show under Advanced. After `--no-outside` delete the proxy host too. Do not forward ntfy's own port in the internet router.
+  - *What that text is for.* ntfy counts wrong passwords per address and refuses an address that
+    had too many, whatever it sends next. Behind a proxy all callers have the proxy's address, so
+    the proxy has to name the real one in a header (`behind-proxy`). ntfy believes that header
+    from any caller; `proxy-trusted-hosts` only leaves addresses out of a list of several. So the
+    script gives the header a long random name (`proxy-forwarded-header`), and the proxy sets it
+    anew on every call. It writes `$realip_remote_addr` into it, the address that really called:
+    in Nginx Proxy Manager `$remote_addr` can be one that a caller from a private network or a
+    listed CDN names itself. So nobody can count under somebody else's address. Behind a CDN or a
+    tunnel in front of the proxy, callers share the address of that one. The address is used for nothing but these limits: who may read and write is
+    decided by user and topic alone.
+  - *`base-url`* is the outside address when there is one: ntfy's documentation defines it as the
+    address seen from outside, and builds links to attachments, in e-mails and for Matrix from
+    it. Foundry uses none of them, so nothing changes for the router and the Client.
+- **"WebSocket not supported" in the ntfy app** usually means that ntfy refused the sign-in: the
+  server's address under "Manage users" is not exactly the one shown (no slash at the end), the
+  user or password is wrong, or the app follows another topic of this server, which this user
+  may not read.
 - **"Send a test"**, then "Did it reach you?": a place counts as connected only after a Yes.
 - **When this router is down** it can send nothing. The Foundry Client on a workstation does:
   see [CLIENT_MANAGER.md](CLIENT_MANAGER.md), "When the router is down". Your own ntfy runs on

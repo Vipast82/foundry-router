@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -23,7 +24,7 @@ log = logging.getLogger(__name__)
 FIELDS = ("enabled", "coordinator_down_minutes", "repeat_minutes", "repeat_times", "quiet",
           "quiet_from", "quiet_to", "money", "money_steps", "page_url", "digest_enabled",
           "digest_hour")
-WAY_FIELDS = ("name", "kind", "enabled", "webhook_url", "server", "port", "security", "user",
+WAY_FIELDS = ("name", "kind", "enabled", "webhook_url", "outside_url", "server", "port", "security", "user",
               "sender", "to", "max_per_hour", "classes", "critical_only", "digest")
 # not kept: `secret` = the token or password typed on the page, "" keeps the one there is
 WAY_EXTRA = ("secret", "clear_secret")
@@ -65,15 +66,20 @@ def _setup_file(svc) -> Path:
 
 
 def _setup(svc) -> dict:
-    """What install/ntfy.sh left here: {url, topic, phone_user, router_token, client_token}, or
-    {} when there is nothing or it does not fit."""
+    """What install/ntfy.sh left here: {url, topic, phone_user, router_token, client_token, outside,
+    proxy_header}, or {} when there is nothing or it does not fit. Without tokens ("" both) only
+    the outside address changed (`outside` "" = there is none any more)."""
     from ..config import AlertWay
     try:
         d = json.loads(_setup_file(svc).read_text(encoding="utf-8")[:20000])
         out = {k: str(d[k]) for k in ("url", "topic", "phone_user", "router_token", "client_token")}
-        if not all(v.isascii() and v.isprintable() and 0 < len(v) < 300 for v in out.values()):
+        out |= {k: str(d.get(k) or "") for k in ("outside", "proxy_header")}
+        if not all(v.isascii() and v.isprintable() and len(v) < 300 for v in out.values()) \
+                or not all(out[k] for k in ("url", "topic", "phone_user")) \
+                or bool(out["router_token"]) != bool(out["client_token"]) \
+                or not re.fullmatch(r"[A-Za-z0-9-]*", out["proxy_header"]):
             raise ValueError
-        AlertWay(webhook_url=out["url"])
+        AlertWay(webhook_url=out["url"], outside_url=out["outside"])
         return out
     except FileNotFoundError:
         return {}
@@ -130,13 +136,18 @@ def view(svc) -> dict:
     from ..config import ALERT_CLASSES
     from ..usage_stop import who_may
     found, who = _setup(svc), who_may(svc.config_store.config)
+    ntfy, may = dict(svc.alerts._get("ntfy") or {}), _may_change_places(svc) or who["code"] == "admin_key_needed"
+    if not may:
+        ntfy.pop("proxy_header", None)
     return {"settings": svc.alerts.settings_view(), "classes": list(ALERT_CLASSES),
             "client": _client_view(svc), "labels": CLASS_LABELS, "rev": _rev(svc),
             # ("admin_key_needed": the page asks for the key when something is saved)
-            "may": _may_change_places(svc) or who["code"] == "admin_key_needed",
+            "may": may,
             "money": svc.spend_alerts.view(), "need": who["need"], "code": who["code"],
-            "ntfy": {**(svc.alerts._get("ntfy") or {}), "found": bool(found),
-                     "found_url": found.get("url", "")}}
+            "ntfy": {**ntfy, "found": bool(found),
+                     "found_url": found.get("url", ""), "found_outside": found.get("outside", ""),
+                     # its tokens are here already: only the outside address is new
+                     "found_change": bool(found) and not found["router_token"]}}
 
 
 @router.get("/admin/api/alerts/settings")
@@ -304,8 +315,8 @@ def _forget(svc, way) -> None:
 
 @router.post("/admin/api/alerts/ntfy")
 async def alerts_ntfy(request: Request):
-    """Take over what install/ntfy.sh prepared: its address, topic and the two write tokens. The
-    file is deleted afterwards."""
+    """Take over what install/ntfy.sh prepared: its address, topic and the two write tokens, and the
+    phone's address from outside. The file is deleted afterwards."""
     from .. import alert_ways as W, provider_keys
     svc = _svc(request)
 
@@ -319,22 +330,32 @@ async def alerts_ntfy(request: Request):
         url = f"{s['url'].rstrip('/')}/{s['topic']}"
         known = svc.alerts._get("ntfy") or {}
         # the place this script made before, else a new one with a free name
-        name = next((w.name for w in ways if w.name == known.get("way") and not w.mail), "") or next(
+        mine = next((w for w in ways if w.name == known.get("way") and not w.mail), None)
+        name = mine.name if mine else next(
             n for n in ("phone", *(f"phone-{i}" for i in range(2, 20))) if n not in {w.name for w in ways})
-        provider_keys.set_value(_dir(svc), W.token_name(name), s["router_token"])
-        provider_keys.set_value(_dir(svc), CLIENT_TOKEN, s["client_token"])
         raw = _raw_ways(svc)
-        raw[name] = {**(raw.get(name) or {}), "name": name, "kind": "ntfy", "webhook_url": url,
-                     "webhook_token": "${" + W.token_name(name) + "}"}
+        if s["router_token"]:
+            provider_keys.set_value(_dir(svc), W.token_name(name), s["router_token"])
+            provider_keys.set_value(_dir(svc), CLIENT_TOKEN, s["client_token"])
+            raw[name] = {**(raw.get(name) or {}), "name": name, "kind": "ntfy", "webhook_url": url,
+                         "webhook_token": "${" + W.token_name(name) + "}"}
+        elif mine is None or mine.webhook_url != url:
+            return _err("this page does not know that ntfy any more (its place was removed or changed): "
+                        "run install/ntfy.sh with --again, then connect it", 409)
+        raw[name] = {**raw[name], "outside_url": s["outside"]}
+        if not s["outside"]:
+            del raw[name]["outside_url"]
 
         def mutate(doc):
             a = type(svc.config_store.config.alerts)._one_address(dict(doc.get("alerts") or {}))
             doc["alerts"] = {**a, "ways": list(raw.values())}
         svc.config_store.save(mutate)
         way = next(w for w in svc.config_store.config.alerts.ways if w.name == name)
-        svc.alerts._put(f"secret_for:{name}", W.belongs_to(way))
+        if s["router_token"]:
+            svc.alerts._put(f"secret_for:{name}", W.belongs_to(way))
         svc.alerts._put("ntfy", {"way": name, "url": s["url"], "topic": s["topic"],
-                                 "phone_user": s["phone_user"]})
+                                 "phone_user": s["phone_user"], "outside": s["outside"],
+                                 "proxy_header": s["proxy_header"]})
         note = ""
         try:
             os.unlink(_setup_file(svc))
@@ -350,14 +371,16 @@ async def alerts_ntfy(request: Request):
 
 
 def phone_link(svc, name: str) -> str:
-    """What the ntfy app on Android opens to subscribe to this place."""
+    """What the ntfy app on Android opens to subscribe to this place: from outside, when it has such
+    an address."""
     from urllib.parse import quote, urlsplit
     way = next((w for w in svc.config_store.config.alerts.ways if w.name == name and w.kind == "ntfy"), None)
     if way is None or not way.webhook_url:
         return ""
-    u = urlsplit(way.webhook_url)
+    path = urlsplit(way.webhook_url).path
+    u = urlsplit(way.outside_url or way.webhook_url)
     host = u.netloc.rsplit("@", 1)[-1]
-    return f"ntfy://{host}{quote(u.path)}?" + ("secure=false&" if u.scheme == "http" else "") + "display=Foundry"
+    return f"ntfy://{host}{quote(path)}?" + ("secure=false&" if u.scheme == "http" else "") + "display=Foundry"
 
 
 @router.get("/admin/api/alerts/qr")

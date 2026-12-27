@@ -1,3 +1,27 @@
+## v0.181.409 - Alerts reach the phone away from home
+
+Your own ntfy can have a second address, one from outside, through a proxy of your own (docs/CONTROL_CENTER.md). **It is optional: without it everything stays as it is.** Nothing has to be connected again: topic, user, password and the tokens of the router and the Foundry Client stay.
+
+To set it up, after the update (as root in the router's folder: `bash install/router-update.sh now`, or the button on the Update page):
+
+1. On the router's machine, as root: `bash <router's folder>/app/install/ntfy.sh` (or `install/ntfy.sh` in a checkout) `--outside https://ntfy.example.com`, with your own name. It asks for nothing and shows what goes into the proxy.
+2. On the router's page, Monitor, *Alerts & digest*: **Take it over**.
+3. In Nginx Proxy Manager, a new proxy host as the page shows it under *Alerts when the phone is not at home*: the machine's home address and port, *Websockets Support* and *Force SSL* on, and the short text for *Advanced*. **Do not forward ntfy's own port in your internet router.**
+4. On the phone, change the server under *Manage users* and subscribe again with the new QR code. Then **Send a test**.
+
+What is new:
+
+- **The router and the Client keep using the home address.** Only the phone uses the outside one, and the QR code and the steps on the page name it.
+- **ntfy itself still answers on the machine's home address only**, and nobody reads or writes without a sign-in. The script checks both on the running ntfy, and what each of the three users may do, before it says that it is done.
+- **Every caller counts under its own address** when ntfy counts wrong passwords, also behind the proxy. The text for *Advanced* does that.
+- **`--no-outside`** forgets the address; delete the proxy host too. It can also be typed or removed on the page, which says when ntfy itself does not know it yet. While the Owner seat is on, only the owner changes it.
+- **Help for the phone:** the page says what the app's message "WebSocket not supported" usually means and where to look.
+- **No `sudo`** in the commands for the router's machine: they say "as root", because not every machine has it.
+
+Tests: install/ntfy.sh with stand-ins for docker and curl: a first install, an existing one, `--again`, taking the address away, wrong names, and every check that must stop it. The router with made-up setup files: taking a change over without new tokens, older files, who may change the address. The page's texts, with and without the address. In a real browser with made-up data: the page before and after the address, also as wide as a phone. Not tested: a real ntfy or a real Nginx Proxy Manager with this setting; what they do with it was read in their own sources. v0.181.409
+Independent review: one reviewer read the whole change. What was found is fixed and has tests. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.409
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on ef453f9: 14975 passed, 339 skipped, none failed, in 65 min 24 s. On Windows, on the same commit, the 280 test files that name a changed file or use a helper that does: 6918 passed, 110 skipped (nearly all for the router's Linux script, which ran on Linux), none failed. The whole suite was not run on Windows for this release. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.409
+
 ## v0.181.408 - A closer look: Engines, Journey and Tools
 
 The live dashboard has three more pages, in all six styles (docs/DASHBOARD.md). **You find them as buttons under the dashboard's title, or by a click on a name that is underlined with dots.**
