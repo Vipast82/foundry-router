@@ -1000,10 +1000,11 @@ async def telemetry_heartbeat(request: Request):
                               c.get("projects") or [])
     if (b.get("source") or {}).get("kind") == "client" and isinstance(b.get("router_watch"), dict):
         # v0.181.407: the workstation tells the owner when this router is down, through the same
-        # ntfy with a write token of its own
-        from .ui.alerts_routes import client_place
-        place = await asyncio.to_thread(client_place, request.app.state.services,
-                                        b["router_watch"])
+        # ntfy with a write token of its own. Only a key that may act as the Foundry Client gets it
+        from .ui.alerts_routes import client_place, may_have_place
+        svc = request.app.state.services
+        place = await asyncio.to_thread(client_place, svc, b["router_watch"]) \
+            if may_have_place(svc, c) else None
         if place is not None:
             out = {**out, "alert_place": place}
     return out

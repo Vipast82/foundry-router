@@ -179,6 +179,11 @@ def _attribution() -> dict:
     return request_context.mcp_attribution()
 
 
+def _request_id() -> str:
+    from .. import request_context
+    return request_context.request_id() or ""
+
+
 class MCPManager:
     def __init__(self, servers: list[MCPServerConfig], db: Database):
         _install_sse_noise_filter()  # quiet the SDK's benign teardown traceback
@@ -240,7 +245,8 @@ class MCPManager:
             ({"server": v["server"], "tool": v["tool"],
               "seconds": round(now - v["since"], 1),
               # v0.181.402: who called it (the dashboard draws the line from there)
-              **{k: (v.get("attr") or {}).get(k) or "" for k in ("source", "caller", "client")}}
+              **{k: (v.get("attr") or {}).get(k) or "" for k in ("source", "caller", "client")},
+              "request_id": v.get("request_id") or ""}
              for v in list(self._inflight.values())),
             key=lambda x: -x["seconds"])
 
@@ -500,7 +506,7 @@ class MCPManager:
         tid = self._inflight_seq
         self._inflight_seq += 1
         self._inflight[tid] = {"server": server, "tool": tool, "since": time.monotonic(),
-                               "attr": _attribution()}
+                               "attr": _attribution(), "request_id": _request_id()}
         m = {"connect_ms": 0, "pace_ms": 0, "attempts": 0, "session": "per-call"}
         t_start = time.monotonic()
 
@@ -622,7 +628,7 @@ class MCPManager:
         tid = self._inflight_seq
         self._inflight_seq += 1
         self._inflight[tid] = {"server": server, "tool": tool, "since": time.monotonic(),
-                               "attr": _attribution()}
+                               "attr": _attribution(), "request_id": _request_id()}
         t_start = time.monotonic()
         result: Optional[ToolResult] = None
         err = ""

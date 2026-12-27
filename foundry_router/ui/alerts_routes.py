@@ -82,6 +82,16 @@ def _setup(svc) -> dict:
         return {}
 
 
+def may_have_place(svc, client: dict) -> bool:
+    """A key that may do a Foundry Client's work (operator, orchestration or admin scope, as for its
+    stack actions) and is no slot's."""
+    from ..machines import is_lanes_key
+    if not {"operator", "orchestration", "admin"} & set(client.get("scopes") or []):
+        return False
+    c = next((c for c in svc.config_store.config.clients or [] if c.name == client.get("client_id")), None)
+    return c is None or not (c.slots or is_lanes_key(c))
+
+
 def client_place(svc, watch: dict) -> dict | None:
     """What a Foundry Client's heartbeat is answered: this router's ntfy with the client's own
     write token, {"same": True} when it holds just that, {} without one; None for a client that

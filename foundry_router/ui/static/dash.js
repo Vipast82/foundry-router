@@ -17,7 +17,7 @@ const PANELS = dict({flow: "Live traffic", reqs: "Requests right now", tps: "Wri
   spend: "Tokens by persona, last 24 hours", memory: "Memory and disk", queue: "Sprint queue",
   log: "What just happened"});
 const PARTS = dict({menu: "Router menu", title: "Title", speed: "Speed number", motion: "Motion button",
-  chips: "Traffic filters", min: "Minimize buttons", style: "Style button", mode: "Light and dark button", tick: "Ticker (Terminal style)"});
+  chips: "Traffic filters", min: "Minimize buttons", style: "Style button", mode: "Light and dark button", tick: "Ticker (Terminal style)", pages: "Page buttons"});
 const LAYERS = {m: "Models", t: "Tools", r: "Reference data"};
 const WIDTHS = [["S", 3], ["M", 4], ["L", 6], ["XL", 12]];
 const SECTIONS = dict({layouts: "Layouts", space: "Spacing", data: "Data to show", parts: "Top of the page and buttons",
@@ -42,6 +42,13 @@ const READY = dict({                                           // every look has
   "Wall screen": () => lay([["flow", 12, 7], ["tps", 4, 3], ["models", 4, 3], ["usage", 4, 3]], {wall: true}),
 });
 const START = "Everything";
+/* The detail pages (dash_deep.js, v0.181.408): {name, say, panels: [[id, w, h]], open(at, arg), key(at), asks(S, got), first(S, got, d),
+   act(S, what, arg)}. They stand in the same grid as the dashboard's panels, with the same buttons; what is minimized there is S.tuck.
+   DEEP holds the names of their panels. */
+const VIEWS = dict(), DEEP = dict();
+const nameOf = id => PANELS[id] || DEEP[id] || "";
+const panelsOf = S => VIEWS[S.view] ? VIEWS[S.view].panels : S.lay.panels;
+const minis = S => VIEWS[S.view] ? S.tuck : S.lay.mini;
 
 // ---- small words ---------------------------------------------------------------------------
 const num = v => typeof v === "number" && isFinite(v);
@@ -81,9 +88,10 @@ const pct = v => Math.max(0, Math.min(100, num(v) ? v : 0));
 
 // ---- the state of the page, and what a click does to it ------------------------------------
 /* lay: the layout shown (kept on the router when it is saved); name: which one it is; dirty: it
-   was changed since. bare, run, edit, shut and sel belong to this browser. */
+   was changed since. bare, run, edit, shut and sel belong to this browser. view: the detail page that is open ("" is the
+   dashboard), at: what is chosen on them, tuck: what is minimized there. */
 function state(o) {
-  return {name: START, lay: READY[START](), dirty: false, bare: false, run: true, edit: false, shut: {}, sel: "", nokey: false, look: "", std: FIRST, styles: false,
+  return {name: START, lay: READY[START](), dirty: false, bare: false, run: true, edit: false, shut: {}, sel: "", nokey: false, look: "", std: FIRST, styles: false, view: "", at: {}, tuck: [],
     modes: {}, stdMode: "own", device: "dark", page: {now: "dark", device: false}, ...o};
 }
 /* The look that is shown: this browser's own choice, else the router's, else Forge. */
@@ -119,8 +127,26 @@ function known(l) {
 const flip = (a, x) => a.includes(x) ? a.filter(y => y !== x) : [...a, x];
 const usual = id => { const p = FULL.find(z => z[0] === id); return [...p]; };
 
+/* The page an address names, and the address of a page: ["journey", "r1"]. */
+function turnTo(S, parts) {
+  const [v, arg] = parts || [], V = VIEWS[v];
+  if (S.view && S.view !== v && S.at.play) S = {...S, at: {...S.at, play: false}};
+  return !V ? S.view ? {...S, view: ""} : S : {...S, view: v, sel: "", at: arg ? V.open(S.at, arg) : S.at};
+}
+const placeOf = S => { const V = VIEWS[S.view], k = V && V.key(S.at); return V ? k ? [S.view, k] : [S.view] : []; };
+
 function act(S, cmd, saved) {
   const i = cmd.indexOf(":"), what = i < 0 ? cmd : cmd.slice(0, i), arg = i < 0 ? "" : cmd.slice(i + 1);
+  if (what === "page") return arg === S.view ? S : turnTo(S, [arg]);
+  if (what === "open") { const j = arg.indexOf(":"); return VIEWS[arg.slice(0, j)] ? turnTo(S, [arg.slice(0, j), arg.slice(j + 1)]) : S; }
+  if (VIEWS[S.view]) {
+    const t = S.tuck, there = VIEWS[S.view].panels.some(p => p[0] === arg);
+    if (what === "mini") return there && !t.includes(arg) ? {...S, tuck: [...t, arg]} : S;
+    if (what === "restore") return t.includes(arg) ? {...S, tuck: t.filter(x => x !== arg)} : S;
+    if (what === "restoreall") return {...S, tuck: t.filter(x => !VIEWS[S.view].panels.some(p => p[0] === x))};
+    const T = VIEWS[S.view].act(S, what, arg);
+    if (T) return T;
+  }
   const L = copy(S.lay), at = id => L.panels.findIndex(p => p[0] === id);
   const changed = more => ({...S, lay: L, dirty: true, ...more});
   const shown = l => ({...S, lay: l, dirty: false, sel: "", bare: l.wall ? true : S.bare});
@@ -175,7 +201,7 @@ function act(S, cmd, saved) {
   }
   return S;
 }
-const visible = S => S.lay.panels.filter(p => !S.lay.mini.includes(p[0]));
+const visible = S => panelsOf(S).filter(p => !minis(S).includes(p[0]));
 
 // ---- the parts around the panels -----------------------------------------------------------
 const btn = (cmd, label, o) => { o = o || {};
@@ -208,12 +234,21 @@ const keyed = S => S.nokey ? "" : ' aria-keyshortcuts="h"';
 function barHtml(S, d) {
   // a wall screen keeps the big number: it is data, not a control
   if (S.bare) return btn("bare", "Show controls", {cls: "sm peek", more: keyed(S)}) + (S.lay.wall && has(S, "speed") ? speedHtml(d) : "");
-  return `<div class="d-title">${has(S, "title") ? `<h2>${esc(headline(d))}</h2>` : ""}</div>` +
+  return `<div class="d-title">${has(S, "title") ? `<h2>${esc(headline(d))}</h2>` : ""}${pagesHtml(S)}</div>` +
     (has(S, "speed") ? speedHtml(d) : "") +
-    `<div class="d-btns">` + (has(S, "style") ? btn("styles", "Style", {on: S.styles}) : "") + (has(S, "mode") ? flipHtml(S) : "") + btn("edit", "Customize", {on: S.edit}) +
-    (has(S, "motion") ? btn("run", S.run ? "Pause motion" : "Start motion") : "") +
+    `<div class="d-btns">` + (has(S, "style") ? btn("styles", "Style", {on: S.styles}) : "") + (has(S, "mode") ? flipHtml(S) : "") + (S.view ? "" : btn("edit", "Customize", {on: S.edit})) +
+    (has(S, "motion") && !S.view ? btn("run", S.run ? "Pause motion" : "Start motion") : "") +
     btn("bare", "Hide controls", {more: keyed(S) + ` title="Only the data stays.${S.nokey ? "" : " The H key does the same."}"`}) + "</div>";
 }
+/* The buttons of the pages; switched off, a detail page still has its way back. */
+function pagesHtml(S) {
+  const all = Object.keys(VIEWS);
+  if (!all.length || !has(S, "pages")) return S.view ? `<div class="d-pages" role="navigation" aria-label="Pages of the dashboard">${btn("page:", "Back to the dashboard", {cls: "sm", icon: ICON.back})}</div>` : "";
+  return `<div class="d-pages" role="navigation" aria-label="Pages of the dashboard">` + ["", ...all].map(v => btn("page:" + v, v ? VIEWS[v].name : "Dashboard",
+    {cls: "sm", more: ` title="${esc(v ? VIEWS[v].say : "The map and all panels")}"${S.view === v ? ' aria-current="page"' : ""}`})).join("") + "</div>";
+}
+/* A name that opens a detail page; the row around it (class d-to) can be clicked as a whole. */
+const go = (cmd, text) => VIEWS[cmd.split(":")[1]] ? `<button type="button" class="d-go" data-do="${esc(cmd)}">${esc(text)}</button>` : `<b>${esc(text)}</b>`;
 const speedHtml = d => `<div class="d-speed"><span class="num">${d ? fmtN(d.tps) : "–"}</span>` +
   `<span class="dim">tokens a second<br>being written</span></div>`;
 /* One click to the other version of this look; it names what the click gives, as the page's theme button does. */
@@ -249,14 +284,14 @@ function tickHtml(S, d) {
   return t.map(x => `<i>${esc(x)}</i>`).join("");
 }
 function trayHtml(S) {
-  const m = S.lay.panels.filter(p => S.lay.mini.includes(p[0]));
+  const m = panelsOf(S).filter(p => minis(S).includes(p[0]));
   if (S.bare || !m.length) return "";
-  return `<span class="dim">Minimized:</span>` + m.map(p => btn("restore:" + p[0], PANELS[p[0]],
-    {icon: ICON.plus, aria: "Bring back " + PANELS[p[0]]})).join("") +
+  return `<span class="dim">Minimized:</span>` + m.map(p => btn("restore:" + p[0], nameOf(p[0]),
+    {icon: ICON.plus, aria: "Bring back " + nameOf(p[0])})).join("") +
     (m.length > 1 ? btn("restoreall", "Bring all back") : "");
 }
 function customHtml(S, saved, d, all) {
-  if (!S.edit || S.bare) return "";
+  if (!S.edit || S.bare || S.view) return "";
   const sec = (k, body) => `<div class="d-sec" data-sec="${k}"><h3><button type="button" class="d-fold" data-do="fold:${k}" ` +
     `aria-expanded="${!S.shut[k]}">${ICON.fold}${esc(SECTIONS[k])}</button></h3>${S.shut[k] ? "" : body}</div>`;
   const row = x => `<div class="d-row">${x}</div>`;
@@ -291,17 +326,17 @@ function customHtml(S, saved, d, all) {
     row(btn("all", "Show everything"));
 }
 function headHtml(S, id) {
-  const name = PANELS[id];
+  const name = nameOf(id);
   return `<h3 class="cut" id="dash-h-${id}">${esc(name)}</h3>` +
     (id === "flow" && !S.bare && has(S, "chips") ? `<span class="d-chips">` + Object.keys(LAYERS).map(k =>
       btn("off:" + k, LAYERS[k], {on: !S.lay.off.includes(k), cls: "sm tg", icon: `<i class="dot k-${k}"></i>`})).join("") + "</span>" : "") +
-    (S.edit && !S.bare ? btn("back:" + id, "", {cls: "sm", icon: ICON.back, aria: `Move ${name} back`}) +
+    (S.edit && !S.bare && !S.view ? btn("back:" + id, "", {cls: "sm", icon: ICON.back, aria: `Move ${name} back`}) +
       btn("fwd:" + id, "", {cls: "sm", icon: ICON.fwd, aria: `Move ${name} forward`}) +
       btn("panel:" + id, "Hide", {cls: "sm", aria: `Hide ${name}`}) : "") +
     (!S.bare && has(S, "min") ? btn("mini:" + id, "", {cls: "sm mn", icon: ICON.mini, aria: "Minimize " + name}) : "");
 }
 function emptyText(S) {
-  return S.lay.panels.length ? "Every panel is minimized. Bring them back from the strip above, or with Show controls."
+  return panelsOf(S).length ? "Every panel is minimized. Bring them back from the strip above, or with Show controls."
     : "Every panel is switched off. Open Customize and switch some on.";
 }
 
@@ -326,15 +361,17 @@ function doing(r) {
     return [1, r.to_read ? `reading ${fmtN(r.read || 0)} of ${fmtN(r.to_read)}` : "reading", r.to_read ? 100 * (r.read || 0) / r.to_read : null];
   return [0, num(r.ahead) && r.ahead > 0 ? `${r.ahead} ahead, ${fmtDur(r.s)}` : `waiting, ${fmtDur(r.s)}`];
 }
+/* Waiting, reading, writing: where a request is. */
+const stepsHtml = (step, part) => `<div class="d-steps" role="img" aria-label="${["Waiting", "Reading", "Writing"][step]}">` + [0, 1, 2].map(i =>
+  `<i class="${i < step ? "done" : i === step ? "now" : ""} s${i}"${i === step && num(part) ? ` style="--part:${pct(part).toFixed(0)}%"` : ""}></i>`).join("") + "</div>";
 const BODY = {
   reqs(d, S) {
     const rows = d.requests.filter(r => !modelOff(S, r.model));
     if (!rows.length) return none(d.requests.length ? `${many(d.requests.length, "request")} running. ${hidden}` : "Nothing is running.");
     return rows.map(r => { const [step, text, part] = doing(r);
-      return `<div class="d-req"><div class="d-two"><span class="cut"><b>${esc(r.persona || r.who || "?")}</b> ` +
+      return `<div class="d-req d-to"><div class="d-two"><span class="cut">${r.id ? go("open:journey:" + r.id, r.persona || r.who || "?") : `<b>${esc(r.persona || r.who || "?")}</b>`} ` +
         `<span class="dim">${esc(r.model)}</span></span><span class="num">${esc(text)}</span></div>` +
-        `<div class="d-steps" role="img" aria-label="${["Waiting", "Reading", "Writing"][step]}">` + [0, 1, 2].map(i =>
-          `<i class="${i < step ? "done" : i === step ? "now" : ""} s${i}"${i === step && num(part) ? ` style="--part:${pct(part).toFixed(0)}%"` : ""}></i>`).join("") + "</div></div>"; }).join("");
+        stepsHtml(step, part) + "</div>"; }).join("");
   },
   tps(d, S) {
     const rows = d.series.filter(s => !modelOff(S, s.model) && s.tps.some(v => v > 0));
@@ -353,9 +390,9 @@ const BODY = {
     const rows = d.models.filter(m => !modelOff(S, m.model));
     if (!rows.length) return none(d.models.length ? hidden : d.day ? "No model was used in the last 24 hours." : adding);
     return rows.map(m => { const top = Math.max(m.usual || 0, m.now || 0) * 1.25 || 1, part = 157 * (m.now || 0) / top;
-      return `<div class="d-model"><svg width="60" height="60" viewBox="0 0 60 60" role="img" aria-label="${m.now == null ? "no speed known" : fmtN(m.now) + " tokens a second"}">` +
+      return `<div class="d-model d-to"><svg width="60" height="60" viewBox="0 0 60 60" role="img" aria-label="${m.now == null ? "no speed known" : fmtN(m.now) + " tokens a second"}">` +
         `<circle cx="30" cy="30" r="25"/><circle class="on" cx="30" cy="30" r="25" stroke-dasharray="${part.toFixed(1)} 200" transform="rotate(-90 30 30)"/>` +
-        `<text x="30" y="36" text-anchor="middle">${fmtN(m.now)}</text></svg><div><div class="cut"><b>${esc(m.model)}</b></div>` +
+        `<text x="30" y="36" text-anchor="middle">${fmtN(m.now)}</text></svg><div><div class="cut">${go(`open:engines:${m.model}|${m.backend}`, m.model)}</div>` +
         `<div class="cut dim">${esc(m.backend)}</div>` +
         (m.seats ? `<div class="d-kv"><span class="dim">seats</span>${bar(100 * (m.busy || 0) / m.seats, "m")}<span class="num">${m.busy || 0} of ${m.seats}</span></div>` : "") +
         `<div class="d-two"><span class="dim">${m.usual ? `usually ${fmtN(m.usual)}/s${m.measured ? "" : ", worked out"}` : "no usual speed yet"}</span>` +
@@ -366,7 +403,7 @@ const BODY = {
     if (!d.day) return none(adding);
     if (!d.day.servers.length) return none("No tool was called in the last 24 hours.");
     return `<div class="d-tool dim"><span></span><span class="d-two"><span>24 h ago</span><span>now</span></span><span>calls</span><span>time</span><span>failed</span></div>` +
-      d.day.servers.map(([name, n, bad, ms, h]) => `<div class="d-tool"><b class="cut">${esc(name)}</b>${cells(h, "t", "Calls by the hour, last 24 hours")}` +
+      d.day.servers.map(([name, n, bad, ms, h]) => `<div class="d-tool d-to"><span class="cut">${go("open:tools:" + name, name)}</span>${cells(h, "t", "Calls by the hour, last 24 hours")}` +
         `<span class="num">${fmtN(n)}</span><span class="num dim">${fmtMs(ms)}</span><span class="num ${bad ? "d-bad" : "dim"}">${fmtN(bad)}</span></div>`).join("") +
       (d.day.servers_more ? `<p class="dim">and ${d.day.servers_more} more servers</p>` : "");
   },
@@ -381,12 +418,13 @@ const BODY = {
     const g = [];
     for (const a of d.usage) for (const w of a.windows)
       g.push([a.name + (a.accounts > 1 ? ` ${w.account}` : ""), w.name, w.pct, w.resets_at]);
+    g.sort((a, b) => (num(b[2]) ? b[2] : -1) - (num(a[2]) ? a[2] : -1));        // the fullest first: it is the one that stops work
     const quiet = d.usage.filter(a => !a.windows.length);
     if (!g.length && !quiet.length) return none("No subscription is set up.");
     return `<div class="d-gauges">` + g.map(([who, w, p, at]) => `<div><svg viewBox="0 0 80 48" role="img" aria-label="${esc(who)}, ${esc(w)}: ${num(p) ? Math.round(p) + " percent used" : "unknown"}">` +
       `<path d="M8 44a32 32 0 0 1 64 0"/><path class="on${num(p) && p >= 90 ? " hot" : ""}" pathLength="100" stroke-dasharray="${pct(p).toFixed(1)} 200" d="M8 44a32 32 0 0 1 64 0"/>` +
-      `<text x="40" y="43" text-anchor="middle">${num(p) ? Math.round(p) + "%" : "–"}</text></svg><div class="cut">${esc(who)}, ${esc(w)}</div>` +
-      `<div class="cut dim">${at ? "resets in " + fmtDur(at - d.ts, true) : ""}</div></div>`).join("") + "</div>" +
+      `<text x="40" y="43" text-anchor="middle">${num(p) ? Math.round(p) + "%" : "–"}</text></svg><div class="cut" title="${esc(who)}, ${esc(w)}">${esc(who)}, ${esc(w)}</div>` +
+      `<div class="cut dim"${at ? ` title="resets in ${fmtDur(at - d.ts)}">resets ${fmtDur(at - d.ts, true)}` : ">"}</div></div>`).join("") + "</div>" +
       quiet.map(a => `<p class="dim">${esc(a.name)}: ${esc(a.note)}</p>`).join("");
   },
   health(d) {
@@ -449,12 +487,12 @@ function trouble(d, names) {
   const bad = names.split(" ").map(k => (d.sources || {})[k] || {}).filter(s => s.error);
   return {say: bad.map(s => `${s.at ? `Not read since ${clock(s.at)}: ` : "Could not be read: "}${s.error}`).join(". "), blank: bad.length === names.split(" ").length && !bad.some(s => s.at)};
 }
-function bodyHtml(id, d, S, feed) {
+function bodyHtml(id, d, S, feed, got) {
   if (!d) return none("Asking the router…");
   const src = SOURCE[id] ? trouble(d, SOURCE[id]) : {say: "", blank: false};
   const note = src.say ? `<p class="d-err">${esc(src.say)}</p>` : "";
   let html;
-  try { html = src.blank ? "" : BODY[id](d, S, feed); }
+  try { html = src.blank ? "" : BODY[id](d, S, feed, got || {}); }
   catch (e) { html = none("This panel cannot show the router's answer."); }
   return note + html;
 }
@@ -588,10 +626,12 @@ function nodesHtml(S, m) {
 function pickedHtml(S, m, d) {
   const p = m.P[S.sel];
   if (!p) return "";
+  const to = p.more ? "" : {model: "engines", tool: "tools", ref: "tools"}[p.kind] || "";
   const rows = p.kind === "model" ? d.models.filter(x => x.model === p.name && num(x.now)) : [];
   return `<b>${esc(p.more ? `${p.name} ${(KIND[p.kind] || ["", ""])[1]}` : p.name)}</b><span>${esc([
     p.n == null ? "" : `${many(p.n, (KIND[p.kind] || ["use"])[0])} in the last 24 hours`, p.live ? `${p.live} running now` : "",
-    rows.length ? `${fmtN(rows.reduce((s, x) => s + x.now, 0))} tokens a second` : "", p.bad ? `${fmtN(p.bad)} failed` : ""].filter(Boolean).join(", "))}</span>`;
+    rows.length ? `${fmtN(rows.reduce((s, x) => s + x.now, 0))} tokens a second` : "", p.bad ? `${fmtN(p.bad)} failed` : ""].filter(Boolean).join(", "))}</span>` +
+    (VIEWS[to] ? btn(p.kind === "ref" ? "page:tools" : `open:${to}:${p.name}${p.kind === "model" ? "|" : ""}`, "Look closer", {cls: "sm", aria: "Look closer at " + p.name}) : "");
 }
 
 // ---- drawing ---------------------------------------------------------------------------------
@@ -651,7 +691,7 @@ function recall() {
   try {
     const k = JSON.parse(localStorage.getItem(STORE) || "{}") || {};
     return {k, S: state({name: typeof k.name === "string" ? k.name : START, lay: known(k.lay) || READY[START](),
-      dirty: !!k.dirty, bare: !!k.bare, nokey: !!k.nokey, look: LOOKS[k.look] ? k.look : "", std: LOOKS[k.std] ? k.std : FIRST,
+      dirty: !!k.dirty, bare: !!k.bare, tuck: Array.isArray(k.tuck) ? k.tuck.filter(x => DEEP[x]) : [], nokey: !!k.nokey, look: LOOKS[k.look] ? k.look : "", std: LOOKS[k.std] ? k.std : FIRST,
       modes: Object.fromEntries(Object.entries(dict(k.modes)).filter(([l, m]) => LOOKS[l] && ["light", "dark", "device"].includes(m))), stdMode: MODES[k.stdMode] ? k.stdMode : "own", shut: k.shut && typeof k.shut === "object" ? k.shut : {}})};
   } catch (e) { return {k: {}, S: state()}; }
 }
@@ -660,7 +700,7 @@ async function mount(el, o) {
   unmount();
   const kept = recall(), quiet = window.matchMedia ? matchMedia("(prefers-reduced-motion: reduce)") : null,
     sun = window.matchMedia ? matchMedia("(prefers-color-scheme: light)") : null;
-  const G = page = {el, o, S: kept.S, d: null, saved: [], all: {}, feed: [], secs: {}, m: null, clock: 0, off: [], failed: 0, run: kept.k.run};
+  const G = page = {el, o, S: kept.S, d: null, saved: [], all: {}, feed: [], got: {}, secs: {}, m: null, clock: 0, off: [], failed: 0, run: kept.k.run};
   // the person's own choice of motion wins; without one the device's wish does
   G.S.run = G.run === undefined ? !(quiet && quiet.matches) : !!G.run;
   el.innerHTML = `<div class="dash"><div class="d-top"></div><div class="d-in"><p class="d-alarm" hidden></p><div class="d-say sr-only" role="status"></div><div class="d-lost" role="alert" hidden></div>` +
@@ -669,6 +709,9 @@ async function mount(el, o) {
     `<div class="d-grid"></div><p class="d-empty" hidden></p></div></div>`;
   const q = s => el.querySelector(s);
   G.root = q(".dash");
+  // the page that is open stands in the browser's address: Back works, and a link leads to it
+  const path = o.path || {get: () => [], set() {}};
+  G.S = turnTo(G.S, path.get());
   const on = (t, e, f, op) => { t.addEventListener(e, f, op); G.off.push(() => t.removeEventListener(e, f, op)); };
   on(G.root, "click", e => { const b = e.target.closest("[data-do]"); if (b && G.root.contains(b)) run(b.dataset.do); });
   on(G.root, "keydown", e => { if (e.key === "Enter" && e.target.id === "dash-name") { e.preventDefault(); run("save"); } });
@@ -684,6 +727,9 @@ async function mount(el, o) {
     if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName || "")) || o.busy && o.busy()) return;
     run("bare");
   });
+  on(window, "hashchange", () => { const T = turnTo(G.S, path.get()); if (JSON.stringify(placeOf(T)) !== JSON.stringify(placeOf(G.S))) { G.S = T; show("page:"); } });
+  on(G.root, "input", e => { const V = VIEWS[G.S.view]; if (V && V.input) V.input(G, e); });
+  on(G.root, "keydown", e => { const V = VIEWS[G.S.view]; if (V && V.keydown) V.keydown(G, e); });
   on(document, "visibilitychange", () => { if (!document.hidden) ask(); });
   on(G.root, "dragstart", e => { const s = e.target.closest && e.target.closest(".d-pn"); if (!s || !G.S.edit) return;
     G.drag = s.dataset.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", PANELS[G.drag] || ""); });
@@ -697,10 +743,17 @@ async function mount(el, o) {
   G.size = size;
 
   function keep() {
-    try { localStorage.setItem(STORE, JSON.stringify({name: G.S.name, lay: G.S.lay, dirty: G.S.dirty, bare: G.S.bare, shut: G.S.shut, nokey: G.S.nokey, run: G.run, look: G.S.look, std: G.S.std, modes: G.S.modes, stdMode: G.S.stdMode})); } catch (e) { /* private window */ }
+    try { localStorage.setItem(STORE, JSON.stringify({name: G.S.name, lay: G.S.lay, dirty: G.S.dirty, bare: G.S.bare, tuck: G.S.tuck, shut: G.S.shut, nokey: G.S.nokey, run: G.run, look: G.S.look, std: G.S.std, modes: G.S.modes, stdMode: G.S.stdMode})); } catch (e) { /* private window */ }
   }
   const say = t => { q(".d-say").textContent = t; };
   function put(e, html) { if (e.__html === html) return false; e.innerHTML = html; e.__html = html; return true; }
+  /* The same, and the button that had the focus has it again. */
+  function swap(b, html) {
+    const a = document.activeElement, had = a !== b && b.contains(a) ? a.dataset.do || a.id : "";
+    if (!put(b, html) || !had) return;
+    const n = [...b.querySelectorAll("[data-do]")].find(x => x.dataset.do === had) || (/^[\w-]+$/.test(had) ? b.querySelector("#" + had) : null) || b;
+    n.focus({preventScroll: true});
+  }
 
   /* One click. The ones that need the router come first; the rest is act(). */
   async function run(cmd) {
@@ -755,9 +808,12 @@ async function mount(el, o) {
     G.S = act(G.S, cmd, G.saved);
     if (G.S === was) { if (cmd === "undo") o.toast(G.have ? `${was.name} is not on the router any more. Save your layout to keep it.` : "The saved layouts were not read yet: try again in a moment.", true); return; }
     if (cmd === "run") G.run = G.S.run;                    // only this click is a choice of motion
-    keep(); show(cmd);
-    if (cmd.startsWith("mini:")) say(`${PANELS[name]} is minimized`);
-    else if (cmd.startsWith("restore:")) say(`${PANELS[name]} is back`);
+    keep();
+    if (placeOf(was).join("/") !== placeOf(G.S).join("/")) path.set(placeOf(G.S), was.view !== G.S.view);
+    show(cmd);
+    if (was.view !== G.S.view) { say(`${G.S.view ? VIEWS[G.S.view].name : "Dashboard"} is open`); if (window.scrollTo && window.scrollY > 0) window.scrollTo(0, 0); }
+    if (cmd.startsWith("mini:")) say(`${nameOf(name)} is minimized`);
+    else if (cmd.startsWith("restore:")) say(`${nameOf(name)} is back`);
     else if (cmd === "bare") say(G.S.bare ? "Controls are hidden. The button Show controls brings them back." : "Controls are shown");
   }
 
@@ -766,7 +822,7 @@ async function mount(el, o) {
     const S = G.S, had = document.activeElement && G.root.contains(document.activeElement) ? document.activeElement : null;
     const typed = q("#dash-name") ? q("#dash-name").value : null;
     G.root.classList.toggle("bare", S.bare); G.root.classList.toggle("wall", S.lay.wall);
-    G.root.classList.toggle("cp", S.lay.compact); G.root.classList.toggle("editing", S.edit && !S.bare);
+    G.root.classList.toggle("cp", S.lay.compact); G.root.classList.toggle("editing", S.edit && !S.bare && !S.view);
     document.body.classList.toggle("dash-bare", S.bare || !has(S, "menu"));
     if (G.root.dataset.look !== seen(S) || G.root.dataset.mode !== mode(S)) {
       G.root.dataset.look = el.dataset.look = seen(S); G.root.dataset.mode = el.dataset.mode = mode(S); G.C = null; G.dirty = true; }
@@ -795,15 +851,15 @@ async function mount(el, o) {
       }
       if (grid.children[i] !== s) grid.insertBefore(s, grid.children[i] || null);
       s.style.setProperty("--w", w); s.style.setProperty("--h", h);
-      s.dataset.w = w >= 6 ? "wide" : "small"; s.dataset.half = w <= 6 ? "yes" : "no"; s.draggable = S.edit && !S.bare;
+      s.dataset.w = w >= 6 ? "wide" : "small"; s.dataset.half = w <= 6 ? "yes" : "no"; s.draggable = S.edit && !S.bare && !S.view;
       put(s.firstChild, headHtml(S, id));
     });
     const e = q(".d-empty"); e.hidden = vis.length > 0; e.textContent = vis.length ? "" : emptyText(S);
-    bodies();
+    dig(); bodies();
     // a button that was rebuilt, or that stands in a panel that moved, has lost it
     if (had && had.isConnected && !had.closest("[hidden]")) { if (document.activeElement !== had) had.focus({preventScroll: true}); } else if (had) {
       const id = (cmd || "").slice((cmd || "").indexOf(":") + 1), undo = {mini: "restore:", restore: "mini:"}[(cmd || "").split(":")[0]];
-      const to = had.id === "dash-name" ? q("#dash-name") : button(had.dataset.do) || undo && button(undo + id) || button("edit") || button("bare");
+      const to = /^(open|page):/.test(cmd || "") ? button("page:" + S.view) || button("page:") || button("bare") : had.id === "dash-name" ? q("#dash-name") : button(had.dataset.do) || undo && button(undo + id) || button("edit") || button("bare");
       if (to) to.focus();
     }
   }
@@ -822,7 +878,25 @@ async function mount(el, o) {
       const b = G.secs[id].lastChild;
       // text somebody is selecting is left alone, for half a minute
       if (held && b.contains(sel.anchorNode) && Date.now() - G.held < 30000) continue;
-      put(b, bodyHtml(id, G.d, G.S, G.feed));
+      swap(b, bodyHtml(id, G.d, G.S, G.feed, G.got));
+    }
+    if (VIEWS[G.S.view] && VIEWS[G.S.view].paint) VIEWS[G.S.view].paint(G);
+  }
+  /* What a detail page asks for on top of the dashboard's answer: read when the page opens or another thing is chosen, and again
+     when it is old. What nobody chose is chosen as soon as there is something to choose from. */
+  function dig() {
+    const V = VIEWS[G.S.view];
+    if (!V || document.hidden) return;
+    const at = V.first(G.S, G.got, G.d);
+    if (at) { G.S = {...G.S, at}; path.set(placeOf(G.S), false); }
+    for (const [name, ask, every] of V.asks(G.S, G.got)) {
+      let x = G.got[name];
+      if (!x || x.ask !== ask) x = G.got[name] = {ask, d: null, at: 0, err: ""};
+      if (x.since ? Date.now() - x.since < 60000 : x.at && Date.now() - x.at < every * 1000) continue;
+      const my = x.since = Date.now(), here = () => page === G && G.got[name] === x && x.since === my;
+      o.api(ask).then(d => { if (here()) { x.d = d; x.err = ""; x.none = false; } },
+        e => { if (here() && !(e && e.stale)) { x.none = e.status === 404; x.err = x.none ? e.message.replace(/ \(HTTP \d+\)$/, "") : e.message; if (x.none) x.d = null; } })
+        .then(() => { if (!here()) return; x.since = 0; x.at = Date.now(); dig(); bodies(); });
     }
   }
   function mapShow() {
@@ -838,7 +912,7 @@ async function mount(el, o) {
     err.textContent = src.say; err.hidden = !src.say;
     no.hidden = g.nodes.length > 0 || src.blank;
     no.textContent = !G.d ? "Asking the router…" : G.d.map.nodes.length ? hidden : G.d.day ? "No traffic in the last 24 hours." : adding;
-    const pick = G.d ? pickedHtml(G.S, G.m, G.d) : ""; put(pk, pick); pk.hidden = !pick;
+    const pick = G.d ? pickedHtml(G.S, G.m, G.d) : ""; swap(pk, pick); pk.hidden = !pick;
     G.lit = route(G.S.sel, G.m); G.dirty = true;
   }
   function paint() {
@@ -865,6 +939,8 @@ async function mount(el, o) {
     if (ts - (G.at || 0) < 31) return;
     const dt = Math.min(.1, (ts - (G.at || ts)) / 1000);
     G.at = ts;
+    const V = VIEWS[G.S.view];
+    if (V && V.tick) V.tick(G, dt);
     const moves = G.S.run && !G.failed && G.m && G.m.links.some(l => l.live);
     if (moves) G.clock += dt;
     if (moves || G.dirty) { G.dirty = false; paint(); }
@@ -890,7 +966,7 @@ async function mount(el, o) {
         G.d = d; G.failed = 0; G.denied = false;
         figures(); tick();
         if (!G.have) loadSaved();
-        if (G.S.edit && !same && !(document.activeElement && document.activeElement.id === "dash-name")) show("data"); else bodies();
+        if (G.S.edit && !same && !(document.activeElement && document.activeElement.id === "dash-name")) show("data"); else { dig(); bodies(); }
       } catch (e) {
         if (e && e.stale || page !== G || my !== G.turn) return;
         G.failed = G.failed || Date.now() / 1000; G.why = e.message;
@@ -936,7 +1012,7 @@ function unmount() {
   delete G.el.dataset.look; delete G.el.dataset.mode;
 }
 
-const Dash = {LOOKS, MODES, seen, mode, stylesHtml, tickHtml, columns, curve, sprite, each, trace, KEEP, MAX_DOTS, mount, unmount, PANELS, PARTS, READY, FULL, SECTIONS, LAYERS, state, act, known, visible, barHtml, trayHtml, customHtml,
+const Dash = {VIEWS, DEEP, BODY, turnTo, placeOf, go, doing, stepsHtml, btn, none, bar, cells, cols, num, pct, clock, many, modelOff, adding, dict, LOOKS, MODES, seen, mode, stylesHtml, tickHtml, columns, curve, sprite, each, trace, KEEP, MAX_DOTS, mount, unmount, PANELS, PARTS, READY, FULL, SECTIONS, LAYERS, state, act, known, visible, barHtml, trayHtml, customHtml,
   headHtml, bodyHtml, emptyText, headline, alarm, trouble, news, graph, fold, places, route, nodesHtml, pickedHtml, fmtN, fmtMs, fmtDur, fmtB, esc, poly, along};
 if (typeof module !== "undefined" && module.exports) module.exports = Dash; else root.Dash = Dash;
 })(typeof window === "undefined" ? globalThis : window);

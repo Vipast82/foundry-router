@@ -1036,8 +1036,8 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 .al-phone ol { flex:1 1 260px; margin:0; } .al-phone code { overflow-wrap:anywhere; }
 </style>
 <link rel="stylesheet" href="/ui/kit.css?v=126">
-<link rel="stylesheet" href="/ui/dash.css?v=402">
-<link rel="stylesheet" href="/ui/styles.css?v=402">
+<link rel="stylesheet" href="/ui/dash.css?v=408">
+<link rel="stylesheet" href="/ui/styles.css?v=408">
 </head>
 <body>
 <aside id="side" aria-label="Sections"></aside>
@@ -1068,8 +1068,9 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 
 <script src="/ui/kit.js?v=126"></script>
 <script src="/ui/update.js?v=404"></script>
-<script src="/ui/dash.js?v=402"></script>
+<script src="/ui/dash.js?v=408"></script>
 <script src="/ui/dash_looks.js?v=402"></script>
+<script src="/ui/dash_deep.js?v=408"></script>
 <script>
 "use strict";
 // v0.181.319: a signed-in user (users on) gets a My account link: a user has no admin pages
@@ -2666,7 +2667,8 @@ const _groupOf = leaf => (GROUPS.find(g => g[1].includes(leaf)) || GROUPS[0])[0]
 const _lastLeaf = {};        // group name -> last leaf visited (remembered on switch)
 // The open tab rides in the URL hash (#Performance), so a reload, a bookmark or
 // the back button lands where you were; no hash = the overview.
-const _hashTab = () => { try { const h = decodeURIComponent(location.hash.slice(1)); return TABS[h] ? h : ""; } catch (e) { return ""; } };
+// a page can have pages of its own behind a slash (#Dashboard/journey/…)
+const _hashTab = () => { try { const h = decodeURIComponent(location.hash.slice(1).split("/")[0]); return TABS[h] ? h : ""; } catch (e) { return ""; } };
 let current = _hashTab() || "Overview";
 window.addEventListener("hashchange", () => { const h = _hashTab(); if (h && h !== current) { current = h; render(); } });
 // v0.181.120: charts, the route map and the grids are drawn for the window's width, so a
@@ -2700,14 +2702,14 @@ function renderSide(activeGroup) {
     if (GROUP_HELP[gname]) b.title = GROUP_HELP[gname];
     if (!solo) { const c = mk("span", "car", open ? "▾" : "▸"); c.setAttribute("aria-hidden", "true"); b.appendChild(c); }
     b.setAttribute("aria-expanded", open ? "true" : "false");
-    b.onclick = leaves.length ? () => { current = _lastLeaf[gname] || leaves[0]; render(); }
+    b.onclick = leaves.length ? () => goTab(_lastLeaf[gname] || leaves[0])
                               : () => { location.href = "/ui/automation"; };
     side.appendChild(b);
     if (open && !solo) for (const leaf of leaves) {
       const l = mk("button", "sl" + (leaf === current ? " active" : ""), tabLabel(leaf));
       if (TAB_HELP[leaf]) l.title = TAB_HELP[leaf];
       if (leaf === current) l.setAttribute("aria-current", "page");
-      l.onclick = () => { current = leaf; render(); };
+      l.onclick = () => goTab(leaf);
       side.appendChild(l);
     }
   }
@@ -2717,9 +2719,13 @@ function renderSide(activeGroup) {
   foot.appendChild(top); side.appendChild(foot);
 }
 // v0.181.402: the live dashboard (dash.js), its layouts and the page that opens first
+const dashPath = {
+  get: () => { try { return _hashTab() === "Dashboard" ? location.hash.split("/").slice(1).map(decodeURIComponent) : []; } catch (e) { return []; } },
+  set: (parts, step) => history[step ? "pushState" : "replaceState"](null, "", ["#Dashboard", ...parts.map(encodeURIComponent)].join("/")),
+};
 async function tabDashboard() {
   if (!window.Dash) throw new Error("dash.js was not loaded: reload the page");
-  Dash.mount($("#main"), {api, toast, busy: () => FK.busy() || $("#pal-back").classList.contains("show"), theme: pageTheme});
+  Dash.mount($("#main"), {api, toast, busy: () => FK.busy() || $("#pal-back").classList.contains("show"), theme: pageTheme, path: dashPath});
 }
 async function firstPage() {
   if (_hashTab()) return;
@@ -2728,6 +2734,8 @@ async function firstPage() {
     if (!_hashTab() && TABS[s.first_page]) current = s.first_page;
   } catch (e) { /* the overview, as always */ }
 }
+/* A click in the menu: also on the page that is open, back to its beginning. */
+function goTab(leaf) { if (leaf === current && location.hash.includes("/")) history.replaceState(null, "", "#" + encodeURIComponent(leaf)); current = leaf; render(); }
 function render() {
   if (window.Dash && current !== "Dashboard") Dash.unmount();
   const nav = $("#nav");
@@ -2754,7 +2762,7 @@ function render() {
     b.className = gname === activeGroup ? "active" : "";
     if (gname === activeGroup) b.setAttribute("aria-current", leaves.length <= 1 ? "page" : "true");
     if (GROUP_HELP[gname]) b.title = GROUP_HELP[gname];
-    b.onclick = leaves.length ? () => { current = _lastLeaf[gname] || leaves[0]; render(); }
+    b.onclick = leaves.length ? () => goTab(_lastLeaf[gname] || leaves[0])
                               : () => { location.href = "/ui/automation"; };
     groupRow.appendChild(b);
   }
@@ -2771,7 +2779,7 @@ function render() {
       b.className = leaf === current ? "active" : "";
       if (leaf === current) b.setAttribute("aria-current", "page");
       if (TAB_HELP[leaf]) b.title = TAB_HELP[leaf];
-      b.onclick = () => { current = leaf; render(); };
+      b.onclick = () => goTab(leaf);
       subRow.appendChild(b);
     }
     nav.appendChild(subRow);

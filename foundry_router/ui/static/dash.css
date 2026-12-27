@@ -108,7 +108,7 @@
 .dash .d-ref > div { min-width: 0; } .dash .d-ref > :last-child { text-align: right; }
 .dash .d-ref .dim, .dash .d-model .dim { font-size: 12px; }
 .dash .d-tall { flex: 1; min-height: 34px; display: flex; } .dash .d-tall .d-cols { flex: 1; height: auto; }
-.dash .d-gauges { display: grid; grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); gap: 8px; text-align: center; }
+.dash .d-gauges { display: grid; grid-template-columns: repeat(auto-fit, minmax(66px, 1fr)); gap: 8px; text-align: center; }
 .dash .d-gauges > div { min-width: 0; } .dash .d-gauges svg { display: block; width: 100%; max-width: 104px; margin: 0 auto; }
 .dash .d-gauges path { stroke: var(--d-tk); stroke-width: 8; } .dash .d-gauges path.on { stroke: var(--d-ac); } .dash .d-gauges path.hot { stroke: var(--d-bad); }
 .dash .d-gauges .dim { font-size: 12px; }
@@ -168,3 +168,58 @@ body.dash-bare.nav-side { display: block; }
   .dash .p-flow { grid-row: span 7; }
 }
 @media (prefers-reduced-motion: reduce) { .dash .d-nd { transition: none; } }
+
+/* the detail pages (dash_deep.js) */
+.dash .d-pages { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+.dash .d-pages .db[aria-current="page"] { border-color: var(--d-ac); background: var(--d-ac); color: var(--d-on); }
+/* a name that opens one; its whole row takes the click */
+.dash .d-go { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; text-align: left; cursor: pointer;
+  text-decoration: underline dotted 1px; text-underline-offset: 3px; text-decoration-color: var(--d-dim); }
+.dash .d-to { position: relative; } .dash .d-go::after { content: ""; position: absolute; inset: 0; }
+.dash .d-to:hover .d-go { text-decoration: underline 2px; text-decoration-color: var(--d-ac); }
+.dash .d-go:focus-visible { outline: none; } .dash .d-go:focus-visible::after { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: var(--d-rs); }
+.dash .d-picked .db { margin-left: 4px; }
+.dash h4 { margin: 0; font: 600 13px/1.4 var(--d-fh); } .dash .d-wr { flex-wrap: wrap; gap: 6px 12px; } .dash .d-gap { width: 8px; }
+.dash :is(.p-e-rooms, .p-e-line, .p-j-list, .p-j-steps, .p-j-one, .p-j-read, .p-t-hours, .p-t-who, .p-t-refs) .d-pb { justify-content: flex-start; gap: 8px; }
+.dash .d-rooms { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 10px; }
+.dash .d-room { min-width: 0; display: grid; gap: 5px; align-content: start; padding: 10px 12px; border: 1px solid var(--d-ln2); border-radius: var(--d-rb); background: var(--d-pn2); }
+.dash .d-room.on { box-shadow: inset 0 0 0 1px var(--d-ac); border-color: var(--d-ac); }
+.dash .d-room h4 { font-size: 15px; } .dash .d-room .d-two h4 { flex: 1; }
+.dash .d-rm { display: flex; gap: 12px; align-items: center; } .dash .d-rm > div { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.dash .d-kw { grid-template-columns: minmax(0, 1.1fr) minmax(24px, 1fr) auto; }
+.dash .d-dial { flex: none; } .dash .d-dial path { stroke: var(--d-tk); stroke-width: 8; } .dash .d-dial path.on { stroke: var(--d-m); } .dash .d-dial path.us { stroke: var(--d-fg); stroke-width: 2.5; }
+.dash .d-chart { flex: 1; min-height: 70px; position: relative; display: flex; gap: 2px; align-items: stretch; padding-top: 18px; background: linear-gradient(var(--d-tk) 0 0) 0 100% / 100% 1px no-repeat; }
+.dash .d-chart > i { flex: 1; display: flex; align-items: flex-end; font-style: normal; } .dash .d-chart > i:hover { background: var(--d-tk); }
+.dash .d-chart u { display: block; width: 100%; background: var(--d-m); border-radius: min(4px, var(--d-rs)) min(4px, var(--d-rs)) 0 0; }
+.dash .d-chart b { display: none; position: absolute; top: 0; left: 0; right: 0; text-align: center; font-size: 12px; } .dash .d-chart > i:hover b { display: block; }
+.dash .d-chart s { position: absolute; left: 0; right: 0; bottom: calc((100% - 18px) * var(--at)); height: 0; border-top: 1px dashed var(--d-fg); pointer-events: none; margin-bottom: -1px; }
+.dash .d-pick { padding: 5px 8px; border: 1px solid transparent; border-radius: var(--d-rb); line-height: 1.3; } .dash .d-pick.on { border-color: var(--d-ac); background: var(--d-pn2); }
+.dash .d-pick .dim { font-size: 12px; }
+.dash .d-play { display: flex; align-items: center; gap: 10px; } .dash .d-play input { flex: 1; min-width: 60px; min-height: 28px; accent-color: var(--d-ac); } .dash .j-now { min-width: 150px; text-align: right; }
+.dash .d-rows { display: grid; gap: 2px; }
+.dash .d-step { display: grid; grid-template-columns: minmax(90px, 210px) minmax(0, 1fr) 84px; gap: 10px; align-items: center; min-height: 28px; padding: 2px 6px; text-align: left; cursor: pointer;
+  color: var(--d-fg); font: 13px/1.3 var(--d-fb); background: none; border: 1px solid transparent; border-radius: var(--d-rb); }
+.dash .d-step:hover { border-color: var(--d-ln2); } .dash .d-step[aria-pressed="true"] { border-color: var(--d-ac); background: var(--d-pn2); } .dash .d-step.on > .cut { font-weight: 700; }
+.dash .d-step > .num { text-align: right; }
+.dash .d-track { position: relative; height: 14px; border-radius: var(--d-rs); background: var(--d-tk); overflow: hidden; }
+.dash .d-track > span { position: absolute; inset: 0; } .dash .d-track .gh { opacity: .3; } .dash .d-track .fl { clip-path: inset(0 var(--cut, 0%) 0 0); }
+.dash .d-track i { position: absolute; top: 0; bottom: 0; }
+.dash :is(.d-track, .d-leg) .wr { background: var(--k); } .dash :is(.d-track, .d-leg) .wt { background: repeating-linear-gradient(135deg, var(--d-dim) 0 2px, transparent 2px 6px); }
+.dash :is(.d-track, .d-leg) .rd { background: repeating-linear-gradient(90deg, var(--k) 0 3px, transparent 3px 6px); }
+.dash .d-leg { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 12px; } .dash .d-leg span { display: inline-flex; align-items: center; gap: 5px; } .dash .d-leg i { width: 16px; height: 9px; border-radius: 2px; }
+.dash .d-facts { margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 140px), 1fr)); gap: 6px 14px; }
+.dash .d-facts dt { font-size: 12px; } .dash .d-facts dd { margin: 0; white-space: normal; overflow-wrap: anywhere; }
+.dash :is(.d-sheets, .d-rows, .d-uses, .d-room, .d-rm > div) { grid-template-columns: minmax(0, 1fr); } .dash .d-sheets { display: grid; gap: 7px; } .dash .d-sheet { display: flex; gap: 1px; height: 12px; margin-top: 2px; background: var(--d-tk); border-radius: var(--d-rs); overflow: hidden; }
+.dash :is(.d-sheet, .d-leg) .kp { background: repeating-linear-gradient(135deg, var(--d-dim) 0 2px, transparent 2px 5px); } .dash :is(.d-sheet, .d-leg) .nw { background: var(--d-m); } .dash :is(.d-sheet, .d-leg) .wn { background: var(--d-fg); }
+.dash .d-serv { display: grid; grid-template-columns: minmax(80px, 160px) minmax(0, 1fr) 40px 56px 44px; gap: 10px; align-items: center; padding: 1px 4px; border-radius: var(--d-rb); }
+.dash .d-serv > :nth-child(n+3) { text-align: right; } .dash .d-serv > span:first-child { position: relative; } .dash .d-serv.on { box-shadow: inset 0 0 0 1px var(--d-ac); }
+.dash .d-hours { display: flex; } .dash .d-hours button { flex: 1; min-width: 0; height: 28px; padding: 1px; border: 0; background: none; cursor: pointer; position: relative; }
+.dash .d-hours i { display: block; height: 100%; border-radius: var(--d-rs); background: var(--k, var(--d-tk)); } .dash .d-hours button:hover i { outline: 1px solid var(--d-fg); }
+.dash .d-hours button[aria-pressed="true"] i { outline: 2px solid var(--d-fg); outline-offset: -1px; }
+.dash .d-hours .bad::after { content: ""; position: absolute; right: 1px; top: 1px; border: 5px solid transparent; border-top-color: var(--d-fg); border-right-color: var(--d-fg); }
+.dash .d-uses { display: grid; gap: 4px; } .dash .d-uses > div { display: grid; grid-template-columns: minmax(0, 1fr) 60px auto; gap: 8px; align-items: center; }
+.dash .d-use { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; gap: 0 8px; padding: 2px 0; } .dash .d-why { grid-column: 2 / -1; font-size: 12px; }
+.dash .d-kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr)); gap: 10px; }
+@media (pointer: coarse) { .dash .d-step { min-height: 40px; } .dash .d-hours button { height: 40px; } }
+@container dash (max-width: 640px) { .dash .p-j-list { grid-row: span 4; } .dash .d-serv { grid-template-columns: minmax(56px, 90px) minmax(0, 1fr) 34px; gap: 6px; } .dash .d-serv > :nth-child(n+4) { display: none; }
+  .dash .d-step { grid-template-columns: minmax(70px, 96px) minmax(0, 1fr) 72px; } .dash .p-t-hours, .dash .p-t-who { grid-row: span 5; } }

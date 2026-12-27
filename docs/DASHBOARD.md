@@ -25,6 +25,23 @@ style was drawn (Metro light, the others dark), until somebody changes it. Forge
 same button is the page's own theme button: the menu and the router's other pages, Automation and Setup too, go with it, and the
 router's setting does not touch it. The control center has a theme setting of its own.
 
+**A closer look** (since v0.181.408). The buttons under the title open three more pages in the same style. A click on a name
+that is underlined with dots leads to the same place: a running request to its journey, a model to Engines, a tool server to
+Tools. A box of the map has *Look closer*. The browser's Back button leads back, and the address of a page can be kept, for example
+`/ui#Dashboard/journey/<request>`.
+
+| Page | What it shows |
+| --- | --- |
+| Engines | a card for every model that runs or ran in the last 24 hours: its speed on a dial with a mark at the usual one, seats, the longest prompt beside what the model can take, how much of the prompts its service had in memory, and what it works on now. Below, one model over the last 30 minutes or 24 hours: writing speed, reading speed or time until the first word. A gap means that nothing ended or nothing was measured |
+| Journey | one request from start to end on one time axis: prepared by the router, waiting, reading, writing, tools, helpers. A click on a step shows its figures. *Play* runs through it in at most 12 seconds and the slider goes to any moment. While a request runs, its journey grows |
+| Tools | every tool server by the hours of the clock, stronger for more calls, with a marked corner where one failed. A click on an hour, or on the name for the whole day, shows who called, how long it took and what failed; from there a call leads to its request. Below, the reference data: how often each kind was used, and who used it last |
+
+*Hide controls*, the H key and the minimize buttons work there too. The panels of these pages keep their place and size, and Customize
+is on the dashboard only. The page buttons have a switch in Customize; with it off, a detail page still has *Back to the dashboard*.
+
+What the router does not know is not shown: which part of a prompt was instructions, chat or a web page; for which request a
+program called a tool by itself; and the memory of a graphics card. A request whose lines were cleared (Logs settings) has no journey.
+
 **Customize** opens the settings of the layout:
 
 | Section | What it does | Kept where |
@@ -32,7 +49,7 @@ router's setting does not touch it. The control center has a theme setting of it
 | Layouts | five ready-made ones, and your own by name: save, replace, delete. A changed one says so with "Undo my changes" | your own on the router, for every browser (at most 30); which one is shown, and changes that are not saved, in this browser |
 | Spacing | roomy or compact | in the layout |
 | Data to show | models, tools, reference data, and each model | in the layout |
-| Top of the page and buttons | the router's menu, the title, the speed number, the motion button, the filters of the map, the minimize buttons, the Style button, the light and dark button, the Terminal style's moving line | in the layout |
+| Top of the page and buttons | the router's menu, the title, the speed number, the motion button, the filters of the map, the minimize buttons, the Style button, the light and dark button, the page buttons, the Terminal style's moving line | in the layout |
 | Panels | each on or off, and its width (S, M, L, XL). Move one by dragging it, or with its two arrows | in the layout |
 | This browser | whether the H key hides and shows the controls | in this browser |
 | For every browser | the page that opens first: Overview or Dashboard; the style where nobody chose one; light or dark where nobody chose | on the router |
@@ -67,6 +84,22 @@ apart by people who see no red or no green too, no box of the map over another a
 `replace: true` over one of the same name; `POST /admin/api/dash/layouts/delete` takes `{name}`. A layout is
 `{panels: [[name, width, height]], mini, gone, off, compact, wall}` and holds known names and sizes only.
 `GET` and `POST /admin/api/dash/settings`: `{first_page, style, mode}`, where `mode` is `own`, `light`, `dark` or `device`; what a `POST` leaves out stays as it is.
+
+The detail pages are in `ui/static/dash_deep.js`. Each is an entry in `VIEWS` (its panels, what it asks for and how often) and a
+drawing per panel in `BODY`; they use the variables of the style only, so a new style needs nothing for them.
+
+## The addresses of the detail pages
+
+All are `GET`, admin addresses like the rest, read on the second database connection, and asked only while their page is open.
+
+| Address | Answer |
+| --- | --- |
+| `/admin/api/dash/engines` | `engines`: for each model of the last 24 hours its calls, the tokens asked and `kept` in memory, the longest prompt, `room` (what the model can take) and `where` it runs: `plan`, `own`, `paid` or empty |
+| `/admin/api/dash/engine?model=&backend=&minutes=` | one model over 30 or 1440 minutes: `write`, `read` and `first` as a list of points, the middle answer of each, `null` where there is none; `ended` counts the answers |
+| `/admin/api/dash/requests` | `ended`: the 40 requests that ended last |
+| `/admin/api/dash/journey?id=` | one request: `steps` in seconds from its start, `s` its length, `live` while it runs, `end` how it ended (empty: not recorded). 404 when nothing is known of it |
+| `/admin/api/dash/tools` | `servers` with 24 `hours` and `failed`, `refs` (who used each kind of reference data last, from the newest 2000 calls), `kinds` with their count, hours and last use |
+| `/admin/api/dash/calls?server=&hour=` | one tool server: sums by tool and the newest 60 calls, of one hour or of all 24 |
 
 ## `GET /admin/api/dash`
 

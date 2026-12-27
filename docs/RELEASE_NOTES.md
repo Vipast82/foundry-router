@@ -1,3 +1,22 @@
+## v0.181.408 - A closer look: Engines, Journey and Tools
+
+The live dashboard has three more pages, in all six styles (docs/DASHBOARD.md). **You find them as buttons under the dashboard's title, or by a click on a name that is underlined with dots.**
+
+- **Engines:** a card for every model: its speed now and usually, seats, its longest prompt, how much of the prompts its service had in memory, and what it works on. Below, one model over the last 30 minutes or 24 hours: how fast it writes, how fast it reads, how long until the first word.
+- **Journey:** one request from start to end on one time axis: prepared, waiting, reading, writing, tools, helpers. A click on a step shows its figures, *Play* runs through it, and while the request runs the journey grows.
+- **Tools:** every tool server hour by hour. A click on an hour shows who called, how long it took and what failed, and leads from a call to its request. Below, which reference data the answers were built on, and who used it last.
+- **The same rules for hiding:** *Hide controls*, the H key and the minimize buttons work on these pages too, and one click brings everything back. The page buttons have a switch in Customize; with it off, *Back to the dashboard* stays.
+- **Back works**, and each page has an address you can keep.
+- **What the router does not know is said, or left out:** which part of a prompt was instructions, chat or web pages, for which request a program used a tool by itself, and the memory of a graphics card.
+- **Subscription use** shows the fullest window first, and four fit beside each other.
+- The place where the Foundry Client tells you that the router is down goes to a key that may act as the Client, and to no other.
+
+There is nothing to set up. Your layouts stay as they are.
+
+Tests: what the router answers for the three pages, from made-up records: every step of a request, tries that were refused, stopped or never reached a model, long ids, and that each read uses an index. The pages in Node with a stand-in browser: clicks, addresses, Back, Play, hiding, names that carry code. In a real browser with made-up data: ten versions of the styles on three pages at three widths. Not tested: a real router's data. v0.181.408
+Independent review: one reviewer read the whole change. Everything found is fixed and has tests. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.408
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on e1e25ff: 14932 passed, 339 skipped, none failed, in 71 min 23 s. On Windows, on the same commit, the 203 test files that name a changed file or use a helper that does: 5347 passed, 7 skipped, none failed. The whole suite was not run on Windows for this release. After the runs only these three lines changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.408
+
 ## v0.181.407 - Alerts that reach you: phone, e-mail, and when the router is down
 
 Alerts can go to your phone and your mailbox, a critical one comes again until you read it, and the Foundry Client tells you when the router itself is down (docs/CONTROL_CENTER.md). **Until you connect a place, the page says so on top: "No alert leaves this page".** An address that was set before stays and is the first place, `phone`.

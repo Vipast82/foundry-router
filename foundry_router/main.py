@@ -1069,6 +1069,9 @@ def create_app(config_path: Optional[Path] = None,
     # the live dashboard's one answer (dash.py, v0.181.402)
     from .dash import router as dash_router
     app.include_router(dash_router)
+    # what its detail pages ask for (dash_deep.py, v0.181.408)
+    from .dash_deep import router as dash_deep_router
+    app.include_router(dash_deep_router)
     # its saved layouts and what holds for every browser (v0.181.402)
     from .dash_store import router as dash_store_router
     app.include_router(dash_store_router)

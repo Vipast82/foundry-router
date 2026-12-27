@@ -115,6 +115,7 @@ def test_every_look_can_be_read(look, mode):
     for text in ("--fg", "--fg-2", "--dim"):
         assert min(ratio(over(v[text]), g) for g in grounds + panels + boxes) >= 4.5, text
     assert min(ratio(over(v["--d-bad"]), p) for p in panels) >= 4.5
+    assert ratio(over(v["--d-bad"]), over(v["--panel-2"])) >= 4.5            # a chosen row of a detail page
     assert min(ratio(over(v["--d-bad"]), g) for g in grounds) >= 3          # there it is a frame, not text
     assert ratio(over(v["--on-accent"]), over(v["--accent"])) >= 4.5
     for line in ("--d-m", "--d-t", "--d-r", "--d-ok", "--field-line", "--focus"):

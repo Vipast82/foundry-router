@@ -84,7 +84,7 @@ main[data-look="terminal"][data-mode="light"]::after { content: none; }
 .dash[data-look="city"] .d-nd[aria-pressed="true"] { background: var(--d-pn2); }
 .dash[data-look="glass"] .d-pn { box-shadow: inset 0 1px 0 #ffffff40, 0 14px 30px -18px #000; }
 .dash[data-look="glass"][data-mode="light"] .d-pn { box-shadow: 0 0 0 1px #1c2a661a, 0 16px 30px -20px #35427fb3; }
-.dash[data-look="glass"] :is(.d-styles .d-style, .d-queue > div, .d-picked, .d-lost) { border-radius: 14px; }
+.dash[data-look="glass"] :is(.d-styles .d-style, .d-queue > div, .d-picked, .d-lost, .d-room, .d-pick) { border-radius: 14px; }
 .dash[data-look="glass"] .d-nd { padding: 2px 14px; }
 .dash[data-look="terminal"] .d-ph { border-bottom: 1px solid var(--d-ln); padding-bottom: 4px; }
 .dash[data-look="terminal"] .d-tool { grid-template-columns: minmax(60px, 1fr) minmax(0, 1.4fr) 40px 56px 46px; }

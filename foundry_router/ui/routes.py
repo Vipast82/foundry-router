@@ -213,6 +213,13 @@ async def ui_dash_looks_js():
                         headers={"cache-control": "no-cache"})
 
 
+# v0.181.408: its detail pages
+@router.get("/ui/dash_deep.js")
+async def ui_dash_deep_js():
+    return FileResponse(STATIC_DIR / "dash_deep.js", media_type="text/javascript",
+                        headers={"cache-control": "no-cache"})
+
+
 @router.get("/ui/styles.css")
 async def ui_styles_css():
     return FileResponse(STATIC_DIR / "styles.css", media_type="text/css",

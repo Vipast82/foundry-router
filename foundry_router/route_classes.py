@@ -42,6 +42,7 @@ OPEN = {
     "/ui/update.js": "a static file",
     "/ui/dash.css": "a static file", "/ui/dash.js": "a static file",
     "/ui/dash_looks.js": "a static file", "/ui/styles.css": "a static file",
+    "/ui/dash_deep.js": "a static file",
     "/ui/fonts/{name}": "a static file: one of the fonts and licences named in ui/routes.py",
 }
 

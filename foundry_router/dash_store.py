@@ -26,7 +26,8 @@ PANELS = ("flow", "reqs", "tps", "models", "tools", "data", "usage", "health", "
           "spend", "memory", "queue", "log")
 # parts of the top of the page that can be switched off one by one. Customize and Hide controls
 # are not in here: there is always a way back.
-PARTS = ("menu", "title", "speed", "motion", "chips", "min", "style", "mode", "tick")
+PARTS = ("menu", "title", "speed", "motion", "chips", "min", "style", "mode", "tick",
+         "pages")
 READY = ("Everything", "Speed", "Tools and data", "Sprints", "Wall screen")
 FIRST_PAGES = ("Overview", "Dashboard")
 STYLES = ("forge", "reactor", "city", "glass", "terminal", "metro")      # dash_looks.js, styles.css

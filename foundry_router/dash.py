@@ -646,7 +646,7 @@ def _requests(now: dict) -> list:
         p = (c.get("progress") or {})
         pre = p.get("prefill") if isinstance(p.get("prefill"), dict) else {}
         q = p.get("queued") if isinstance(p.get("queued"), dict) else {}
-        out.append({"id": _s(c.get("request_id"), 40), "who": _s(c.get("client_label")),
+        out.append({"id": _s(c.get("request_id"), 100), "who": _s(c.get("client_label")),
                     "persona": _s(c.get("persona")), "model": _s(c.get("model")),
                     "backend": _s(c.get("backend")), "phase": c.get("phase"), "s": c["seconds"],
                     "written": c.get("written"), "tps": c.get("tps"),
