@@ -204,7 +204,11 @@ class Services:
         self.control = ControlCenter(db, secrets_fn=lambda: secret_values(self))
         # stack-down alert, alert policy, webhook push and the daily digest
         from .alerts import AlertService
-        self.alerts = AlertService(self.control, lambda: self.config_store.config.alerts)
+        from .alert_ways import password_of
+        self.alerts = AlertService(self.control, lambda: self.config_store.config.alerts,
+                                   password=lambda way: password_of(self, way))
+        from .spend_alerts import SpendAlerts
+        self.spend_alerts = SpendAlerts(self)
         from .usage_guard import UsageGuard                      # v0.181.403
         self.usage_guard = UsageGuard(self)
         self.ledger.usage_hold = self.usage_guard.holds_call
@@ -582,7 +586,13 @@ class Services:
                     except Exception:
                         log.exception("the goals check failed")
                 try:
-                    await asyncio.to_thread(self.alerts.tick)
+                    await asyncio.to_thread(self.spend_alerts.tick)
+                except Exception:
+                    log.exception("the look at paid calls failed")
+                try:
+                    # (sent from a thread of its own: a server that hangs holds up nothing here)
+                    await asyncio.to_thread(self.alerts.tick, False)
+                    self.alerts.send_soon()
                 except Exception:
                     log.exception("alerts tick failed")
                 try:
@@ -863,10 +873,9 @@ class Services:
             try:
                 from .usage_stop import claude_backends, usage_root
                 for s in claude_backends(self):
-                    # snapshot's 30s cache is far shorter than any sane poll
-                    # interval, so this always reaches the endpoint.
-                    await self.meridian_usage.snapshot(usage_root(s.config.url),
-                                                       s.config.api_key)
+                    # nobody else's reading within this interval: then it reaches the endpoint
+                    await self.meridian_usage.snapshot(usage_root(s.config.url), s.config.api_key,
+                                                       fresh=0.9 * interval)
             except Exception:
                 log.exception("quota poll loop error")
 

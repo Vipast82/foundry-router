@@ -606,5 +606,5 @@ def test_a_digest_that_failed_is_tried_again_and_a_title_is_one_line(cc, monkeyp
     al.tick()
     al.tick()
     assert len(al.digests()) == 1
-    al._send(al.cfg(), "first\r\nX-Other: 1", "b", "watch", "high")
+    al._send(al.cfg(), al.cfg().ways[0], "first\r\nX-Other: 1", "b", "watch", "high")
     assert sent[-1]["Title"] == "first X-Other: 1"

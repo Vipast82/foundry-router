@@ -499,7 +499,7 @@ def test_the_cutoff_holds_for_a_claude_backend_of_each_type(app, client, kind):
     svc.pool.backends["mer"] = types.SimpleNamespace(config=b, models=[CLAUDE], healthy=True)
     asked = []
 
-    async def snapshot(url, key=None):
+    async def snapshot(url, key=None, fresh=None):
         asked.append(url)
         return {"available": True, "buckets": [{"type": "seven_day", "used": .65}],
                 "worst_used": .65, "fable_used": None, "note": ""}
@@ -521,7 +521,7 @@ def test_a_claude_backend_without_figures_is_unguarded_and_gets_no_work(env):  #
     e = env()
     state = {"used": .30}
 
-    async def snapshot(url, key=None):
+    async def snapshot(url, key=None, fresh=None):
         if state["used"] is None:
             return {"fetch_error": "HTTP 502", "buckets": []}
         return {"buckets": [{"type": "seven_day", "used": state["used"], "resets_at": None}]}
@@ -1082,7 +1082,7 @@ def test_plans_nobody_can_read_and_keys_that_are_no_plan(env):  # noqa: F811
 def test_a_backend_that_starts_later_is_asked_again_within_a_minute(env):  # noqa: F811
     e, up = env(be(type="anthropic-compatible")), [False]
 
-    async def snap(url, key=None):
+    async def snap(url, key=None, fresh=None):
         return {"buckets": [{"type": "seven_day", "used": .1, "resets_at": None}]} if up[0] \
             else {"fetch_error": "down", "buckets": []}
     e.svc.meridian_usage = types.SimpleNamespace(snapshot=snap)

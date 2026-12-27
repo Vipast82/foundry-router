@@ -160,6 +160,8 @@ _OTHER = {"client.router_https": "https://r.lan:11436",     # v0.181.361: checke
           "client.backend_url": "http://127.0.0.1:1", "client.router_key": "OTHER_KEY",
           "client.secret_store": "file", "lane.listen": "0.0.0.0",
           "components.kilo.hostname": "::1", "components.opencode.hostname": "::1",
+          "router_down.server": "smtp.example.com", "router_down.security": "starttls",
+          "router_down.sender": "router@example.com", "router_down.to": "me@example.com",
           "studio.title_match": "[TEST]", "workspace.projects": {"p2": {"game": "g",
                                                                         "kilo_config": ""}}}
 

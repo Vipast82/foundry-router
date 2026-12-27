@@ -96,6 +96,8 @@ BY_PATH = {x.path: x for x in LEAVES}
 
 # By design: not a GUI setting. Reason per entry.
 EXEMPT = {
+    "alerts.ways[].webhook_token": "typed on the page as `secret`, kept in provider-keys.env "
+                                   "(test_alert_ways_v407.py)",
     "config_version": "migration stamp written by the loader",
     "server.host": "the container's bind address; set by compose / env, a UI change would break the published port",
     "server.port": "the container's bind port; set by compose / env, a UI change would break the published port",
@@ -227,7 +229,7 @@ OWNERS = [
         Region(I, "function bindSubUsageCard()", '$("#su-refresh").onclick')]),
     Owner("usage_guard", ("PUT", "/admin/api/usage-guard"), [
         Region(I, "const UG_FIELDS = [", "function usageFoundHtml("),
-        Region(I, "function usageGuardCard(", "async function tabAlerts()")],
+        Region(I, "function usageGuardCard(", "// The places alerts go to (alert_ways.py)")],
         # the controls are written by box("key", ...) and from the UG_FIELDS table
         page_rx=(r'(?:box\(|^ *\[)"([a-z_]+)"',)),
     Owner("helper_policy", ("PUT", "/control/api/helpers/policy"), [
@@ -327,6 +329,12 @@ OWNERS = [
         static=_owner_tools_src),
     Owner("alerts", ("PUT", "/admin/api/alerts/settings"), [
         Region(I, '$("#al-save").onclick', '$("#al-test").onclick')]),
+    # v0.181.407: the places; the token is typed as `secret` and lands in provider-keys.env
+    Owner("alerts.ways[]", ("PUT", "/admin/api/alerts/settings"), [
+        Region(I, "function alertWaysBody()", "async function tabAlerts(")],
+        page_rx=(r'"([a-z_]+)"',),
+        body=lambda v, c: {"ways": [{"name": "gui", "kind": "email", **v}]},
+        read=lambda raw: raw["alerts"]["ways"][0]),
     Owner("queue", ("POST", "/admin/api/setup/queue"), [
         Region(I, 'run(api("setup/queue", {method: "POST"', window=300)]),
     Owner("queue.classes{}", ("POST", "/admin/api/setup/queue"), [
@@ -499,9 +507,19 @@ def _values(ctx: dict) -> dict:
         "bench.judge_model": "claude-haiku-5-5",
         "bench.permissive_judge_model": "gpt-5.5",
         "perf.subscription_rates": [{"match": "cliproxy*", "usd_per_call": 0.01}],
-        "alerts.webhook_url": "https://ntfy.example.com/foundry",
-        "alerts.webhook_format": "ntfy",
-        "alerts.classes": {"product_decision": False},
+        "alerts.ways[].name": "gui-parity",
+        "alerts.ways[].kind": "email",
+        "alerts.ways[].webhook_url": "https://ntfy.example.com/foundry",
+        "alerts.ways[].server": "smtp.example.com",
+        "alerts.ways[].sender": "router@example.com",
+        "alerts.ways[].to": "me@example.com",
+        "alerts.ways[].classes": {"product_decision": False},
+        "alerts.ways[].critical_only": False,
+        "alerts.ways[].digest": True,
+        "alerts.quiet_from": "21:30",
+        "alerts.quiet_to": "06:30",
+        "alerts.page_url": "http://192.0.2.10:11435/ui",
+        "alerts.money_steps": [1.0, 2.0],
         "queue.default_class": "B",
         "agent_leases.groups[].name": "gui-parity",
         "agent_leases.assignments[].project": "gui-parity",

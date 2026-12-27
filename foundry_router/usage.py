@@ -406,6 +406,7 @@ class MeridianUsage:
         self._contradicted: dict[str, tuple] = {}
         self._limited_n: dict[str, int] = {}             # base_url -> 429 answers in a row
         self._limited_until: dict[str, tuple] = {}       # base_url -> (deadline, what it said)
+        self._read_ts: dict[str, float] = {}             # base_url -> when it last answered
 
     def clear_cache(self, limited: bool = False) -> None:
         """Read again at the next look. `limited` (a person's own ask: "Refresh token" on the
@@ -530,14 +531,21 @@ class MeridianUsage:
     # good reading grew too old to use.
     LIMITED_WAITS_S = (120, 300, 600)
 
-    async def snapshot(self, base_url: str, api_key: Optional[str] = None) -> dict:
+    # One reading serves everybody who asks for this long (v0.181.407); one that failed is tried
+    # again sooner. `fresh`: whoever needs a newer one.
+    READ_KEEP_S = 300
+    FAILED_KEEP_S = 30
+
+    async def snapshot(self, base_url: str, api_key: Optional[str] = None,
+                       fresh: Optional[float] = None) -> dict:
         now = time.monotonic()
         held = self._limited_until.get(base_url)
         if held and now < held[0]:
             # still asked to wait: what it said then, whatever dropped the cache meanwhile
             return self._decorate(base_url, held[1])
         cached = self._cache.get(base_url)
-        if cached and now - cached[0] < 30:
+        if cached and now - cached[0] < (self.FAILED_KEEP_S if cached[1].get("fetch_error") else
+                                         self.READ_KEEP_S if fresh is None else fresh):
             return self._decorate(base_url, cached[1])
         snap = await self._fetch(base_url, api_key)
         if re.search(r"\b429\b", str(snap.get("fetch_error") or "")):
@@ -550,6 +558,8 @@ class MeridianUsage:
         else:
             self._limited_n.pop(base_url, None)
             self._limited_until.pop(base_url, None)
+        if not snap.get("fetch_error"):
+            self._read_ts[base_url] = time.time()
         self._cache[base_url] = (time.monotonic(), snap)
         return self._decorate(base_url, snap)
 
@@ -575,6 +585,7 @@ class MeridianUsage:
     def _decorate(self, base_url: str, snap: dict) -> dict:
         snap = self._apply_contradiction(base_url, snap)
         snap = self._apply_observed(base_url, snap)
+        snap = {**snap, "read_ts": self._read_ts.get(base_url)}
         alert_since = self._oauth_alert.get(base_url)
         return {**snap, "oauth_alert_since": alert_since} if alert_since else snap
 
@@ -774,18 +785,28 @@ ANTHROPIC_API_PRICES = {
 ANTHROPIC_LONG_PRICES = {"claude-haiku-5-5": (100_000, (0.50, 2.50, 0.05))}
 
 
+UNKNOWN_AS = "claude-opus-5-5"
+
+
+def _price_name(model: str) -> str:
+    """The name in the price table: in full, or with a date behind it. A newer model is not the
+    older one whose name its own begins with."""
+    return re.sub(r"-(?:20\d{6}|latest)$", "", (model or "").split("@")[0].strip().lower())
+
+
+def anthropic_price(model: str) -> Optional[tuple]:
+    return ANTHROPIC_API_PRICES.get(_price_name(model))
+
+
 def anthropic_api_cost(model: str, prompt_tokens: int, cached_tokens: int,
                        completion_tokens: int, cache_ttl: str = "1h") -> float:
     """Cost of one call on an "anthropic-api" backend (2026-11-03). prompt_tokens is
     the whole context (fresh + cache read + cache write, _anthropic_usage); with the
     router's automatic caching every uncached prompt token is written to the cache,
     so it is priced at the write rate (a slight over-estimate for the fresh tail).
-    An unknown model is priced as Opus 5.5 (the conservative side)."""
-    base = (model or "").split("@")[0]
-    pin, pout, pread = ANTHROPIC_API_PRICES.get(base) or next(
-        (v for k, v in ANTHROPIC_API_PRICES.items() if base.startswith(k)),
-        ANTHROPIC_API_PRICES["claude-opus-5-5"])
-    over, more = next((v for k, v in ANTHROPIC_LONG_PRICES.items() if base.startswith(k)), (0, ()))
+    A model without a price here counts as Opus 5.5; the page names it (spend_alerts.py)."""
+    pin, pout, pread = anthropic_price(model) or ANTHROPIC_API_PRICES[UNKNOWN_AS]
+    over, more = ANTHROPIC_LONG_PRICES.get(_price_name(model), (0, ()))
     if over and int(prompt_tokens or 0) > over:
         pin, pout, pread = more
     write = pin * (2.0 if cache_ttl == "1h" else 1.25)

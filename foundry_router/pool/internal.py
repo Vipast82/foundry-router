@@ -26,7 +26,7 @@ from ..livecount import BURST, Count, meter_of, note_whole
 from ..openrouter import is_openrouter, visible as openrouter_visible
 from .base import AllBackendsFailed, BackendPool
 from . import caching
-from .protocols import BaseProtocol, ChatResult, ProtocolError, conversation_id, make_protocol
+from .protocols import BaseProtocol, ChatResult, ProtocolError, make_protocol
 
 log = logging.getLogger(__name__)
 
@@ -875,7 +875,7 @@ class InternalPool(BackendPool):
                                                    keep_alive=keep_alive, think=think, fmt=fmt)
                     note_whole(meter_of(self), (model, s.config.name), result, sent)
                     if isinstance(result, ChatResult):
-                        result.conversation, result.streamed = conversation_id(model, messages), False
+                        result.conversation, result.streamed = named.watched, False
                         result.context_tokens = self._size(named, model, messages, tools,
                                                            result.prompt_tokens, result.context_tokens,
                                                            result.completion_tokens, s)
@@ -1205,7 +1205,7 @@ class InternalPool(BackendPool):
                                               chunk.get("reasoning_tokens") or 0,
                                               (chunk.get("eval_duration_ns") or 0) / 1e9):
                         chunk = {**chunk, "timing_source": BURST}
-                    chunk = {**chunk, "conversation": conversation_id(model, messages),
+                    chunk = {**chunk, "conversation": named.watched,
                              "streamed": True, "context_tokens": self._size(
                                  named, model, messages, tools, chunk.get("prompt_tokens"),
                                  chunk.get("context_tokens"), chunk.get("completion_tokens"), s)}

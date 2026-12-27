@@ -176,7 +176,7 @@ def judge_pace(readings: list[dict], now: float, cfg) -> dict:
             or abs(r["resets_at"] - (readings[i - 1].get("resets_at") or 0)) < 12 * 3600)
         and (i + 1 == len(readings) or readings[i + 1]["used"] >= readings[i - 1]["used"]))]
     cur = readings[-1]
-    out.update(used=cur["used"], resets_at=cur.get("resets_at"))
+    out.update(used=cur["used"], resets_at=cur.get("resets_at"), read_ts=cur["ts"])
     if cur.get("resets_at") and cur["resets_at"] <= now:
         return {**out, "used": 0.0}                              # a new week nobody has read yet
     from_ts, near = now - 86400, 12 * 3600
@@ -236,6 +236,7 @@ class UsageGuard(StopRules):
         self._tried = False              # were the usage figures asked for since the start?
         self._check_runs = False
         self._shares: Optional[tuple] = None
+        self._outside: Optional[tuple] = None
         self._judged: dict = {}          # (backend, provider) -> what its trial was judged by
         self._failed: dict = {}          # step of check() -> how often in a row it failed
         for sql in SCHEMA + STOP_SCHEMA:
@@ -290,7 +291,7 @@ class UsageGuard(StopRules):
             key, "usage", severity, title,
             detail + (" Nothing is stopped." if not p else f" {who} is stopped already."
                       if stop else f" {who} goes on for now, as you decided; it stops again when "
-                                   "that share is used."), {})
+                                   "that share is used."), {"facts": self.facts(p, aid)})
         self.db.log_event("warning", "usage_guard", title, detail[:1000])
 
     def _end(self, aid: str, title: str, why: str, stays: bool = True) -> None:
@@ -303,8 +304,8 @@ class UsageGuard(StopRules):
             self.svc.control._resolve(key, why)
         if stays and self.stop(was.get("provider") or ""):
             why += f" {PROVIDERS[was['provider']]} stays stopped until you let it go on."
-        self.svc.control.raise_alert(f"usage_over:{aid}:{int(now)}", "usage_over", "info",
-                                     title, why, {})
+        self.svc.control.raise_alert(f"usage_over:{aid}:{int(now)}", "usage_over", "info", title, why,
+                                     {"facts": self.facts(was.get("provider") or "", "")})
         self.db.log_event("info", "usage_guard", title, why[:1000])
 
     # ------------------------------------------------------------------ the cache watch
@@ -499,7 +500,7 @@ class UsageGuard(StopRules):
 
     async def _read_meridian(self, url: str, key: Optional[str]) -> tuple:
         """(percent of the week used, when it starts over, why there is none)."""
-        snap = await self.svc.meridian_usage.snapshot(url, key)
+        snap = await self.svc.meridian_usage.snapshot(url, key, fresh=CHECK_EVERY_S / 2)
         if snap.get("fetch_error"):
             return None, None, str(snap["fetch_error"])[:200]
         for b in snap.get("buckets") or []:
@@ -562,6 +563,40 @@ class UsageGuard(StopRules):
             by.setdefault(r["account"], []).append(r)
         return {a: judge_pace(rs, now, self.cfg) for a, rs in by.items()
                 if rs[-1]["ts"] >= now - 86400}
+
+    def facts(self, p: str, aid: str) -> dict:
+        """What an e-mail about it may name (alert_ways.FACTS): never the alarm's own text."""
+        kind, _, account = aid.partition(":")
+        try:
+            used = [v for a, v in self.pace().items() if account_provider(a) == p
+                    and v["used"] is not None]
+        except Exception:                                        # noqa: BLE001
+            used = []
+        out = {"provider": PROVIDERS.get(p, ""), "reason": kind}
+        if used:
+            out["percent"] = max(v["used"] for v in used)
+        if kind in ("daily", "runout", "cache", "local"):
+            out["connection"] = account if kind == "local" else alarm_backend(aid)
+        return out
+
+    def figures_age(self, p: str) -> str:
+        """How old the usage figures behind a stop are: they can stand still for an hour."""
+        ts = max((v["read_ts"] for a, v in self.pace().items()
+                  if account_provider(a) == p and v.get("read_ts")), default=None)
+        return "" if ts is None else f" The usage figures were last read {_span(self.clock() - ts)} ago." \
+            if self.clock() - ts >= 90 else " The usage figures were read just now."
+
+    def shares(self) -> dict:
+        """usage_share.by_account, kept for ten minutes."""
+        from . import usage_share
+        now = self.clock()
+        if self._outside is None or not 0 <= now - self._outside[0] < 600:
+            try:
+                self._outside = (now, usage_share.by_account(self))
+            except Exception:                                    # noqa: BLE001
+                log.warning("the share outside Foundry was not estimated", exc_info=True)
+                self._outside = (now, {})
+        return self._outside[1]
 
     def check_pace(self) -> dict:
         on = self.cfg.enabled and self.cfg.pace_alarm
@@ -720,7 +755,7 @@ class UsageGuard(StopRules):
                 "names": PROVIDERS, "log": self.log(), "past": self.past(),
                 # "admin_key_needed": the page asks for the key when something is clicked
                 "may": bool(the_owner()) or who["code"] == "admin_key_needed", **who,
-                "command": COMMAND, "pace": self.pace(),
+                "command": COMMAND, "pace": self.pace(), "share": self.shares(),
                 "readings": [{"backend": n, "provider": p, **self._get(f"reading:{p}:{n}"),
                               "unguarded": self.unguarded(n, p)} for n, p in self.plans()],
                 "trials": {n: t for n in self._backends()

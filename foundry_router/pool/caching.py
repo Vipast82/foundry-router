@@ -13,7 +13,8 @@ being answered.
 (hashes, never text) of the last calls: a call that carries on a known one gets its name, any
 other call a name of its own, so two conversations that begin with the same words never share one.
 A client's own id gets a mark of how the conversation begins: a client can use one id for several
-(a sub-agent, the call that finds a title).
+(a sub-agent, the call that finds a title). It also knows its own longer answers again, so the
+watch over the cache sees a conversation whose beginning changes with every call (v0.181.407).
 """
 
 from __future__ import annotations
@@ -68,6 +69,8 @@ SESSION_IDS = ("x-session-affinity", "x-opencode-session", "x-session-id",
 _KEEP = 2000                  # conversations remembered
 _PER_START = 64               # of them with one and the same beginning
 _BUSY_S = 3600                # a call that never came back holds its name no longer than this
+_TELLING = 120                # characters an answer needs to be nobody else's ("Done." is anybody's)
+_LOOK_BACK = 40               # messages, from the newest, in which such an answer is looked for
 
 
 def client_session() -> str:
@@ -126,6 +129,15 @@ def _answer(content: Any, tool_calls: Any) -> bytes:
     return _h(_text(content).strip(), _calls(tool_calls))
 
 
+def _telling(content: Any, tool_calls: Any) -> bytes:
+    """An answer's fingerprint when it is long enough to be known again, else b"".
+
+    (Who asked is part of it: two people's conversations are never taken for one.)"""
+    from ..request_context import scoped
+    text, calls = _text(content).strip(), _calls(tool_calls)
+    return _h(scoped(""), text, calls) if len(text) + len(calls) >= _TELLING else b""
+
+
 @dataclass
 class _Conv:
     name: str
@@ -145,6 +157,8 @@ class Book:
         self._lock = threading.Lock()
         self._by: OrderedDict[bytes, list[_Conv]] = OrderedDict()
         self._sizes: OrderedDict[tuple, tuple] = OrderedDict()
+        self._told: OrderedDict[bytes, tuple] = OrderedDict()     # answer -> (watched name, how long)
+        self._begun: OrderedDict[str, str] = OrderedDict()        # beginning -> watched name
 
     def begin(self, model: str, messages: list) -> Optional[_Conv]:
         """The conversation this call goes on with, or a new one; it is busy until `end`.
@@ -203,6 +217,43 @@ class Book:
             conv.busy, conv.seen = 0.0, time.monotonic()
             conv.answer = _answer(content, tool_calls) if done else None
 
+    # -- the same conversation, for the watch, when its beginning is another one every time --
+
+    def followed(self, begins: str, messages: list) -> str:
+        """The name the watch knows this call's conversation by: `begins` (how it begins), or,
+        when that is new and one of this router's own longer answers is in its history, the name
+        of the conversation that answer was given to. A conversation grows: a call that is no
+        longer than the last one that went on from the same answer is another one beside it
+        (several reviewers of one history). Nothing that is sent depends on it."""
+        with self._lock:
+            name = self._begun.get(begins)
+            if name is None:
+                name = begins
+                for m in reversed(messages[-_LOOK_BACK:]):
+                    mark = _telling(m.get("content"), m.get("tool_calls")) \
+                        if m.get("role") == "assistant" else None
+                    known = self._told.get(mark) if mark else None
+                    if known:
+                        if len(messages) > known[1]:
+                            name = known[0]
+                            self._told[mark] = (name, len(messages))
+                        break
+                self._begun[begins] = name
+            self._begun.move_to_end(begins)
+            while len(self._begun) > 2 * _KEEP:
+                self._begun.popitem(last=False)
+            return name
+
+    def told(self, name: str, content: Any, tool_calls: Any) -> None:
+        mark = _telling(content, tool_calls)
+        if not name or not mark:
+            return
+        with self._lock:
+            self._told[mark] = (name, 0)
+            self._told.move_to_end(mark)
+            while len(self._told) > 2 * _KEEP:
+                self._told.popitem(last=False)
+
     # -- how big a conversation was at its last call (`context_size`) --
 
     def size(self, name: str, model: str) -> Optional[tuple]:
@@ -243,12 +294,18 @@ class Call:
             self.conv = book.begin(model, messages)
             self.name = self.conv.name if self.conv else ""
         self.messages = messages
+        self.watched = watched(model, messages)
+        self.follows = bool(self.watched) and not own and not one_time()
+        if self.follows:
+            self.watched = book.followed(self.watched, messages)
 
     def use(self) -> None:
         """The protocol asks `name_of` while it builds the request."""
         _naming.set((self.messages, self.name))
 
     def end(self, content: Any = None, tool_calls: Any = None, done: bool = False) -> None:
+        if done and self.follows:
+            self.book.told(self.watched, content, tool_calls)
         if self.conv is not None:
             self.book.end(self.conv, content, tool_calls, done)
             self.conv = None
@@ -272,7 +329,8 @@ def watched(model: str, messages: Optional[list]) -> str:
 
     Not the name that is sent. That one is new when the start of a prompt or its history changed,
     which is right for a server and would hide from the watch exactly the calls it looks for. So
-    this is the client's own id alone, else how the conversation begins, whatever came of the rest.
+    this is the client's own id alone, else how the conversation begins, whatever came of the rest
+    (`Book.followed`: and when the beginning changes too, the conversation its answers belong to).
     A one-time call belongs to its question: several of them under one id, or the same words about
     another picture, are no conversation."""
     from .protocols import _conversation_key

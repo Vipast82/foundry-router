@@ -146,6 +146,13 @@ class Manager:
         self._owner_agent_lock = threading.Lock()         # v0.181.383 (owner_agent)
         self.alerts: dict[str, dict] = {}       # things the operator must act on or know
         self.link = RouterLink(lambda: self.cfg["client"]["backend_url"], clock)
+        # v0.181.407: tells the owner when the router does not answer. The tray sets `notify`
+        self.notify: Optional[Callable[[str, str], bool]] = None
+        from .router_watch import RouterWatch
+        self.router_watch = RouterWatch(
+            lambda: self.cfg, self.link, lambda: expand(self.cfg["client"]["state_dir"]), clock,
+            alert=self._alert, clear_alert=self._clear_alert, event=self._event,
+            notify=lambda title, text: bool(self.notify and self.notify(title, text)))
         # v0.181.361 (phase 8 R4): the router says where releases come from (GitHub by default)
         self.release_sources = SourceList(self._cfg_with_router,
                                           lambda: str(Path(self.cfg_path or config_path()).parent),
@@ -297,6 +304,7 @@ class Manager:
         while not self.stop_evt.is_set():
             try:
                 self.link.poll()
+                self.router_watch.tick()
                 cl = self.cfg["client"]
                 if cl.get("update_check", True) and self.clock() >= next_update:
                     self.update.poll()

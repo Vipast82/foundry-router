@@ -1,85 +1,394 @@
-"""Admin API of Alerts & digest (alerts.py): settings in config.yaml (shown in
-config history like every other edit), a test alert, the digest list and an
-on-demand digest. The webhook token is write-only: reads say only whether one
-is set."""
+"""Admin API of Alerts & digest (alerts.py, alert_ways.py): settings in config.yaml (shown in
+config history like every other edit), the places alerts go to, a test and whether it arrived, the
+digest list and an on-demand digest. A token or password is write-only: reads say only whether
+one is set. While the Owner seat is on, only the owner may change where alerts go, switch them
+off or change the link in them."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import logging
+import os
+import time
+from pathlib import Path
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
-FIELDS = ("enabled", "coordinator_down_minutes", "webhook_url", "webhook_format", "classes",
-          "digest_enabled", "digest_hour", "digest_to_webhook")
+FIELDS = ("enabled", "coordinator_down_minutes", "repeat_minutes", "repeat_times", "quiet",
+          "quiet_from", "quiet_to", "money", "money_steps", "page_url", "digest_enabled",
+          "digest_hour")
+WAY_FIELDS = ("name", "kind", "enabled", "webhook_url", "server", "port", "security", "user",
+              "sender", "to", "max_per_hour", "classes", "critical_only", "digest")
+# not kept: `secret` = the token or password typed on the page, "" keeps the one there is
+WAY_EXTRA = ("secret", "clear_secret")
+NTFY_SETUP = "ntfy-setup.json"           # beside config.yaml, written by install/ntfy.sh
+CLIENT_TOKEN = "ALERT_CLIENT_TOKEN"      # the Foundry Client's own write token
 
 
 def _svc(request: Request):
     return request.app.state.services
 
 
-@router.get("/admin/api/alerts/settings")
-async def alerts_settings(request: Request):
+def _dir(svc) -> Path:
+    return Path(svc.config_store.path).parent
+
+
+def _err(text: str, status: int = 400, **more) -> JSONResponse:
+    return JSONResponse({"error": text, **more}, status_code=status,
+                        headers={"Cache-Control": "no-store"})
+
+
+async def _object(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except ValueError:
+        raise ValueError("body must be JSON") from None
+    if not isinstance(body, dict):
+        raise ValueError("body must be a JSON object")
+    return body
+
+
+def _may_change_places(svc) -> bool:
+    from ..usage_stop import the_owner
+    seat = getattr(svc.config_store.config, "owner_tools", None)
+    return not getattr(seat, "enabled", False) or bool(the_owner())
+
+
+def _setup_file(svc) -> Path:
+    return _dir(svc) / NTFY_SETUP
+
+
+def _setup(svc) -> dict:
+    """What install/ntfy.sh left here: {url, topic, phone_user, router_token, client_token}, or
+    {} when there is nothing or it does not fit."""
+    from ..config import AlertWay
+    try:
+        d = json.loads(_setup_file(svc).read_text(encoding="utf-8")[:20000])
+        out = {k: str(d[k]) for k in ("url", "topic", "phone_user", "router_token", "client_token")}
+        if not all(v.isascii() and v.isprintable() and 0 < len(v) < 300 for v in out.values()):
+            raise ValueError
+        AlertWay(webhook_url=out["url"])
+        return out
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError):
+        log.warning("%s beside config.yaml cannot be read", NTFY_SETUP)
+        return {}
+
+
+def client_place(svc, watch: dict) -> dict | None:
+    """What a Foundry Client's heartbeat is answered: this router's ntfy with the client's own
+    write token, {"same": True} when it holds just that, {} without one; None for a client that
+    does not watch (a slot, or switched off)."""
+    from .. import provider_keys
+    if watch.get("on") is not True:
+        return None
+    svc.alerts.client_watch = {"ts": time.time(), "mail": watch.get("mail") is True}
+    n = svc.alerts._get("ntfy") or {}
+    url = f"{n.get('url', '')}/{n.get('topic', '')}"
+    way = next((w for w in svc.config_store.config.alerts.ways if w.name == n.get("way")), None)
+    token = provider_keys.read(_dir(svc)).get(CLIENT_TOKEN, "")
+    if way is None or not way.enabled or way.webhook_url != url or not token:
+        return {}
+    if watch.get("have") == hashlib.sha256(f"{url}\n{token}".encode()).hexdigest()[:16]:
+        return {"same": True}
+    return {"url": url, "token": token}
+
+
+def _client_view(svc) -> dict:
+    """Whether a workstation tells the owner when this router is down, as of the last minutes."""
+    w = getattr(svc.alerts, "client_watch", None) or {}
+    on = bool(w) and time.time() - w["ts"] < 600
+    return {"watches": on, "mail": on and w["mail"]}
+
+
+def _rev(svc) -> str:
+    """The list of places as it is now: a page that shows an older one does not save over it."""
+    return hashlib.sha256(json.dumps([w.model_dump(exclude={"webhook_token"}) for w in
+                                      svc.config_store.config.alerts.ways],
+                                     sort_keys=True).encode()).hexdigest()[:16]
+
+
+def view(svc) -> dict:
     from ..alerts import CLASS_LABELS
     from ..config import ALERT_CLASSES
-    svc = _svc(request)
-    return {"settings": await asyncio.to_thread(svc.alerts.settings_view),
-            "classes": list(ALERT_CLASSES), "labels": CLASS_LABELS}
+    from ..usage_stop import who_may
+    found, who = _setup(svc), who_may(svc.config_store.config)
+    return {"settings": svc.alerts.settings_view(), "classes": list(ALERT_CLASSES),
+            "client": _client_view(svc), "labels": CLASS_LABELS, "rev": _rev(svc),
+            # ("admin_key_needed": the page asks for the key when something is saved)
+            "may": _may_change_places(svc) or who["code"] == "admin_key_needed",
+            "money": svc.spend_alerts.view(), "need": who["need"], "code": who["code"],
+            "ntfy": {**(svc.alerts._get("ntfy") or {}), "found": bool(found),
+                     "found_url": found.get("url", "")}}
+
+
+@router.get("/admin/api/alerts/settings")
+async def alerts_settings(request: Request):
+    return await asyncio.to_thread(view, _svc(request))
 
 
 @router.put("/admin/api/alerts/settings")
 async def put_alerts_settings(request: Request):
-    """{enabled?, coordinator_down_minutes?, webhook_url?, webhook_format?,
-    webhook_token? ('' keeps the stored one), clear_token?, classes?: {cls: bool},
-    digest_enabled?, digest_hour?, digest_to_webhook?}"""
-    from ..config import ALERT_CLASSES, AlertsConfig
+    """Any of FIELDS; `ways`: the whole list of places, each with WAY_FIELDS and `secret` (its
+    token or password; "" keeps the stored one while the place stays the same) or
+    `clear_secret`. `rev` (from the answer to GET): refused when the list changed since."""
+    from ..secret_store import SecretStoreError
     svc = _svc(request)
     try:
-        body = await request.json()
-    except ValueError:
-        return JSONResponse({"error": "body must be JSON"}, status_code=400)
-    if not isinstance(body, dict):
-        return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
-    raw_now = dict((svc.config_store.raw or {}).get("alerts") or {})
-    cur = svc.config_store.config.alerts.model_dump()
-    for k in FIELDS:
-        if k in body:
-            cur[k] = body[k]
-    if isinstance(body.get("classes"), dict):
-        unknown = [c for c in body["classes"] if c not in ALERT_CLASSES]
+        body = await _object(request)
+        unknown = sorted(set(body) - set(FIELDS) - {"ways", "rev"})
         if unknown:
-            return JSONResponse({"error": f"unknown alert class(es): {', '.join(unknown)}"},
-                                status_code=400)
-        cur["classes"] = {c: bool(body["classes"].get(c, svc.config_store.config.alerts
-                                                       .class_on(c))) for c in ALERT_CLASSES}
-    url = str(cur.get("webhook_url") or "").strip()
-    if url and not url.lower().startswith(("http://", "https://")):
-        return JSONResponse({"error": "the webhook URL must start with http:// or https://"},
-                            status_code=400)
-    cur["webhook_url"] = url
-    try:
-        validated = AlertsConfig.model_validate(cur)
-    except Exception as e:                                        # noqa: BLE001
-        return JSONResponse({"error": f"invalid alert settings: {e}"}, status_code=400)
-    dumped = validated.model_dump(exclude_defaults=True)
-    dumped.pop("webhook_token", None)
-    token = body.get("webhook_token")
-    if body.get("clear_token"):
-        pass                                         # dropped: no token
-    elif isinstance(token, str) and token.strip():
-        dumped["webhook_token"] = token.strip()
-    elif raw_now.get("webhook_token"):
-        dumped["webhook_token"] = raw_now["webhook_token"]   # keeps a ${VAR} reference
+            return _err(f"unknown setting(s): {', '.join(unknown)}")
+        if "ways" in body and body.get("rev") not in (None, _rev(svc)):
+            return _err("the places were changed since this page was opened: open it again, then "
+                        "make your change", 409)
+        dropped = await asyncio.to_thread(_save, svc, request, body)
+    except PermissionError:
+        return _not_the_owner(svc)
+    except SecretStoreError as e:
+        return _err(str(e), e.status, code=e.code)
+    except ValueError as e:
+        # (one of ours names no value; pydantic's holds them)
+        return _err(f"invalid alert settings: {e if type(e) is ValueError else _why(e)}")
+    return {"ok": True, "type_again": dropped, **await asyncio.to_thread(view, svc)}
 
-    def mutate(raw):
+
+def _raw_ways(svc) -> dict:
+    """The places as config.yaml has them: a ${NAME} is still one."""
+    from ..config import AlertsConfig
+    raw = AlertsConfig._one_address(dict((svc.config_store.raw or {}).get("alerts") or {}))
+    return {w.get("name", "phone"): w for w in raw.get("ways") or [] if isinstance(w, dict)}
+
+
+def _save(svc, request, body: dict) -> list:
+    """Checked first, then the secrets, then the settings. Returns the places whose token or
+    password has to be typed again."""
+    from .. import alert_ways as W, provider_keys
+    from ..config import ALERT_CLASSES, AlertsConfig
+    from ..secrets_api import _actor, _need_transport
+    now = svc.config_store.config.alerts
+    cur = now.model_dump()
+    cur.update({k: body[k] for k in FIELDS if k in body})
+    before, raw = {w.name: w for w in now.ways}, _raw_ways(svc)
+    ways, secrets, clear = [], {}, set()
+    if "ways" in body:
+        if not isinstance(body["ways"], list) or not all(isinstance(w, dict) for w in body["ways"]):
+            raise ValueError("ways must be a list of places")
+        for w in body["ways"]:
+            unknown = sorted(set(w) - set(WAY_FIELDS) - set(WAY_EXTRA))
+            if unknown:
+                raise ValueError(f"unknown setting(s) of a place: {', '.join(unknown)}")
+            bad = [c for c in w.get("classes") or {} if c not in ALERT_CLASSES]
+            if bad:
+                raise ValueError(f"unknown alert class(es): {', '.join(bad)}")
+            old = before.get(str(w.get("name")))
+            ways.append({**(old.model_dump(exclude={"webhook_token"}) if old else {}),
+                         **{k: w[k] for k in WAY_FIELDS if k in w}})
+            if str(w.get("secret") or "").strip():
+                secrets[str(w.get("name"))] = str(w["secret"]).strip()
+            elif w.get("clear_secret"):
+                clear.add(str(w.get("name")))
+        cur["ways"] = ways
+    checked = AlertsConfig.model_validate(cur)
+    if "ways" in body and [w.model_dump(exclude={"webhook_token"}) for w in checked.ways] != [
+            w.model_dump(exclude={"webhook_token"}) for w in now.ways] or secrets or clear \
+            or (checked.enabled, checked.page_url) != (now.enabled, now.page_url):
+        if not _may_change_places(svc):
+            raise PermissionError
+    if secrets:
+        _need_transport(request)
+    forget, undo = [], []
+    dumped, again = checked.model_dump(exclude_defaults=True, exclude={"ways"}), []
+    forget += [w for n, w in before.items() if n not in {x.name for x in checked.ways}]
+
+    def mutate(doc):
         if dumped:
-            raw["alerts"] = dumped
+            doc["alerts"] = dumped
         else:
-            raw.pop("alerts", None)
-    svc.config_store.save(mutate)
-    return {"ok": True, "settings": await asyncio.to_thread(svc.alerts.settings_view)}
+            doc.pop("alerts", None)
+    try:
+        for w in checked.ways:
+            d, old, name = w.model_dump(exclude_defaults=True), before.get(w.name), w.name
+            d = {"name": name, "kind": w.kind, **d}
+            d.pop("webhook_token", None)
+            was = raw.get(name) or {}
+            if old and old.webhook_url == w.webhook_url and was.get("webhook_url"):
+                d["webhook_url"] = was["webhook_url"]                # keeps a ${VAR} reference
+            same = old is not None and old.kind == w.kind and W.belongs_to(old) == W.belongs_to(w)
+            if name in secrets:
+                undo.append(_as_it_was(svc, w))
+                if w.mail:
+                    svc.secret_store.set_value(W.GROUP, W.password_name(name), secrets[name], _actor())
+                else:
+                    provider_keys.set_value(_dir(svc), W.token_name(name), secrets[name])
+                    d["webhook_token"] = "${" + W.token_name(name) + "}"
+                svc.alerts._put(f"secret_for:{name}", W.belongs_to(w))
+            elif name in clear or not same:
+                if old and (old.webhook_token if not old.mail else old.user) and name not in clear:
+                    again.append(name)
+                if old:
+                    forget.append(old)
+            elif was.get("webhook_token"):
+                d["webhook_token"] = was["webhook_token"]
+            dumped.setdefault("ways", []).append(d)
+        svc.config_store.save(mutate)
+    except Exception:                    # the settings are the old ones: so are the secrets
+        for back in undo:
+            back()
+        raise
+    for w in forget:
+        _forget(svc, w)
+    return again
+
+
+def _as_it_was(svc, way):
+    """What puts the secret of this place's name back as it is now."""
+    from .. import alert_ways as W, provider_keys
+    where, key = svc.alerts._get(f"secret_for:{way.name}"), W.token_name(way.name)
+    if way.mail:
+        got = svc.secret_store.bundle([W.GROUP], [W.password_name(way.name)]) \
+            if svc.secret_store.state() == "unlocked" else []
+        was = got[0]["value"] if got else ""
+    else:
+        was = provider_keys.read(_dir(svc)).get(key, "")
+
+    def back() -> None:
+        from ..secret_store import SecretStoreError
+        try:
+            svc.alerts._put(f"secret_for:{way.name}", where)
+            if way.mail:
+                if was:
+                    svc.secret_store.set_value(W.GROUP, W.password_name(way.name), was, "foundry")
+                else:
+                    svc.secret_store.delete(W.GROUP, W.password_name(way.name))
+            elif was:
+                provider_keys.set_value(_dir(svc), key, was)
+            else:
+                provider_keys.clear(_dir(svc), key)
+        except (SecretStoreError, OSError):
+            # (`secret_for` keeps a secret of another address from being sent)
+            log.warning("the secret of %s could not be put back", way.name)
+    return back
+
+
+def _forget(svc, way) -> None:
+    """The secret of a place that is gone, or that is another one now."""
+    from .. import alert_ways as W, provider_keys
+    from ..secret_store import SecretStoreError
+    svc.alerts._put(f"secret_for:{way.name}", None)
+    try:
+        if way.mail:
+            svc.secret_store.delete(W.GROUP, W.password_name(way.name))
+        else:
+            provider_keys.clear(_dir(svc), W.token_name(way.name))
+    except (SecretStoreError, OSError):
+        pass                                                     # there was none
+
+
+@router.post("/admin/api/alerts/ntfy")
+async def alerts_ntfy(request: Request):
+    """Take over what install/ntfy.sh prepared: its address, topic and the two write tokens. The
+    file is deleted afterwards."""
+    from .. import alert_ways as W, provider_keys
+    svc = _svc(request)
+
+    def act() -> JSONResponse | dict:
+        if not _may_change_places(svc):
+            return _not_the_owner(svc)
+        s = _setup(svc)
+        if not s:
+            return _err("there is nothing to connect: run install/ntfy.sh on the router's machine first", 404)
+        ways = svc.config_store.config.alerts.ways
+        url = f"{s['url'].rstrip('/')}/{s['topic']}"
+        known = svc.alerts._get("ntfy") or {}
+        # the place this script made before, else a new one with a free name
+        name = next((w.name for w in ways if w.name == known.get("way") and not w.mail), "") or next(
+            n for n in ("phone", *(f"phone-{i}" for i in range(2, 20))) if n not in {w.name for w in ways})
+        provider_keys.set_value(_dir(svc), W.token_name(name), s["router_token"])
+        provider_keys.set_value(_dir(svc), CLIENT_TOKEN, s["client_token"])
+        raw = _raw_ways(svc)
+        raw[name] = {**(raw.get(name) or {}), "name": name, "kind": "ntfy", "webhook_url": url,
+                     "webhook_token": "${" + W.token_name(name) + "}"}
+
+        def mutate(doc):
+            a = type(svc.config_store.config.alerts)._one_address(dict(doc.get("alerts") or {}))
+            doc["alerts"] = {**a, "ways": list(raw.values())}
+        svc.config_store.save(mutate)
+        way = next(w for w in svc.config_store.config.alerts.ways if w.name == name)
+        svc.alerts._put(f"secret_for:{name}", W.belongs_to(way))
+        svc.alerts._put("ntfy", {"way": name, "url": s["url"], "topic": s["topic"],
+                                 "phone_user": s["phone_user"]})
+        note = ""
+        try:
+            os.unlink(_setup_file(svc))
+        except OSError as e:
+            note = (f"Connected, but {NTFY_SETUP} beside config.yaml could not be deleted "
+                    f"({type(e).__name__}). It holds the tokens: delete it by hand.")
+        svc.db.log_event("info", "alerts", f"ntfy connected as {name}")
+        return {"ok": True, "way": name, "note": note, **view(svc)}
+    try:
+        return await asyncio.to_thread(act)
+    except (ValueError, OSError) as e:
+        return _err(f"not connected: {_why(e) if isinstance(e, ValueError) else type(e).__name__}")
+
+
+def phone_link(svc, name: str) -> str:
+    """What the ntfy app on Android opens to subscribe to this place."""
+    from urllib.parse import quote, urlsplit
+    way = next((w for w in svc.config_store.config.alerts.ways if w.name == name and w.kind == "ntfy"), None)
+    if way is None or not way.webhook_url:
+        return ""
+    u = urlsplit(way.webhook_url)
+    host = u.netloc.rsplit("@", 1)[-1]
+    return f"ntfy://{host}{quote(u.path)}?" + ("secure=false&" if u.scheme == "http" else "") + "display=Foundry"
+
+
+@router.get("/admin/api/alerts/qr")
+async def alerts_qr(request: Request, way: str = ""):
+    """That link as a picture, drawn here: no other service sees it."""
+    from .. import qr
+    link = phone_link(_svc(request), way)
+    if not link:
+        return _err("no such ntfy place", 404)
+    return Response(qr.svg(link), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/admin/api/alerts/arrived")
+async def alerts_arrived(request: Request):
+    """{way, yes}: whether the test reached the person."""
+    from ..secrets_api import _actor
+    svc = _svc(request)
+    try:
+        b = await _object(request)
+    except ValueError as e:
+        return _err(str(e))
+    if not await asyncio.to_thread(svc.alerts.arrived, str(b.get("way") or ""), b.get("yes") is True,
+                                   _actor()):
+        return _err("no such place", 404)
+    return {"ok": True, **await asyncio.to_thread(view, svc)}
+
+
+@router.post("/admin/api/alerts/read")
+async def alerts_read(request: Request):
+    """{alert_id}: a critical alert was read on this page; no reminder follows."""
+    from ..control_center import ControlError
+    from ..secrets_api import _actor
+    svc = _svc(request)
+    try:
+        b = await _object(request)
+        await asyncio.to_thread(svc.control.acknowledge, str(b.get("alert_id") or ""), _actor(), [])
+    except ControlError as e:                                    # (a ValueError too)
+        return _err(str(e), e.status)
+    except ValueError as e:
+        return _err(str(e))
+    return {"ok": True, "unread": await asyncio.to_thread(svc.alerts.unread)}
 
 
 @router.get("/admin/api/usage-guard")
@@ -87,6 +396,15 @@ async def usage_guard_view(request: Request):
     """The usage safeguards (usage_guard.py): settings, the alarms that are on, whether new
     Claude sessions are held, and each subscription's pace."""
     return await asyncio.to_thread(_svc(request).usage_guard.view)
+
+
+@router.post("/admin/api/usage-guard/read")
+async def read_usage(request: Request):
+    """A person asks for the weekly figures now: also ends a wait after "too many requests"."""
+    svc = _svc(request)
+    svc.meridian_usage.clear_cache(limited=True)
+    await svc.usage_guard.read_weekly()
+    return await asyncio.to_thread(svc.usage_guard.view)
 
 
 @router.put("/admin/api/usage-guard")
@@ -189,8 +507,13 @@ async def usage_guard_override(request: Request):
 
 @router.post("/admin/api/alerts/test")
 async def alerts_test(request: Request):
+    """{way?}: one place, else all of them."""
     svc = _svc(request)
-    return await asyncio.to_thread(svc.alerts.test_alert, "admin")
+    try:
+        name = str((await _object(request)).get("way") or "")
+    except ValueError:
+        name = ""
+    return await asyncio.to_thread(svc.alerts.test_alert, "admin", name)
 
 
 @router.get("/admin/api/alerts/digests")

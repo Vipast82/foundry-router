@@ -1,3 +1,33 @@
+## v0.181.407 - Alerts that reach you: phone, e-mail, and when the router is down
+
+Alerts can go to your phone and your mailbox, a critical one comes again until you read it, and the Foundry Client tells you when the router itself is down (docs/CONTROL_CENTER.md). **Until you connect a place, the page says so on top: "No alert leaves this page".** An address that was set before stays and is the first place, `phone`.
+
+To set it up, after the update:
+
+1. **Phone:** on the router's machine, as root, `bash <router's folder>/app/install/ntfy.sh` (or `install/ntfy.sh` in a checkout). Then Monitor, *Alerts & digest*, **Connect it**, scan the QR code with the ntfy app, **Send a test**, and say whether it arrived.
+2. **E-mail:** on the same page, add *E-mail* and type the server, user, an app password and the address.
+3. **When the router is down:** the Client uses the same ntfy by itself. ntfy runs on the router's machine: when all of that machine is off, only an e-mail reaches you. For that, type the mail settings on the Foundry Client's page too (Settings, *Router down*, and the password on *Secrets*).
+
+What is new:
+
+- **Several places**, each with its own kinds of alerts: ntfy, a JSON address, e-mail. Each shows whether it is connected (only after you said that a test arrived), the last result and what waits.
+- **Your own ntfy** is one small container in your home network, closed to everybody without a sign-in. The router and the Client can only write to it, the phone can only read. Messages wait three days for a phone that is away. An iPhone shows them late: only a server on the internet can wake an app there.
+- **E-mail says less than the page**: the kind of alert, the provider or connection, figures, the time, what to do, and the link. Always encrypted, with the server's certificate checked, at most six an hour. The password lies in the secret store.
+- **A critical alert nobody has read comes again** after 30 minutes, at most three times. The page and the Overview show the unread ones first, with *I have read it*.
+- **Quiet hours** (off at first): critical alerts come at once, the others afterwards as one message.
+- **Calls paid per use:** an alert for the first one of a day, at 50, 80 and 100% of the daily and weekly limit, and without a daily limit at $5, $20 and $50 a day. A Claude model whose price is not known counts as Claude Opus 5.5 on Anthropic's own API, and the page names it.
+- **The router does not answer for ten minutes:** the Client on the workstation says so, once, and again when it is back: through ntfy, else by e-mail, else as a notification on that PC. When the PC is off as well, nobody notices.
+- **Usage safeguards** show when the figures were read, have **Read now**, and estimate how much of the week went through Foundry and how much was used outside it.
+- **The cache watch** also follows a client that sends no session id and changes its instructions on every call.
+- **A place that does not answer** is tried again for a day, for a critical alert a week.
+- While the Owner seat is on, only the owner changes where alerts go, switches them off or changes the link in them.
+
+After going back to an older release, set the alert address again: it does not know the new list of places.
+
+Tests: the ways an alert goes out, with stand-in servers: a phone message, an e-mail over TLS and STARTTLS, a refused sign-in, a wrong certificate, a server without encryption; reminders, quiet hours, a restart in the middle of sending, and what a failed save leaves behind. The money alerts, the watch on the router in the Client, and the ntfy script with stand-ins for docker and curl. The pages in a real browser with made-up data. Not tested: the real ntfy container, a real mail server, a real phone. v0.181.407
+Independent review: one reviewer read the whole change. Everything found is fixed. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.407
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on c01acb0: 14869 passed, 339 skipped, 1 failed, in 79 min 46 s. The failure was in a test's stand-in mail server, which took one more connection after it was closed; the fix is four lines of that test file and changes the test only, and that file was run again on Linux on 5abbf05, three times: 73 of 73 passed. After the whole run only that file and these three lines changed. On Windows the 395 test files that name a changed file or use a helper that does: 9312 passed, 111 skipped, 1 failed; that one was corrected, and the 17 files the correction touches passed after it (1292 passed, 1 skipped). The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.407
+
 ## v0.181.406 - The prompt cache is always on
 
 Every call to every kind of server now carries what its prompt cache needs, and nothing switches that off (docs/PROMPT_CACHE.md).

@@ -504,7 +504,7 @@ class MeridianConfig(BaseModel):
     # so `sources.oauth` going null is caught within minutes (Events alert +
     # UI banner) instead of whenever someone happens to compare numbers with
     # the Claude app. The endpoint is read-only and free to poll. 0 disables.
-    quota_poll_seconds: int = 180
+    quota_poll_seconds: int = 300
     # Adaptive tier conservation (usage-aware routing): as the window fills,
     # progressively deny more expensive Claude tiers so remaining budget goes
     # to work that needs it. Both live-editable in the Guardrails tab.
@@ -1758,33 +1758,133 @@ class OwnerToolsConfig(BaseModel):
     goals: bool = False
 
 
-# the classes that may push an alert (alerts.py); everything else is digest-only
+# the classes that may be sent (alerts.py); everything else is digest-only
 ALERT_CLASSES = ("product_decision", "user_action", "image_ask", "stack_down",
                  "self_repair_exhausted", "prep_failed", "pause_forgotten", "watch",
-                 "training", "usage")
+                 "training", "usage", "money", "router")
+# what goes out by e-mail unless the owner ticks more: usage, money, the router's own faults
+MAIL_CLASSES = ("usage", "money", "router")
+
+
+class AlertWay(BaseModel):
+    """One place alerts go to (alert_ways.py). A token stands in provider-keys.env and is named
+    here as ${NAME}; a mail server's password is in the secret store and never named here."""
+    name: str = Field(default="phone", pattern=r"^[a-z0-9][a-z0-9-]{0,19}$")
+    kind: Literal["ntfy", "json", "email"] = "ntfy"
+    enabled: bool = True
+    # ntfy: the topic's address (text + Title header); json: any address that takes
+    # {title, text, class, severity, ts}
+    webhook_url: str = ""
+    webhook_token: Optional[str] = None
+    # e-mail: always encrypted, the certificate always checked (foundry_platform/mailer.py)
+    server: str = ""
+    port: int = Field(default=465, ge=1, le=65535)
+    security: Literal["tls", "starttls"] = "tls"
+    user: str = ""
+    sender: str = ""
+    to: str = ""
+    max_per_hour: int = Field(default=6, ge=1, le=60)
+    # which classes, and only the critical ones of them. Not named = the kind's own default
+    classes: dict[str, bool] = Field(default_factory=dict)
+    critical_only: Optional[bool] = None
+    digest: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def _fits(self):
+        from foundry_platform import mailer
+        self.classes = {c: on for c, on in self.classes.items() if c in ALERT_CLASSES}
+        if self.kind == "email":
+            if self.server:
+                mailer.check_host(self.server)
+            for v, what in ((self.sender, "sender's address"), (self.to, "receiver's address")):
+                if v:
+                    mailer.check_address(v, what)
+            if any(ord(c) < 32 or ord(c) == 127 for c in self.user):
+                raise ValueError("the user holds a line break or a control character")
+        elif self.webhook_url and not self.webhook_url.lower().startswith(("http://", "https://")):
+            raise ValueError("the address must start with http:// or https://")
+        return self
+
+    @property
+    def mail(self) -> bool:
+        return self.kind == "email"
+
+    def ready(self) -> bool:
+        return bool(self.server and self.sender and self.to) if self.mail else bool(self.webhook_url)
+
+    def only_critical(self) -> bool:
+        return self.mail if self.critical_only is None else self.critical_only
+
+    def takes_digest(self) -> bool:
+        return not self.mail if self.digest is None else self.digest
+
+    def class_on(self, cls: str) -> bool:
+        return cls in ALERT_CLASSES and bool(
+            self.classes.get(cls, cls in MAIL_CLASSES if self.mail else True))
 
 
 class AlertsConfig(BaseModel):
-    """Stack-down alert, alert policy and the daily digest (alerts.py; Admin ->
-    Alerts & digest). The control-center page always shows every alert; only the
-    classes switched on here are pushed to the webhook (a phone, e.g. ntfy)."""
+    """Which alerts leave the page, where to and when, and the daily digest (alerts.py; Admin ->
+    Alerts & digest). The page itself always shows every alert."""
     enabled: bool = True
     # no coordinator heartbeat for this long -> one "coordinator down" alert
     # (and one "recovered" alert when it comes back)
     coordinator_down_minutes: int = Field(default=10, ge=1, le=1440)
-    # optional push target: an ntfy topic URL (text + Title header) or any URL
-    # that takes JSON {title, text, class, severity, ts}. Empty = page only.
-    webhook_url: str = ""
-    webhook_format: Literal["auto", "ntfy", "json"] = "auto"
-    # optional bearer token for the webhook (ntfy access token); never shown
-    webhook_token: Optional[str] = None
-    classes: dict[str, bool] = Field(default_factory=lambda: {c: True for c in ALERT_CLASSES})
+    ways: list[AlertWay] = Field(default_factory=list, max_length=8)
+    # a critical alert that nobody has read goes out again after this long, so often at most
+    repeat_minutes: int = Field(default=30, ge=5, le=1440)
+    repeat_times: int = Field(default=3, ge=0, le=20)
+    # quiet hours (router local time): what is not critical waits, and comes as one message
+    quiet: bool = False
+    quiet_from: str = Field(default="22:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    quiet_to: str = Field(default="07:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    # calls paid per use (spend_alerts.py): the day's first one, then shares of the spend caps;
+    # without a cap these dollars a day
+    money: bool = True
+    money_steps: list[float] = Field(default_factory=lambda: [5.0, 20.0, 50.0], max_length=6)
+    # the address of this page in a message (http://<router>:11435/ui); empty = no link
+    page_url: str = ""
     digest_enabled: bool = True
     digest_hour: int = Field(default=8, ge=0, le=23)      # router local time
-    digest_to_webhook: bool = True
 
-    def class_on(self, cls: str) -> bool:
-        return bool(self.classes.get(cls, True)) if cls in ALERT_CLASSES else False
+    @model_validator(mode="before")
+    @classmethod
+    def _one_address(cls, v):
+        """Before v0.181.407 there was one address: it is the first way."""
+        if not isinstance(v, dict) or not any(k in v for k in _OLD_ALERT_KEYS):
+            return v
+        v = dict(v)
+        old = {k: v.pop(k) for k in _OLD_ALERT_KEYS if k in v}
+        url = str(old.get("webhook_url") or "").strip()
+        if url and not url.lower().startswith(("http://", "https://")):
+            log.warning("alerts.webhook_url does not start with http:// or https://: nothing could be "
+                        "sent there, so it is not taken over. Set the place on Alerts & digest")
+            url = ""
+        if url and not v.get("ways"):
+            fmt = old.get("webhook_format") or "auto"
+            if fmt == "auto":
+                fmt = "ntfy" if "ntfy" in url.split("://", 1)[-1].split("/", 1)[0].lower() else "json"
+            v["ways"] = [{"name": "phone", "kind": fmt, "webhook_url": url,
+                          "webhook_token": old.get("webhook_token"),
+                          "classes": {c: bool(on) for c, on in (old.get("classes") or {}).items()
+                                      if c in ALERT_CLASSES},
+                          "digest": bool(old.get("digest_to_webhook", True))}]
+        return v
+
+    @model_validator(mode="after")
+    def _fits(self):
+        names = [w.name for w in self.ways]
+        if len(set(names)) != len(names):
+            raise ValueError("two ways have the same name")
+        if any(not 0 < s <= 1_000_000 for s in self.money_steps):
+            raise ValueError("the dollar steps are amounts above 0")
+        self.money_steps = sorted(set(self.money_steps))
+        if self.page_url and not re.fullmatch(r"https?://[^\s<>\"']{1,300}", self.page_url):
+            raise ValueError("the page's address must start with http:// or https://")
+        return self
+
+
+_OLD_ALERT_KEYS = ("webhook_url", "webhook_format", "webhook_token", "classes", "digest_to_webhook")
 
 
 class UsageGuardConfig(BaseModel):

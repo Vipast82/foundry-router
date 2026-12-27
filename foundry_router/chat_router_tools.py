@@ -134,8 +134,10 @@ WRITE_DENY = [
     (re.compile(r"^/admin/api/mcp-aggregator"), "Foundry-MCP's token and address are set in "
      "MCP Servers"),
     (re.compile(r"^/admin/api/media/webhook"), "the webhook secret is set on the Media page"),
-    (re.compile(r"^/admin/api/alerts/settings"), "the alert webhook's address and token are set "
-     "on the Alerts page"),
+    # v0.181.407: also connecting ntfy (it stores tokens), and what a person says: "it reached
+    # me", "I have read it" (that ends the reminders)
+    (re.compile(r"^/admin/api/alerts/(settings|ntfy|arrived|read)"), "where alerts go is set, a "
+     "test confirmed and an alert marked as read on the Alerts page"),
     (re.compile(r"^/admin/api/usage-guard"), "what guards the subscriptions is set, and "
      "Claude let go on after a stop, on the Alerts page by an admin's own sign-in"),
     (re.compile(r"^/admin/api/(update|config/updates)(/|$)"), "the router is updated by its owner, on "
@@ -346,7 +348,9 @@ _ADMIN_SETTINGS = ("meridian.quota_path", "media.model_viewer_url", "media.attac
                    "training_capture.archive_dir",
                    "registry.research.search", "registry.research.fetch",
                    "backend_pool.olla.url", "a2a", "mcp_aggregator",
-                   "operator_chat.full_admin_minutes", "owner_tools")
+                   "operator_chat.full_admin_minutes", "owner_tools",
+                   # who gets the alerts, and the link that stands in each of them
+                   "alerts.ways", "alerts.page_url")
 # routes that keep text in the database, where ${name} is never a reference (a prompt, a template)
 _TEXT_ROUTES = re.compile(r"^/admin/api/(ollama/|eval/prompts|eval/pairwise|lessons/|bench/|"
                           r"feedback|recall/|pricing/?$)")

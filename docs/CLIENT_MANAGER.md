@@ -394,6 +394,24 @@ files there, so "restart Kilo" works from the Automation page even when the coor
    the relay; with the coordinator's `orchestration` key present it falls back to that.
 4. `client.relay_enabled = false` in `client.toml` turns the relay off.
 
+## When the router is down (`router_watch.py`, v0.181.407)
+
+A router that is down cannot say so. The client asks it every 30 seconds; after
+`router_down.minutes` (10) without an answer, and one more question, it tells you, once, and
+again when the router is back. Time the PC slept does not count, and a restarted client tells
+nothing twice. On a slot (`lane.enabled`) it stays silent: the workstation does it.
+
+The message goes to the first of these that takes it:
+
+1. **The router's ntfy.** The router hands its address and a token that can only write there
+   to the client with a heartbeat, so the relay above must be on. Nothing to set.
+2. **E-mail** (`router_down.mail`, off by default). Type the mail settings on Settings, "Router
+   down", and the password on Secrets as **ROUTER_DOWN_MAIL_PASSWORD**. It is kept only in the
+   system's own credential store; where secrets are kept in a file, e-mail is not offered.
+3. **A notification on this PC**, once, while ntfy and e-mail are tried again.
+
+"Send a test" on the same page tries each. When the PC is off as well, nobody notices.
+
 ## Studio MCP relay (`mcp_relay.py`, v0.181.344)
 
 On a Windows slot the coordinator's commands arrive over ssh with no desktop (as the admin

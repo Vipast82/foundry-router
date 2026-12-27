@@ -115,6 +115,18 @@ def _other_address(new: dict, cur: dict, path: str) -> bool:
     return False
 
 
+def places_kept(new: Any, current: Any) -> Any:
+    """`new`, a config from before v0.181.407 with one masked address for alerts, with the places
+    of now: that address cannot be read from it, and nothing of now would match it."""
+    a, c = ((d.get("alerts") if isinstance(d, dict) else None) or {} for d in (new, current))
+    if not (isinstance(a, dict) and isinstance(c, dict) and c.get("ways") and not a.get("ways")
+            and REDACTED in str(a.get("webhook_url") or "")):
+        return new
+    from .config import _OLD_ALERT_KEYS
+    return {**new, "alerts": {**{k: v for k, v in a.items() if k not in _OLD_ALERT_KEYS},
+                              "ways": copy.deepcopy(c["ways"])}}
+
+
 def merge_redacted(new: Any, current: Any, lost: Optional[list] = None, path: str = "") -> Any:
     """`new` with every <redacted> value replaced by the value at the same
     path in `current` (list items matched by `name` when they have one), or
@@ -304,7 +316,7 @@ class ConfigHistory:
             raise KeyError(vid)
         lost: list = []
         now = self.svc.config_store.raw
-        target = merge_redacted(redact(yaml.safe_load(row["yaml"]) or {}), now, lost)
+        target = merge_redacted(places_kept(redact(yaml.safe_load(row["yaml"]) or {}), now), now, lost)
         kept = []                       # who may sign in stays as it is: a revoked key stays revoked
         for k in ACCESS_SECTIONS:
             if (target.get(k) or None) != (now.get(k) or None):
@@ -546,8 +558,8 @@ async def import_bundle(svc, bundle: dict, sections: list, persona_mode: str = "
     if "config" in sections and isinstance(bundle.get("config"), dict):
         from .config import migrate_raw
         lost: list = []
-        new_raw, notes = migrate_raw(merge_redacted(copy.deepcopy(bundle["config"]),
-                                                    svc.config_store.raw, lost))
+        new_raw, notes = migrate_raw(merge_redacted(
+            places_kept(copy.deepcopy(bundle["config"]), svc.config_store.raw), svc.config_store.raw, lost))
         report["config"] = await apply_raw(svc, new_raw, source="import")
         if lost:                        # masked in the bundle and not known here
             report["config"]["secrets_missing"] = lost

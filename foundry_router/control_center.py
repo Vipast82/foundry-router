@@ -781,6 +781,8 @@ class ControlCenter:
         cols = {r["name"] for r in db.query("PRAGMA table_info(cc_actions)")}
         if "req_hash" not in cols:               # v0.181.371: what was asked under the key
             db.execute("ALTER TABLE cc_actions ADD COLUMN req_hash TEXT")
+        if not any(r["name"] == "facts" for r in db.query("PRAGMA table_info(cc_alerts)")):
+            db.execute("ALTER TABLE cc_alerts ADD COLUMN facts TEXT")   # v0.181.407: alert_ways.FACTS
 
     # ------------------------------------------------------------------ plumbing
 
@@ -1915,8 +1917,12 @@ class ControlCenter:
 
     def raise_alert(self, key: str, kind: str, severity: str, title: str, detail: str,
                     ref: dict) -> Optional[dict]:
+        """ref: project_id, task_id, session_id, request_id it is about, and `facts`: the figures
+        and names an e-mail about it may hold (alert_ways.FACTS)."""
         now = self.clock()
         reopened = False
+        from .alert_ways import clean_facts
+        facts = _j(clean_facts(ref.get("facts"))) if isinstance(ref.get("facts"), dict) else None
         with self._tx() as c:
             row = self._rows(c, "SELECT * FROM cc_alerts WHERE dedupe_key=?", (key,))
             if row and row[0]["status"] in ("new", "acknowledged"):
@@ -1950,18 +1956,18 @@ class ControlCenter:
                 if not reopened:
                     c.execute("UPDATE cc_alerts SET status='new', severity=?, title=?, detail=?, "
                               "updated_ts=?, ack_by=NULL, ack_ts=NULL, resolved_ts=NULL, "
-                              "resolution=NULL, seq=? WHERE alert_id=?",
-                              (severity, title[:300], detail[:2000], now, seq, aid))
+                              "resolution=NULL, seq=?, facts=? WHERE alert_id=?",
+                              (severity, title[:300], detail[:2000], now, seq, facts, aid))
             else:
                 aid = f"al-{uuid.uuid4().hex[:16]}"
                 seq = self._feed(c, "alert", ref.get("project_id"), ref.get("session_id"), aid)
                 c.execute("INSERT INTO cc_alerts (alert_id, dedupe_key, kind, severity, project_id, "
                           "task_id, session_id, request_id, title, detail, status, created_ts, "
-                          "updated_ts, seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                          "updated_ts, seq, facts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                           (aid, key, kind, severity if severity in SEVERITIES else "warning",
                            _s(ref.get("project_id"), 120), _s(ref.get("task_id"), 120),
                            _s(ref.get("session_id"), 160), _s(ref.get("request_id"), 160),
-                           title[:300], detail[:2000], "new", now, now, seq))
+                           title[:300], detail[:2000], "new", now, now, seq, facts))
             if not reopened:
                 c.execute("INSERT INTO cc_alert_log (alert_id, ts, event, actor, detail) VALUES "
                           "(?,?,?,?,?)", (aid, now, "raised", "foundry", key))

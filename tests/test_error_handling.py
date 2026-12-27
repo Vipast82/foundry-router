@@ -227,9 +227,11 @@ async def test_a_rate_limited_usage_endpoint_is_left_alone_for_a_while(tmp_path,
     usage.clear_cache(limited=True)
     snap = await usage.snapshot("http://m")
     assert len(asked) == 5 and snap.get("fetch_error") is None and snap["worst_used"] == 0.2
-    # a good reading ends it: the next read comes after the usual 30 seconds, and a new limit
+    # a good reading ends it: it serves everybody for five minutes (v0.181.407), and a new limit
     # starts at 2 minutes again
-    now[0] += 31
+    now[0] += 299
+    assert (await usage.snapshot("http://m"))["worst_used"] == 0.2 and len(asked) == 5
+    now[0] += 2
     answers[:] = [429]
     assert (await usage.snapshot("http://m"))["retry_in_s"] == 120 and len(asked) == 6
 

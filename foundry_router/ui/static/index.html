@@ -1024,11 +1024,16 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   .tb .grow { flex:1; }
 /* v0.181.403: what stops Claude (Alerts & digest, usage) */
 .ug-stop + .ug-stop { margin-top:18px; border-top:1px solid var(--line-2); padding-top:6px; }
-#usage-guard .errbox, .ug-loose { border:1px solid var(--bad); border-radius:6px; padding:8px 12px; margin:8px 0;
+#usage-guard .errbox, .ug-loose, .al-box { border:1px solid var(--bad); border-radius:6px; padding:8px 12px; margin:8px 0;
   background:color-mix(in srgb, var(--bad) 12%, transparent); }
 #usage-guard fieldset { margin:10px 0; padding:6px 12px 10px; border:1px solid var(--line-2); border-radius:6px; }
 #usage-guard fieldset label { margin-right:6px; }
 #usage-guard .tscroll { overflow-x:auto; }
+.al-way { margin:10px 0; padding:6px 12px 10px; border:1px solid var(--line-2); border-radius:6px; min-width:0; }
+.al-way label { margin-right:8px; }
+.al-unread li { margin:6px 0; overflow-wrap:anywhere; }
+.al-phone { display:flex; flex-wrap:wrap; gap:16px; align-items:center; }
+.al-phone ol { flex:1 1 260px; margin:0; } .al-phone code { overflow-wrap:anywhere; }
 </style>
 <link rel="stylesheet" href="/ui/kit.css?v=126">
 <link rel="stylesheet" href="/ui/dash.css?v=402">
@@ -2642,7 +2647,7 @@ const TAB_HELP = {
   Cost: "What the tokens would cost on paid APIs vs self-hosting.",
   Scoreboard: "Which models win on quality and speed.", Compare: "Side-by-side model comparison.",
   Work: "Coordinator tasks and sessions. Opens the control center for live control.",
-  "Alerts & digest": "Coordinator-down alert, which alerts reach your phone (webhook), and the daily digest.",
+  "Alerts & digest": "What reaches your phone or mailbox, when and how often, the usage safeguards, and the daily digest.",
   Pool: "Backends, their health and the models they serve.", "Model Registry": "Every known model and its settings.",
   "Host Admin": "Manage the inference hosts.", Personas: "Routing personas and their settings.",
   Guardrails: "Spending and quota rules for paid backends.", Routes: "Map of which routes requests took.",
@@ -3313,7 +3318,8 @@ function overviewModel(st, ph, bu, adv, act) {
   const tot = (bu && bu.totals) || {}, t24 = tot["24h"] || {}, t5 = tot["5h"] || {};
   const calls24 = t24.calls != null ? t24.calls : (sm.samples != null ? sm.samples : null);
   const p50 = _pct(rows.map(r => r.wall_ms), 50), p95 = _pct(rows.map(r => r.wall_ms), 95);
-  const attn = [];
+  const attn = [], al = (st && st.alerts) || null;
+  for (const t of (al && al.unread) || []) attn.push({sev: "bad", title: t, detail: "nobody has read this alert yet", tab: "Alerts & digest"});
   for (const b of down) attn.push({sev: "bad", title: `Backend ${b.name} is down`, detail: b.last_error || "its health check is failing", tab: "Pool"});
   if (brainDown) attn.push({sev: "bad", title: "The routing brain is down", detail: (st.brain.health || {}).error || "persona requests fall back to the static rule", tab: "Pool"});
   for (const a of (bu && bu.accounts) || [])
@@ -3324,6 +3330,7 @@ function overviewModel(st, ph, bu, adv, act) {
     attn.push({sev: f.severity === "critical" ? "bad" : "warn", title: f.title, detail: f.summary || "", tab: "Performance"});
   if (t24.errors) attn.push({sev: "warn", title: `${t24.errors} failed call${t24.errors === 1 ? "" : "s"} in the last 24 h`,
     detail: t24.quota_errors ? `${t24.quota_errors} of them quota errors` : "", tab: "Usage Log"});
+  if (al && !al.leaves_page) attn.push({sev: "warn", title: "No alert leaves this page", detail: "connect a phone or e-mail", tab: "Alerts & digest"});
   attn.sort((a, b) => (a.sev === "bad" ? 0 : 1) - (b.sev === "bad" ? 0 : 1));
   const health = !st ? "Foundry's status is unavailable." : !backs.length ? "No backends are configured."
     : down.length ? `${down.length} of ${backs.length} backends ${down.length === 1 ? "is" : "are"} down.`
@@ -7540,8 +7547,7 @@ async function tabAgentAssignments() {
   draw();
 }
 
-// Alerts & digest (alerts.py): the coordinator-down alert, which alert classes
-// are pushed to a webhook (a phone via ntfy), and the daily digest.
+// Alerts & digest (alerts.py): where alerts go, when and how often, and the daily digest.
 // The usage safeguards (usage_guard.py, usage_stop.py): what warns, from when on, and the stop
 // that an alarm about Claude or ChatGPT sets, each its own. Only the owner may change any of it: an
 // admin's own sign-in, or without users the admin key, asked for again each time (askOwnerKey).
@@ -7559,6 +7565,7 @@ const UG_FIELDS = [
   ["watch_pct", "it stops again at a further", "% of the week", 0.5, 100, 0.5],
   ["watch_tokens", "or at", "tokens read again (in half the share of calls above)", 0, 1000000000, 10000],
   ["again_after_pct", "Let go on without a check, or while a pace alarm is on, it stops again at a further", "% of the week", 0.5, 100, 0.5]];
+const ugAgo = t => { if (!t) return "—"; const m = Math.round((Date.now() / 1000 - t) / 60); return m < 2 ? "just now" : m < 120 ? `${m} minutes ago` : `${Math.round(m / 60)} hours ago`; };
 const ugDay = t => t ? new Date(t * 1000).toLocaleString() : "—", ugN = v => Number(v || 0).toLocaleString("en-US");
 // what the router found by itself about a stop that is on, or about one that is over
 function usageFoundHtml(st, who) {
@@ -7606,7 +7613,7 @@ function usageGuardCard(u) {
     `<label>${before} <input type="number" data-ug="${k}" min="${min}" max="${max}" step="${step}" ${off} style="width:${/tokens/.test(k) ? 120 : 70}px" value="${esc(s[k])}"> ${after}</label>`).join(" ");
   const box = (k, text) => `<label style="display:block"><input type="checkbox" data-ug="${k}" ${off} ${s[k] ? "checked" : ""}> ${text}</label>`;
   const alarms = (u.alarms || []).filter(a => !(u.stops || []).some(s => s.alarm === a.id)).map(a => `<li><b>${esc(a.title)}</b> <span class="hint">since ${esc(ugDay(a.since))}</span><br>${esc(a.detail)}</li>`).join("");
-  const pace = Object.entries(u.pace || {}).map(([who, p]) => `<tr><td>${esc(who)}</td><td>${pct(p.used)}</td><td>${pct(p.day)}</td><td class="nw">${esc(ugDay(p.runs_out_at))}</td><td class="nw">${esc(ugDay(p.resets_at))}</td></tr>`).join("");
+  const pace = Object.entries(u.pace || {}).map(([who, p]) => `<tr><td>${esc(who)}</td><td>${pct(p.used)}</td><td>${pct(p.day)}</td><td class="nw">${esc(ugDay(p.runs_out_at))}</td><td class="nw">${esc(ugDay(p.resets_at))}</td><td class="nw">${esc(ugAgo(p.read_ts))}</td><td>${(u.share || {})[who] ? `about ${esc(u.share[who].through_pct)}% / ${esc(u.share[who].outside_pct)}%` : "—"}</td></tr>`).join("");
   const loose = (u.readings || []).filter(r => r.unguarded).map(r => `<div class="errbox" role="alert"><b>${esc(r.backend)} is unguarded for ${esc(u.names[r.provider])}:</b> its weekly usage cannot be read (${esc(r.unguarded)}). Nothing that runs by itself gets ${esc(u.names[r.provider])} there until it can.</div>`).join("");
   const trials = Object.entries(u.trials || {}).map(([n, t]) => `${esc(n)} (${esc(t.why)})`).join(", ");
   const went = Object.entries(u.allow || {}).map(([p, al]) => `<p><span class="pill warn">${esc(u.names[p])} was let go on</span> by ${esc(al.by)} ${esc(ugDay(al.ts))}${al.how === "override" ? " without a check" : ""}.</p>`).join("");
@@ -7628,7 +7635,8 @@ function usageGuardCard(u) {
       <p>${num(["daily_share_pct", "runout_from_pct"])}</p><p>${num(["reading_gap_minutes"])}</p></fieldset>
     <fieldset><legend>After you let it go on</legend><p>${num(["watch_minutes", "watch_pct", "watch_tokens"])}</p><p>${num(["again_after_pct"])}</p></fieldset>
     <p>${u.may ? `<button class="act primary" id="ug-save">Save usage safeguards</button>` : `<span class="hint">To change these: ${esc(u.need)}.</span>`}</p>
-    ${pace ? `<div class="tscroll"><table><tr><th>subscription</th><th>week used</th><th>in the last 24 h</th><th>used up at this pace</th><th>starts over</th></tr>${pace}</table></div>` : `<p class="hint">No weekly usage read yet.</p>`}
+    ${pace ? `<div class="tscroll"><table><tr><th>subscription</th><th>week used</th><th>in the last 24 h</th><th>used up at this pace</th><th>starts over</th><th>last read</th><th>through Foundry / outside it (estimate)</th></tr>${pace}</table></div>` : `<p class="hint">No weekly usage read yet.</p>`}
+    <p><button class="act" id="ug-read">Read now</button> <span class="hint">The figures are read every few minutes. The last column is an estimate from how fast the week fills while Foundry works; what is used outside, for example in Claude Code, is at least that much.</span></p>
     ${past ? `<h4>Stops that are over</h4>${past}` : ""}
     ${log ? `<details><summary>What was stopped, checked and let go on</summary><div class="tscroll"><table>${log}</table></div></details>` : ""}
   </div>`;
@@ -7640,6 +7648,7 @@ function usageGuardWire() {
     document.querySelectorAll("[data-ug]").forEach(i => { body[i.dataset.ug] = i.type === "checkbox" ? i.checked : +i.value; });
     run(api("usage-guard", {method: "PUT", body}));
   });
+  on("#ug-read", b => { b.disabled = true; run(api("usage-guard/read", {method: "POST", body: {}}), "Read"); });
   document.querySelectorAll("[data-ugstop]").forEach(box => box.querySelectorAll("[data-ugdo]").forEach(b => { b.onclick = async () => {
     const what = b.dataset.ugdo, body = {provider: box.dataset.ugstop}, label = b.textContent;
     if (what === "cause") box.querySelectorAll('[data-ugi="cause"],[data-ugi="change"]').forEach(i => { body[i.dataset.ugi] = i.value; });
@@ -7669,62 +7678,198 @@ function usageGuardWire() {
 }
 const _ugTyped = {};
 
-async function tabAlerts() {
+// The places alerts go to (alert_ways.py). `_alWays` = what is being edited; a place that is not
+// saved yet has `fresh`.
+let _alWays = null, _alRev = "", _alAsk = new Set();             // _alAsk: a test went there, did it arrive?
+const AL_KINDS = {ntfy: "Phone (ntfy)", json: "JSON address", email: "E-mail"};
+const alTs = t => t ? new Date(t * 1000).toLocaleString() : "—";
+function alertUnreadHtml(s) {
+  const un = s.unread || [];
+  return `${!s.enabled ? `<div class="al-box" role="alert"><b>Alerts are off.</b> No alert leaves this page. Switch them on below.</div>`
+    : s.leaves_page ? "" : `<div class="al-box" role="alert"><b>No alert leaves this page.</b> Nothing reaches your phone or mailbox until you <a href="#al-ways" data-al-goto>connect one below</a>.</div>`}
+    ${un.length ? `<section class="al-box al-unread" role="alert"><b>${un.length} critical alert${un.length === 1 ? "" : "s"} nobody has read yet</b>
+      <ul>${un.map(a => `<li><b>${esc(a.title)}</b> <span class="hint">${esc(alTs(a.updated_ts))}</span><br>${esc(a.detail)}<br><button class="act" data-al-read="${esc(a.alert_id)}">I have read it</button></li>`).join("")}</ul></section>` : ""}
+    ${(s.not_sent || {}).n ? `<p class="hint">In the last 7 days ${esc(s.not_sent.n)} alert${s.not_sent.n === 1 ? " was" : "s were"} not sent; the last one ${esc(alTs(s.not_sent.ts))}. Why is in the list "Sent" below.</p>` : ""}`;
+}
+function alertWayHtml(w, i, d) {
+  const mail = w.kind === "email", off = d.may ? "" : "disabled", f = (k, v) => `data-way="${i}" data-way-f="${k}" ${off}${v === undefined ? "" : ` value="${esc(v)}"`}`;
+  const box = (k, on, text) => `<label><input type="checkbox" data-way="${i}" data-way-f="${k}" ${off} ${on ? "checked" : ""}> ${text}</label>`;
+  const last = w.last ? (w.last.status === "sent" ? `last sent ${esc(alTs(w.last.sent_ts))}` : `the last one failed: ${esc(w.last.last_error || "")}`) : "no alert sent there yet";
+  const secret = `<label>${mail ? "Password" : "Access token"} <input type="password" ${f("secret", "")} autocomplete="new-password" style="width:240px" placeholder="${w.secret_set ? "set (leave empty to keep)" : "not set"}"></label>${!mail && w.secret_why ? ` <b>${esc(w.secret_why)}</b>` : ""}`;
+  return `<fieldset class="al-way"><legend>${esc(AL_KINDS[w.kind])}: ${esc(w.name)}${w.fresh ? " (not saved yet)" : ""}</legend>
+    <p>${box("enabled", w.enabled !== false, "on")}
+      ${w.fresh ? "" : w.connected ? `<span class="pill ok">connected</span> <span class="hint">you said on ${esc(alTs(w.connected))} that a test arrived</span>` : `<span class="pill warn">not confirmed</span> <span class="hint">send a test, then say whether it arrived</span>`}
+      <span class="hint">· ${last}${w.waiting ? ` · ${esc(w.waiting)} waiting` : ""}</span></p>
+    ${w.fresh ? `<p><label>Name <input ${f("name", w.name)} pattern="[a-z0-9][a-z0-9-]{0,19}" style="width:160px"></label> <span class="hint">small letters, digits and -</span></p>` : ""}
+    ${mail ? `<p><label>Mail server <input ${f("server", w.server || "")} placeholder="smtp.example.com" style="width:240px"></label>
+        <label>encryption <select ${f("security")}><option value="tls" ${w.security !== "starttls" ? "selected" : ""}>TLS from the start</option><option value="starttls" ${w.security === "starttls" ? "selected" : ""}>STARTTLS</option></select></label>
+        <label>port <input type="number" ${f("port", w.port || 465)} min="1" max="65535" style="width:80px"></label></p>
+      <p><label>User <input ${f("user", w.user || "")} autocomplete="off" style="width:240px"></label> ${secret}</p>
+      <p><label>From <input type="email" ${f("sender", w.sender || "")} style="width:240px"></label>
+        <label>To <input type="email" ${f("to", w.to || "")} style="width:240px"></label>
+        <label>at most <input type="number" ${f("max_per_hour", w.max_per_hour || 6)} min="1" max="60" style="width:64px"> mails an hour</label></p>
+      <p class="hint">Always encrypted, and the server's certificate is always checked. The password is kept in the secret store${w.secret_why ? `. <b>${esc(w.secret_why)}</b>` : ""}. A mail names the kind of alert, the provider or connection, figures, the time and what to do. The alert's own text stays on this page.</p>`
+    : `<p><label>Address <input type="url" ${f("webhook_url", w.webhook_url || "")} placeholder="${w.kind === "ntfy" ? "http://192.0.2.10:8090/your-topic" : "https://hooks.example.com/…"}" style="width:min(520px,100%)"></label></p>
+      <p>${secret}${w.secret_set ? ` ${box("clear_secret", w.clear_secret, "remove the stored token")}` : ""}</p>${w.kind === "json" ? `<p class="hint">Gets JSON: {title, text, class, severity, ts, link}.</p>` : ""}`}
+    <p>${box("critical_only", w.critical_only, "only critical ones")} ${box("digest", w.digest, "the daily digest too")}</p>
+    <details><summary>Which alerts (${d.classes.filter(c => (w.classes || {})[c]).length} of ${d.classes.length})</summary>${d.classes.map(c => `<label style="display:block"><input type="checkbox" data-way="${i}" data-way-cls="${esc(c)}" ${off} ${(w.classes || {})[c] ? "checked" : ""}> ${esc((d.labels || {})[c] || c)} <span class="hint">(${esc(c)})</span></label>`).join("")}</details>
+    <p>${w.fresh ? "" : `<button class="act" data-al-test="${esc(w.name)}">Send a test</button> <span data-al-asked="${esc(w.name)}" ${_alAsk.has(w.name) ? "" : "hidden"}>Did it reach you? <button class="act primary" data-al-yes="${esc(w.name)}">Yes</button> <button class="act" data-al-no="${esc(w.name)}">No</button></span>`}
+      ${d.may ? `<button class="act danger" data-al-drop="${i}">Remove</button>` : ""}</p>
+    ${w.kind === "ntfy" && !w.fresh && w.webhook_url ? alertPhoneHtml(w, d.ntfy || {}) : ""}</fieldset>`;
+}
+// what to type into the app, and the same as a link and a QR code the router draws itself
+function alertPhoneHtml(w, n) {
+  let u; try { u = new URL(w.webhook_url); } catch (e) { return ""; }
+  const topic = u.pathname.slice(1), mine = n.way === w.name;
+  return `<details ${w.connected ? "" : "open"}><summary>On the phone</summary><div class="al-phone">
+      <img data-al-qr="${esc(w.name)}" alt="QR code of the link that adds this topic to the ntfy app" width="180" height="180">
+      <ol><li>Install the ntfy app.</li>${mine ? `<li>In its settings, under "Manage users", add: server <code>${esc(u.origin)}</code>, user <code>${esc(n.phone_user || "")}</code>, and the password the script showed.</li>` : ""}
+        <li>Subscribe to topic <code>${esc(topic)}</code> with "Use another server" <code>${esc(u.origin)}</code>. On Android the QR code does this step.</li>
+        <li>Press "Send a test" here.</li></ol></div>
+    ${mine ? `<p class="hint">Alerts reach the phone while it is at home, or when it is back: ntfy keeps them for three days. Nothing is open to the internet. An iPhone shows them later than an Android phone, sometimes only when the app is opened: Apple lets no server at home wake an app.</p>` : ""}</details>`;
+}
+function alertWaysCard(d) {
+  const n = d.ntfy || {}, s = d.settings, mail = _alWays.some(w => w.kind === "email");
+  return `<div class="card" id="al-ways"><div class="card-h">Where alerts go</div>
+    ${d.may ? "" : `<p>To change these: ${esc(d.need)}.</p>`}
+    ${n.found ? `<div class="al-found al-way"><b>ntfy is installed at ${esc(n.found_url)}.</b> ${d.may ? `<button class="act primary" id="al-ntfy">Connect it</button>` : ""}</div>` : ""}
+    ${_alWays.map((w, i) => alertWayHtml(w, i, d)).join("") || `<p>No phone and no mailbox yet.</p>`}
+    ${d.may ? `<p>Add: ${Object.entries(AL_KINDS).map(([k, t]) => `<button class="act" data-al-add="${k}">${esc(t)}</button>`).join(" ")}</p>` : ""}
+    ${n.way || n.found ? "" : `<details ${_alWays.length ? "" : "open"}><summary>Your own ntfy at home</summary>
+      <p>On the router's machine, as root (the folder is where the router is installed):</p><pre><code>bash /opt/foundry-router/app/install/ntfy.sh</code></pre>
+      <p class="hint">It starts a small ntfy container that only answers in your network, makes a topic and two users, and shows the phone's password once. Then "Connect it" appears here. The same command with <code>--remove</code> takes it away.</p></details>`}
+    <p class="hint">${!d.client.watches ? "When the router itself is down, nobody tells you: no Foundry Client on a workstation watches it."
+      : `When the router itself is down, the Foundry Client on the workstation tells you${n.way ? " through ntfy" : ""}. ${d.client.mail ? "It can also send an e-mail." : mail ? `It can send no e-mail until you type the mail settings on its page too (Settings, "Router down").` : ""}`} When that PC is off as well, nobody notices.${n.way ? " ntfy runs on the router's machine: when the whole machine is off, only an e-mail from that PC reaches your phone." : ""}</p>
+    <p><button class="act primary" data-al-save>Save</button> <span class="hint">saves this and the settings below</span></p></div>`;
+}
+function alertSettingsCard(s, m) {
+  const num = (id, v, min, max, w = 72, step = 1) => `<input type="number" id="${id}" min="${min}" max="${max}" step="${step}" style="width:${w}px" value="${esc(v)}">`;
+  const usd = v => "$" + Number(v || 0).toFixed(2), cap = v => v == null ? "no limit" : `limit ${usd(v)}`;
+  return `<div class="card"><div class="card-h">Alerts &amp; digest settings</div>
+      <label style="display:block"><input type="checkbox" id="al-enabled" ${s.enabled ? "checked" : ""}> Alerts and digest on</label>
+      <p>A critical alert nobody has read comes again after ${num("al-again", s.repeat_minutes, 5, 1440)} minutes, at most ${num("al-times", s.repeat_times, 0, 20, 56)} times.</p>
+      <p><label><input type="checkbox" id="al-quiet" ${s.quiet ? "checked" : ""}> Quiet hours</label> from <input type="time" id="al-qfrom" aria-label="Quiet hours from" value="${esc(s.quiet_from)}"> to <input type="time" id="al-qto" aria-label="Quiet hours to" value="${esc(s.quiet_to)}"> (router local time). Critical alerts come at once; the others wait and come as one message.</p>
+      <p><label>Coordinator down after ${num("al-down", s.coordinator_down_minutes, 1, 1440, 80)} minutes without a heartbeat</label></p>
+      <fieldset class="al-way"><legend>Calls paid per use</legend>
+        <p><label><input type="checkbox" id="al-money" ${s.money ? "checked" : ""}> Tell me about the first one of a day, and at 50, 80 and 100% of the daily and weekly limit</label></p>
+        <p><label>Without a daily limit, at these dollars a day: <input id="al-steps" style="width:140px" value="${esc((s.money_steps || []).join(", "))}"></label></p>
+        <p class="hint">Last 24 hours: ${usd(m.day)} (${cap(m.day_limit)}). Last 7 days: ${usd(m.week)} (${cap(m.week_limit)}). The limits are on the Guardrails page.</p>
+        ${(m.unknown_prices || []).length ? `<p><b>Unknown price:</b> ${m.unknown_prices.map(x => `${esc(x.model)} on ${esc(x.backend)} (${x.counted ? `counted as ${esc(x.counted)}` : "counted as nothing"})`).join(", ")}</p>` : ""}</fieldset>
+      <p><label>This page's address, for the link in a message <input type="url" id="al-page" style="width:min(420px,100%)" placeholder="${esc(location.origin + "/ui")}" value="${esc(s.page_url || "")}"></label></p>
+      <p><label><input type="checkbox" id="al-dg-on" ${s.digest_enabled ? "checked" : ""}> Daily digest</label> at ${num("al-dg-hour", s.digest_hour, 0, 23, 64)}:00 (router local time)</p>
+      <p><button class="act primary" id="al-save">Save</button>
+        <button class="act" id="al-test" title="One alert in the control center, and a message to every place above right now">Send test alert</button>
+        <button class="act" id="al-digest" title="Build a digest of the last 24 h now">Build digest now</button></p>
+    </div>`;
+}
+// what stands in the form goes back into _alWays before it is drawn again
+function alertWaysRead() {
+  document.querySelectorAll("[data-way-f]").forEach(i => {
+    const w = _alWays[+i.dataset.way]; if (w) w[i.dataset.wayF] = i.type === "checkbox" ? i.checked : i.type === "number" ? +i.value : i.value.trim();
+  });
+  document.querySelectorAll("[data-way-cls]").forEach(i => {
+    const w = _alWays[+i.dataset.way]; if (w) (w.classes = w.classes || {})[i.dataset.wayCls] = i.checked;
+  });
+}
+function alertWaysBody() {
+  const keep = ["name", "kind", "enabled", "webhook_url", "server", "port", "security", "user", "sender", "to", "max_per_hour", "classes", "critical_only", "digest", "secret", "clear_secret"];
+  return _alWays.map(w => Object.fromEntries(keep.filter(k => w[k] !== undefined).map(k => [k, w[k]])));
+}
+
+async function tabAlerts(again) {
   const [d, g, ug] = await Promise.all([api("alerts/settings"), api("alerts/digests?limit=7"), api("usage-guard")]);
-  const s = d.settings, labels = d.labels || {};
-  const fmtTs = t => t ? new Date(t * 1000).toLocaleString() : "—";
-  const co = s.coordinator || {};
+  const s = d.settings, co = s.coordinator || {};
+  if (again !== true || !_alWays) { _alWays = JSON.parse(JSON.stringify(s.ways || [])); _alRev = d.rev; }
+  // drawn again: what is typed stays, what the router says about a place is the newest
+  else for (const w of _alWays) {
+    const now = w.fresh ? null : (s.ways || []).find(x => x.name === w.name);
+    if (now) for (const k of ["connected", "last", "waiting", "secret_set", "secret_why", "ready"]) w[k] = now[k];
+  }
+  const typed = again === true ? [...document.querySelectorAll('#main input[id^="al-"]')].map(i => [i.id, i.value, i.checked]) : [];
   const coState = co.age_s == null ? "no coordinator heartbeat seen yet"
-    : co.down ? `DOWN since ${fmtTs(co.since)}` : `up (last heartbeat ${Math.round(co.age_s)} s ago)`;
-  const classRows = d.classes.map(c => `<label style="display:block"><input type="checkbox" data-cls="${esc(c)}" ${s.classes[c] ? "checked" : ""}> ${esc(labels[c] || c)} <span class="hint">(${esc(c)})</span></label>`).join("");
-  const outbox = (s.outbox || []).map(o => `<tr><td class="nw">${esc(fmtTs(o.ts))}</td><td>${esc(o.cls)}</td><td>${esc(o.title)}</td><td>${esc(o.status)}${o.attempts > 1 ? " · " + o.attempts + " tries" : ""}</td><td class="hint">${esc(o.last_error || "")}</td></tr>`).join("");
-  const digests = (g.digests || []).map(x => `<details class="card" style="margin:6px 0"><summary><b>${esc(fmtTs(x.ts))}</b> <span class="hint">${esc(x.trigger)}${x.actor && x.actor !== "foundry" ? " by " + esc(x.actor) : ""}${x.sent ? " · webhook " + esc(x.sent) : ""}</span></summary><pre style="white-space:pre-wrap">${esc(x.text || "")}</pre></details>`).join("");
+    : co.down ? `DOWN since ${alTs(co.since)}` : `up (last heartbeat ${Math.round(co.age_s)} s ago)`;
+  const outbox = (s.outbox || []).map(o => `<tr><td class="nw">${esc(alTs(o.ts))}</td><td>${esc(o.way || "—")}</td><td>${esc(o.cls)}</td><td>${esc(o.title)}${o.nth > 1 ? ` <span class="hint">(reminder ${o.nth - 1})</span>` : ""}</td><td>${esc(o.status === "nowhere" ? "no place set" : o.status)}${o.held && o.status === "pending" ? " · quiet hours" : ""}${o.attempts > 1 ? " · " + o.attempts + " tries" : ""}</td><td class="hint">${esc(o.last_error || "")}</td></tr>`).join("");
+  const digests = (g.digests || []).map(x => `<details class="card" style="margin:6px 0"><summary><b>${esc(alTs(x.ts))}</b> <span class="hint">${esc(x.trigger)}${x.actor && x.actor !== "foundry" ? " by " + esc(x.actor) : ""}${x.sent ? " · sent out" : ""}</span></summary><pre style="white-space:pre-wrap">${esc(x.text)}</pre></details>`).join("");
   $("#main").innerHTML = `
     <h2>Alerts &amp; digest</h2>
-    <p class="hint">Every alert stays in the control center (bell, browser notification). Only the classes ticked below are
-      also <b>pushed</b> to the webhook (for example an <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a> topic your phone subscribes to);
-      everything else waits for the daily digest. Coordinator: <b>${esc(coState)}</b>.</p>
-    <div class="card"><div class="card-h">Alerts &amp; digest settings</div>
-      <label style="display:block"><input type="checkbox" id="al-enabled" ${s.enabled ? "checked" : ""}> Alerts and digest on</label>
-      <p><label>Coordinator down after <input type="number" id="al-down" min="1" max="1440" style="width:80px" value="${esc(s.coordinator_down_minutes)}"> minutes without a heartbeat</label></p>
-      <p><label>Webhook URL <input type="url" id="al-url" style="width:min(520px,100%)" placeholder="https://ntfy.sh/your-private-topic (empty = page only)" value="${esc(s.webhook_url || "")}"></label>
-        <label>format <select id="al-fmt">${["auto", "ntfy", "json"].map(f => `<option ${s.webhook_format === f ? "selected" : ""}>${f}</option>`).join("")}</select></label></p>
-      <p><label>Access token (optional) <input type="password" id="al-token" autocomplete="off" style="width:240px" placeholder="${s.webhook_token_set ? "set (leave empty to keep)" : "none"}"></label>
-        ${s.webhook_token_set ? `<label><input type="checkbox" id="al-clear-token"> remove the stored token</label>` : ""}
-        <span class="hint">auto = ntfy when the host name contains "ntfy", else JSON {title, text, class, severity, ts}.</span></p>
-      <fieldset><legend>Push these alert classes</legend>${classRows}</fieldset>
-      <p><label><input type="checkbox" id="al-dg-on" ${s.digest_enabled ? "checked" : ""}> Daily digest</label>
-        at <input type="number" id="al-dg-hour" min="0" max="23" style="width:64px" value="${esc(s.digest_hour)}">:00 (router local time)
-        <label><input type="checkbox" id="al-dg-hook" ${s.digest_to_webhook ? "checked" : ""}> also send it to the webhook</label></p>
-      <p><button class="act primary" id="al-save">Save</button>
-        <button class="act" id="al-test" title="One alert in the control center, and a push to the webhook right now">Send test alert</button>
-        <button class="act" id="al-digest" title="Build a digest of the last 24 h now">Build digest now</button></p>
-    </div>
+    ${alertUnreadHtml(s)}
+    <p class="hint">Every alert stays on the control center (bell, browser notification). What is ticked for a place below is also sent there; everything else waits for the daily digest. Coordinator: <b>${esc(coState)}</b>.</p>
+    ${alertWaysCard(d)}
+    ${alertSettingsCard(s, d.money || {})}
     ${usageGuardCard(ug)}
-    <div class="card"><div class="card-h">Recent pushes</div>${outbox ? `<div class="tscroll"><table><tr><th>when</th><th>class</th><th>title</th><th>status</th><th>last error</th></tr>${outbox}</table></div>` : '<p class="hint">Nothing pushed yet.</p>'}</div>
+    <div class="card"><div class="card-h">Sent</div>${outbox ? `<div class="tscroll"><table><tr><th>when</th><th>to</th><th>class</th><th>title</th><th>status</th><th>last error</th></tr>${outbox}</table></div>` : '<p class="hint">Nothing sent yet.</p>'}</div>
     <div class="card"><div class="card-h">Last 7 digests</div>${digests || '<p class="hint">No digest yet.</p>'}</div>`;
   usageGuardWire();
-  $("#al-save").onclick = () => {
-    const classes = {};
-    document.querySelectorAll("[data-cls]").forEach(i => { classes[i.dataset.cls] = i.checked; });
+  for (const [id, value, checked] of typed) { const i = document.getElementById(id); if (i) { i.value = value; i.checked = checked; } }
+  document.querySelectorAll('[data-way-f="secret"]').forEach(i => { i.value = (_alWays[+i.dataset.way] || {}).secret || ""; });
+  // (fetched, not named as the picture's address: that one could not send the admin key)
+  document.querySelectorAll("[data-al-qr]").forEach(async i => {
+    try {
+      const r = await fetch("/admin/api/alerts/qr?way=" + encodeURIComponent(i.dataset.alQr), {headers: _authHeaders()});
+      if (r.ok) i.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(await r.text()); else i.hidden = true;
+    } catch (e) { i.hidden = true; }
+  });
+  const each = (sel, fn) => document.querySelectorAll(sel).forEach(b => { b.onclick = e => fn(b, e); });
+  const redraw = () => { alertWaysRead(); tabAlerts(true).catch(e => { if (!e.stale) toast(e.message, true); }); };
+  $("#al-save").onclick = async () => {
+    alertWaysRead();
     const body = {enabled: $("#al-enabled").checked, coordinator_down_minutes: +$("#al-down").value,
-      webhook_url: $("#al-url").value.trim(), webhook_format: $("#al-fmt").value, classes,
-      digest_enabled: $("#al-dg-on").checked, digest_hour: +$("#al-dg-hour").value,
-      digest_to_webhook: $("#al-dg-hook").checked, webhook_token: $("#al-token").value};
-    const ct = $("#al-clear-token"); if (ct && ct.checked) body.clear_token = true;
-    run(api("alerts/settings", {method: "PUT", body}));
+      repeat_minutes: +$("#al-again").value, repeat_times: +$("#al-times").value,
+      quiet: $("#al-quiet").checked, quiet_from: $("#al-qfrom").value, quiet_to: $("#al-qto").value,
+      money: $("#al-money").checked, money_steps: $("#al-steps").value.split(/[,;\s]+/).filter(Boolean).map(Number),
+      page_url: $("#al-page").value.trim(), digest_enabled: $("#al-dg-on").checked, digest_hour: +$("#al-dg-hour").value};
+    if (d.may) { body.ways = alertWaysBody(); body.rev = _alRev; }
+    try {
+      const r = await api("alerts/settings", {method: "PUT", body});
+      toast((r.type_again || []).length ? `Saved. Another server or user: type the password or token of ${r.type_again.join(", ")} again` : "Saved", !!(r.type_again || []).length);
+      _alWays = null; render();
+    } catch (e) { if (!e.stale) toast(e.message, true); }
+  };
+  each("[data-al-save]", () => $("#al-save").click());
+  const tell = r => {
+    const bad = (r.ways || []).filter(w => !w.ok);
+    toast(bad.length ? bad.map(w => `${w.way}: ${w.error}`).join("; ") : (r.ways || []).length ? `Test sent to ${r.ways.map(w => w.way).join(", ")}` : "Test alert on the page; no place is set", !!bad.length);
   };
   $("#al-test").onclick = async () => {
-    try {
-      const r = await api("alerts/test", {method: "POST", body: {}});
-      toast(r.webhook === "sent" ? `Test alert sent (page + ${r.host})` : r.webhook === "not set"
-        ? "Test alert on the page; no webhook set" : `Webhook failed: ${r.error}`, r.webhook === "failed");
-      render();
-    } catch (e) { toast(e.message, true); }
+    try { tell(await api("alerts/test", {method: "POST", body: {}})); render(); }
+    catch (e) { if (!e.stale) toast(e.message, true); }
   };
+  each("[data-al-test]", async b => {
+    b.disabled = true;
+    try {
+      const r = await api("alerts/test", {method: "POST", body: {way: b.dataset.alTest}});
+      tell(r);
+      _alAsk[((r.ways || [])[0] || {}).ok ? "add" : "delete"](b.dataset.alTest);
+      redraw();
+    } catch (e) { if (!e.stale) toast(e.message, true); }
+    b.disabled = false;
+  });
+  document.querySelectorAll('select[data-way-f="security"]').forEach(i => { i.onchange = () => {
+    const port = document.querySelector(`[data-way="${i.dataset.way}"][data-way-f="port"]`);
+    if (port && ["465", "587"].includes(port.value)) port.value = i.value === "starttls" ? 587 : 465;
+  }; });
+  const arrived = (way, yes) => api("alerts/arrived", {method: "POST", body: {way, yes}}).then(() => {
+    _alAsk.delete(way);
+    toast(yes ? "Connected" : "Not connected. Look at the address, the user and the topic, then send another test", !yes); redraw();
+  }).catch(e => { if (!e.stale) toast(e.message, true); });
+  each("[data-al-yes]", b => arrived(b.dataset.alYes, true));
+  each("[data-al-no]", b => arrived(b.dataset.alNo, false));
+  each("[data-al-read]", b => api("alerts/read", {method: "POST", body: {alert_id: b.dataset.alRead}}).then(redraw).catch(e => { if (!e.stale) toast(e.message, true); }));
+  each("[data-al-goto]", (b, e) => { e.preventDefault(); $("#al-ways").scrollIntoView({behavior: "smooth"}); });
+  each("[data-al-drop]", b => { alertWaysRead(); _alWays.splice(+b.dataset.alDrop, 1); tabAlerts(true); });
+  each("[data-al-add]", b => {
+    alertWaysRead();
+    const kind = b.dataset.alAdd, base = {ntfy: "phone", json: "json", email: "mail"}[kind];
+    let name = base; for (let n = 2; _alWays.some(w => w.name === name); n++) name = `${base}-${n}`;
+    const mail = kind === "email";
+    _alWays.push({fresh: true, name, kind, enabled: true, critical_only: mail, digest: !mail, port: mail ? 465 : undefined,
+      classes: Object.fromEntries(d.classes.map(c => [c, !mail || ["usage", "money", "router"].includes(c)]))});
+    tabAlerts(true);
+  });
+  if ($("#al-ntfy")) $("#al-ntfy").onclick = () => run(api("alerts/ntfy", {method: "POST", body: {}}).then(r => { if (r.note) alert(r.note); return r; }), "ntfy connected. Send a test next");
   $("#al-digest").onclick = async () => {
     try { await api("alerts/digest", {method: "POST", body: {}}); toast("Digest built"); render(); }
-    catch (e) { toast(e.message, true); }
+    catch (e) { if (!e.stale) toast(e.message, true); }
   };
 }
 

@@ -370,9 +370,18 @@ def guard_save(old, new, kept: Optional[dict] = None, keys_open: bool = False) -
     if b is not None and b.auto and (a is None or not a.auto or a.auto_at != b.auto_at):
         who = who_may(old)
         raise UsageLimitRefused(f"the router installing releases by itself: {who['need']}", who["code"])
+    if getattr(getattr(old, "owner_tools", None), "enabled", False) and _places(old) != _places(new):
+        who = who_may(old)                                                 # v0.181.407
+        raise UsageLimitRefused(f"where alerts go, while the Owner seat is on: {who['need']}", who["code"])
     what = "" if keys_open else _new_proof(old, new)
     if what:
         raise UsageLimitRefused(proof_need(what), "own_key_needed")
+
+
+def _places(cfg) -> list:
+    a = getattr(cfg, "alerts", None)
+    return [getattr(a, "enabled", True), getattr(a, "page_url", ""),
+            *(w.model_dump(exclude={"webhook_token"}) for w in getattr(a, "ways", None) or [])]
 
 
 # --------------------------------------------------------------------------- what is automated
@@ -509,7 +518,8 @@ class StopRules:
             "check": {}, "used": self._used(p)})
         self._note("router", f"{who} is stopped: {WHY[kind]}", f"{title}. {detail}")
         self.svc.control.raise_alert(key, "usage", "critical", f"{who} is stopped: {title}",
-                                     detail + STOPPED.replace("{who}", who), {})
+                                     detail + self.figures_age(p) + STOPPED.replace("{who}", who),
+                                     {"facts": self.facts(p, aid)})
 
     def _used(self, p: str) -> dict:
         return {a: v["used"] or 0 for a, v in self.pace().items() if account_provider(a) == p}
@@ -803,7 +813,7 @@ class StopRules:
                         key, "usage", "critical", f"{name}: {who} without a usage guard",
                         f"Its weekly usage cannot be read ({why}), so no limit can protect it. "
                         f"What runs by itself gets no {who} there until it can be read; your own "
-                        "chats go on.", {})
+                        "chats go on.", {"facts": {"provider": who, "connection": name}})
             elif told:
                 self._drop(f"told:{p}:{name}")
                 self.svc.control._resolve(key, "its usage is read again")

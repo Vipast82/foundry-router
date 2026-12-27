@@ -46,7 +46,7 @@ The coordinator does not stop a session for one reading that is more than 1.5 ti
 ## Seeing it
 
 - **Backends, Add or edit:** the share of the tokens of follow-up calls that came from the cache in the last 24 hours, green from 50% on, red below. *Not told* means that it names no cached tokens.
-- **A subscription** whose conversations are read again is stopped (USAGE_GUARD.md). This check goes by the client's own session id, or by how the conversation begins, and not by the name that is sent: so it also sees a prompt whose start or history changes on every call.
+- **A subscription** whose conversations are read again is stopped (USAGE_GUARD.md). This check goes by the client's own session id, or by how the conversation begins, and not by the name that is sent: so it also sees a prompt whose start or history changes on every call. When a client sends no id and even the beginning changes every time, the router knows the conversation again by its own longer answers in the history (fingerprints, no text). Answers under 120 characters are not used: many conversations hold a "Done."
 - **A local model** is never stopped. A warning comes from `local_fresh_tokens` (300,000) read again on, with the same window and share.
 - **Once a day and connection** a warning, when less than half of the last day's follow-up tokens came from the cache.
 

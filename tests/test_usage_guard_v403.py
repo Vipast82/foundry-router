@@ -295,7 +295,7 @@ def test_the_weekly_windows_are_read_from_both_kinds_of_subscription(env):
                         flavor="cliproxyapi", management_key="x")
     e = env(mer, twin, cli)
 
-    async def meridian(url, key):
+    async def meridian(url, key, fresh=None):
         return {"buckets": [{"type": "five_hour", "used": .9, "resets_at": None},
                             {"type": "seven_day", "used": .55, "resets_at": ug._iso(NOW + DAY)}]}
 
@@ -310,7 +310,7 @@ def test_the_weekly_windows_are_read_from_both_kinds_of_subscription(env):
     assert [(r["account"], r["used"], r["resets_at"]) for r in rows] == [
         ("cli:codex#" + ug.hashlib.sha256(b"plus").hexdigest()[:6], 12.0, NOW + 3600), ("meridian:claude", pytest.approx(55), NOW + DAY)]
 
-    async def broken(url, key):
+    async def broken(url, key, fresh=None):
         raise httpx.ConnectError("down")
     e.svc.meridian_usage.snapshot = broken
     e.now += 600

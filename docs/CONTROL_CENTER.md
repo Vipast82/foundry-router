@@ -237,17 +237,44 @@ Settings: dashboard → Monitor → **Alerts & digest** (stored under `alerts:` 
   (recovery/no-progress/review-access/lead escalations are automation: digest only).
   Coordinator events raise the last three when their kind, or `detail.alert_class`, names
   the class (or a `self_heal` event has `exhausted: true`).
-- **Webhook.** `webhook_url` empty = page only. An ntfy URL gets the text body with
-  `Title`, `Priority` and `Tags` headers; anything else gets JSON `{title, text, class,
-  severity, ts, source}`. Optional bearer `webhook_token` (write-only in the UI). Sends go
-  through an outbox: retries after 30 s, 1, 2, 4, 8 min; a 4xx other than 408/429 is
-  final. Log lines name the host only, never the URL or token.
+- **Places** (`alerts.ways`, since v0.181.407). Any number of them: a phone through ntfy
+  (`Title`, `Priority`, `Tags` and a link to this page as headers), a JSON address (`{title,
+  text, class, severity, ts, source, link}`) or an e-mail. Each has its own classes, "only
+  critical ones" and "the daily digest too". The one address of earlier versions becomes the
+  first place, `phone`. Without a place the page says so on top: "No alert leaves this page".
+  A token is kept in `provider-keys.env`, a mail password in the secret store; both are
+  write-only here and belong to the server they were typed for: another server or user needs
+  them typed again. While the Owner seat is on, only the owner changes the places, switches
+  alerts off or changes the link in them.
+- **Sending.** Through an outbox per place: retries after 30 s, 1, 2, 4, 8 min, then every
+  15 min for a day (a critical alert for a week); a 4xx other than 408/429 is final, but a
+  critical alert is tried again after `repeat_minutes`. Log lines name the host only, never the URL or token. A critical
+  alert nobody has read comes again (`repeat_minutes` 30, `repeat_times` 3). In the quiet hours
+  (off at first) all but critical ones wait and come as one message.
+- **E-mail** leaves your network, so it says less: the kind of alert, the provider or
+  connection, figures, the time, what to do and the link. Never the alert's own text. Always
+  encrypted (TLS or STARTTLS) with the certificate checked, at most `max_per_hour` (6) mails.
+  Use an app password of your mail provider, not your account's own. At many providers an app
+  password can also read the mailbox (Gmail is one): a mailbox used for nothing else is safest.
+- **Your own ntfy.** On the router's machine, as root: `bash <router>/app/install/ntfy.sh`. It
+  starts one small container (version pinned in `install/pins.env`) that answers on the
+  machine's home address only and is closed to everybody without a sign-in, shows the phone's
+  password once, and leaves the rest for "Connect it" on this page. `--again` makes new
+  passwords, `--remove` takes it away. Messages wait three days for a phone that is away. An
+  iPhone shows them late: only a server on the internet can wake an app there.
+- **"Send a test"**, then "Did it reach you?": a place counts as connected only after a Yes.
+- **When this router is down** it can send nothing. The Foundry Client on a workstation does:
+  see [CLIENT_MANAGER.md](CLIENT_MANAGER.md), "When the router is down". Your own ntfy runs on
+  the router's machine: when all of that is off, only an e-mail from the Client reaches you.
+- **Calls paid per use** (`money`): the first one of a day, and 50, 80 and 100 % of the daily
+  and weekly limit; without a daily limit at `money_steps` dollars. A model whose price is not
+  known is counted as `claude-opus-5-5` on Anthropic's own API and named on the page.
 - **Daily digest** at `digest_hour` (8, router local time; caught up later the same day if
   the router was down): completed sprints, transitions, self-heal actions with reasons,
   parked tasks, decisions by class, stops avoided (automation decisions resolved without
   you), time per state and Foundry-measured tokens per sprint. The **Digest** button here
-  shows the last 7 and builds one on demand; the webhook gets it when
-  `digest_to_webhook` is on. The coordinator forwards the events the digest needs
+  shows the last 7 and builds one on demand; a place gets it when
+  "the daily digest too" is ticked there. The coordinator forwards the events the digest needs
   (`self_heal`, `operator_notice`, decision outcomes, `prep_*`, and any event whose detail
   has `alert_class` or `digest: true`) as `coord_event` observations.
 

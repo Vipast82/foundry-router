@@ -19,6 +19,9 @@ KNOWN = {
     "FOUNDRY_KEY": "Foundry key (media scope) for the media adapter Kilo starts; add FOUNDRY_KEY to the Kilo component's secrets so Kilo passes it on",
     "FOUNDRY_CLIENT_KEY": "Router key for this client's relay (operator scope): the router then "
                           "sees the stack and the operator chat can restart Kilo",
+    "ROUTER_DOWN_MAIL_PASSWORD": "Password of the mail account that tells you when the router does "
+                                 "not answer (Settings, Router down); kept only in the system's "
+                                 "own credential store",
 }
 
 

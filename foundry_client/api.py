@@ -412,19 +412,36 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
 
     @app.get("/api/secrets")
     def get_secrets():
+        from . import router_watch
         names = {s for c in mgr.cfg["components"].values() for s in c.get("secrets") or []}
-        return {"secrets": secrets.status(names), "help": secrets.KNOWN,
+        have = secrets.status(names)
+        if secrets.store_in_use() != "keyring":        # that one is never kept in a file
+            have.pop(router_watch.PASSWORD, None)
+        return {"secrets": have, "help": secrets.KNOWN,
                 "store": secrets.store_in_use(),
                 "file": secrets.secrets_file() if secrets.store_in_use() == "file" else ""}
 
     @app.put("/api/secrets/{name}")
     async def put_secret(name: str, request: Request):
         body = await request.json()
+        from . import router_watch
         try:
-            secrets.set_secret(name, str(body.get("value") or ""))
+            if name == router_watch.PASSWORD:      # only in the system's credential store
+                # (in a thread: it waits while an alert is being sent)
+                await asyncio.to_thread(mgr.router_watch.set_password, str(body.get("value") or ""))
+            else:
+                secrets.set_secret(name, str(body.get("value") or ""))
         except (ValueError, RuntimeError) as e:
             raise HTTPException(400, str(e)) from None
         return {"ok": True, "set": bool(body.get("value"))}
+
+    @app.get("/api/router-down")
+    def router_down():
+        return mgr.router_watch.view()
+
+    @app.post("/api/router-down/test")
+    def router_down_test():
+        return {"ways": mgr.router_watch.test()}
 
     @app.post("/api/secrets/import-legacy")
     def import_legacy():

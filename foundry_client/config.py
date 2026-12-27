@@ -160,6 +160,11 @@ DEFAULTS: dict[str, Any] = {
     # coordinator over ssh; listen = the address this API binds (0.0.0.0 inside a container,
     # whose port compose publishes on the slot host's 127.0.0.1 only).
     "lane": {"enabled": False, "root": "", "secrets_file": "", "listen": "127.0.0.1"},
+    # v0.181.407 (router_watch.py): who hears it when the router does not answer. The password of
+    # the mail account is the credential store's ROUTER_DOWN_MAIL_PASSWORD, never here
+    "router_down": {"enabled": True, "minutes": 10, "mail": False, "server": "",
+                    "security": "tls", "port": 465, "user": "", "sender": "", "to": "",
+                    "max_per_hour": 6},
 }
 
 LANE_LISTEN = ("127.0.0.1", "0.0.0.0", "::1", "::")
@@ -294,6 +299,9 @@ def validate(cfg: dict) -> list[str]:
     if isinstance(cfg.get("studio"), dict):
         from .studio import DEFAULTS as STUDIO_DEFAULTS, validate as studio_validate
         errs += studio_validate({**STUDIO_DEFAULTS, **cfg["studio"]})
+    if isinstance(cfg.get("router_down"), dict):
+        from .router_watch import validate as router_down_validate
+        errs += router_down_validate({**DEFAULTS["router_down"], **cfg["router_down"]})
     return errs
 
 

@@ -267,6 +267,10 @@ async def status(request: Request):
         "mcp_servers": [s.name for s in cfg.mcp_servers],
         # the web UI opens the first-run wizard (/ui/setup) while this is false
         "setup_completed": bool(cfg.setup.completed),
+        # v0.181.407: whether an alert reaches anybody who does not look here, and which critical
+        # ones nobody has read
+        "alerts": {"leaves_page": bool(cfg.alerts.enabled and svc.alerts.places(cfg.alerts)),
+                   "unread": [a["title"] for a in svc.alerts.unread()[:3]]},
     }
 
 
@@ -301,8 +305,9 @@ async def get_config(request: Request):
         for k in ("api_key", "caller_token"):
             if a.get(k):
                 a[k] = _mask(a[k])
-    if (cfg.get("alerts") or {}).get("webhook_token"):
-        cfg["alerts"]["webhook_token"] = _mask(cfg["alerts"]["webhook_token"])
+    for w in (cfg.get("alerts") or {}).get("ways") or []:
+        if w.get("webhook_token"):
+            w["webhook_token"] = _mask(w["webhook_token"])
     if (cfg.get("semantic_cache") or {}).get("embed_api_key"):
         cfg["semantic_cache"]["embed_api_key"] = _mask(cfg["semantic_cache"]["embed_api_key"])
     for m in cfg.get("mcp_servers") or []:
