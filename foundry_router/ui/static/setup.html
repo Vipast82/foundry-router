@@ -10,6 +10,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Foundry Router setup</title>
+<script src="/ui/look.js"></script>
 <link rel="stylesheet" href="/ui/forge.css?v=126">
 <style>
   /* v0.181.301: the shared palette (both themes), buttons, fields, pills, toast and focus
@@ -60,6 +61,7 @@
     .row > label { min-width:0; width:100%; }
   }
 </style>
+<link rel="stylesheet" href="/ui/styles.css?v=410">
 </head>
 <body>
 <header>
@@ -118,18 +120,25 @@ const busy = async (btn, fn) => {
 };
 
 // ---------------------------------------------------------------- theme
+let forgeTheme = "dark";
 function applyTheme(t) {
+  const s = window.Look && Look.paint();              // a style of the dashboard on this page (look.js): light and dark are its own
+  forgeTheme = t;
+  t = s ? s.mode : t;
   document.documentElement.dataset.theme = t;
-  try { localStorage.setItem("fr-theme", t); } catch (e) {}
-  $("#theme-btn").textContent = t === "light" ? "Dark" : "Light";
+  $("#theme-btn").textContent = t === "light" ? "Dark" : "Light"; $("#theme-btn").title = "";
+  if (window.Look) Look.button($("#theme-btn"));
 }
 (() => {
+  const setTheme = t => { try { localStorage.setItem("fr-theme", t); } catch (e) {} applyTheme(t); };     // chosen here, or how the page starts: kept for all pages
   // v0.181.405: "Same as the device" (chosen on the dashboard) holds on this page too, until somebody clicks here
   let saved = "", device = false; try { saved = localStorage.getItem("fr-theme") || ""; device = !!saved && localStorage.getItem("fr-theme-device") === saved; } catch (e) {}
   const osLight = window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches;
   const now = (!device && saved) || (osLight ? "light" : "dark");
-  applyTheme(now); try { if (device) localStorage.setItem("fr-theme-device", now); else localStorage.removeItem("fr-theme-device"); } catch (e) {}
-  $("#theme-btn").onclick = () => { try { localStorage.removeItem("fr-theme-device"); } catch (e) {} applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light"); };
+  setTheme(now); try { if (device) localStorage.setItem("fr-theme-device", now); else localStorage.removeItem("fr-theme-device"); } catch (e) {}
+  $("#theme-btn").onclick = () => { if (window.Look && Look.flip()) return; try { localStorage.removeItem("fr-theme-device"); } catch (e) {} setTheme(forgeTheme === "light" ? "dark" : "light"); };
+  // another tab or the device: shown here too, and never written back
+  if (window.Look) Look.hear(() => { let t = ""; try { t = localStorage.getItem("fr-theme"); } catch (e) {} applyTheme(t || forgeTheme); });
 })();
 
 // ---------------------------------------------------------------- steps

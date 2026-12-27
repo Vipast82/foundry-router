@@ -25,6 +25,7 @@
         integrity="sha384-HZZ/fukV+9G8gwTNjN7zQDG0Sp7MsZy5DDN6VfY3Be7V9dvQpEpR2jF2HlyFUUjU"
         crossorigin="anonymous" referrerpolicy="no-referrer" async
         onload="window.__sortableReady && window.__sortableReady()"></script>
+<script src="/ui/look.js"></script>
 <link rel="stylesheet" href="/ui/forge.css?v=126">
 <style>
   /* v0.181.301: the shared palette (both themes), buttons, fields, pills and focus come
@@ -356,6 +357,7 @@
   }
 </style>
 <link rel="stylesheet" href="/ui/kit.css?v=126">
+<link rel="stylesheet" href="/ui/styles.css?v=410">
 </head>
 <body>
 <header>
@@ -743,17 +745,24 @@ $("#login-form").addEventListener("submit", async ev => {
 $("#logout-btn").onclick = async () => { try { await api("logout", {method: "POST", body: {}}); } catch (e) {} location.reload(); };
 
 /* ======================================================================== theme */
+let forgeTheme = "dark";
 function applyTheme(t) {
+  const s = window.Look && Look.paint();              // a style of the dashboard on this page (look.js): light and dark are its own
+  forgeTheme = t;
+  t = s ? s.mode : t;
   document.documentElement.dataset.theme = t;
-  store("fr-theme", t);
   // v0.181.301 (UIUX-14): the button names the theme it switches to, as on /ui and /ui/setup
   $("#theme-btn").textContent = t === "light" ? "🌙 Dark" : "☀ Light";
   $("#theme-btn").title = t === "light" ? "Switch to the dark theme" : "Switch to the light theme";
+  if (window.Look) Look.button($("#theme-btn"));
 }
+const setTheme = t => { store("fr-theme", t); applyTheme(t); };       // chosen here, or how the page starts: kept for all pages
 // v0.181.405: "Same as the device" (chosen on the dashboard) holds on this page too, until somebody clicks here
-$("#theme-btn").onclick = () => { store("fr-theme-device", null); applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light"); };
+$("#theme-btn").onclick = () => { if (window.Look && Look.flip()) return; store("fr-theme-device", null); setTheme(forgeTheme === "light" ? "dark" : "light"); };
 { const kept = store("fr-theme"), device = !!kept && store("fr-theme-device") === kept, t = (!device && kept) || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
-  applyTheme(t); store("fr-theme-device", device ? t : null); }
+  setTheme(t); store("fr-theme-device", device ? t : null);
+  // another tab or the device: shown here too, and never written back
+  if (window.Look) Look.hear(() => applyTheme(store("fr-theme") || forgeTheme)); }
 
 /* ======================================================================== views */
 const VIEWS = ["ask", "routing", "settings", "rules", "queue", "tracks", "status", "quality", "walk", "pictures", "orders", "services", "memory", "prep"];

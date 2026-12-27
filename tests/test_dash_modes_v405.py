@@ -190,7 +190,7 @@ globalThis.localStorage = {getItem() { throw 1; }, setItem() { throw 1; }, remov
 @pytest.mark.parametrize("page", ["automation", "setup"])
 def test_the_other_pages_follow_the_device_too_until_somebody_clicks_there(tmp_path, page):
     html = (STATIC / f"{page}.html").read_text(encoding="utf-8")
-    code = html[html.index("function applyTheme(t)"):]
+    code = html[html.index('let forgeTheme = "dark";'):]
     code = code[:code.index("/* ====" if page == "automation" else "// -----")]
     if page == "automation":
         code = re.search(r"^function store\(.*$", html, re.M)[0] + code
@@ -216,7 +216,7 @@ def test_the_setting_takes_one_of_four_and_keeps_only_what_was_set(client):
     client.post(URL, json={"style": "metro"})
     assert json.loads(db.kv_get(store.SETTINGS_KEY)) == {"style": "metro"}      # a later start value still reaches this router
     for m in store.MODES:
-        assert client.post(URL, json={"mode": m}).json() == {"first_page": "Overview", "style": "metro", "mode": m}
+        assert client.post(URL, json={"mode": m}).json() == {"first_page": "Overview", "style": "metro", "mode": m, "pages": False}
     db.kv_set(store.SETTINGS_KEY, json.dumps({"mode": "x"}))
     assert client.get(URL).json()["mode"] == "own"
 

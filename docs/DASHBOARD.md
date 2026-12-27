@@ -25,6 +25,14 @@ style was drawn (Metro light, the others dark), until somebody changes it. Forge
 same button is the page's own theme button: the menu and the router's other pages, Automation and Setup too, go with it, and the
 router's setting does not touch it. The control center has a theme setting of its own.
 
+**The style on the router's other pages** (since v0.181.410). *On the router's other pages too*, at the end of the Style menu,
+gives the colours and fonts of the style that is shown to every tab of the router's page, Automation, Setup and the Control
+center. It is off until somebody switches it on. Only colours and fonts change: tables, forms and the order of a page stay. Good,
+warning and bad keep their own green, yellow and red, in a light or a dark version as the style is. The page's Light and Dark
+button then changes the style's version, and is switched off where a style has only one. High contrast in the Control center
+stays high contrast. The switch belongs to this browser; Customize, *For every browser*, has the same one for the browsers where nobody
+chose. The sign-in page, the pages for other accounts and the Foundry Client's own page stay Forge.
+
 **A closer look** (since v0.181.408). The buttons under the title open three more pages in the same style. A click on a name
 that is underlined with dots leads to the same place: a running request to its journey, a model to Engines, a tool server to
 Tools. A box of the map has *Look closer*. The browser's Back button leads back, and the address of a page can be kept, for example
@@ -83,7 +91,7 @@ apart by people who see no red or no green too, no box of the map over another a
 `GET /admin/api/dash/layouts` answers `{layouts: [{name, layout, at}], max}`. `POST` to it saves `{name, layout}`, with
 `replace: true` over one of the same name; `POST /admin/api/dash/layouts/delete` takes `{name}`. A layout is
 `{panels: [[name, width, height]], mini, gone, off, compact, wall}` and holds known names and sizes only.
-`GET` and `POST /admin/api/dash/settings`: `{first_page, style, mode}`, where `mode` is `own`, `light`, `dark` or `device`; what a `POST` leaves out stays as it is.
+`GET` and `POST /admin/api/dash/settings`: `{first_page, style, mode, pages}`, where `mode` is `own`, `light`, `dark` or `device` and `pages` is true for the style on the other pages too; what a `POST` leaves out stays as it is.
 
 The detail pages are in `ui/static/dash_deep.js`. Each is an entry in `VIEWS` (its panels, what it asks for and how often) and a
 drawing per panel in `BODY`; they use the variables of the style only, so a new style needs nothing for them.

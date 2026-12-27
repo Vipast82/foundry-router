@@ -108,6 +108,10 @@ checkout that runs with `docker compose`. Run this once in the router's folder o
 
     bash install/router-update.sh setup
 
+Without that service, one command there updates it each time, also as root:
+
+    bash install/router-update.sh now
+
 docs/ROUTER_UPDATE.md says what it does, who may start it and how it goes back. Use one way or the
 other for an update, not both at once. By hand, for an install made with `router.sh`:
 

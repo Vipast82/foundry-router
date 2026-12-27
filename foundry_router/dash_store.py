@@ -121,7 +121,8 @@ def settings(db) -> dict:
     first, style, mode = d.get("first_page"), d.get("style"), d.get("mode")
     return {"first_page": first if first in FIRST_PAGES else FIRST_PAGES[0],
             "style": style if style in STYLES else STYLES[0],
-            "mode": mode if mode in MODES else MODE_START}
+            "mode": mode if mode in MODES else MODE_START,
+            "pages": d.get("pages") is True}
 
 
 def _bad(text: str, status: int = 400) -> JSONResponse:
@@ -205,13 +206,14 @@ async def get_settings(request: Request):
 @router.post("/admin/api/dash/settings")
 async def set_settings(request: Request):
     """What holds for every browser: {first_page: "Overview" | "Dashboard", style: one of STYLES,
-    mode: one of MODES, both for the browsers where nobody chose}. What is not sent stays as it is."""
+    mode: one of MODES, pages: true for the style on the router's other pages too, all three for the
+    browsers where nobody chose}. What is not sent stays as it is."""
     svc = request.app.state.services
     try:
         b = await _body(request)
     except BadLayout as e:
         return _bad(str(e))
-    if set(b) - {"first_page", "style", "mode"}:
+    if set(b) - {"first_page", "style", "mode", "pages"}:
         return _bad("not a setting of the dashboard: " + _words(b))
     if "first_page" in b and b["first_page"] not in FIRST_PAGES:
         return _bad("first_page is one of: " + ", ".join(FIRST_PAGES))
@@ -219,7 +221,10 @@ async def set_settings(request: Request):
         return _bad("style is one of: " + ", ".join(STYLES))
     if "mode" in b and b["mode"] not in MODES:
         return _bad("mode is one of: " + ", ".join(MODES))
+    if "pages" in b and not isinstance(b["pages"], bool):
+        return _bad("pages is true or false")
     svc.db.kv_set(SETTINGS_KEY, json.dumps({**_load(svc.db, SETTINGS_KEY), **b}))      # only what somebody set
     new = settings(svc.db)
-    svc.db.log_event("info", "admin", f"the first page is {new['first_page']}, the dashboard's style {new['style']} ({new['mode']})")
+    svc.db.log_event("info", "admin", f"the first page is {new['first_page']}, the dashboard's style {new['style']} ({new['mode']}"
+                     f"{', on the other pages too' if new['pages'] else ''})")
     return JSONResponse(new, headers=_HEAD)

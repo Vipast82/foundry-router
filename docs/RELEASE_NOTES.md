@@ -1,3 +1,20 @@
+## v0.181.410 - The style on the router's other pages too
+
+The style you chose for the live dashboard can now be on the whole router: every tab of its page, Automation, Setup and the Control center (docs/DASHBOARD.md). **It is off until you switch it on: Dashboard, *Style*, "On the router's other pages too".**
+
+- **Colours and fonts only.** Tables, forms and the order of a page stay as they are. Good, warning and bad keep their green, yellow and red.
+- **All ten versions can be read:** the words, the links and the status colours are held to one measure on every ground, by a test.
+- **Light and dark:** the page's own button now changes the version of the style that is shown. Reactor and Night City are dark only, and the button says so.
+- **For every browser:** Customize has the same switch for the browsers where nobody chose. A page opens in its style at once.
+- **What stays Forge:** the sign-in page, the pages for other accounts, and the Foundry Client's own page. High contrast in the Control center stays high contrast.
+- **All open tabs agree:** a style or its version chosen in one tab is shown in the others, the live dashboard included. With "Match the system" the Control center follows the device at once, not only when it is opened.
+
+There is nothing to set up. Until you use the switch, every page looks as before.
+
+Tests: every word, link and status colour on every ground of a page in all ten versions of the styles, held to one measure. The code that chooses a page's style against the dashboard's own, for every combination of choices. The pages' theme code in Node with a stand-in browser: a style on and off, light and dark, two tabs, Back, the device's own change, a browser that keeps nothing. The switch in the Style menu and in Customize, and what the router accepts for it. In a real browser with made-up data: two tabs open at once, and every tab of the router's page, Automation, Setup and the Control center in the styles. Not tested: a real router's data. v0.181.410
+Independent review: one reviewer read the whole change. What was found is fixed and has tests. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.410
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on ff2d350: 15006 passed, 339 skipped, none failed, in 66 min 2 s. On Windows, on the same commit, the 156 test files that name a changed file or use a helper that does: 4542 passed, 3 skipped, none failed. The whole suite was not run on Windows for this release. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.410
+
 ## v0.181.409 - Alerts reach the phone away from home
 
 Your own ntfy can have a second address, one from outside, through a proxy of your own (docs/CONTROL_CENTER.md). **It is optional: without it everything stays as it is.** Nothing has to be connected again: topic, user, password and the tokens of the router and the Foundry Client stay.

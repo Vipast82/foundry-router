@@ -444,9 +444,9 @@ def test_the_page_loads_the_looks_from_the_router_alone(client):
 
 def test_the_routers_look_is_one_of_the_six_and_leaves_the_first_page_alone(client):
     url = "/admin/api/dash/settings"
-    assert client.get(url).json() == {"first_page": "Overview", "style": "forge", "mode": "own"}
+    assert client.get(url).json() == {"first_page": "Overview", "style": "forge", "mode": "own", "pages": False}
     assert client.post(url, json={"first_page": "Dashboard"}).status_code == 200
-    assert client.post(url, json={"style": "metro"}).json() == {"first_page": "Dashboard", "style": "metro", "mode": "own"}
+    assert client.post(url, json={"style": "metro"}).json() == {"first_page": "Dashboard", "style": "metro", "mode": "own", "pages": False}
     for bad in ("hologram", "", None, 3, ["metro"]):
         assert client.post(url, json={"style": bad}).status_code == 400
-    assert client.get(url).json() == {"first_page": "Dashboard", "style": "metro", "mode": "own"}
+    assert client.get(url).json() == {"first_page": "Dashboard", "style": "metro", "mode": "own", "pages": False}

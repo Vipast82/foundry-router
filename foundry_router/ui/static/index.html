@@ -10,6 +10,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Foundry Router</title>
+<script src="/ui/look.js"></script>
 <link rel="stylesheet" href="/ui/forge.css?v=126">
 <style>
 /* --- model profile ------------------------------------------------------- */
@@ -1036,8 +1037,8 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 .al-phone ol { flex:1 1 260px; margin:0; } .al-phone code { overflow-wrap:anywhere; }
 </style>
 <link rel="stylesheet" href="/ui/kit.css?v=126">
-<link rel="stylesheet" href="/ui/dash.css?v=408">
-<link rel="stylesheet" href="/ui/styles.css?v=408">
+<link rel="stylesheet" href="/ui/dash.css?v=410">
+<link rel="stylesheet" href="/ui/styles.css?v=410">
 </head>
 <body>
 <aside id="side" aria-label="Sections"></aside>
@@ -1068,7 +1069,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 
 <script src="/ui/kit.js?v=126"></script>
 <script src="/ui/update.js?v=404"></script>
-<script src="/ui/dash.js?v=408"></script>
+<script src="/ui/dash.js?v=410"></script>
 <script src="/ui/dash_looks.js?v=402"></script>
 <script src="/ui/dash_deep.js?v=408"></script>
 <script>
@@ -2809,7 +2810,7 @@ function palItems() {
   out.push({t: "Automation", s: GROUP_HELP.Automation || "", k: "page", go: () => { location.href = "/ui/automation"; }},
            {t: "Control center", s: "Live sprint progress, sessions and operator actions", k: "page", go: () => { location.href = "/ui/control"; }},
            {t: "Setup wizard", s: "Restore a backup, admin key, backends, personas, budgets, machines", k: "page", go: () => { location.href = "/ui/setup"; }},
-           {t: "Switch light or dark theme", s: "", k: "action", go: () => $("#theme-btn").click()},
+           {t: "Switch light or dark theme", s: "", k: "action", go: () => { const b = $("#theme-btn"); if (b.disabled) toast(b.title); else b.click(); }},
            {t: navMode() === "side" ? "Use top tabs" : "Use the side menu", s: "Where the sections are listed", k: "action",
             go: () => setNavMode(navMode() === "side" ? "top" : "side")});
   const n = _pal.names || {};
@@ -14821,10 +14822,15 @@ async function providerKeysCard() {
 function noted(k, v) {                                 // read a note of this browser, write it, or remove it (null)
   try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { return null; }
 }
+let forgeTheme = "dark";                               // the page's own: "light" | "dark"
+/* While a style of the dashboard is shown on the pages (look.js), light and dark are that style's. */
 function applyTheme(t) {
-  document.documentElement.dataset.theme = t;          // "light" | "dark"
-  const b = $("#theme-btn");
-  if (b) b.textContent = t === "light" ? "🌙 Dark" : "☀ Light";
+  forgeTheme = t;
+  const s = window.Look && Look.paint(), now = s ? s.mode : t, b = $("#theme-btn");
+  if (document.documentElement.dataset.theme !== now) document.documentElement.dataset.theme = now;      // the dashboard watches it
+  if (!b) return;
+  b.textContent = now === "light" ? "🌙 Dark" : "☀ Light"; b.title = "Toggle light / dark theme";
+  if (window.Look) Look.button(b);
 }
 const osTheme = () => window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 /* "Same as the device", chosen on the dashboard (v0.181.405). FOLLOW keeps the theme that was set last because of it. A choice
@@ -14836,7 +14842,8 @@ function setTheme(t) {                                 // "light" | "dark" | "de
   noted("fr-theme", now); noted(FOLLOW, t === "device" ? now : null);
   applyTheme(now);
 }
-const pageTheme = {get: () => ({now: document.documentElement.dataset.theme === "light" ? "light" : "dark", device: follows()}), set: setTheme};
+const pageTheme = {get: () => ({now: forgeTheme, device: follows()}), set: setTheme,
+  paint: (style, says) => { if (window.Look) { Look.paint(style, says); applyTheme(forgeTheme); } }};
 function initTheme() {
   // Dark is the default; honor a remembered choice, else the OS preference.
   setTheme(follows() ? "device" : noted("fr-theme") || osTheme());
@@ -14846,8 +14853,8 @@ function initTheme() {
   const heard = () => { const t = noted("fr-theme"); if (t) applyTheme(t); };
   addEventListener("storage", e => { if (e.key === "fr-theme" || e.key === FOLLOW) heard(); });
   addEventListener("pageshow", e => { if (e.persisted) heard(); });
-  $("#theme-btn").onclick = () =>
-    setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+  if (window.Look) Look.hear(() => applyTheme(forgeTheme));
+  $("#theme-btn").onclick = () => { if (!(window.Look && Look.flip())) setTheme(forgeTheme === "light" ? "dark" : "light"); };
 }
 
 function setLogo(dataUri) {

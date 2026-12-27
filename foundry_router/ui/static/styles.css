@@ -43,6 +43,7 @@
   --bg: #f7faf3; --panel: #fdfefab8; --panel-2: #f4f8f0; --raised: #fdfefa; --line: #a9c4ae; --line-2: #7d9c84; --field: #fdfefa; --field-line: #5d7a65;
   --fg: #16241b; --fg-2: #415647; --dim: #415647; --accent: #16241b; --accent-2: #8a3b00; --on-accent: #f7faf3; --focus: #8a3b00;
   --d-m: #945900; --d-t: #0b6350; --d-r: #345ed1; --d-tk: #cfdfd1; --d-bad: #a81e18; --d-ok: #17663a; --d-nb: #fdfefa; }
+:root[data-look="metro"],
 [data-look="metro"] { color-scheme: light;
   --bg: #e9edf1; --panel: #ffffff; --panel-2: #ffffff; --raised: #ffffff; --line: #d3dae1; --line-2: #aab5c0; --field: #ffffff; --field-line: #6d7d8c;
   --fg: #14202b; --fg-2: #506070; --dim: #506070; --accent: #14202b; --accent-2: #14202b; --on-accent: #ffffff; --focus: #1769c2;
@@ -53,6 +54,18 @@
   --bg: #0d151d; --panel: #16212c; --panel-2: #1d2a37; --raised: #1d2a37; --line: #2a3947; --line-2: #44586b; --field: #0d151d; --field-line: #6f879d;
   --fg: #e6edf4; --fg-2: #9fb0c0; --dim: #9fb0c0; --accent: #e6edf4; --accent-2: #e6edf4; --on-accent: #14202b; --focus: #ffc65c;
   --d-m: #f28136; --d-t: #2f8aee; --d-r: #e588c6; --d-tk: #2a3947; --d-bad: #ff8a7e; --d-ok: #6cc47c; --d-nb: #16212cd9; }
+/* A whole page in a style (v0.181.410, look.js): what forge.css has and the dashboard does not need. Panels let no ground
+   through, for there is a table on them; and where the accent is as white or black as the words, a link gets a colour. What says good, warning and bad is Forge's, light or dark as the style is. */
+:root[data-look] { --shade: 0, 0, 0; --hi: #ffffff0a; }
+:root[data-look][data-mode="light"] { --shade: 30, 40, 60; --hi: #ffffffe6; }
+:root[data-look="reactor"] { --glow-rgb: 55, 200, 242; }
+:root[data-look="city"] { --glow-rgb: 255, 111, 184; }
+:root[data-look="glass"][data-mode="dark"] { --panel: #1d2550; --accent: #ffd45e; --accent-2: #9cc4ff; --glow-rgb: 255, 212, 94; --bad: #ff9d92; --claude: #f0a47f; --local: #a9bbe6; --other: #c4b9aa; }
+:root[data-look="glass"][data-mode="light"] { --panel: #fafbff; --line: #c9d2ec; --accent: #3346b8; --accent-2: #a13d00; --glow-rgb: 51, 70, 184; --claude: #a84f23; --chatgpt: #1b6e53; }
+:root[data-look="terminal"][data-mode="dark"] { --glow-rgb: 99, 224, 141; }
+:root[data-look="terminal"][data-mode="light"] { --panel: #fdfefa; --accent: #8a3b00; --accent-2: #0b6350; --on-accent: #ffffff; --glow-rgb: 138, 59, 0; }
+:root[data-look="metro"][data-mode="light"] { --accent: #1662b5; --accent-2: #a21f7d; --glow-rgb: 23, 105, 194; --claude: #a84f23; --chatgpt: #1b6e53; }
+:root[data-look="metro"][data-mode="dark"] { --accent: #7db8f7; --accent-2: #f0a9d6; --glow-rgb: 125, 184, 247; --bad: #ff8a7e; }
 /* the small picture of Forge, also while another look is shown */
 .d-pic[data-look="forge"] { --bg: #14110e; --fg: #ebe5db; --accent: #ff8a1e; --d-m: #e07a14; --d-t: #4aa6de; --d-r: #d56a9a; }
 .d-pic[data-look="forge"][data-mode="light"] { --bg: #eef0ed; --fg: #1d211e; --accent: #9c4805; --d-m: #b4560a; --d-t: #1f6fa8; --d-r: #a83a70; }

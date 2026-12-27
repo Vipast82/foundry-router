@@ -25,7 +25,7 @@ import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .. import __version__
 from ..db import utcnow
@@ -224,6 +224,18 @@ async def ui_dash_deep_js():
 async def ui_styles_css():
     return FileResponse(STATIC_DIR / "styles.css", media_type="text/css",
                         headers={"cache-control": "no-cache"})
+
+
+# v0.181.410: the dashboard's style on the other pages. What the router says for the browsers where
+# nobody chose stands in front, so no page is drawn in one style and then in another. The words come
+# from the lists in dash_store.py, never from what was stored.
+@router.get("/ui/look.js")
+async def ui_look_js(request: Request):
+    from ..dash_store import settings
+    s = settings(request.app.state.services.db)
+    says = json.dumps({k: s[k] for k in ("style", "mode", "pages")})
+    return Response(f"window.__look = {says};\n" + (STATIC_DIR / "look.js").read_text(encoding="utf-8"),
+                    media_type="text/javascript", headers={"cache-control": "no-cache"})
 
 
 FONTS = ("ChakraPetch-Regular.ttf", "ChakraPetch-SemiBold.ttf", "Oxanium.ttf", "Manrope.ttf",
