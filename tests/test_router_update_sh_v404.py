@@ -328,7 +328,7 @@ def test_an_image_that_does_not_load_is_not_used(m):
 
 def test_no_room_for_the_copy(m):
     refused(m, "no room for the copy", STUB_SPARE=1 << 60)
-    assert "Data -> Storage" in m.out
+    assert "Logs -> Storage" in m.out
 
 
 def test_without_a_copy_only_when_asked_for_here(m):

@@ -166,6 +166,10 @@ class Manager:
         self.updater = Updater(self)
         from .client_requests import RequestQueue
         self.requests = RequestQueue(self)
+        # v0.181.411: what takes the room here, measured once a day (the router's Storage page)
+        from .disk import DiskReport
+        self.disk = DiskReport(lambda: self.cfg, lambda: expand(self.cfg["client"]["state_dir"]), self.stop_evt,
+                               clock, event=self._event)
         from .resources import ResourceWatch
         self.resources = ResourceWatch(
             lambda: self.cfg.get("resources") or {},
@@ -305,6 +309,7 @@ class Manager:
             try:
                 self.link.poll()
                 self.router_watch.tick()
+                self.disk.maybe_start()
                 cl = self.cfg["client"]
                 if cl.get("update_check", True) and self.clock() >= next_update:
                     self.update.poll()

@@ -1,3 +1,25 @@
+## v0.181.411 - Every machine's disk on one page
+
+A new tab, **Logs, Storage** (docs/STORAGE.md): for the router, the workstation, each slot and the training archive it says how much is free, what takes the room, how fast it grows and when it is full. **It looks and warns. It deletes nothing.**
+
+To see Docker's part of the router's disk too, run this once after the update, as root in the router's folder:
+
+```bash
+bash install/router-storage.sh setup
+```
+
+- **What takes the room, by name:** the router's databases and training files, Docker's images and build cache, what each container wrote, each sprint's folder, the game's history, Kilo's sessions, Docker's disk file. With the change of a week beside it.
+- **What cannot be measured says so,** with the reason, and is never shown as 0.
+- **When it is full:** a date after 14 days with a reading. A dataset that comes and goes, one large folder or one large clean-up makes no date.
+- **Alerts** as the new class "storage", on your phone if you have it connected: less than two weeks left, under the limit for free room, or something over a limit you gave it. They are on. Only a fresh reading raises one, never an old or a missing one.
+- **The workstation is measured by the Foundry Client** once a day, in small steps with a rest after each. It needs the Client of this release; until then only its free room is shown.
+- **No new port and no new key** on any machine, and the router does not get Docker's socket. The script on the router's machine only measures; `remove` takes it away again.
+- **The Storage card of the Data tab is here now,** with the same buttons and settings.
+
+Tests: a machine that is silent, a file of the script that is missing, old, half written or too large, a full disk, one day that jumps. The date over 90 days with many random starts: a dataset that comes and goes, a large folder that appears, a large clean-up, alone and all together. The script with stand-ins for Docker, systemd and a `du` that knows little, set up twice and removed. The Foundry Client's walk on real folders: links, long paths, folders that cannot be read, a share that does not answer. Every setting through the page's own address. In a real browser with made-up data: the page set up and not set up, light and dark, wide and on a phone. Not tested: a real router machine, a real archive that hangs. v0.181.411
+Independent review: one reviewer read the whole change. What was found is fixed and has tests. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.411
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on aeba27b: 15097 passed, 340 skipped, 1 failed, in 1 h 46 min. The one that failed is a rule for the code: the Foundry Client asks which system it runs on through one module only, and the new file asked by itself. It asks through that module now (7bbf352, four lines), and the 26 test files that name it, the Foundry Client's manager or the new page ran again on both systems: Linux 688 passed, 2 skipped, Windows 689 passed, 1 skipped, none failed. On Windows, on aeba27b, the 393 test files that name a changed file or use a helper that does: 9339 passed, 114 skipped, none failed. The whole suite was not run on Windows for this release. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.411
+
 ## v0.181.410 - The style on the router's other pages too
 
 The style you chose for the live dashboard can now be on the whole router: every tab of its page, Automation, Setup and the Control center (docs/DASHBOARD.md). **It is off until you switch it on: Dashboard, *Style*, "On the router's other pages too".**

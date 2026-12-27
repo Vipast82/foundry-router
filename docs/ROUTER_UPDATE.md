@@ -47,7 +47,7 @@ An update started with `now` and stopped by hand (Ctrl-C, a lost connection) is 
 
 ## The copy
 
-The page says before the click what the copy holds, how large it will be and what is free. **Without room there is no update from the page**; it says how much is missing. The main database often holds more empty pages than data: Data -> Storage shrinks it.
+The page says before the click what the copy holds, how large it will be and what is free. **Without room there is no update from the page**; it says how much is missing. The main database often holds more empty pages than data: Logs -> Storage shrinks it.
 
 - In it: the databases that lie directly in the data folder, and everything in the settings folder. A database is copied without its empty pages where that changes nothing in it, else as it is.
 - **Not in it:** the folders inside the data folder, such as the training records and the media files. The page names them. An update does not copy them, and going back leaves them as they are then.

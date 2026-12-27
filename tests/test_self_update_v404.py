@@ -246,7 +246,7 @@ def test_no_answer_from_github_keeps_what_was_known(u, monkeypatch):
     ({"beat": 1}, "no_helper", "does not answer"),
     ({"stuck": "A person has to look"}, "stuck", "person"),
     ({"blocked": "chmod o-w it first"}, "blocked", "chmod"),
-    ({"free_kb": 1000}, "no_room", "are missing. Shrink the database on Data -> Storage"),
+    ({"free_kb": 1000}, "no_room", "are missing. Shrink the database on Logs -> Storage"),
     ({"docker_free_kb": 1000}, "no_room", "Docker's disk"),
     ({"last": {"state": "working", "step": "build", "at": time.time() + 60}}, "under_way", "under way")])
 def test_what_stands_in_the_way_is_said(u, how, code, words):

@@ -1939,7 +1939,7 @@ def _shrinking_training():
     if not storage.touches_training():
         return None
     s = storage._state
-    return JSONResponse({"error": f"{s.get('label')} is being shrunk (Logs -> Data -> Storage); "
+    return JSONResponse({"error": f"{s.get('label')} is being shrunk (Logs -> Storage); "
                                   f"try again when it has finished"}, status_code=409)
 
 
@@ -3115,7 +3115,7 @@ async def data_prune(request: Request):
     return {"ok": True, "pruned": pruned, "archive": summary}
 
 
-# ---- disk space (Logs -> Data -> Storage, v0.181.282) ------------------------------
+# ---- disk space (Logs -> Storage, v0.181.282) ------------------------------
 
 @router.get("/admin/api/storage")
 async def storage_report(request: Request, refresh: int = 0):
@@ -3123,6 +3123,41 @@ async def storage_report(request: Request, refresh: int = 0):
     give back, folder sizes, the shrink running now and the last ones."""
     from .. import storage
     return await asyncio.to_thread(storage.report, _svc(request), bool(refresh))
+
+
+@router.get("/admin/api/storage/machines")
+async def storage_machines(request: Request):
+    """v0.181.411: every machine's disk, what takes the room, its pace, and the limits (disks.py)."""
+    from .. import disks
+    return await asyncio.to_thread(disks.report, _svc(request))
+
+
+STORAGE_KEYS = ("alerts", "forecast_alert_days", "free_limit_default_gb", "free_limit_gb", "item_limits_gb")
+
+
+@router.post("/admin/api/config/storage")
+async def set_storage(request: Request):
+    """The alerts and limits of the Storage page. A limit of 0 for a thing takes it away; for a
+    machine it means no alert."""
+    from ..config import StorageConfig
+    from ..errors import describe_exception
+    svc = _svc(request)
+    body = await request.json()
+    if not isinstance(body, dict) or not body or any(k not in STORAGE_KEYS for k in body):
+        return JSONResponse({"error": "only these can be set: " + ", ".join(STORAGE_KEYS)}, status_code=400)
+    try:
+        new = StorageConfig.model_validate({**svc.config_store.config.storage.model_dump(), **body})
+    except ValueError as e:
+        return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    new.item_limits_gb = {k: v for k, v in new.item_limits_gb.items() if v}
+
+    def mutate(raw):
+        raw["storage"] = new.model_dump()
+    try:
+        cfg = svc.config_store.save(mutate)
+    except Exception as e:                                        # noqa: BLE001
+        return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    return {"ok": True, "storage": cfg.storage.model_dump()}
 
 
 @router.post("/admin/api/storage/shrink")
@@ -3152,7 +3187,7 @@ async def set_data_retention(request: Request):
     body = await request.json()
     updates = {k: v for k, v in body.items() if k in (
         "days", "prune_interval_minutes",
-        # v0.181.282 storage settings (Logs -> Data -> Storage)
+        # v0.181.282 storage settings (Logs -> Storage)
         "auto_shrink", "shrink_min_mb", "shrink_min_pct", "shrink_full_hour",
         "shrink_full_main", "warn_free_gb", "warn_used_pct",
         # v0.181.297: prune even with no verified archive copy (training_vault.py)

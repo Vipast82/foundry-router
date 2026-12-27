@@ -86,6 +86,7 @@ CLASS_LABELS = {
     "usage": "Subscription usage: history read again, the week used up too fast",
     "money": "Calls paid per use: the first of a day, and shares of the limit",
     "router": "The router itself: its updates and where its releases come from",
+    "storage": "Disks: one is nearly full or will be soon, or something is over its limit",
 }
 MAX_ATTEMPTS = 6
 RETRY_BASE_S = 30
@@ -292,6 +293,8 @@ class AlertService:
             return "money"
         if kind in ("router_update", "release_copy", "release_source"):
             return "router"
+        if kind == "storage":                      # v0.181.411: disks.py
+            return "storage"
         if kind == "training":                     # v0.181.297: training_alerts.py
             return "training"
         if kind == "approval":
@@ -425,8 +428,8 @@ class AlertService:
     def link(self, cfg: AlertsConfig, cls: str) -> str:
         if not cfg.page_url:
             return ""
-        return cfg.page_url + ("#" + quote("Alerts & digest") if cls in HERE and "#" not in
-                               cfg.page_url else "")
+        to = "Storage" if cls == "storage" else "Alerts & digest" if cls in HERE else ""
+        return cfg.page_url + ("#" + quote(to) if to and "#" not in cfg.page_url else "")
 
     def _hour(self, way: AlertWay) -> list:
         """When the e-mails of the last hour went out."""

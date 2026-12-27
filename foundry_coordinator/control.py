@@ -544,7 +544,8 @@ class ControlChannel:
         st["slots"] = {
             sid: {"lanes": s.get("lanes") is True, "os": str(s.get("os") or "linux"),
                   "studio": str(s.get("studio") or "container"),
-                  **{k: (kept.get(sid) or {})[k] for k in ("disk_pct", "foundry", "behind",
+                  **{k: (kept.get(sid) or {})[k] for k in ("disk_pct", "free_gb", "total_gb",
+                                                           "disk_at", "foundry", "behind",
                                                            "image", "image_created",
                                                            "image_pending", "specs",
                                                            "account",
@@ -578,7 +579,8 @@ class ControlChannel:
             import shutil
             du = shutil.disk_usage(str(P.profile.workspace))
             st["junction"] = {"disk_pct": round(du.used * 100 / du.total) if du.total else None,
-                              "free_gb": round(du.free / 2 ** 30, 1)}
+                              "free_gb": round(du.free / 2 ** 30, 1),
+                              "total_gb": round(du.total / 2 ** 30, 1)}
         except Exception:                                         # noqa: BLE001
             st["junction"] = {}
         try:

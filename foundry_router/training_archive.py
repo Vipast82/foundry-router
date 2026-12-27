@@ -96,6 +96,14 @@ class Folder:
         except OSError:
             return None
 
+    def room(self) -> tuple:
+        """(free, total) bytes, or (None, None)."""
+        try:
+            u = shutil.disk_usage(self.root)
+            return u.free, u.total
+        except OSError:
+            return None, None
+
     def same(self, rel: str, size: int, mtime: float) -> bool:
         t = self.root / rel
         try:
@@ -198,6 +206,14 @@ class Smb:
         self.user, self.password = user.strip(), password
         self._c = client                              # injected by tests
         self._ready = False
+
+    def room(self) -> tuple:
+        """(free, total) bytes, or (None, None)."""
+        try:
+            v = self._client().stat_volume(self._p())
+            return int(v.caller_available_size), int(v.total_size)
+        except Exception:                                         # noqa: BLE001
+            return None, None
 
     def describe(self) -> str:
         return f"\\\\{self.server}\\{self.share}" + (f"\\{self.sub}" if self.sub else "")

@@ -44,6 +44,7 @@ MAIL_WORDS = {
     "usage": ("A subscription's usage needs a look", "Open the page, Alerts & digest."),
     "money": ("Calls paid per use", "Open the page, Alerts & digest."),
     "router": ("The router has a problem of its own", "Open the page: it says which."),
+    "storage": ("A disk needs a look", "Open the page, Logs -> Storage."),
     "digest": ("The daily digest is ready", "It is on the page."),
     "test": ("Test message", "If you can read this, alerts by e-mail work."),
 }

@@ -948,6 +948,10 @@ class ControlCenter:
             if isinstance(payload.get("specs"), dict):
                 from .machine_specs import summary as _spec_summary
                 detail["specs"] = _spec_summary(payload["specs"])
+            # v0.181.411: its disks and what takes the room (disks.py)
+            if isinstance(payload.get("disk"), list):
+                from .disks import clean_report
+                detail["disk"] = clean_report(payload["disk"], self.clock())
             # Team Lead 5: the MCP servers Kilo can see here and the service registry
             mcp = payload.get("mcp")
             detail["mcp"] = [

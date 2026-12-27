@@ -35,6 +35,13 @@
 .pf-dim { color: var(--dim, #999); }
 .pf-tie { color: var(--dim, #999); font-weight: 400; }
 .pf-win { color: var(--ok, #6c7); font-weight: 600; }
+.ds-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr)); gap: 14px; align-items: start; margin-bottom: 14px; }
+.ds-grid .card { margin: 0; min-width: 0; }
+.ds-bar { height: 10px; border-radius: 5px; background: var(--raised, #333); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+.ds-bar i { display: block; height: 100%; } .ds-bar i.ok { background: var(--ok); } .ds-bar i.warn { background: var(--warn); } .ds-bar i.bad { background: var(--bad); }
+.ds-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; } .ds-line .hint { margin: 0; }
+.ds-name { overflow-wrap: anywhere; min-width: 110px; } .ds-name .hint { margin: 0; } .ds-over td { background: var(--bad-bg); }
+.ds-set { display: flex; gap: 10px 16px; align-items: center; flex-wrap: wrap; } .ds-set .hint { margin: 0; }
 .pf-lose { color: var(--bad, #e55); font-weight: 600; }
 table.pf-grid { width: auto; max-width: 560px; }
 table.pf-grid td, table.pf-grid th { text-align: center; padding: 4px 8px; font-size: 12px; }
@@ -2591,6 +2598,7 @@ const TABS = {
   "Events":         tabEvents,
   "Dev Log":        tabDevLog,
   "Data":           async () => { await tabData(); await backupCard(); },
+  "Storage":        tabStorage,
   "Training":       tabTraining,
   "Clients & Keys": tabClients,
   "Secrets":        async () => { await tabSecrets(); await providerKeysCard(); },
@@ -2618,7 +2626,7 @@ const GROUPS = [
   ["Fleet",       ["Fleet", "Fleet setup"]],
   ["Tools & MCP", ["Tools", "MCP Servers", "MCP Metrics", "Agents"]],
   ["Labs",        ["Research", "Benchmark", "Evals"]],
-  ["Logs",        ["Usage Log", "Events", "Dev Log", "Data", "Training"]],
+  ["Logs",        ["Usage Log", "Events", "Dev Log", "Data", "Storage", "Training"]],
   ["Access",      ["Machines", "Git servers", "Clients & Keys", "Secrets", "Helpers & Limits", "Agent assignments", "Users"]],
   // the workstation app: download, connected clients, install guide
   ["Client",      ["Client"]],
@@ -2656,7 +2664,7 @@ const TAB_HELP = {
   Tools: "Tools available to models.", "MCP Servers": "Connected MCP servers.", "MCP Metrics": "MCP call counts, errors and context cost.",
   Agents: "Configured agents and their runs.", Research: "Web research settings.", Evals: "Persona evaluation runs and scores.",
   "Usage Log": "Every request Foundry handled.", Events: "System events and warnings.", "Dev Log": "Application log lines.",
-  Data: "Export, prune or clear stored data.", Training: "Captured training data.",
+  Data: "Export, prune or clear stored data.", Storage: "Every machine's disk: what takes the room, how fast it grows, when it is full, and an alert before that.", Training: "Captured training data.",
   Fleet: "One table of every workstation and slot: system, version, disk, lanes, tunnel and what runs there, with what does not fit together.",
   "Fleet setup": "How the router, the junction (main workstation) and the slots fit, and the setup steps in order, ticked from live state.",
   "Clients & Keys": "Client keys and their scopes.", "Helpers & Limits": "Helper capacity, budgets and limits.",
@@ -10340,14 +10348,13 @@ const _tsText = v => v == null || v === "" ? "" : typeof v === "number"
   ? new Date(v * 1000).toISOString().slice(0, 16).replace("T", " ")
   : String(v).slice(0, 16).replace("T", " ");
 
-// Logs -> Data -> Storage (v0.181.282, storage.py): free disk on the data folder,
-// each database's size and the space pruning freed inside it, giving that space
+// Logs -> Storage, the router's databases (v0.181.282, storage.py): each one's size and the space pruning freed inside it, giving that space
 // back (in steps, or a one-time rewrite), folder sizes and the settings.
 const _sz = b => b == null ? "—" : b >= 1e9 ? (b / 1e9).toFixed(b >= 1e11 ? 0 : 1) + " GB"
   : b >= 1e6 ? (b / 1e6).toFixed(0) + " MB" : b >= 1e3 ? (b / 1e3).toFixed(0) + " KB" : b + " B";
 
 function storageCard(s) {
-  if (!s || s.error) return `<div class="card"><h3 style="margin-top:0">Storage</h3><p class="hint">${esc((s && s.error) || "not available")}</p></div>`;
+  if (!s || s.error) return `<div class="card"><h3 style="margin-top:0">The router's databases</h3><p class="hint">${esc((s && s.error) || "not available")}</p></div>`;
   const dk = s.disk || {}, st = s.shrink || {}, cfg = s.settings || {};
   const pct = dk.used_pct != null ? dk.used_pct : null;
   const diskLine = dk.error ? `<span style="color:var(--bad)">${esc(dk.error)}</span>`
@@ -10387,7 +10394,7 @@ function storageCard(s) {
   const hours = [-1, ...Array.from({length: 24}, (_, i) => i)].map(h =>
     `<option value="${h}" ${+cfg.shrink_full_hour === h ? "selected" : ""}>${h < 0 ? "only on request" : String(h).padStart(2, "0") + ":00"}</option>`).join("");
   return `<div class="card" id="st-card" data-live="${running || s.scanning || !(f.top || f.error) ? 1 : 0}">
-    <h3 style="margin-top:0">Storage</h3>
+    <h3 style="margin-top:0">The router's databases</h3>
     <p>${diskLine} <button class="act" id="st-refresh" title="Measure the databases and walk the folders again">Refresh</button></p>
     ${s.low ? `<p style="color:var(--bad)">Low disk space: ${esc(s.low)}</p>` : ""}
     <p class="hint">Pruning deletes old rows, but a database keeps the freed space inside its file for new rows. <b>Free inside</b> is space that can go back to the disk. A database made before v0.181.282 needs one rewrite (VACUUM) to switch to giving space back in steps. The rewrite needs room for about twice its live data, and for the router's database every request waits while it runs.</p>
@@ -10415,14 +10422,19 @@ function bindStorageCard() {
   // while a shrink runs (or the folders are still being measured) the card refreshes itself
   if ($("#st-card").dataset.live === "1") {
     const h = location.hash;
-    setTimeout(() => { if (location.hash === h && $("#st-card")) render(); }, 4000);
+    const again = () => setTimeout(() => {
+      if (location.hash !== h || !$("#st-card")) return;
+      if ($("#main").dataset.typed) again(); else render();      // never over something half typed
+    }, 4000);
+    again();
   }
   const shrink = async body => {
+    keepTyped(_dsNone);
     try { const r = await api("storage/shrink", {method: "POST", body});
           toast(body.stop ? "Stopping after this step" : "Started: " + (r.shrink.label || "")); render();
     } catch (e) { toast(e.message, true); }
   };
-  $("#st-refresh").onclick = async () => { await api("storage?refresh=1").catch(() => null); render(); };
+  $("#st-refresh").onclick = async () => { keepTyped(_dsNone); await api("storage?refresh=1").catch(() => null); render(); };
   if ($("#st-stop")) $("#st-stop").onclick = () => shrink({stop: true});
   document.querySelectorAll(".st-go").forEach(b => b.onclick = () => shrink({key: b.dataset.k}));
   document.querySelectorAll(".st-full").forEach(b => b.onclick = () => {
@@ -10430,22 +10442,109 @@ function bindStorageCard() {
     if (!confirm(`Rewrite ${b.dataset.k} once (VACUUM)?\n\nIt gives back all the free space inside the file and switches it to giving space back in steps from then on. It takes about ${b.dataset.min} min and needs ${_sz(+b.dataset.need)} free while it runs.${main ? "\n\nThis is the router's own database: every request waits for it until the rewrite is done." : "\n\nCapture keeps working (records queue); the dataset preparation and the archive copy wait."}`)) return;
     shrink({key: b.dataset.k, full: true});
   });
-  $("#st-save").onclick = () => run(api("config/data_retention", {method: "POST", body: {
+  $("#st-save").onclick = () => { keepTyped(_dsOfBase); run(api("config/data_retention", {method: "POST", body: {
     auto_shrink: $("#st-auto").checked, shrink_min_mb: +$("#st-mb").value || 0,
     shrink_min_pct: +$("#st-pct").value || 0, shrink_full_hour: +$("#st-hour").value,
     shrink_full_main: $("#st-main").checked, warn_free_gb: +$("#st-gb").value || 0,
-    warn_used_pct: +$("#st-wpct").value || 0}}));
+    warn_used_pct: +$("#st-wpct").value || 0}})); };
+}
+
+// Logs -> Storage (v0.181.411, disks.py): every machine's disk, what takes the room, its pace.
+const _szd = b => !b ? "±0" : (b > 0 ? "+" : "−") + _sz(Math.abs(b));
+function diskPace(m) {
+  const f = m.forecast || {}, day = f.per_day ? `${_sz(f.per_day)} a day` : "";
+  if (f.state === "old") return m.at ? `The last reading is from ${esc(fleetAgo(m.at))}, so there is no date.` : "No reading with a time yet, so there is no date.";
+  if (f.state === "wait") return `When it is full: not enough readings yet (${f.have} of ${f.need} days).`;
+  if (f.state === "grows") return `Grows by about ${day}: <b>full in about ${f.days} day${f.days === 1 ? "" : "s"}</b>.`;
+  return f.per_day >= 5e7 ? `Grows by about ${day}; that is more than a year of room.` : "It does not grow.";
+}
+function diskCard(m, s) {
+  const pct = m.used_pct == null ? null : Number(m.used_pct) || 0, bad = m.low, cls = bad ? "bad" : pct >= 85 ? "warn" : "ok", h = m.host;
+  const used = (m.days || []).map(d => d[1] / 1e9);
+  const color = getComputedStyle(document.body).getPropertyValue("--accent").trim() || "#e8833a";
+  const rows = (m.items || []).map(i => `<tr${i.over ? ' class="ds-over"' : ""}><td class="ds-name">${i.part ? '<span class="hint" title="Not more on top: another line of this list holds it already">part of another line · </span>' : ""}${esc(i.label)}${
+      i.error ? `<div style="color:var(--bad);font-size:var(--fs-12)">could not measure: ${esc(i.error)}</div>` : ""}</td>
+    <td class="nw">${i.error ? "?" : `<b>${_sz(i.bytes)}</b>`}${i.over ? '<br><span class="pill bad" style="margin:2px 0 0">over its limit</span>' : ""}</td>
+    <td class="nw hint" title="${m.since ? "Since " + esc(m.since) : ""}">${i.change == null ? "—" : _szd(i.change)}</td>
+    <td class="nw"><input class="ds-item" type="text" inputmode="decimal" pattern="\\s*[0-9]*[.,]?[0-9]*\\s*" style="width:52px" data-k="${esc(m.id + "|" + i.key)}" value="${i.limit_gb || ""}" placeholder="none" aria-label="Alert when ${esc(i.label)} takes more than so many GB"></td></tr>`).join("");
+  const setup = `<pre class="mono" style="margin:4px 0 0;white-space:pre-wrap">bash install/router-storage.sh setup</pre>`;
+  const own = s.free_limit_gb[m.id];
+  return `<div class="card ds-card" data-m="${esc(m.id)}">
+    <h3 style="margin-top:0">${esc(m.name)}${m.project ? ` <span class="hint" style="font-weight:400">slot of ${esc(m.project)}</span>` : ""}</h3>
+    ${pct == null ? `<p><span class="pill">not known</span></p>` : `<div class="ds-bar" role="img" aria-label="${pct}% used"><i class="${cls}" style="width:${Math.min(100, pct)}%"></i></div>
+    <p style="margin:6px 0">${m.free != null ? `<b>${_sz(m.free)}</b> free${m.total ? ` of ${_sz(m.total)}` : ""}` : "free room not known"}
+      <span class="pill ${cls}">${pct}% used</span>${m.where ? ` <span class="hint mono">${esc(m.where)}</span>` : ""}</p>`}
+    <p style="margin:6px 0">${diskPace(m)}</p>
+    ${used.length > 2 ? `<div class="ds-line">${sparkline(used, color, "GB", 260, 40)}<span class="hint">used, last ${used.length} days with a reading</span></div>` : ""}
+    ${m.last_cleanup ? `<p class="hint">Last clean-up: ${esc(m.last_cleanup.label)}, ${_sz(m.last_cleanup.freed)} given back, ${esc(_tsText(m.last_cleanup.at))}.</p>` : ""}
+    ${h && h.state === "none" ? `<div class="pf-waiting"><b>Docker's part is not set up yet.</b> Images, the build cache and what the containers write are not measured. Once, on the router's machine, as root in the router's folder:${setup}</div>` : ""}
+    ${h && h.state === "old" ? `<div class="pf-waiting"><b>Docker's part is old</b>: measured ${esc(fleetAgo(h.at))}. On the router's machine: <span class="mono">bash install/router-storage.sh status</span></div>` : ""}
+    ${h && h.state !== "none" && h.old_helper ? `<div class="pf-waiting">The script on the router's machine is older than this router. Run it again there:${setup}</div>` : ""}
+    ${(m.notes || []).map(n => `<p class="hint">${esc(n)}</p>`).join("")}
+    ${rows ? `<div class="tscroll"><table><tr><th>what</th><th>size</th><th title="Against the oldest reading of the last 8 days">week</th><th title="An alert when it takes more than this">limit GB</th></tr>${rows}</table></div>${m.left_out > 0 ? `<p class="hint">and ${m.left_out} smaller ones</p>` : ""}`
+           : m.kind === "slot" ? '<p class="hint">Only its free room: what takes the room on a slot is not measured.</p>' : ""}
+    ${m.id === "router" ? '<p class="hint">Its own limit for free room is set below, with the databases.</p>'
+      : `<label>Alert below <input class="ds-free" type="number" min="0" step="any" style="width:70px" data-k="${esc(m.id)}" value="${own == null ? "" : own}" placeholder="${s.free_limit_default_gb}"> GB free</label>`}
+  </div>`;
+}
+// What was typed on this tab and not saved stays when a button of its other half draws it again.
+let _dsKept = null;
+const _dsName = i => i.id ? "#" + i.id : i.dataset.k ? `.${i.className.split(" ")[0]}[data-k="${CSS.escape(i.dataset.k)}"]` : "";
+function keepTyped(saved) {
+  _dsKept = [...document.querySelectorAll("#main [data-typed]")].filter(i => _dsName(i) && !saved(i)).map(i => [_dsName(i), i.type === "checkbox" ? i.checked : i.value]);
+}
+const _dsOfBase = i => i.id.startsWith("st-"), _dsNone = () => false;
+async function tabStorage() {
+  const [d, sto] = await Promise.all([api("storage/machines"), api("storage").catch(e => ({error: e.message}))]);
+  const s = d.settings, order = d.machines || [];
+  $("#main").innerHTML = `
+    <h2 style="margin-top:0">Storage</h2>
+    <p class="hint">Every machine's disk. One reading a day is kept; a date needs ${d.need_days} days of them, and one odd day does not make one. This page looks and warns. It deletes nothing.</p>
+    ${d.advice ? `<div class="pf-waiting" style="margin-bottom:12px">The training dataset is built every ${d.advice.hours} hours and ${d.advice.keep} version${d.advice.keep === 1 ? " is" : "s are"} kept. Each build writes several gigabytes, here and on the archive. Once a week (168 hours) with one version kept takes a fraction of it: <a href="#Training">Training</a>.</div>` : ""}
+    <div class="ds-grid">${order.map(m => diskCard(m, s)).join("")}</div>
+    <div class="card"><h3 style="margin-top:0">Alerts</h3>
+      <div class="ds-set">
+        <label><input type="checkbox" id="ds-on" ${s.alerts ? "checked" : ""}> Alert about disks</label>
+        <label>when one is full in fewer than <input id="ds-days" type="number" min="0" max="365" value="${s.forecast_alert_days}" style="width:60px"> days <span class="hint">(0 = never)</span></label>
+        <label>or has fewer than <input id="ds-def" type="number" min="0" step="any" value="${s.free_limit_default_gb}" style="width:70px"> GB free, where a machine has no limit of its own</label>
+        <button class="act primary" id="ds-save">Save alerts and limits</button>
+      </div>
+      <p class="hint">Where they go is set on Monitor → Alerts &amp; digest, as "storage".</p></div>
+    ${storageCard(sto)}`;
+  delete $("#main").dataset.typed;
+  const typed = i => { i.dataset.typed = "1"; $("#main").dataset.typed = "1"; };
+  for (const [name, v] of _dsKept || []) {
+    const i = document.querySelector(name);
+    if (i) { if (i.type === "checkbox") i.checked = v; else i.value = v; typed(i); }
+  }
+  _dsKept = null;
+  $("#main").querySelectorAll("input,select").forEach(i => ["input", "change"].forEach(e => i.addEventListener(e, () => typed(i))));
+  bindStorageCard();
+  $("#ds-save").onclick = () => {
+    const free = {...s.free_limit_gb}, items = {...s.item_limits_gb};
+    let wrong = false;
+    const read = (sel, to) => document.querySelectorAll(sel).forEach(i => {
+      if (!i.checkValidity()) wrong = true;
+      const v = i.value.trim().replace(",", ".");
+      if (v === "") delete to[i.dataset.k]; else if (isFinite(+v)) to[i.dataset.k] = +v; else wrong = true;
+    });
+    read(".ds-free", free); read(".ds-item", items);
+    if (wrong || !$("#ds-days").checkValidity() || !$("#ds-def").checkValidity() || $("#ds-days").value === "" || $("#ds-def").value === "") {
+      toast("A limit is a number of 0 or more. Nothing was saved.", true); return; }
+    keepTyped(i => !_dsOfBase(i));
+    run(api("config/storage", {method: "POST", body: {alerts: $("#ds-on").checked, forecast_alert_days: +$("#ds-days").value,
+      free_limit_default_gb: +$("#ds-def").value, free_limit_gb: free, item_limits_gb: items}}));
+  };
 }
 
 async function tabData() {
-  const [d, cv, sn, sto] = await Promise.all([api("data/tables"),
-    api("config/versions").catch(() => ({versions: []})), api("snapshots").catch(() => ({snapshots: []})),
-    api("storage").catch(e => ({error: e.message}))]);
+  const [d, cv, sn] = await Promise.all([api("data/tables"),
+    api("config/versions").catch(() => ({versions: []})), api("snapshots").catch(() => ({snapshots: []}))]);
   const fmts = d.formats.map(f => `<option>${f}</option>`).join("");
   const days = d.retention.days || {};
   $("#main").innerHTML = `
     <h2 style="margin-top:0">Data</h2>
-    ${storageCard(sto)}
+    <p class="hint">How full the disks are, and giving a database's free space back: <a href="#Storage">Storage</a>.</p>
     <p class="hint">Everything Foundry records, per table. Retention prunes log tables older than N days (0 = keep forever) every ${d.retention.prune_interval_minutes} min, each row only once its copy is verified on the training archive. Exports are attachments; the "all" zip includes manifest.json (tables, columns, time column). The kv table (auth tokens) is never exported.</p>
     <div class="card" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
       <label>Format <select id="dx-fmt">${fmts}</select></label>
@@ -10490,7 +10589,6 @@ async function tabData() {
              prune_without_archive: unsafe}}));
   };
   bindOpsCards();
-  bindStorageCard();
   $("#dx-prune").onclick = async () => {
     try { const r = await api("data/prune", {method: "POST", body: {}});
           toast("Pruned: " + (Object.entries(r.pruned).map(([t, n]) => `${t} ${n}`).join(", ") || "nothing"));

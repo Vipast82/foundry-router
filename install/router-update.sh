@@ -408,7 +408,7 @@ update() {
     got=$(in_box ${CUSER:+--user "$CUSER"} --entrypoint id "$NEW_IMG" -u); [[ "$got" =~ ^[0-9]{1,9}$ ]] || die "the new image names no user: nothing was changed"
     chown "$got" "$ST/keep"
     if [ "$COPY" = 1 ]; then
-        out=$(tool "$NEW_IMG" plan 2>"$ST/build.log") || die "$(error_in "$out"): nothing was changed. Data -> Storage on the router's page can shrink the database"
+        out=$(tool "$NEW_IMG" plan 2>"$ST/build.log") || die "$(error_in "$out"): nothing was changed. Logs -> Storage on the router's page can shrink the database"
     fi
 
     step move "moving the checkout in $APP to v$V"

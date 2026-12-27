@@ -398,7 +398,7 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
 
 # Sections every component reads live from config_store.config (no action needed).
 _LIVE = {"budgets", "media", "health", "subscription_usage", "clients", "client_auth",
-         "persona_profiles", "data_retention", "config_version", "turn_assist",
+         "persona_profiles", "data_retention", "storage", "config_version", "turn_assist",
          "training_capture", "perf", "operator_chat", "helper_policy",
          "releases",               # v0.181.357 (R1): release_source.py reads it per call
          "updates",                # v0.181.404: self_update.py reads it every 15 seconds

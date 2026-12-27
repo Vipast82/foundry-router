@@ -795,7 +795,7 @@ class DataRetentionConfig(BaseModel):
         "assist_turns": 90,
     })
     prune_interval_minutes: int = 60
-    # v0.181.282 disk space (storage.py, Logs -> Data -> Storage). Pruning frees pages
+    # v0.181.282 disk space (storage.py, Logs -> Storage). Pruning frees pages
     # inside each database; these give them back to the disk.
     auto_shrink: bool = True               # after each prune, when enough is free
     shrink_min_mb: int = Field(default=512, ge=0, le=1_000_000)
@@ -811,6 +811,30 @@ class DataRetentionConfig(BaseModel):
     # verified on the training archive. No archive set, or not reachable: nothing is
     # deleted and an alert is raised. On = prune anyway without a copy (not recommended).
     prune_without_archive: bool = False
+
+
+class StorageConfig(BaseModel):
+    """v0.181.411, Logs -> Storage (disks.py): every machine's disk, and an alert before one is full.
+    It looks and warns; nothing here deletes. A machine is named as the page names it: router,
+    router:docker, pc:<host>, slot:<project>:<slot>, archive. An item: <machine>|<its key>."""
+    alerts: bool = True
+    # full in fewer days than this at its present pace = an alert; 0 = none
+    forecast_alert_days: int = Field(default=14, ge=0, le=365)
+    # an alert below so many GB free; the router's own stays data_retention.warn_free_gb. 0 = none
+    free_limit_default_gb: float = Field(default=20, ge=0, le=1_000_000, allow_inf_nan=False)
+    free_limit_gb: dict[str, float] = Field(default_factory=dict, max_length=200)
+    # an alert when one thing takes more than this
+    item_limits_gb: dict[str, float] = Field(default_factory=dict, max_length=400)
+
+    @model_validator(mode="after")
+    def _sane(self):
+        for d in (self.free_limit_gb, self.item_limits_gb):
+            for k, v in d.items():
+                if not k or len(k) > 240 or not k.isprintable():
+                    raise ValueError("a limit needs the name of a machine or an item")
+                if not 0 <= v <= 1_000_000:              # (also refuses "not a number")
+                    raise ValueError(f"the limit of {k} must be a number of GB from 0 to 1000000")
+        return self
 
 
 class ClientConfig(BaseModel):
@@ -1761,7 +1785,7 @@ class OwnerToolsConfig(BaseModel):
 # the classes that may be sent (alerts.py); everything else is digest-only
 ALERT_CLASSES = ("product_decision", "user_action", "image_ask", "stack_down",
                  "self_repair_exhausted", "prep_failed", "pause_forgotten", "watch",
-                 "training", "usage", "money", "router")
+                 "training", "usage", "money", "router", "storage")
 # what goes out by e-mail unless the owner ticks more: usage, money, the router's own faults
 MAIL_CLASSES = ("usage", "money", "router")
 
@@ -1976,6 +2000,7 @@ class AppConfig(BaseModel):
     semantic_cache: SemanticCacheConfig = Field(default_factory=SemanticCacheConfig)
     turn_assist: TurnAssistConfig = Field(default_factory=TurnAssistConfig)
     data_retention: DataRetentionConfig = Field(default_factory=DataRetentionConfig)
+    storage: StorageConfig = Field(default_factory=StorageConfig)
     mcp_aggregator: MCPAggregatorConfig = Field(default_factory=MCPAggregatorConfig)
     agents: list[AgentConfig] = Field(default_factory=list)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)

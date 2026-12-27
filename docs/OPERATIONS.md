@@ -32,6 +32,10 @@ newer Foundry is left untouched. The current format is `CONFIG_VERSION` in
 - v5: raised `agent_brain.worker_tool_max_steps` 6 -> 25 and `max_steps_per_request` 12 -> 30
   where they were still the shipped values.
 
+## Disks
+
+Every machine's free room, what takes it and when it is full: docs/STORAGE.md.
+
 ## Snapshots
 
 Personas, pause switches, and tool and model overrides live in the database,

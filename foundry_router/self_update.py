@@ -223,7 +223,7 @@ def blocked(svc, h: dict, r: dict) -> dict:
         return {"code": "no_room", "text": (
             f"there is no room for the copy that an update starts with: {_gb(r['need'])} are needed and "
             f"{_gb(r['free'])} are free, so {_gb(r['missing'])} are missing. Shrink the database on "
-            "Data -> Storage, or make room on the router's machine")}
+            "Logs -> Storage, or make room on the router's machine")}
     if r["docker_missing"]:
         return {"code": "no_room", "text": (
             f"Docker's disk on the router's machine has {_gb(r['docker_free'])} free, and building the new "

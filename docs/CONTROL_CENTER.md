@@ -236,7 +236,8 @@ Settings: dashboard → Monitor → **Alerts & digest** (stored under `alerts:` 
   `alert_class`, `decision_class`); a coordinator without classes falls back to the kind
   (recovery/no-progress/review-access/lead escalations are automation: digest only).
   Coordinator events raise the last three when their kind, or `detail.alert_class`, names
-  the class (or a `self_heal` event has `exhausted: true`).
+  the class (or a `self_heal` event has `exhausted: true`). `storage` (since v0.181.411):
+  a disk that is nearly full or will be soon, or a thing over its limit (docs/STORAGE.md).
 - **Places** (`alerts.ways`, since v0.181.407). Any number of them: a phone through ntfy
   (`Title`, `Priority`, `Tags` and a link to this page as headers), a JSON address (`{title,
   text, class, severity, ts, source, link}`) or an e-mail. Each has its own classes, "only

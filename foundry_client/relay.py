@@ -143,7 +143,16 @@ class Relay:
                 "specs": _saved_specs(),
                 # v0.181.407: whether this client tells the owner when the router is down
                 **self._router_watch(),
+                # v0.181.411: this machine's disks and what takes the room (disk.py)
+                **self._disk(),
                 "sent_ts": self.clock()}
+
+    def _disk(self) -> dict:
+        try:
+            return {"disk": self.mgr.disk.beat()} if hasattr(self.mgr, "disk") else {}
+        except Exception as e:                                   # noqa: BLE001
+            self.log(f"relay: the disks could not be read: {type(e).__name__}")
+            return {}
 
     def _router_watch(self) -> dict:
         try:

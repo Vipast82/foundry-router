@@ -106,7 +106,7 @@ def test_only_what_the_question_named_is_interrupted():
 @node
 def test_no_button_where_nothing_can_start(tmp_path):
     room = html(tmp_path, blocked={"code": "no_room", "text": "there is no room for the copy: 5 GB missing"})
-    assert 'id="fru-now"' not in room and "There is no room" in room and 'href="#Data"' in room
+    assert 'id="fru-now"' not in room and "There is no room" in room and 'href="#Storage"' in room
     assert "router-update.sh" not in room                         # (nothing says that it helps there)
     assert "router-update.sh now --no-copy" in html(
         tmp_path, blocked={"code": "no_room", "text": "x"}, room={**view()["room"], "missing": 5 << 30})

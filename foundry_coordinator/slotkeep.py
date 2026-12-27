@@ -1993,7 +1993,9 @@ def view(c, P) -> dict:
             row["sync_refused"] = unsynced[sid][:400]
         disk, fnd = st.get("disk") or {}, st.get("foundry") or {}
         if disk.get("pct") is not None:
-            row.update(disk_pct=disk["pct"], free_gb=disk.get("free_gb"))
+            # v0.181.411: total and when it was read, for the router's Storage page
+            row.update(disk_pct=disk["pct"], free_gb=disk.get("free_gb"), total_gb=disk.get("total_gb"),
+                       disk_at=st.get("read_ts"))
         if fnd.get("version") or fnd.get("head"):
             row["foundry"] = fnd.get("version") or fnd.get("head")
             if fnd.get("version") and fnd["version"] != mine:

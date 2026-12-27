@@ -147,7 +147,7 @@
     const soon = n.version && !v.available && n.version !== v.version && !n.signed;
     const head = v.available ? `v${esc(n.version)} is out` : soon ? `v${esc(n.version)} is not ready yet` : n.version ? "This is the newest release" : "Not checked yet";
     const busy = busyHtml(v.busy);
-    const why = !v.available ? "" : working ? "" : b.text ? `<div class="fru-box${setup ? "" : " bad"}">${esc(cap(b.text))}.${b.code === "no_room" ? ` <a href="#Data">Open Data</a>` : ""}</div>` : "";
+    const why = !v.available ? "" : working ? "" : b.text ? `<div class="fru-box${setup ? "" : " bad"}">${esc(cap(b.text))}.${b.code === "no_room" ? ` <a href="#Storage">Open Storage</a>` : ""}</div>` : "";
     const who = v.available && !v.may ? `<div class="fru-box">To update from this page, ${esc(v.need)}.</div>` : "";
     const buttons = v.available && !working && v.may && !b.code ? (v.gap && v.gap.version
       ? `<p>v${esc(v.gap.version)} ${v.gap.held ? `waits: ${esc(v.gap.held)} was stopped after you asked for it. It is installed when that is over and nothing is running` : "is installed as soon as nothing is running"} (asked for ${esc(ago(v.gap.at))}).</p><p><button class="act primary" id="fru-now">Update now</button> <button class="act" id="fru-cancel">Do not wait</button></p>`

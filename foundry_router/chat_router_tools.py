@@ -218,6 +218,7 @@ WRITE_ALLOW = """
 /admin/api/config/registry
 /admin/api/config/research
 /admin/api/config/semantic_cache
+/admin/api/config/storage
 /admin/api/config/subscription_usage
 /admin/api/config/tool_sync
 /admin/api/config/turn_assist

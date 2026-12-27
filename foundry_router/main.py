@@ -723,6 +723,12 @@ class Services:
             except Exception:
                 log.exception("storage check failed")
             try:
+                # v0.181.411: today's reading of every machine's disk, and the alerts about them
+                from . import disks
+                await asyncio.to_thread(disks.tick, self)
+            except Exception:
+                log.exception("the machines' disks could not be looked at")
+            try:
                 from . import training_prep
                 # v0.181.397: folders of builds that never finished go first; then records
                 # are taken in, and a version is written when one is due and fits

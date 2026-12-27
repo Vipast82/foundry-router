@@ -254,8 +254,10 @@ OWNERS = [
     Owner("turn_assist", ("POST", "/admin/api/config/turn_assist"), [
         Region(I, '$("#ta-save").onclick', '$("#ta-reset").onclick')]),
     Owner("data_retention", ("POST", "/admin/api/config/data_retention"), [
-        Region(I, '$("#st-save").onclick', "async function tabData()"),
+        Region(I, '$("#st-save").onclick', "// Logs -> Storage (v0.181.411"),
         Region(I, '$("#dx-save").onclick', "bindOpsCards();")]),
+    Owner("storage", ("POST", "/admin/api/config/storage"), [
+        Region(I, 'keepTyped(i => !_dsOfBase(i));', "async function tabData()")]),
     Owner("mcp_aggregator", ("POST", "/admin/api/mcp-aggregator"), [
         Region(I, '$("#save-agg").onclick', '$("#restart-foundry").onclick')]),
     Owner("agents[]", ("POST", "/admin/api/agents"), [
@@ -457,6 +459,8 @@ def _values(ctx: dict) -> dict:
         "turn_assist.fix_rules": [{"pattern": "x", "replace": "y"}],
         "turn_assist.error_patterns": ["Traceback"],
         "data_retention.days": {"interventions": 181, "assist_turns": 91},
+        "storage.free_limit_gb": {"pc:desk": 50},
+        "storage.item_limits_gb": {"pc:desk|kilo/db": 12},
         "mcp_aggregator.advertise_url": "http://192.0.2.1:11435",
         "mcp_aggregator.profiles": {"music": ["acestep-music"]},
         "mcp_aggregator.base_path": "/mcp2",
