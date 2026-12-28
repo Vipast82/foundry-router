@@ -7,8 +7,8 @@
 - **Changed setting: recall indexes checked work only** (`recall.tiers`: `verified`; it was `verified, ok`). Until now no chat was graded "ok" by the preparation, so "ok" let nothing in; from this release it would let in every chat that ended without an error. A saved `verified, ok` becomes `verified` once, at the first start (config format 6; the old file is kept as config.yaml.v5.bak). To let unchecked chats in, add `ok` back on the Recall card.
 - If the ratings cannot be read, the build stops and says so instead of indexing without them.
 
-Tests: a new file goes the whole way with made-up chats: the capture store, the real preparation worker, the real index build, the prompt. Fourteen of its 15 tests fail on the code before this release. v0.181.416
-Not run: the recall benchmark (it needs your models), and nothing against a live index. The card's two changed tooltips were not looked at in a browser. v0.181.416
+Tests: a new file goes the whole way with made-up chats: the capture store, the real preparation worker, the real index build, the prompt. Fourteen of its 15 tests fail on the code before this release. Not run: the recall benchmark (it needs your models), and nothing against a live index. The card's two changed tooltips were not looked at in a browser. v0.181.416
+Independent review: none by a second reader. The session that merged it did not write it and read the whole change; it found nothing to fix. v0.181.416
 Gate: the whole suite on GitHub's Linux runners (Ubuntu 24.04, Python 3.12), started by hand on the branch before the merge. v0.181.416
 
 ## v0.181.415 - One step to let a stopped Claude go on, and long sessions are not cut off
