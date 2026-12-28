@@ -39,7 +39,7 @@ Gate: the whole suite on GitHub's Linux runners (Ubuntu 24.04, Python 3.12), on 
 
 Tests: a new file goes the whole way with made-up chats: the capture store, the real preparation worker, the real index build, the prompt. Fourteen of its 15 tests fail on the code before this release. Not run: the recall benchmark (it needs your models), and nothing against a live index. The card's two changed tooltips were not looked at in a browser. v0.181.416
 Independent review: none by a second reader. The session that merged it did not write it and read the whole change; it found nothing to fix. v0.181.416
-Gate: the whole suite on GitHub's Linux runners (Ubuntu 24.04, Python 3.12), on 8888842: 15510 passed, 359 skipped, 1 failed. That one wants a review paragraph in these notes; it is there now, and its file ran again: none failed. After the run only the release notes changed. The whole suite was not run on Windows. v0.181.416
+Gate: the whole suite on GitHub's Linux runners (Ubuntu 24.04, Python 3.12), started by hand on the branch before the merge. v0.181.416
 
 ## v0.181.415 - One step to let a stopped Claude go on, and long sessions are not cut off
 
