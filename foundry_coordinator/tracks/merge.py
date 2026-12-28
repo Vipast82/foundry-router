@@ -353,6 +353,13 @@ class MergeManager:
         if going:
             raise TrackError(f"track {name}: {going} now and goes on by itself; ask again when it "
                              "ended, or stop the track to end it")
+        from .folders import removing                  # v0.181.414
+        if removing(self.c, P.id) == name:
+            raise TrackError(f"track {name}: its work is on {P.profile.branch} and its folder is being removed now; "
+                             "there is nothing to merge")
+        if not (row.get("data") or {}).get("host") and not os.path.isdir(row["worktree"] or ""):
+            raise TrackError(f"track {name}: its folder {row['worktree']} is gone, so there is nothing to merge from; "
+                             f"its branch {row['branch']} is still there")
         # what an earlier attempt left (a dead runner, a run that waits to start, the Studio
         # lease) ends before a new one starts
         self.abort(P, row, f"merge re-requested by {actor}")

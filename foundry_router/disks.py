@@ -1,7 +1,8 @@
 """Every machine's disk on one page (v0.181.411, Logs -> Storage): what takes the room, how fast it
 grows, when it is full, and an alert before that.
 
-It looks and warns. Nothing here deletes anything, and nothing here opens a connection to a machine:
+It looks and warns. Nothing here deletes anything, and nothing here opens a connection to a machine. What
+the machines themselves may remove (v0.181.414) is off as delivered, and is listed first (`cleanups`):
 
   router      its data folder (storage.py), and what the script on its machine measured: Docker's
               images and build cache, what the containers wrote (install/router-storage.sh, host_box.py)
@@ -97,6 +98,29 @@ def clean_items(raw, now: float) -> list:
                     "bytes": _n(i.get("bytes")), "at": _t(i.get("at"), now),
                     **({"error": _s(i["error"], 200)} if i.get("error") else {}),
                     **({"part": True} if i.get("part") is True else {})})
+    return out
+
+
+CLEANUPS = {"update_backups": "Copies of the coordinator's database made before updates",
+            "sprint_folders": "Folders of finished sprints", "pictures": "Old pictures of Meridian's sessions"}
+
+
+def clean_cleanup(raw, now: Optional[float] = None, project: str = "") -> list:
+    """What a machine says about its own clean-ups, as it is kept: [{what, on, keep, at, rows, more, error,
+    cleaned}]; a row is {name, bytes, at, go, why}."""
+    now = time.time() if now is None else now
+    out = []
+    for c in raw[:4] if isinstance(raw, list) else []:
+        if not isinstance(c, dict) or c.get("what") not in ("update_backups", "sprint_folders"):
+            continue
+        rows = [{"name": _s(r.get("name"), 80), "bytes": _n(r.get("bytes")), "at": _t(r.get("at"), now),
+                 "go": r.get("go") is True, "why": _s(r.get("why"), 240)}
+                for r in (c["rows"][:40] if isinstance(c.get("rows"), list) else []) if isinstance(r, dict)]
+        done = c.get("cleaned") if isinstance(c.get("cleaned"), dict) else {}
+        out.append({"what": c["what"], "on": c.get("on") is True, "keep": _n(c.get("keep")), "at": _t(c.get("at"), now),
+                    "rows": rows, "more": _n(c.get("more")) or 0, "error": _s(c.get("error"), 240),
+                    "cleaned": {"at": _t(done.get("at"), now), "n": _n(done.get("n")) or 0, "bytes": _n(done.get("bytes")) or 0}
+                    if _t(done.get("at"), now) else None, **({"project": _s(project, 60)} if project else {})})
     return out
 
 
@@ -198,6 +222,69 @@ def _machines(svc, now: float) -> list:
         elif (r["at"] or 0) > (names[k]["at"] or 0):
             names[k] = {**r, "id": names[k]["id"], "project": names[k]["project"]}
     return sorted(rows.values(), key=lambda r: r["name"].lower()) + sorted(names.values(), key=lambda r: r["name"])
+
+
+def cleanups(svc, now: float) -> list:
+    """The clean-ups of the owner's own machines, with the lists they made. Reads what is known."""
+    out = []
+    h = host_box.status(storage.data_dir(svc), now)
+    c, p = _cfg(svc), h.get("pictures")
+    row = {"what": "pictures", "machine": "Router", "on": c.clean_meridian_images, "days": c.meridian_images_days,
+           "at": h["at"] if p else None, "rows": [], "more": 0, "error": "", "cleaned": _pictures_cleaned(svc),
+           "state": "none" if h["state"] == "none" else "old" if h["state"] == "old" or h["old_helper"] else "ok"}
+    if p:
+        row["rows"] = [{"name": r["name"], "bytes": r["bytes"], "at": _t(r["at"], now), "files": r["files"], "go": True,
+                        "why": f"older than {p['days']} day{'' if p['days'] == 1 else 's'}"} for r in p["rows"]]
+        row["listed_days"], row["sum"], row["links"] = p["days"], p["sum"], p["links"]
+        row["more"] = max(0, ((p["sum"] or {}).get("sessions") or 0) - len(p["rows"]))
+    row["error"] = "; ".join(x["error"] for x in h["errors"] if x["label"].endswith("old pictures"))[:240]
+    if p and p["sum"] is None and not row["error"]:              # never "nothing there" for "not known"
+        row["error"] = "the script gave no figures"
+    out.append(row)
+    try:
+        sources = [s for s in svc.control.sources() if not (s.get("detail") or {}).get("user_key")]
+    except Exception:                                            # noqa: BLE001
+        log.exception("the machines' heartbeats could not be read")
+        return out
+    got: dict = {}
+    for s in sorted(sources, key=lambda s: s.get("last_seen") or 0):
+        det = s.get("detail") if isinstance(s.get("detail"), dict) else {}
+        host = _s(s.get("host") or s.get("source_id") or "?", 60)
+        found = clean_cleanup(det.get("cleanup"), now) if s.get("kind") == "client" else []
+        if s.get("kind") == "coordinator" and isinstance(det.get("tracks"), dict):
+            for pid, st in sorted(det["tracks"].items()):
+                found += clean_cleanup(st.get("cleanup"), now, str(pid)) if isinstance(st, dict) else []
+        for x in found:                                  # (the newest word of each)
+            got[(x["what"], host.lower(), x.get("project"))] = {**x, "machine": host, "heard": _t(s.get("last_seen"), now)}
+    return out + [got[k] for k in sorted(got, key=str)]
+
+
+def _pictures_cleaned(svc) -> Optional[dict]:
+    try:
+        got = json.loads(svc.db.kv_get("disks.pictures_cleaned") or "null")
+    except Exception:                                            # noqa: BLE001
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def _note_pictures(svc, now: float) -> None:
+    """What the script removed goes to the event log, once for each run that removed something."""
+    did = host_box.removals(storage.data_dir(svc))
+    if not did:
+        return
+    try:
+        told = json.loads(svc.db.kv_get("disks.pictures_told") or "[]")
+        told = told if isinstance(told, list) else []
+    except ValueError:
+        told = []
+    new = [d for d in did if d["at"] not in told]
+    if not new:
+        return
+    for d in new:
+        svc.db.log_event("info", "storage", f"removed {d['n']} old pictures of Meridian's sessions, {_g(d['bytes'])} "
+                                            "(install/router-storage.sh)")
+    svc.db.kv_set("disks.pictures_cleaned", json.dumps({**did[-1], "at": min(did[-1]["at"], now)}))
+    svc.db.kv_set("disks.pictures_told", json.dumps([d["at"] for d in did]))
 
 
 def _gib(x: dict) -> dict:
@@ -524,6 +611,7 @@ def tick(svc, now: Optional[float] = None) -> list:
     """The hourly pass: look at the archive, keep today's readings, raise and clear alerts."""
     now = time.time() if now is None else now
     storage.folders(svc)
+    _note_pictures(svc, now)
     look_at_archive(svc)
     rows = machines(svc, now)
     _remember(svc, rows, now)
@@ -565,7 +653,8 @@ def report(svc, now: Optional[float] = None) -> dict:
     # each build of the dataset writes gigabytes, here and on the archive; only said, never changed
     advice = {"hours": t.prep_hours, "keep": t.prep_keep_versions} if t.enabled and t.prep_hours and (
         t.prep_hours < 168 or t.prep_keep_versions > 1) else None
-    return {"advice": advice, "machines": out, "now": now, "settings": {
+    return {"advice": advice, "machines": out, "now": now, "cleanups": cleanups(svc, now), "settings": {
+        "clean_meridian_images": c.clean_meridian_images, "meridian_images_days": c.meridian_images_days,
         "alerts": c.alerts, "forecast_alert_days": c.forecast_alert_days,
         "free_limit_default_gb": c.free_limit_default_gb, "free_limit_gb": dict(c.free_limit_gb),
         "item_limits_gb": dict(c.item_limits_gb)}, "need_days": NEED_DAYS}

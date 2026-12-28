@@ -200,7 +200,8 @@ holds. One update:
    upgrade is open and the upgrade supervisor holds no lock.
    `client.update_gap_max_minutes` (default 60) caps the wait. After that the pauses are
    released and the update fails; an automatic one tries again at the next check.
-3. **Installs:** an online backup of `coordinator.sqlite`, then
+3. **Installs:** an online backup of `coordinator.sqlite` (old ones go with
+   `client.clean_update_backups`, off as delivered: [STORAGE.md](STORAGE.md), "Clean-ups"), then
    `git checkout --detach <tag>`. When the release changed `pyproject.toml` or
    `requirements.txt`, it also runs `pip install -e <checkout>[client]` in the venv. A rollback
    installs the old release's requirements again.

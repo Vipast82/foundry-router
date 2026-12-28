@@ -145,6 +145,8 @@ class Relay:
                 **self._router_watch(),
                 # v0.181.411: this machine's disks and what takes the room (disk.py)
                 **self._disk(),
+                # v0.181.414: the old update copies, and which of them may go (cleanup.py)
+                **self._cleanup(),
                 "sent_ts": self.clock()}
 
     def _disk(self) -> dict:
@@ -152,6 +154,13 @@ class Relay:
             return {"disk": self.mgr.disk.beat()} if hasattr(self.mgr, "disk") else {}
         except Exception as e:                                   # noqa: BLE001
             self.log(f"relay: the disks could not be read: {type(e).__name__}")
+            return {}
+
+    def _cleanup(self) -> dict:
+        try:
+            return {"cleanup": self.mgr.cleanup.beat()} if hasattr(self.mgr, "cleanup") else {}
+        except Exception as e:                                   # noqa: BLE001
+            self.log(f"relay: the old update copies could not be listed: {type(e).__name__}")
             return {}
 
     def _router_watch(self) -> dict:

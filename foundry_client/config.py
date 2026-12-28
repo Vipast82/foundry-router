@@ -59,6 +59,10 @@ DEFAULTS: dict[str, Any] = {
         "update_check_minutes": 60,
         "auto_update": False,
         "update_gap_max_minutes": 60,
+        # v0.181.414 (cleanup.py): remove the copies of the coordinator's database that updates
+        # made, beyond the newest so many
+        "clean_update_backups": False,
+        "keep_update_backups": 2,
         # router relay (relay.py): heartbeat + stack actions for the operator chat.
         # router_key names the keyring entry holding the router key (operator scope).
         # The one switch the relay obeys (v0.181.295: the settings page wrote a dead
@@ -263,11 +267,11 @@ def validate(cfg: dict) -> list[str]:
         v = c.get(k)
         if isinstance(v, bool) or not isinstance(v, int) or v < 0:
             errs.append(f"client.{k} must be a whole number, 0 or more")
-    for k, lo in (("update_check_minutes", 5), ("update_gap_max_minutes", 5)):
+    for k, lo in (("update_check_minutes", 5), ("update_gap_max_minutes", 5), ("keep_update_backups", 1)):
         v = c.get(k)
         if isinstance(v, bool) or not isinstance(v, int) or v < lo:
             errs.append(f"client.{k} must be a whole number, {lo} or more")
-    for k in ("relay_enabled", "update_check", "auto_update"):
+    for k in ("relay_enabled", "update_check", "auto_update", "clean_update_backups"):
         if not isinstance(c.get(k), bool):
             errs.append(f"client.{k} must be true or false")
     rh, rf = str(c.get("router_https") or ""), str(c.get("router_fingerprint") or "")

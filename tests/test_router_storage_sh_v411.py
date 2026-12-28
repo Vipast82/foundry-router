@@ -36,6 +36,9 @@ inspect\ *) name "$2" || { echo "Error: No such object: $2" >&2; exit 1; } ;;
     cat > "$S/sent"; exec "$PY" -c "$RUN" "$@" < "$S/sent" ;;
 exec\ *) shift; c="$1"; shift; name "$c" || { echo "No such container: $c" >&2; exit 1; }
     if [ "$1" = python ]; then [ ! -e "$S/old-router" ] || exit 1; shift 3; exec "$PY" -c "$RUN" "$@"; fi
+    if [ "$1" = sh ]; then                       # its own /tmp, never this machine's
+        [ "$2" = -c ] || exit 9; at="$(cd "$S/box" && pwd -P)"; t="${3//\/tmp/$at/tmp}"; shift 3
+        PATH="$(cd "$S/small" && pwd -P):$PATH" IN="$c" exec sh -c "$t" "$@"; fi
     export IN="$c"; "$@" ;;
 *) echo "the stand-in does not know: $*" >&2; exit 9 ;;
 esac
@@ -74,6 +77,8 @@ class Box:
         assert n == 1
         self.script = tmp / "router-storage.sh"
         stand_in(self.script, text)
+        self.config = tmp / "config.yaml"
+        self.config.write_text("{}\n")
         self.libdir = self.root / "usr/local/lib/foundry-router-storage"
 
     def mounts(self, rows):
@@ -85,7 +90,7 @@ class Box:
 
     def run(self, *args, script=None):
         import subprocess
-        env = {**os.environ, "S": _posix(self.s), "PY": _posix(Path(sys.executable)), "TMPDIR": _posix(self.tmp),
+        env = {**os.environ, "FOUNDRY_CONFIG": str(self.config), "S": _posix(self.s), "PY": _posix(Path(sys.executable)), "TMPDIR": _posix(self.tmp),
                "PYTHONUTF8": "1", "RUN": f"import sys; sys.path.insert(0, {str(ROOT)!r}); from foundry_router import host_box; "
                                          f"sys.exit(host_box.main(sys.argv[1:], {str(self.data)!r}))"}
         env.pop("IN", None)
@@ -210,7 +215,7 @@ def test_setup_says_all_that_is_missing_and_changes_nothing(box):
 
 
 @pytest.mark.parametrize("flag,why", [("no-engine", "Docker does not answer"), ("stopped-router-a", "is not running"),
-                                      ("old-router", "older than v0.181.411")])
+                                      ("old-router", "older than v0.181.414")])
 def test_setup_needs_a_router_that_answers(box, flag, why):
     box.on(flag)
     r = box.run("setup", *A)
@@ -259,5 +264,5 @@ def test_the_file_itself():
     # the only things it removes are its own
     assert sorted(re.findall(r"\brm -\S+ -- (.*)", code)) == sorted([
         '"${W:?}"\' EXIT', '"${new:?}"; return 1; fi', '"${new:?}"; die "$1 could not be written: is the disk full?"; }',
-        '"${TIMER:?}" "${SERVICE:?}" "${LIB:?}" "${STAMP:?}" "${TIMER:?}.new" "${SERVICE:?}.new" "${LIB:?}.new"'])
+        '"${TIMER:?}" "${SERVICE:?}" "${LIB:?}" "${STAMP:?}" "${TIMER:?}.new" "${SERVICE:?}.new" "${LIB:?}.new" "${OWED:?}"', '"${OWED:?}"'])
     assert "bash install/router-storage.sh setup" in text

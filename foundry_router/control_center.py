@@ -956,6 +956,10 @@ class ControlCenter:
             if isinstance(payload.get("disk"), list):
                 from .disks import clean_report
                 detail["disk"] = clean_report(payload["disk"], self.clock())
+            # v0.181.414: the old update copies there, and which of them may go
+            if isinstance(payload.get("cleanup"), list):
+                from .disks import clean_cleanup
+                detail["cleanup"] = clean_cleanup(payload["cleanup"], self.clock())
             # Team Lead 5: the MCP servers Kilo can see here and the service registry
             mcp = payload.get("mcp")
             detail["mcp"] = [

@@ -1,8 +1,11 @@
 #!/bin/bash
-# What takes the room on the router's machine (v0.181.411, docs/STORAGE.md), for the router's Storage page.
+# What takes the room on the router's machine (v0.181.414, docs/STORAGE.md), for the router's Storage page.
 #
 # The router runs in Docker and sees neither Docker nor the other containers. This script does it on the
-# router's own machine, once a day. It measures and nothing else: it changes and deletes nothing.
+# router's own machine, once a day. It measures, and it lists the pictures that Meridian's sessions left in
+# that container's /tmp. Those it removes only while that is on, on the router's page (Logs -> Storage; off as
+# delivered): plain files older than the days set there, in /tmp/claude-1000/-app/<session>/images and nowhere
+# else. It deletes nothing else.
 #
 #   bash install/router-storage.sh setup      check what is needed, install the daily look, measure once now
 #   bash install/router-storage.sh now        measure now and tell the router
@@ -24,7 +27,8 @@ LIB="$LIBDIR/router-storage.sh"
 SERVICE="$ROOT/etc/systemd/system/$NAME.service"
 TIMER="$ROOT/etc/systemd/system/$NAME.timer"
 STAMP="$ROOT/var/lib/systemd/timers/stamp-$NAME.timer"
-HELPER=1                                        # what it can do, for the router's page
+OWED="$LIBDIR/removed"                          # what was removed and the router has not heard yet: files, bytes
+HELPER=2                                        # what it can do, for the router's page
 MOST=3600                                       # seconds that one measurement may take
 T=$'\t'
 
@@ -110,15 +114,96 @@ measure() {
     if [ "$a" = true ]; then kb inside "$M" /tmp docker exec "$M" du -sk /tmp/
     else cannot "Container $M: /tmp" "the container is not running"; fi
 }
+# The old pictures of Meridian's sessions. This text runs in ITS container, as that container's own user, with
+# what a small image has (sh, find, stat, rm). It goes into each folder and works from there, follows no link,
+# and touches plain files only. $1 = list or clean, $2 = days.
+# shellcheck disable=SC2016
+PICTURES='
+top=/tmp/claude-1000/-app
+case "$1" in list|clean) ;; *) echo "bad question" >&2; exit 3 ;; esac
+case "$2" in ""|0*|*[!0-9]*) echo "bad number of days" >&2; exit 3 ;; esac
+for d in /tmp /tmp/claude-1000 "$top"; do
+    if [ -L "$d" ]; then echo "$d is a link" >&2; exit 4; fi
+    [ -d "$d" ] || { echo none; exit 0; }
+done
+echo ok
+bad=0
+for s in "$top"/*/; do
+    s=${s%/}; i=$s/images; n=${s##*/}
+    case "$n" in "*"|""|*[!A-Za-z0-9._-]*) continue ;; esac
+    if [ -L "$s" ] || [ -L "$i" ]; then echo "link $n"; continue; fi
+    [ -d "$i" ] || continue
+    (
+        cd "$i" || exit 5
+        [ "$(pwd -P)" = "$i" ] || { echo "$i is not where it says" >&2; exit 5; }
+        echo "session $n"
+        if [ "$1" = clean ]; then
+            find . -type f -mtime "+$(($2 - 1))" -exec stat -c "file %s %Y" {} \; -exec rm -f {} \; -exec echo gone \; || exit 5
+        else find . -type f -mtime "+$(($2 - 1))" -exec stat -c "file %s %Y" {} \; || exit 5; fi
+    ) || bad=5
+done
+exit $bad
+'
+pictures() {                                    # pictures list|clean DAYS -> $W/pics; 0 when it is a whole answer
+    local rc=0
+    tm "$MOST" docker exec "$M" sh -c "$PICTURES" pictures "$1" "$2" > "$W/pics" 2> "$ERR" || rc=$?
+    # a file that has just gone is none; anything else it says is an error, also when it carried on
+    if [ "$rc" != 0 ] || { [ -s "$ERR" ] && grep -qv 'No such file or directory' "$ERR"; }; then
+        [ "$rc" != 0 ] || rc=1
+        failed "Container $M: old pictures" "$rc"; return 1
+    fi
+    if [ "$(head -n 1 "$W/pics")" != ok ] && [ "$(head -n 1 "$W/pics")" != none ]; then
+        cannot "Container $M: old pictures" "the container gave no answer that can be read"; return 1; fi
+}
+sum() {                                         # from $W/pics: session, files, bytes, oldest (a time)
+    awk '$1 == "session" && NF == 2 {if (s != "" && n) print s, n, b, o; s = $2; n = b = 0; o = 0}
+         $1 == "file" && NF == 3 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {n++; b += $2; if (!o || $3 < o) o = $3}
+         END {if (s != "" && n) print s, n, b, o}' OFMT='%.0f' CONVFMT='%.0f' "$W/pics"
+}
+owe() { [ ! -d "$LIBDIR" ] || printf '%s %s\n' "$GONE" "$GONEB" > "$OWED" || true; }
+clean_up() {
+    local want on days a b c d n=0 size=0
+    [ -n "$M" ] || return 0
+    # on or off, and a number of days: nothing else can be asked from there
+    want=$(tm 60 docker exec "$C" python -m foundry_router.host_box wanted 2> "$ERR") || want=""
+    if ! [[ "$want" =~ ^pictures\ (on|off)\ ([1-9][0-9]{0,2})$ ]]; then
+        cannot "Container $M: old pictures" "the router did not say whether they may go: $(clean "${want:-$(tail -n 1 "$ERR")}")"; return 0; fi
+    on="${BASH_REMATCH[1]}"; days="${BASH_REMATCH[2]}"
+    line pictures "$on" "$days"
+    a=$(tm 60 docker inspect -f '{{.State.Running}}' "$M" 2> "$ERR") || { failed "Container $M: old pictures" 1; return 0; }
+    [ "$a" = true ] || { cannot "Container $M: old pictures" "the container is not running"; return 0; }
+    pictures list "$days" || return 0
+    sum > "$W/before"
+    while read -r a; do [ -z "$a" ] || line picturelink "$M" "$(clean "$a")"; done < <(sed -n 's/^link //p' "$W/pics")
+    if [ "$on" = on ] && [ -s "$W/before" ]; then
+        pictures clean "$days" || true          # (what it could not remove is in the next list, and is said)
+        # what went, counted one by one: said also when the look after it fails
+        read -r n size < <(awk '$1 == "file" && $2 ~ /^[0-9]+$/ {s = $2} $1 == "gone" {n++; b += s} END {printf "%d %.0f\n", n, b}' "$W/pics")
+        TRIED=1; GONE=$((GONE + n)); GONEB=$((GONEB + size)); owe
+        ok "removed $n old pictures of $M ($((size / 1000000)) MB)"
+        pictures list "$days" || return 0
+        sum > "$W/before"
+    fi
+    sort -k3,3nr "$W/before" | sed -n '1,40p' > "$W/rows"
+    while read -r a b c d; do line picture "$M" "$a" "$b" "$c" "$d"; done < "$W/rows"
+    line picturesum "$M" "$(awk '{n++; f += $2; b += $3} END {printf "%d\t%d\t%.0f", n, f, b}' "$W/before")"
+}
 now() {
     W=$(mktemp -d); trap 'rm -rf -- "${W:?}"' EXIT
     ulimit -f 20480 2>/dev/null || true         # whatever a container answers, no file here gets large
     OUT="$W/report" ; ERR="$W/err" ; : > "$OUT"; : > "$ERR"
     line version "$HELPER"; line at "$(date +%s)"
+    # a removal is told until the router has it, also when this run or the router was cut off in between
+    TRIED=0; GONE=0; GONEB=0
+    if [ -f "$OWED" ] && [[ "$(head -c 60 "$OWED")" =~ ^([0-9]{1,9})\ ([0-9]{1,15})$ ]]; then
+        GONE=$((10#${BASH_REMATCH[1]})); GONEB=$((10#${BASH_REMATCH[2]})); fi
+    clean_up                                    # first: the sizes are those after it
+    [ "$TRIED$GONE" = 00 ] || line cleaned "${M:-meridian}" "$GONE" "$GONEB"
     measure
     line done
     tm 120 docker exec -i "$C" python -m foundry_router.host_box put < "$OUT" 2> "$ERR" \
         || die "the router did not take the figures: $(clean "$(tail -n 1 "$ERR")")"
+    rm -f -- "${OWED:?}"
     ok "measured, and the router has the figures ($(grep -c "^error$T" "$OUT" || true) could not be measured)"
 }
 
@@ -134,8 +219,8 @@ need() {                                        # everything that is missing, at
     elif ! tm 60 docker info >/dev/null 2>&1; then miss+=("Docker does not answer here (docker info)")
     elif ! tm 60 docker inspect "$C" >/dev/null 2>&1; then miss+=("there is no container named $C (--container NAME, when it has another name)")
     elif [ "$(tm 60 docker inspect -f '{{.State.Running}}' "$C" 2>/dev/null)" != true ]; then miss+=("the router's container $C is not running")
-    elif ! tm 60 docker exec "$C" python -m foundry_router.host_box check >/dev/null 2>&1; then
-        miss+=("the router in $C is older than v0.181.411: update it first"); fi
+    elif ! [[ "$(tm 60 docker exec "$C" python -m foundry_router.host_box check 2>/dev/null)" =~ ^([2-9]|[1-9][0-9]+)$ ]]; then
+        miss+=("the router in $C is older than v0.181.414: update it first"); fi
     [ "${#miss[@]}" = 0 ] || { printf '✗ missing: %s\n' "${miss[@]}" >&2; echo "Nothing was changed." >&2; exit 1; }
 }
 put_file() {                                    # put_file FILE MODE < text: 0 when that changed something
@@ -204,7 +289,7 @@ case "$CMD" in
         [ "$(id -u)" = 0 ] || die "it has to run as root"
         systemctl disable -q --now "$NAME.timer" 2>/dev/null || true
         systemctl stop "$NAME.service" 2>/dev/null || true
-        rm -f -- "${TIMER:?}" "${SERVICE:?}" "${LIB:?}" "${STAMP:?}" "${TIMER:?}.new" "${SERVICE:?}.new" "${LIB:?}.new"
+        rm -f -- "${TIMER:?}" "${SERVICE:?}" "${LIB:?}" "${STAMP:?}" "${TIMER:?}.new" "${SERVICE:?}.new" "${LIB:?}.new" "${OWED:?}"
         [ ! -d "$LIBDIR" ] || rmdir -- "$LIBDIR" || warn "$LIBDIR holds something that is not of this script; it stays"
         systemctl daemon-reload 2>/dev/null || true
         if tm 60 docker exec "$C" python -m foundry_router.host_box gone >/dev/null 2>&1; then

@@ -257,7 +257,9 @@ OWNERS = [
         Region(I, '$("#st-save").onclick', "// Logs -> Storage (v0.181.411"),
         Region(I, '$("#dx-save").onclick', "bindOpsCards();")]),
     Owner("storage", ("POST", "/admin/api/config/storage"), [
-        Region(I, 'keepTyped(i => !_dsOfBase(i));', "async function tabData()")]),
+        # two save buttons: the clean-ups' (v0.181.414), and the alerts and limits'
+        Region(I, '$("#ds-psave").onclick = () => {', '$("#ds-save").onclick = () => {'),
+        Region(I, 'keepTyped(i => !_dsOfBase(i) && !["ds-pics", "ds-pdays"].includes(i.id));', "async function tabData()")]),
     Owner("mcp_aggregator", ("POST", "/admin/api/mcp-aggregator"), [
         Region(I, '$("#save-agg").onclick', '$("#restart-foundry").onclick')]),
     Owner("agents[]", ("POST", "/admin/api/agents"), [

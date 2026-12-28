@@ -572,6 +572,13 @@ class ControlChannel:
             st["remote_lanes"] = auto_get(P, "remote_lanes") is True
         except Exception:                                         # noqa: BLE001
             st["remote_lanes"] = False
+        try:
+            from .tracks import folders              # v0.181.414: the router's Storage page
+            v = folders.view(self.store, tm.main_of(P))
+            if v:
+                st["cleanup"] = [v]
+        except Exception:                                         # noqa: BLE001
+            pass
         raw = getattr(P.profile, "raw", None) or {}
         st["client_kind"] = str(((raw.get("client") or {}) if isinstance(raw, dict) else {})
                                 .get("kind") or "kilo")

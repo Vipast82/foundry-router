@@ -24,7 +24,9 @@ v0.181.297 (training_vault.py has the append-only layout and the prune gates):
 
   datasets/router/all-sessions/<yyyy-mm-dd>/   each dataset version, copied once, read
                              back (sha256) and listed in MANIFEST.jsonl; a file already
-                             there is never overwritten
+                             there is never overwritten. With `archive_datasets_gzip`
+                             (v0.181.414, off as delivered) the large .jsonl files go there
+                             packed, as train.jsonl.gz: read back, unpacked, both sha256 compared
   prepared/<yyyy-mm-dd>/     a dated snapshot of the prepared store every
                              `archive_prepared_days`, all four files from one moment
   raw/<kind>/...             what retention removes from the router, written before it goes
@@ -48,6 +50,7 @@ the archive destination and its own temporary file.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -389,6 +392,7 @@ def status(svc) -> dict:
            "on": d is not None, "where": d.describe() if d is not None else "",
            "capture": bool(getattr(cfg, "archive_capture", True)),
            "datasets": bool(getattr(cfg, "archive_datasets", True)),
+           "datasets_gzip": bool(getattr(cfg, "archive_datasets_gzip", False)),
            "prepared": bool(getattr(cfg, "archive_prepared", True)),
            "hours": int(getattr(cfg, "archive_hours", 24) or 0),
            "prepared_days": int(getattr(cfg, "archive_prepared_days", 7) or 0),
@@ -659,7 +663,46 @@ def _ds_key(src_root: Path, p: Path) -> tuple:
     return rel, f"{rel}|{s.st_size}|{int(s.st_mtime)}"
 
 
-def _copy_datasets(svc, d, src: Path, vault) -> tuple:
+PACK_FROM = 1_000_000          # a smaller file gains nothing
+PACK_LEAVES = 2_000_000_000    # free room that packing never uses up
+
+
+def _packs(svc, p: Path, parts: tuple) -> bool:
+    """v0.181.414: does this file go to the archive packed (.gz)? The large .jsonl files of the
+    router's own dated versions, with `archive_datasets_gzip` on."""
+    from . import training_prep
+    return bool(getattr(_cfg(svc), "archive_datasets_gzip", False)) and p.suffix == ".jsonl" and \
+        len(parts) == 4 and parts[:2] == ("router", training_prep.NAME) and parts[2][:1].isdigit() and \
+        p.stat().st_size >= PACK_FROM
+
+
+def _put_packed(vault, p: Path, target: str, rel: str, key: str) -> str:
+    """The file as `target` (.gz). It counts as archived only after the archive's copy was read back
+    and both checksums are right: the packed file's and that of what it unpacks to. '' or why it was
+    not packed (no room for the temporary file): the caller copies it as it is then."""
+    from .training_vault import pack
+    size = p.stat().st_size
+    pack_dir = vault.tmp / "pack"
+    pack_dir.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(pack_dir).free
+    if free < size + PACK_LEAVES:              # (it is far smaller when packed; that is not known before)
+        return f"{free / 1e9:.1f} GB free here, too little to pack {p.name} first"
+    tmp = pack_dir / f"{p.name}-{uuid.uuid4().hex[:8]}.gz"
+    try:
+        inside = pack(p, tmp)
+        if inside[1] != size or _ds_key(p.parents[3], p)[1] != key:
+            raise OSError("it changed while it was read")
+        vault.put_object(tmp, target, "dataset", keys=[key], inside=inside, extra={
+            "source": rel, "packed": "gzip", "unpacked_sha256": inside[0], "unpacked_bytes": inside[1]})
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    return ""
+
+
+def _copy_datasets(svc, d, src: Path, vault, said: Optional[dict] = None) -> tuple:
     """v0.181.297: dataset files, each verified (sha256 read back) and listed in
     MANIFEST.jsonl; a file already on the archive is never overwritten: one that
     differs is written beside it under a dated name. Temporary folders (a build in
@@ -680,6 +723,18 @@ def _copy_datasets(svc, d, src: Path, vault) -> tuple:
         size = p.stat().st_size
         target = rel
         try:
+            if _packs(svc, p, parts) and not d.exists(rel):      # (one that is there already is checked below)
+                name = rel + ".gz"
+                if d.exists(name):
+                    name = f"{rel[:-len('.jsonl')]}.{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-" \
+                           f"{uuid.uuid4().hex[:6]}.jsonl.gz"
+                why = _put_packed(vault, p, name, rel, key)
+                if not why:
+                    n += 1
+                    b += size
+                    continue
+                if said is not None:
+                    said["not_packed"] = why
             if d.exists(target):
                 # copied before v0.181.297 (never checked), or changed since
                 if d.size(target) == size:
@@ -760,7 +815,12 @@ def run(svc) -> dict:
             vault = None
             if cap is not None:
                 from .training_vault import Vault
-                vault = Vault(d, svc.db, Path(cap.data_dir) / "training" / "archive-tmp", aid)
+                tmp = Path(cap.data_dir) / "training" / "archive-tmp"
+                vault = Vault(d, svc.db, tmp, aid)
+                # what a router left that was stopped while it packed (only one copy runs at a time)
+                for left in (tmp / "pack").glob("*.gz"):
+                    with contextlib.suppress(OSError):
+                        left.unlink()
             if getattr(cfg, "archive_datasets", True) and cap is not None:
                 _state["phase"] = "datasets"
                 src = Path(cap.data_dir) / "training" / "datasets"
@@ -771,8 +831,9 @@ def run(svc) -> dict:
                     gone = _prune_versions(svc, vault, src)
                     if gone:
                         out["datasets"] = {"files": 0, "bytes": 0, "versions_removed_locally": gone}
-                    n, b = _copy_datasets(svc, d, src, vault)
-                    out["datasets"] = {"files": n, "bytes": b}
+                    said: dict = {}
+                    n, b = _copy_datasets(svc, d, src, vault, said)
+                    out["datasets"] = {"files": n, "bytes": b, **said}
                     gone = gone + _prune_versions(svc, vault, src)
                     if gone:
                         out["datasets"]["versions_removed_locally"] = gone

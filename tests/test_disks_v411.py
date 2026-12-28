@@ -466,12 +466,12 @@ def test_the_page_and_its_settings(app, client):
     d = client.get("/admin/api/storage/machines").json()
     assert d["machines"][0]["id"] == "router" and d["need_days"] == disks.NEED_DAYS
     assert d["settings"] == {"alerts": True, "forecast_alert_days": 14, "free_limit_default_gb": 20,
-                             "free_limit_gb": {}, "item_limits_gb": {}}
+                             "free_limit_gb": {}, "item_limits_gb": {}, "clean_meridian_images": False, "meridian_images_days": 2}
     body = {"alerts": False, "forecast_alert_days": 7, "free_limit_default_gb": 5, "free_limit_gb": {"pc:desk": 50},
             "item_limits_gb": {"pc:desk|kilo/db": 10, "router|x": 0}}
     r = client.post("/admin/api/config/storage", json=body)
     assert r.status_code == 200, r.text
-    want = {**body, "item_limits_gb": {"pc:desk|kilo/db": 10}}
+    want = {**body, "item_limits_gb": {"pc:desk|kilo/db": 10}, "clean_meridian_images": False, "meridian_images_days": 2}
     assert client.get("/admin/api/storage/machines").json()["settings"] == want
     assert client.post("/admin/api/config/storage", json={"alerts": True}).json()["storage"] == {**want, "alerts": True}
     for bad in ({}, {"x": 1}, {"forecast_alert_days": -1}, {"free_limit_gb": {"a": -1}}, {"free_limit_gb": {"": 1}},
@@ -479,7 +479,7 @@ def test_the_page_and_its_settings(app, client):
         assert client.post("/admin/api/config/storage", json=bad).status_code == 400, bad
     # every setting has its control on the page, and the page sends every one that the server takes
     page = client.get("/ui").text
-    sent = page[page.index('api("config/storage"'):][:400]
+    sent = "".join(x[:400] for x in page.split('api("config/storage"')[1:])      # (its alerts, and its clean-ups)
     from foundry_router.ui.routes import STORAGE_KEYS
     assert all(k + ":" in sent for k in STORAGE_KEYS)
     assert '"Storage":        tabStorage' in page and "router-storage.sh setup" in page

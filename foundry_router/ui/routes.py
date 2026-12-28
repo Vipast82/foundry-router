@@ -1806,7 +1806,7 @@ async def training_capture_set(request: Request):
     body = await request.json()
     updates: dict = {}
     for k in ("enabled", "include_unbound", "operator_chat", "archive_capture",
-              "archive_datasets", "archive_prepared"):
+              "archive_datasets", "archive_datasets_gzip", "archive_prepared"):
         if k in body:
             updates[k] = bool(body[k])
     if "archive_dir" in body:
@@ -3132,7 +3132,8 @@ async def storage_machines(request: Request):
     return await asyncio.to_thread(disks.report, _svc(request))
 
 
-STORAGE_KEYS = ("alerts", "forecast_alert_days", "free_limit_default_gb", "free_limit_gb", "item_limits_gb")
+STORAGE_KEYS = ("alerts", "forecast_alert_days", "free_limit_default_gb", "free_limit_gb", "item_limits_gb",
+                "clean_meridian_images", "meridian_images_days")
 
 
 @router.post("/admin/api/config/storage")

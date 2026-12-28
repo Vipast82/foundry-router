@@ -396,6 +396,8 @@ AUTOMATION_DEFAULTS: dict = {
     "slot_tool_sources": [],
     # v0.181.379 (full_copy.py): the machine with the whole history has git read it again
     "full_copy_check_days": 7,
+    # v0.181.414 (tracks/folders.py): the folders of finished sprints that stayed; ships off
+    "clean_sprint_folders": False,
     # v0.181.355 (slot upgrade): an idle Windows slot whose scripts are behind runs its
     # installer's -Repair itself (foundry-slot upgrade); ships off
     "slot_auto_upgrade": False,
@@ -1429,6 +1431,13 @@ _AUTO_DESC = {
                             "recent history only, so such a copy must be sound. 0 = never, except "
                             "the one check that makes a copy count as whole after it was fetched "
                             "whole later.",
+    "clean_sprint_folders": "Remove the folders of finished sprints that stayed in the game's .tracks folder on "
+                            "this machine (a sprint that is merged loses its folder at once; this is for one that was "
+                            "stopped, or whose folder could not be removed then; a failed one stays). Only when the sprint is complete and "
+                            "the main branch holds all of its commits, git finds nothing in the folder that it does "
+                            "not hold, no link in it leads outside and no program uses it. One at a time, never "
+                            "during a merge. The branch stays. The router lists them first (Logs, Storage): which "
+                            "would go, and why the others stay. Empty folders there go too. Off = nothing is removed.",
     "slot_auto_upgrade": "A remote Windows slot whose scripts are older than this "
                          "coordinator needs upgrades itself while it is idle: the upkeep runs "
                          "`foundry-slot upgrade` as its administrator, which runs the slot's "

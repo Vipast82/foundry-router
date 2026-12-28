@@ -499,6 +499,8 @@ class Coordinator:
             __import__(f"{__package__}.slotkeep", fromlist=["tick"]).tick(self, P)
             # a machine with the whole history has it checked once a week (full_copy.py)
             __import__(f"{__package__}.full_copy", fromlist=["tick"]).tick(self, P)
+            # the folders of finished sprints that stayed (tracks/folders.py; looks in a thread)
+            __import__(f"{__package__}.tracks.folders", fromlist=["tick"]).tick(self, P)
             # a slot moved here: reseed it for this game (slot_pool.py; work runs in threads)
             __import__(f"{__package__}.slot_pool", fromlist=["tick"]).tick(self, P)
             try:

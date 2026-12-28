@@ -170,6 +170,10 @@ class Manager:
         from .disk import DiskReport
         self.disk = DiskReport(lambda: self.cfg, lambda: expand(self.cfg["client"]["state_dir"]), self.stop_evt,
                                clock, event=self._event)
+        # v0.181.414: old copies of the coordinator's database that updates left (off as delivered)
+        from .cleanup import Cleanup
+        self.cleanup = Cleanup(lambda: self.cfg, lambda: expand(self.cfg["client"]["state_dir"]), self.updater.busy,
+                               self.stop_evt, clock, event=self._event, broken_fn=self.updater.not_put_back)
         from .resources import ResourceWatch
         self.resources = ResourceWatch(
             lambda: self.cfg.get("resources") or {},
@@ -310,6 +314,7 @@ class Manager:
                 self.link.poll()
                 self.router_watch.tick()
                 self.disk.maybe_start()
+                self.cleanup.maybe_start()
                 cl = self.cfg["client"]
                 if cl.get("update_check", True) and self.clock() >= next_update:
                     self.update.poll()

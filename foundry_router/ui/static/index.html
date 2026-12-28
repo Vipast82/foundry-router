@@ -42,6 +42,7 @@
 .ds-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; } .ds-line .hint { margin: 0; }
 .ds-name { overflow-wrap: anywhere; min-width: 110px; } .ds-name .hint { margin: 0; } .ds-over td { background: var(--bad-bg); }
 .ds-set { display: flex; gap: 10px 16px; align-items: center; flex-wrap: wrap; } .ds-set .hint { margin: 0; }
+.ds-clean { padding: 12px 0; border-top: 1px solid var(--line); } @media (max-width: 700px) { #ds-cleans { scroll-margin-top: 170px; } }
 .pf-lose { color: var(--bad, #e55); font-weight: 600; }
 table.pf-grid { width: auto; max-width: 560px; }
 table.pf-grid td, table.pf-grid th { text-align: center; padding: 4px 8px; font-size: 12px; }
@@ -5202,6 +5203,7 @@ async function tabTraining() {
             <label title="A full path the router can write to. Inside Docker the compose file offers /archive (FOUNDRY_ARCHIVE_DIR_HOST in .env).">folder <input type="text" id="arc-dir" style="width:240px" placeholder="off, e.g. /archive" value="${esc(a.dir || "")}"></label></span>
           <label title="One consistent copy of the capture store (every captured request), taken while capture keeps running."><input type="checkbox" id="arc-cap" ${a.capture !== false ? "checked" : ""}> full capture database</label>
           <label title="The prepared datasets, in the layout a trainer such as Unsloth Studio reads."><input type="checkbox" id="arc-ds" ${a.datasets !== false ? "checked" : ""}> datasets</label>
+          <label title="New dataset versions go to the archive packed: train.jsonl.gz instead of train.jsonl, at a fraction of the size. Each is read back and unpacked, and both checksums must be right before it counts as archived. A trainer needs the file unpacked first, unless it reads .gz itself. What is there already stays as it is. Packing needs as much free room here as the largest file for a moment; without it the file goes as it is."><input type="checkbox" id="arc-gz" ${a.datasets_gzip ? "checked" : ""}> packed (.gz)</label>
           <label title="The store the router keeps for good: every call it routed plus the records other machines sent. This is the copy that outlives the capture store's retention."><input type="checkbox" id="arc-prep" ${a.prepared !== false ? "checked" : ""}> prepared store</label>
           <label title="How often the copy is refreshed. 0 = only when you press Copy now.">every <input type="number" id="arc-hours" min="0" max="8760" style="width:70px" value="${a.hours ?? 24}"> hours</label>
           <label title="Days between dated copies of the prepared store (prepared/yyyy-mm-dd/ on the archive, never replaced). 0 = one at every copy.">store snapshot every <input type="number" id="arc-pdays" min="0" max="365" style="width:60px" value="${a.prepared_days ?? 7}"> days</label>
@@ -5210,7 +5212,7 @@ async function tabTraining() {
           <button class="act" id="arc-run" ${a.on && r.state !== "running" ? "" : "disabled"}>Copy now</button>
           <button class="act" id="arc-init" ${a.on ? "" : "disabled"} title="Marks this share or folder as the training archive (writes .foundry-archive.json with a new id). Copies, and the prunes that rely on them, use only an initialised archive, so an unmounted mount point (an empty local folder) never receives data that is then trusted.">${a.initialised === false ? "Initialise this archive" : "Initialise / check archive"}</button>
           ${a.on && a.initialised === false ? '<span class="pill bad" title="Nothing is copied and retention keeps everything until this archive is initialised.">archive not initialised</span>' : ""}
-          <span class="hint" id="arc-msg">${a.on ? esc(a.where || "") : ""}${a.free_bytes != null ? ` · free: ${gb(a.free_bytes)}` : ""}${l.finished ? ` · last copy ${when(l.finished)}${l.capture ? ", capture " + gb(l.capture.bytes) : ""}${l.datasets ? ", " + l.datasets.files + " dataset file(s)" : ""}` : ""}${(l.errors || []).length ? ` · <span style="color:var(--bad)">${esc(l.errors.join("; "))}</span>` : ""}</span>
+          <span class="hint" id="arc-msg">${a.on ? esc(a.where || "") : ""}${a.free_bytes != null ? ` · free: ${gb(a.free_bytes)}` : ""}${l.finished ? ` · last copy ${when(l.finished)}${l.capture ? ", capture " + gb(l.capture.bytes) : ""}${l.datasets ? ", " + l.datasets.files + " dataset file(s)" + (l.datasets.not_packed ? " (not packed: " + esc(l.datasets.not_packed) + ")" : "") : ""}` : ""}${(l.errors || []).length ? ` · <span style="color:var(--bad)">${esc(l.errors.join("; "))}</span>` : ""}</span>
           <span class="hint" style="flex-basis:100%" title="What retention removed from the router was written here first, read back and matched (raw/ on the archive, listed in MANIFEST.jsonl). Without a reachable archive nothing is removed.">${(() => {
             const sg = a.segments || {}, ks = Object.keys(sg).sort();
             if (!ks.length) return "kept for good on the archive: nothing yet";
@@ -5372,7 +5374,7 @@ async function tabTraining() {
       const body = {archive_type: $("#arc-type").value, archive_dir: $("#arc-dir").value.trim(),
         archive_smb_server: $("#arc-s-server").value.trim(), archive_smb_share: $("#arc-s-share").value.trim(),
         archive_smb_path: $("#arc-s-path").value.trim(), archive_smb_user: $("#arc-s-user").value.trim(),
-        archive_capture: $("#arc-cap").checked, archive_datasets: $("#arc-ds").checked,
+        archive_capture: $("#arc-cap").checked, archive_datasets: $("#arc-ds").checked, archive_datasets_gzip: $("#arc-gz").checked,
       archive_prepared: $("#arc-prep").checked,
         archive_hours: parseInt($("#arc-hours").value, 10) || 0,
         archive_prepared_days: Math.max(0, parseInt($("#arc-pdays").value, 10) || 0)};
@@ -10504,6 +10506,38 @@ function diskCard(m, s) {
       : `<label>Alert below <input class="ds-free" type="number" min="0" step="any" style="width:70px" data-k="${esc(m.id)}" value="${own == null ? "" : own}" placeholder="${s.free_limit_default_gb}"> GB free</label>`}
   </div>`;
 }
+// v0.181.414: what the machines may remove. Off as delivered; the list comes first (disks.py cleanups).
+const CLEANUPS = {
+  update_backups: {name: "Old copies of the coordinator's database", what: "The Foundry Client copies the database before each update, to be able to go back. The older copies go once the newest was opened and checked.",
+    set: c => `Keeps the newest ${c.keep}. Switch: that machine's Foundry Client, Settings, Updates.`},
+  sprint_folders: {name: "Folders of finished sprints", what: "A merged sprint loses its folder at once. These stayed. One goes only when the main branch holds all of its commits, git finds nothing else in it, and no program uses it. The branch stays.",
+    set: () => `Switch: <a href="/ui/automation#settings">Automation → Settings</a>, <span class="mono">clean_sprint_folders</span>.`},
+  pictures: {name: "Old pictures of Meridian's sessions", what: "Pictures from conversations stay in /tmp of Meridian's container. The script on the router's machine removes the old ones, once a day; nothing else there.",
+    set: () => ""}};
+function cleanupCard(c) {
+  const k = CLEANUPS[c.what], go = c.rows.filter(r => r.go), sum = go.reduce((a, r) => a + (r.bytes || 0), 0), pic = c.what === "pictures";
+  const many = pic && c.sum ? c.sum.sessions : go.length, all = pic && c.sum ? c.sum.bytes : sum;
+  const days = pic && c.listed_days && c.listed_days !== c.days ? ` This list was made with ${c.listed_days} days; the next one uses ${c.days}.` : "";
+  const table = () => `<div class="tscroll"><table><tr><th>name</th><th>size</th><th>${pic ? "oldest" : "from"}</th><th>${pic ? "pictures" : "goes?"}</th></tr>${c.rows.map(r => `<tr>
+      <td class="ds-name"><span class="mono">${esc(r.name)}</span>${pic ? "" : `<div class="hint">${esc(r.why)}</div>`}</td><td class="nw">${r.bytes == null ? "?" : _sz(r.bytes)}</td><td class="nw">${r.at ? esc(fleetAgo(r.at)) : "?"}</td>
+      <td class="nw">${pic ? (+r.files || 0).toLocaleString() : r.go ? '<span class="pill warn">goes</span>' : '<span class="pill">stays</span>'}</td></tr>`).join("")}</table></div>${c.more ? `<p class="hint">and ${c.more} more</p>` : ""}`;
+  const list = !c.at || (c.error && !c.rows.length) ? "" : !c.rows.length ? `<p class="hint">Nothing there now.</p>`
+    : `<p style="margin:6px 0">${many ? `<b>${many}</b> ${pic ? `session${many === 1 ? "" : "s"} with pictures ${esc(c.rows[0].why)} ` : ""}${c.on ? "would go next" : "would go if it were on"}, ${_sz(all)}.` : "Nothing would go."}${days}</p>
+    ${pic ? `<details><summary>The list, by session</summary>${table()}</details>` : table()}`;
+  return `<div class="ds-clean" data-what="${esc(c.what)}">
+    <h4 style="margin:0 0 4px">${k.name} <span class="hint" style="font-weight:400">${esc(c.machine)}${c.project ? ", " + esc(c.project) : ""}</span> ${c.on ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</h4>
+    <p class="hint" style="margin:0 0 4px">${k.what} ${k.set(c)}</p>
+    ${pic ? `<div class="ds-set"><label><input type="checkbox" id="ds-pics" ${c.on ? "checked" : ""}> Remove them</label>
+      <label>when older than <input id="ds-pdays" type="number" min="1" max="365" value="${c.days}" style="width:60px"> days</label>
+      <button class="act" id="ds-psave">Save</button></div>` : ""}
+    ${c.state === "none" ? `<p class="hint">Not set up yet, so nothing is listed and nothing goes. Once, on the router's machine: <span class="mono">bash install/router-storage.sh setup</span></p>`
+      : c.state === "old" ? `<p class="hint">The script on the router's machine is older than this router, or reported nothing for two days. Run <span class="mono">bash install/router-storage.sh setup</span> there again.</p>` : ""}
+    ${c.error ? `<p style="color:var(--bad);margin:4px 0">could not be looked at: ${esc(c.error)}</p>` : ""}
+    ${c.links ? `<p class="hint">${c.links} left alone, because ${c.links === 1 ? "it is a link" : "they are links"}.</p>` : ""}
+    ${list}
+    <p class="hint">${c.at ? `Looked at ${esc(fleetAgo(c.at))}.` : pic ? "" : "Not looked at yet."}${c.cleaned && c.cleaned.at ? ` Last removed: ${c.cleaned.n}, ${_sz(c.cleaned.bytes)}, ${esc(_tsText(c.cleaned.at))}.` : ""}</p>
+  </div>`;
+}
 // What was typed on this tab and not saved stays when a button of its other half draws it again.
 let _dsKept = null;
 const _dsName = i => i.id ? "#" + i.id : i.dataset.k ? `.${i.className.split(" ")[0]}[data-k="${CSS.escape(i.dataset.k)}"]` : "";
@@ -10516,7 +10550,7 @@ async function tabStorage() {
   const s = d.settings, order = d.machines || [];
   $("#main").innerHTML = `
     <h2 style="margin-top:0">Storage</h2>
-    <p class="hint">Every machine's disk. One reading a day is kept; a date needs ${d.need_days} days of them, and one odd day does not make one. This page looks and warns. It deletes nothing.</p>
+    <p class="hint">Every machine's disk. One reading a day is kept; a date needs ${d.need_days} days of them, and one odd day does not make one. This page looks and warns. What the machines may remove is listed under <a href="#Storage" id="ds-toclean">Clean-ups</a>, and each is off until you turn it on.</p>
     ${d.advice ? `<div class="pf-waiting" style="margin-bottom:12px">The training dataset is built every ${d.advice.hours} hours and ${d.advice.keep} version${d.advice.keep === 1 ? " is" : "s are"} kept. Each build writes several gigabytes, here and on the archive. Once a week (168 hours) with one version kept takes a fraction of it: <a href="#Training">Training</a>.</div>` : ""}
     <div class="ds-grid">${order.map(m => diskCard(m, s)).join("")}</div>
     <div class="card"><h3 style="margin-top:0">Alerts</h3>
@@ -10527,6 +10561,9 @@ async function tabStorage() {
         <button class="act primary" id="ds-save">Save alerts and limits</button>
       </div>
       <p class="hint">Where they go is set on Monitor → Alerts &amp; digest, as "storage".</p></div>
+    <div class="card" id="ds-cleans"><h3 style="margin-top:0">Clean-ups</h3>
+      <p class="hint">Each has its own switch. The list says what would go and why, also while it is off. Every removal is an event.</p>
+      ${(d.cleanups || []).map(cleanupCard).join("")}</div>
     ${storageCard(sto)}`;
   delete $("#main").dataset.typed;
   const typed = i => { i.dataset.typed = "1"; $("#main").dataset.typed = "1"; };
@@ -10537,6 +10574,14 @@ async function tabStorage() {
   _dsKept = null;
   $("#main").querySelectorAll("input,select").forEach(i => ["input", "change"].forEach(e => i.addEventListener(e, () => typed(i))));
   bindStorageCard();
+  $("#ds-toclean").onclick = e => { e.preventDefault(); $("#ds-cleans").scrollIntoView({block: "start"}); };
+  if ($("#ds-psave")) $("#ds-psave").onclick = () => {
+    const on = $("#ds-pics").checked, n = $("#ds-pdays");
+    if (!n.checkValidity() || n.value === "") { toast("The days are a whole number from 1 to 365. Nothing was saved.", true); return; }
+    if (on && !s.clean_meridian_images && !confirm(`Remove pictures of Meridian's sessions that are older than ${n.value} day(s)?\n\nThe script on the router's machine does it at its next run, once a day. They cannot be brought back.`)) return;
+    keepTyped(i => i.id === "ds-pics" || i.id === "ds-pdays");
+    run(api("config/storage", {method: "POST", body: {clean_meridian_images: on, meridian_images_days: +n.value}}));
+  };
   $("#ds-save").onclick = () => {
     const free = {...s.free_limit_gb}, items = {...s.item_limits_gb};
     let wrong = false;
@@ -10548,7 +10593,7 @@ async function tabStorage() {
     read(".ds-free", free); read(".ds-item", items);
     if (wrong || !$("#ds-days").checkValidity() || !$("#ds-def").checkValidity() || $("#ds-days").value === "" || $("#ds-def").value === "") {
       toast("A limit is a number of 0 or more. Nothing was saved.", true); return; }
-    keepTyped(i => !_dsOfBase(i));
+    keepTyped(i => !_dsOfBase(i) && !["ds-pics", "ds-pdays"].includes(i.id));
     run(api("config/storage", {method: "POST", body: {alerts: $("#ds-on").checked, forecast_alert_days: +$("#ds-days").value,
       free_limit_default_gb: +$("#ds-def").value, free_limit_gb: free, item_limits_gb: items}}));
   };

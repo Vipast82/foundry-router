@@ -1,6 +1,6 @@
 # Storage: every machine's disk on one page (Logs → Storage)
 
-Since v0.181.411. The page says for the router, the workstation, each slot and the training archive: how much is free, what takes the room, how fast it grows and when it is full. It warns before that. **It looks and warns; it deletes nothing.** Below the machines is what the page had before: the router's databases, and giving their free space back.
+Since v0.181.411. The page says for the router, the workstation, each slot and the training archive: how much is free, what takes the room, how fast it grows and when it is full. It warns before that. It looks and warns. What the machines may remove (since v0.181.414, "Clean-ups" below) is off until you switch it on. Below the machines is what the page had before: the router's databases, and giving their free space back.
 
 ## Where the figures come from
 
@@ -37,7 +37,35 @@ It first checks that systemd, Docker and a router that is new enough are there, 
 
 `--container NAME` names the router's container (default `foundry-router`), `--meridian NAME` Meridian's (default `meridian`), `--no-meridian` leaves it out. The names given to `setup` stay for the daily look, for `status` and `remove`, and for the next `setup`.
 
-The script changes and deletes nothing, and it opens no file in the router's data folder: the figures go in through `docker exec`, as the router's own user. Meridian's `/tmp` is measured inside its container, by that container's own `du` and user. When the script of a later release does more, the page asks for `setup` once more.
+The script opens no file in the router's data folder: the figures go in through `docker exec`, as the router's own user. Meridian's `/tmp` is measured inside its container, by that container's own `du` and user. When the script of a later release does more, the page asks for `setup` once more.
+
+## Clean-ups
+
+The card **Clean-ups** on the same page lists what could go: name, size, age, and why it may go or stays. **The lists are there while the switches are off, and every switch is off as delivered.** Each removal is an event: on the router's page for the pictures, in the project's events for a sprint folder, in the Foundry Client's events for a copy.
+
+| What | What goes | Who does it | Switch |
+|---|---|---|---|
+| Old copies of the coordinator's database | copies the client made before an update, beyond the newest 2 | the Foundry Client, once a day | `client.clean_update_backups`, `client.keep_update_backups` (at least 1): the client's Settings, Updates |
+| Folders of finished sprints | folders in the game's `.tracks` that stayed after their sprint | the coordinator, one at a time | `clean_sprint_folders`: Automation → Settings |
+| Old pictures of Meridian's sessions | `/tmp/claude-1000/-app/<session>/images` in its container, files older than 2 days | the script on the router's machine, once a day | on this page: `storage.clean_meridian_images`, `storage.meridian_images_days` (at least 1) |
+
+**Copies of the database.** The newest copy is opened and has to pass SQLite's quick check; if it does not, none goes. Nothing goes while an update runs or may still go back. The copy of an update that failed and could not be put back stays, as long as the client lists that update. A folder that holds anything else, that has another name, or that is a link stays.
+
+**Folders of finished sprints.** A merged sprint loses its folder at once, as before. This is for one that was stopped after its work was on the main branch, or whose folder could not be removed then. It goes only when all of this holds, and all of it is asked again right before:
+
+- its track was merged or stopped. A failed one stays, because its merge can be asked for again;
+- its sprints are complete, and the main branch holds its last commit;
+- it is on its own branch, and git finds no changed and no untracked file in it. An ignored file keeps it too, except what Foundry writes there itself: `__pycache__`, `tmp/`, `.plan/tmp/`, `kilo.jsonc` or `opencode.json` and their dated copies, `.kilo/.gitignore`. The list names what goes along. A repository that somebody made in one of these keeps the folder;
+- no link in it leads outside, everything in it can be read, and no program uses it;
+- no merge runs.
+
+The branch stays, and so does every commit. When a program holds a file at that moment, git may leave some files behind: the list and an event say so, and you delete the rest by hand. Empty folders in `.tracks` that git does not know go too. Checkouts that Foundry did not make only show in the machine's list, and nothing is thinned out in a folder that stays.
+
+**Meridian's pictures.** The script asks the router whether they may go and after how many days. It works inside Meridian's container as that container's own user, follows no link and removes plain files only. Run `setup` again once after the update to v0.181.414. The list and the switch take effect at the next daily run, or now with `bash install/router-storage.sh now`.
+
+**Never removed by any of these, only shown with their size:** files saved from slots, copies made by hand, the training store, loose dataset files.
+
+**Dataset versions on the archive.** With **packed (.gz)** (Logs → Training → Archive; `archive_datasets_gzip`, off) a new version's large `.jsonl` files go there as `train.jsonl.gz`. The router reads the packed file back, unpacks it, and compares both checksums before the version counts as archived. What is on the archive already stays as it is. Packing needs as much free room on the router as the largest file, and 2 GB more; without it the file goes as it is, and the page says so. A trainer that does not read `.gz` needs the file unpacked first.
 
 ## When a disk is full
 

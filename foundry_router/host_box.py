@@ -6,6 +6,7 @@ own user:
 
     python -m foundry_router.host_box put      standard input -> /data/host-storage/sizes.txt
     python -m foundry_router.host_box gone     the script was taken away: forget what it said
+    python -m foundry_router.host_box wanted   may it remove Meridian's old pictures: `pictures on|off <days>`
 
 The lines are fields with a tab between them, and the last one is `done`: a report that was cut off is not taken.
 
@@ -15,6 +16,11 @@ The lines are fields with a tab between them, and the last one is `done`: a repo
     container <name> <size as Docker writes it>        what a container wrote inside itself
     folder <container> <path> <KB>                     a folder of it that lies outside
     inside <container> <path> <KB>                     a folder in what it wrote: a part of `container`
+    pictures <on|off> <days>                           what `wanted` answered (v0.181.414)
+    picture <container> <session> <files> <bytes> <time of the oldest>    pictures older than that
+    picturesum <container> <sessions> <files> <bytes>  all of them; `picture` names the 40 largest
+    picturelink <container> <session>                  left alone, for it is a link
+    cleaned <container> <files> <bytes>                removed in this run
     error <what> <why>                                 could not be measured; shown as that, never as 0
     done
 
@@ -22,6 +28,7 @@ Nothing in it is believed for more than showing it and comparing it with a limit
 from __future__ import annotations
 
 import os
+import json
 import re
 import sys
 import time
@@ -30,7 +37,7 @@ from typing import Optional
 
 from .update_box import _read, _write
 
-HELPER = 1                     # the script this router expects
+HELPER = 2                     # the script this router expects
 CAP = 60_000
 OLD_S = 48 * 3600
 _SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*([kKMGTP]?)(i?)B")
@@ -69,7 +76,8 @@ def parse(text: str) -> Optional[dict]:
     lines = [x.split("\t") for x in text.splitlines() if x.strip()]
     if not lines or lines[-1] != ["done"]:
         return None
-    out: dict = {"at": None, "helper": 0, "disks": [], "items": [], "errors": []}
+    out: dict = {"at": None, "helper": 0, "disks": [], "items": [], "errors": [], "pictures": None, "cleaned": None}
+    pics: dict = {"rows": [], "links": 0, "sum": None, "cleaned": None}
     seen: set = set()
 
     def item(key: str, label: str, n: Optional[int], part: bool = False) -> None:
@@ -81,8 +89,11 @@ def parse(text: str) -> Optional[dict]:
         else:
             out["items"].append({"key": key, "label": label, "bytes": n, **({"part": True} if part else {})})
 
+    def num(v: str) -> Optional[int]:
+        return int(v) if re.fullmatch(r"\d{1,15}", v) else None
+
     def kb(v: str) -> Optional[int]:
-        return int(v) * 1024 if re.fullmatch(r"\d{1,15}", v) else None
+        return int(v) * 1024 if num(v) is not None else None
 
     for f in lines[:-1]:
         k, a = f[0], [_word(x, 200) for x in f[1:]]
@@ -100,20 +111,57 @@ def parse(text: str) -> Optional[dict]:
             item(_key("folder", a[0], a[1]), f"Container {a[0]}: its folder {a[1]}", kb(a[2]))
         elif k == "inside" and len(a) == 3:
             item(_key("inside", a[0], a[1]), f"Container {a[0]}: {a[1]}", kb(a[2]), True)
+        elif k == "pictures" and len(a) == 2 and a[0] in ("on", "off") and num(a[1]):
+            out["pictures"] = {"on": a[0] == "on", "days": num(a[1]), **pics}
+        elif k == "picture" and len(a) == 5 and None not in map(num, a[2:]) and len(pics["rows"]) < 40:
+            pics["rows"].append({"name": a[1][:80], "files": num(a[2]), "bytes": num(a[3]), "at": float(a[4])})
+        elif k == "picturesum" and len(a) == 4 and None not in map(num, a[1:]):
+            pics["sum"] = {"sessions": num(a[1]), "files": num(a[2]), "bytes": num(a[3])}
+        elif k == "picturelink" and len(a) == 2:
+            pics["links"] += 1
+        elif k == "cleaned" and len(a) == 3 and None not in map(num, a[1:]):
+            out["cleaned"] = pics["cleaned"] = {"n": num(a[1]), "bytes": num(a[2])}
         elif k == "error" and len(a) == 2 and len(out["errors"]) < 40:
             key = _key("error", a[0])
             if key not in seen:
                 seen.add(key)
                 out["errors"].append({"key": key, "label": a[0][:120], "error": a[1] or "no reason given"})
+    if out["pictures"]:
+        out["pictures"].update(pics)
     return out if out["at"] else None
 
 
 def put(data: Path, raw: bytes) -> bool:
     text = raw.decode("utf-8", "replace")
-    if len(raw) > CAP or parse(text) is None:
+    got = parse(text) if len(raw) <= CAP else None
+    if got is None:
         return False
+    did = got["cleaned"]
+    if did and did["n"]:                         # kept apart: the next report writes over this one
+        _write(folder(data) / "removed.json", json.dumps([*removals(data), {"at": got["at"], **did}][-50:]).encode())
     _write(folder(data) / "sizes.txt", text.encode())
     return True
+
+
+def removals(data: Path) -> list:
+    """What the script removed, one entry for each run that did: [{at, n, bytes}]."""
+    f = Path(data) / "host-storage"
+    try:
+        got = [] if f.is_symlink() else json.loads(_read(f / "removed.json", CAP) or b"[]")
+    except ValueError:
+        return []
+    return [{"at": float(x["at"]), "n": int(x["n"]), "bytes": int(x["bytes"])} for x in got if isinstance(x, dict)
+            and all(type(x.get(k)) in (int, float) and 0 <= x[k] < 1e16 for k in ("at", "n", "bytes"))] if isinstance(got, list) else []
+
+
+def wanted(config: Path) -> str:
+    """What the page is set to, read from the configuration itself. Nothing in it = off."""
+    import yaml
+
+    from .config import StorageConfig
+    raw = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
+    s = StorageConfig.model_validate(raw.get("storage") or {})
+    return f"pictures {'on' if s.clean_meridian_images else 'off'} {s.meridian_images_days}"
 
 
 def gone(data: Path) -> None:
@@ -128,7 +176,8 @@ def status(data: Path, now: Optional[float] = None) -> dict:
     if not f.is_symlink():
         got = parse(_read(f / "sizes.txt", CAP).decode("utf-8", "replace"))
     if got is None:
-        return {"state": "none", "at": None, "helper": 0, "old_helper": False, "disks": [], "items": [], "errors": []}
+        return {"state": "none", "at": None, "helper": 0, "old_helper": False, "disks": [], "items": [], "errors": [],
+                "pictures": None, "cleaned": None}
     got["at"] = min(got["at"], now)
     for i in got["items"]:
         i["at"] = got["at"]
@@ -145,10 +194,18 @@ def main(argv: Optional[list] = None, data: Optional[str] = None) -> int:
     if args == ["gone"]:
         gone(d)
         return 0
+    if args == ["wanted"]:
+        from .config import config_path
+        try:
+            print(wanted(config_path()))
+        except Exception as e:                                   # noqa: BLE001  (never its text: it may quote the file)
+            print(f"the configuration could not be read: {type(e).__name__}", file=sys.stderr)
+            return 1
+        return 0
     if args == ["check"]:                        # is this router new enough for the script?
         print(HELPER)
         return 0
-    print("usage: host_box put | gone | check", file=sys.stderr)
+    print("usage: host_box put | gone | check | wanted", file=sys.stderr)
     return 2
 
 

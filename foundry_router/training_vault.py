@@ -198,12 +198,21 @@ def sha_file(path: Path) -> tuple:
     return h.hexdigest(), n
 
 
-def read_back(dest, rel: str, gz: bool = False) -> tuple:
+def read_back(dest, rel: str, gz: bool = False, inner: Optional[dict] = None) -> tuple:
     """(sha256, bytes, lines) of a file as the archive returns it. `lines` is the
-    number of JSON lines inside a .gz (None otherwise, or when it does not inflate)."""
+    number of JSON lines inside a .gz (None otherwise, or when it does not inflate).
+    `inner` (v0.181.414) gets the sha256 and the bytes of what is inside the .gz."""
     h, n = hashlib.sha256(), 0
     z = zlib.decompressobj(16 + zlib.MAX_WBITS) if gz else None
     lines, ok = 0, gz
+    ih, size = hashlib.sha256(), 0
+
+    def unpacked(b: bytes) -> int:
+        nonlocal size
+        if inner is not None:
+            ih.update(b)
+            size += len(b)
+        return b.count(b"\n")
     with dest.open_read(rel) as f:
         while True:
             b = f.read(CHUNK)
@@ -213,16 +222,33 @@ def read_back(dest, rel: str, gz: bool = False) -> tuple:
             n += len(b)
             if ok:
                 try:
-                    lines += z.decompress(b).count(b"\n")
+                    lines += unpacked(z.decompress(b))
                 except zlib.error:
                     ok = False
     if ok:
         try:
-            lines += z.flush().count(b"\n")
-            ok = z.eof
+            lines += unpacked(z.flush())
+            ok = z.eof and not z.unused_data
         except zlib.error:
             ok = False
+    if inner is not None:
+        inner.update(sha256=ih.hexdigest() if ok else "", bytes=size)
     return h.hexdigest(), n, (lines if ok else None)
+
+
+def pack(local: Path, to: Path) -> tuple:
+    """`local` gzipped into `to`; (sha256, bytes) of what went in."""
+    h, n = hashlib.sha256(), 0
+    with open(local, "rb") as f, open(to, "wb") as raw, \
+            gzip.GzipFile(filename="", fileobj=raw, mode="wb", compresslevel=6, mtime=0) as gz:
+        while True:
+            b = f.read(CHUNK)
+            if not b:
+                break
+            h.update(b)
+            n += len(b)
+            gz.write(b)
+    return h.hexdigest(), n
 
 
 def _ends_with_newline(dest, rel: str) -> bool:
@@ -355,9 +381,11 @@ class Vault:
         ensure_index(db)
 
     # files ----------------------------------------------------------------------------
-    def put_file(self, local: Path, rel: str, gz_lines: Optional[int] = None) -> dict:
+    def put_file(self, local: Path, rel: str, gz_lines: Optional[int] = None,
+                 inside: Optional[tuple] = None) -> dict:
         """Upload `local` to `rel`: temporary name, read back and compare, rename. The
-        final name must not exist (never overwritten)."""
+        final name must not exist (never overwritten). `inside` = (sha256, bytes) of what
+        the .gz holds: compared too, unpacked from what the archive returned (v0.181.414)."""
         local = Path(local)
         if self.dest.exists(rel):
             raise VaultError(f"{rel} is already on the archive; it is never overwritten")
@@ -365,7 +393,8 @@ class Vault:
         part = f"{rel}.{uuid.uuid4().hex[:8]}.part"
         try:
             self.dest.write_file(local, part)
-            rsha, rn, rlines = read_back(self.dest, part, gz=gz_lines is not None)
+            got: Optional[dict] = {} if inside is not None else None
+            rsha, rn, rlines = read_back(self.dest, part, gz=gz_lines is not None or got is not None, inner=got)
         except Exception as e:                                    # noqa: BLE001
             self.dest.remove(part)
             raise VaultError(f"{rel}: {type(e).__name__}: {str(e)[:200]}") from e
@@ -374,6 +403,9 @@ class Vault:
             raise VaultError(f"{rel}: the copy read back from the archive differs "
                              f"({rn} bytes, sha256 {rsha[:12]}, lines {rlines}; expected {n} bytes, "
                              f"sha256 {sha[:12]}, lines {gz_lines})")
+        if inside is not None and (got["sha256"], got["bytes"]) != tuple(inside):
+            self.dest.remove(part)
+            raise VaultError(f"{rel}: what the copy on the archive unpacks to is not the file it was made of")
         try:
             self.dest.rename_new(part, rel)
         except Exception as e:                                    # noqa: BLE001
@@ -410,9 +442,9 @@ class Vault:
                             "VALUES (?,?,?,?)", (self.archive, entry["kind"], str(k), entry["path"]))
 
     def put_object(self, local: Path, rel: str, kind: str, extra: Optional[dict] = None,
-                   keys: Iterable[str] = ()) -> dict:
+                   keys: Iterable[str] = (), inside: Optional[tuple] = None) -> dict:
         """One file (a dataset file, a store snapshot), verified and listed in the manifest."""
-        got = self.put_file(local, rel)
+        got = self.put_file(local, rel, inside=inside)
         entry = {**got, "kind": kind, "created": time.time(), "verified_at": time.time(),
                  "router_version": self.version, **(extra or {})}
         self.record(entry, keys=keys)

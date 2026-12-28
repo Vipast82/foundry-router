@@ -815,7 +815,7 @@ class DataRetentionConfig(BaseModel):
 
 class StorageConfig(BaseModel):
     """v0.181.411, Logs -> Storage (disks.py): every machine's disk, and an alert before one is full.
-    It looks and warns; nothing here deletes. A machine is named as the page names it: router,
+    It looks and warns; what can remove something is off as delivered. A machine is named as the page names it: router,
     router:docker, pc:<host>, slot:<project>:<slot>, archive. An item: <machine>|<its key>."""
     alerts: bool = True
     # full in fewer days than this at its present pace = an alert; 0 = none
@@ -825,6 +825,10 @@ class StorageConfig(BaseModel):
     free_limit_gb: dict[str, float] = Field(default_factory=dict, max_length=200)
     # an alert when one thing takes more than this
     item_limits_gb: dict[str, float] = Field(default_factory=dict, max_length=400)
+    # v0.181.414: the script on the router's machine removes the pictures that Meridian's sessions
+    # left in its /tmp and that are older than so many days (install/router-storage.sh)
+    clean_meridian_images: bool = False
+    meridian_images_days: int = Field(default=2, ge=1, le=365)
 
     @model_validator(mode="after")
     def _sane(self):
@@ -1627,6 +1631,8 @@ class TrainingCaptureConfig(BaseModel):
     archive_capture: bool = True
     archive_prepared: bool = True      # the store the router keeps and builds datasets from       # a consistent copy of the capture store
     archive_datasets: bool = True      # the prepared datasets, as a trainer reads them
+    # v0.181.414: new dataset versions go there packed (train.jsonl.gz); what is there stays
+    archive_datasets_gzip: bool = False
     archive_hours: int = Field(default=24, ge=0, le=8760)    # 0 = only on demand
     # v0.181.297: days between dated snapshots of the prepared store on the archive
     # (prepared/<yyyy-mm-dd>/, never replaced); 0 = one at every archive run

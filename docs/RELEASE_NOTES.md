@@ -1,3 +1,19 @@
+## v0.181.414 - Clean-ups, each with a list first
+
+The Storage page has a new card, **Clean-ups** (docs/STORAGE.md). It lists what could go on each machine, with name, size, age and the reason. **Everything is off: nothing is removed until you switch it on, and each has its own switch.**
+
+- **Old copies of the coordinator's database** that updates made: the newest two stay. The older ones go after the newest was opened and checked, never during an update. Switch: the Foundry Client's Settings, Updates.
+- **Folders of finished sprints** that stayed in `.tracks`: only when the main branch holds all of their work, git finds nothing else in them, no link leads outside and no program uses them. One at a time, never during a merge. The branch stays. Switch: Automation, Settings, `clean_sprint_folders`.
+- **Old pictures in Meridian's container** (`/tmp`): the script on the router's machine removes those older than two days. Switch and days: on the Storage page.
+- **New dataset versions can go to the archive packed** (`train.jsonl.gz`; Logs, Training, Archive). Both checksums are compared after reading back. What is there already stays as it is.
+- **Every removal is an event.** Files saved from slots, copies made by hand and training data are only listed.
+
+**On the router's machine, once after the update:** `bash install/router-storage.sh setup`. The page asks for it.
+
+Tests: what each list says and why, each switch on and off, the newest copy that does not open, an update that is running or could not be put back, sprint folders with other work in them, a link, a repository inside or a program that uses them, a merge at the same time, a restart half way, and a removal that cannot begin. The router's script with stand-ins that know only what BusyBox knows: links, other folders, a container that is not there, figures that could not be taken. Packed versions and both checksums. In a real browser with made-up data: the page wide and as on a phone, light and dark. Nothing was removed on a real machine. Not tested: a real `.tracks` folder, a real Meridian container and a real BusyBox. v0.181.414
+Independent review: one reviewer read the whole change and found ten points, two of them important. All are fixed, each with a test. One more point came up while the fixes were checked; it is fixed too, with a test. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.414
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on b4ae7b2: 15368 passed, 340 skipped, none failed, in 1 h 27 min. On Windows the 438 test files that name a changed file or use a helper that does, on 905cc5c: 10152 passed, 12 skipped, 2 failed. One needed the packing folder's path to be written out in the code; the other finds the page's save code by an exact line, and the page has two save buttons now, so it looks at both. Both are fixed in b4ae7b2, and the 8 files that this touches ran again there: 321 passed, 1 skipped, none failed. The whole suite was not run on Windows. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.414
+
 ## v0.181.413 - Answer a question from the phone
 
 An alert about an open question can now carry buttons: one press on the phone is your answer (docs/CONTROL_CENTER.md, "Answer from the phone"). **It is off until you switch it on:** Alerts & digest, your phone's place, "buttons that answer a question". "This page's address" has to be filled in below, because the phone answers there. Then press "Send a test": its button "It reached me" shows whether the way back works.
