@@ -186,6 +186,8 @@ def test_an_approval_with_a_minor_finding_and_no_test_run_merges_too(env):  # no
 @pytest.mark.parametrize("verdict, findings, repairs, word", [
     # an approval that also asks for a repair
     ("APPROVED", [("info", "both lines are kept")], ["put the guard back"], "put the guard back"),
+    # or has a finding whose weight nobody can tell
+    ("APPROVED", [("critical", "main's guard is gone")], [], "main's guard is gone"),
     # the reviewer's own no, with nothing above a minor finding
     ("CHANGES_REQUIRED", [("minor", "a comment went missing")], [], "a comment went missing"),
 ])

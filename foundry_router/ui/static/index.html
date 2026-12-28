@@ -864,7 +864,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   /* -- v0.181.121 shell: a side menu on wide windows (Top tabs remains a choice) ------- */
   #side { display:none; }
   body.nav-side { display:grid; grid-template-columns:214px minmax(0, 1fr);
-                  grid-template-areas:"hdr hdr" "note note" "side main"; align-items:start; }
+                  grid-template-areas:"hdr hdr" "note note" "stop stop" "side main"; align-items:start; }
   body.nav-side > header { grid-area:hdr; }
   body.nav-side > nav { display:none; }
   body.nav-side > main { grid-area:main; min-width:0; }
@@ -1067,6 +1067,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   </div>
   <input type="file" id="logo-file" accept="image/*" hidden>
 </header>
+<div id="stopbox"></div>
 <nav id="nav"></nav>
 <main id="main"></main>
 <div id="toast" role="status" aria-live="polite"></div>
@@ -1077,6 +1078,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 
 <script src="/ui/kit.js?v=126"></script>
 <script src="/ui/update.js?v=404"></script>
+<script src="/ui/stopbox.js?v=415"></script>
 <script src="/ui/dash.js?v=410"></script>
 <script src="/ui/dash_looks.js?v=402"></script>
 <script src="/ui/dash_deep.js?v=408"></script>
@@ -2747,6 +2749,7 @@ async function firstPage() {
 /* A click in the menu: also on the page that is open, back to its beginning. */
 function goTab(leaf) { if (leaf === current && location.hash.includes("/")) history.replaceState(null, "", "#" + encodeURIComponent(leaf)); current = leaf; render(); }
 function render() {
+  if (window.StopBox) StopBox.look();        // what is stopped, on every page
   if (window.Dash && current !== "Dashboard") Dash.unmount();
   const nav = $("#nav");
   // v0.181.301 (UIUX-12): the nav is rebuilt on every change; focus goes back to the
@@ -7639,8 +7642,8 @@ function usageGuardCard(u) {
   const pace = Object.entries(u.pace || {}).map(([who, p]) => `<tr><td>${esc(who)}</td><td>${pct(p.used)}</td><td>${pct(p.day)}</td><td class="nw">${esc(ugDay(p.runs_out_at))}</td><td class="nw">${esc(ugDay(p.resets_at))}</td><td class="nw">${esc(ugAgo(p.read_ts))}</td><td>${(u.share || {})[who] ? `about ${esc(u.share[who].through_pct)}% / ${esc(u.share[who].outside_pct)}%` : "—"}</td></tr>`).join("");
   const loose = (u.readings || []).filter(r => r.unguarded).map(r => `<div class="errbox" role="alert"><b>${esc(r.backend)} is unguarded for ${esc(u.names[r.provider])}:</b> its weekly usage cannot be read (${esc(r.unguarded)}). Nothing that runs by itself gets ${esc(u.names[r.provider])} there until it can.</div>`).join("");
   const trials = Object.entries(u.trials || {}).map(([n, t]) => `${esc(n)} (${esc(t.why)})`).join(", ");
-  const went = Object.entries(u.allow || {}).map(([p, al]) => `<p><span class="pill warn">${esc(u.names[p])} was let go on</span> by ${esc(al.by)} ${esc(ugDay(al.ts))}${al.how === "override" ? " without a check" : ""}.</p>`).join("");
-  const past = (u.past || []).map(st => `<details><summary>${esc(u.names[st.provider])}, ${esc(ugDay(st.since))} to ${esc(ugDay(st.ended))}: ${esc(st.title)} <span class="hint">(${st.how === "override" ? "let go on without a check" : "checked"}, ${esc(st.by)})</span></summary>
+  const went = Object.entries(u.allow || {}).map(([p, al]) => `<p><span class="pill warn">${esc(u.names[p])} was let go on</span> by ${esc(al.by)} ${esc(ugDay(al.ts))}${al.how === "override" ? " without a check" : al.how === "quick" ? ` for ${esc(al.pct)}% more, without a check` : ""}.</p>`).join("");
+  const past = (u.past || []).map(st => `<details><summary>${esc(u.names[st.provider])}, ${esc(ugDay(st.since))} to ${esc(ugDay(st.ended))}: ${esc(st.title)} <span class="hint">(${st.how === "override" ? "let go on without a check" : st.how === "quick" ? `let go on for ${esc(st.pct)}% more, without a check` : "checked"}, ${esc(st.by)})</span></summary>
     <p>${esc(st.detail)}</p><p><b>Cause:</b> ${esc((st.cause || {}).text || "none written down")}${(st.cause || {}).change ? `<br><b>Changed:</b> ${esc(st.cause.change)}` : ""}</p>${usageCheckHtml(st.check || {})}${usageFoundHtml(st, u.names[st.provider])}</details>`).join("");
   const log = (u.log || []).map(l => `<tr><td class="nw">${esc(ugDay(l.ts))}</td><td>${esc(l.actor)}</td><td>${esc(l.what)}</td><td class="hint">${esc(String(l.detail || "").slice(0, 300))}</td></tr>`).join("");
   return `<div class="card" id="usage-guard"><div class="card-h">Usage safeguards</div>
@@ -15140,6 +15143,8 @@ async function tabDevLog() {
 
 initTheme();
 initBranding();
+// (what is typed on the usage card stays when it is drawn again)
+StopBox.start($("#stopbox"), {headers: _authHeaders, changed: () => { if (current === "Alerts & digest") render(); }});
 if (_hashTab()) render(); else firstPage().then(render);
 fetch("/admin/api/status", {headers: _authHeaders()})
   .then(r => r.ok ? r.json() : null).then(st => {

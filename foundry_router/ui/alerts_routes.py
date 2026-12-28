@@ -543,6 +543,49 @@ async def usage_guard_override(request: Request):
         g.override, who, b.get("confirm"), p))
 
 
+@router.get("/admin/api/usage-guard/box")
+async def usage_guard_box(request: Request):
+    """What is stopped, for the box at the top of every page (static/stopbox.js)."""
+    from .. import client_auth
+    from ..usage_stop import the_owner, who_may
+    svc = _svc(request)
+    stops = await asyncio.to_thread(svc.usage_guard.boxes)
+    who = who_may(svc.config_store.config)
+    return {"stops": stops, "may": bool(the_owner()) or who["code"] == "admin_key_needed", **who,
+            "user": str(client_auth.current().get("user") or "")}
+
+
+@router.post("/admin/api/usage-guard/quick")
+async def usage_guard_quick(request: Request):
+    """{provider, pct: 5|10, stop, password}: let it go on for that much more, in one step. The
+    password proves the owner for this one request and is kept nowhere (usage_stop.typed_again)."""
+    from ..usage_stop import StopError, typed_again
+    from ..users import MAX_LOGIN_BODY, UserError, peer
+    svc, raw = _svc(request), b""
+    try:
+        async for part in request.stream():
+            raw += part
+            if len(raw) > MAX_LOGIN_BODY:
+                raise StopError("that is too much", "too_large", 413)
+        try:
+            body = json.loads(raw or b"null")
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            raise StopError("body must be a JSON object")
+        who = await typed_again(request, svc, body.get("password"))
+        went = await asyncio.to_thread(svc.usage_guard.quick, who, body.get("pct"), body.get("stop"),
+                                       str(body.get("provider") or ""))
+    except (StopError, UserError) as e:
+        if e.code in ("wrong_password", "try_later"):
+            svc.db.log_event("warning", "usage_guard", "letting a stopped provider go on was refused: "
+                             f"{e.code}, from {peer(request) or '?'}")
+        wait = getattr(e, "extra", {}).get("retry_after")
+        return JSONResponse({"error": str(e), "code": e.code}, status_code=e.status,
+                            headers={"Retry-After": str(wait)} if wait else None)
+    return {"ok": True, "went": went, "stops": await asyncio.to_thread(svc.usage_guard.boxes)}
+
+
 @router.post("/admin/api/alerts/test")
 async def alerts_test(request: Request):
     """{way?}: one place, else all of them."""

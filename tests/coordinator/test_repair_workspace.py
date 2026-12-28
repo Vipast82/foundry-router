@@ -282,6 +282,82 @@ def test_review_approved_and_changes_required(ws, router):
     assert not r["approved"] and r["verdict"] == "INVALID"
 
 
+class ListedFoundry(FakeFoundry):
+    """A reviewer that names evidence its packet does not hold."""
+
+    def __init__(self, verdict="APPROVED", findings=None, repairs=(),
+                 missing=("No run on a live slot is shown",)):
+        super().__init__(verdict, findings)
+        self.repairs, self.missing = list(repairs), list(missing)
+
+    def chat(self, *a, **kw):
+        text, meta = super().chat(*a, **kw)
+        d = dict(json.loads(text), missing_evidence=self.missing,
+                 required_repairs=self.repairs)
+        return json.dumps(d), meta
+
+
+def _finding(severity):
+    return [{"severity": severity, "file": "calc.py", "line": 2, "message": "m"}]
+
+
+def test_an_approval_that_only_names_unseen_evidence_passes_the_gate(ws, router):
+    """2026-12-27 rc-b4851d1e7f7a89ce: approved twice, repaired again each time."""
+    path = _committed(ws, router)
+    kw = dict(case_id="case-r", regression_test="tests/test_regression.py::test_add",
+              focused=["tests/test_regression.py"], broader=["tests"], scope=SCOPE,
+              lead_persona="Lead", reviewer_persona="Reviewer", project_id="p1", timeout=120)
+    f = ListedFoundry(findings=_finding("minor"))
+    ok = ws.validate(P(f), path, **kw)
+    assert ok["ok"], ok["reasons"]
+    assert ok["manifest"]["review_verdict"] == "APPROVED"
+    assert ok["review"]["review"]["missing_evidence"] == ["No run on a live slot is shown"]
+    # the reviewer sees the results of the gate's own runs, the failing one at the base too
+    got = f.calls[0]["packet"].split("## Test results")[1].split("## Diff")[0]
+    assert "at the base commit (it must fail there): exit code 1; 1 failed" in got
+    assert "at the candidate (it must pass): exit code 0; 1 passed" in got
+    assert "focused tests at the candidate: exit code 0" in got and "broader tests" in got
+    # every real objection still stops it, as does a review that has no test results
+    for bad in (ListedFoundry(findings=_finding("major")), ListedFoundry(findings=_finding("blocker")),
+                ListedFoundry(repairs=["handle None"]), ListedFoundry("CHANGES_REQUIRED"),
+                ListedFoundry("BLOCKED")):
+        out = ws.review(P(bad), path, case_id="case-r", lead_persona="Lead",
+                        reviewer_persona="Reviewer", project_id="p1", results="all passed")
+        assert not out["approved"] and out["verdict"] != "APPROVED"
+    out = ws.review(P(ListedFoundry()), path, case_id="case-r", lead_persona="Lead",
+                    reviewer_persona="Reviewer", project_id="p1")
+    assert not out["approved"] and out["verdict"] == "CHANGES_REQUIRED"
+
+
+@pytest.mark.parametrize("missing", [(), ("No run on a live slot is shown",)])
+@pytest.mark.parametrize("kw, why", [
+    (dict(findings=_finding("critical")), "severity 'critical'"),
+    (dict(findings=[{"file": "calc.py", "line": 2, "message": "m"}]), "severity ''"),
+    (dict(findings=["BLOCKER: add() is wrong"]), "BLOCKER: add() is wrong"),
+    (dict(findings=_finding("info") * 60 + _finding("blocker")), "after the 60th"),
+    (dict(repairs=["handle None"]), "handle None"),
+    (dict(findings=_finding("major")), "")])
+def test_an_approval_with_an_objection_is_none(ws, router, missing, kw, why):
+    """Whatever the verdict says, and whether or not missing evidence is listed too."""
+    path = _committed(ws, router)
+    out = ws.review(P(ListedFoundry(missing=missing, **kw)), path, case_id="case-r", lead_persona="Lead",
+                    reviewer_persona="Reviewer", project_id="p1", results="all passed")
+    assert not out["approved"] and out["verdict"] == out["review"]["verdict"] == "CHANGES_REQUIRED"
+    assert out["review"]["said"] == "APPROVED"
+    # the next repair is told what it is about
+    told = " ".join(ws._last_review(path, "case-r")["findings"])
+    assert (why or "reviewer (major)") in told
+    assert why in " ".join(out["review"]["validator_notes"] + out["review"]["required_repairs"])
+
+
+@pytest.mark.parametrize("word", ["none", "None.", "N/A", "nothing needed", ""])
+def test_a_repair_called_none_is_none(ws, router, word):
+    path = _committed(ws, router)
+    out = ws.review(P(ListedFoundry(repairs=[word], findings=_finding("info"))), path, case_id="case-r",
+                    lead_persona="Lead", reviewer_persona="Reviewer", project_id="p1", results="all passed")
+    assert out["approved"]
+
+
 def test_validate_gate(ws, router):
     path = _committed(ws, router)
     kw = dict(case_id="case-r", regression_test="tests/test_regression.py::test_add",

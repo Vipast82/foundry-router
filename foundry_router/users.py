@@ -611,6 +611,17 @@ class Users:
         self._ok(keys, mark)   # takes back this try only: earlier failures stay counted
         return out
 
+    def again(self, name: str, password: str, addr: str) -> None:
+        """The password of an admin who is signed in, asked for again for one step. Wrong ones
+        count as wrong tries to sign in."""
+        keys = (self.name_key(name), f"a:{limit_key(addr)}")
+        mark = self._begin(keys)
+        r = self.db.query_one("SELECT * FROM users WHERE name=?", (name,))
+        good = check_password(str(password or "")[:1024], (r or {}).get("pw_hash") or _DUMMY)
+        if not r or not good or not r["enabled"] or not r.get("pw_hash") or r["role"] != "admin":
+            raise UserError("that is not your password", "wrong_password", 403)
+        self._ok(keys, mark)
+
     def key_session(self, client: dict, addr: str, hours: float) -> dict:
         """A sign-in with an admin-scoped client key (plan 10.2: a name and password, or an
         API key). Keys have no owner before 4.2, so the session is the key's own."""

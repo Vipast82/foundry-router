@@ -342,6 +342,59 @@ def pending_request_id(r: dict) -> str:
     return str(data.get("requestId") or data.get("request_id") or "")
 
 
+def late_request_id(r: dict) -> str:
+    """The requestId of an eval whose waiter ended while it still ran ('' for any other reply).
+    robloxstudio-mcp ends an eval's wait after 30 s with {error: "request_timeout", requestId,
+    outcome: "unknown", stage: queued | dispatched | executing}: the call goes on in Studio and
+    get_request_status hands out its result later."""
+    if not r or not r.get("is_error"):
+        return ""
+    data = _reply_json(r)
+    if not isinstance(data, dict) or data.get("error") != "request_timeout" or \
+            str(data.get("outcome") or "unknown").lower() != "unknown" or \
+            str(data.get("stage") or "").lower() not in ("queued", "dispatched", "executing"):
+        return ""
+    return str(data.get("requestId") or "")
+
+
+def settle_late(client, r: dict, timeout: float) -> dict:
+    """`r` itself unless it is a request_timeout of an eval still running; then the eval's own
+    reply, polled until it settles or `timeout` runs out (no minimum: the caller's limit
+    holds). Only a settled success with a reply counts; anything else keeps `r`, the timeout
+    error, so a lost or unfinished call is never read as a result. The eval is not sent again."""
+    rid = late_request_id(r)
+    if not rid:
+        return r
+    deadline = time.monotonic() + float(timeout or 0)
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return r
+        wait_ms = int(min(left, PENDING_STEP_MS / 1000.0) * 1000)
+        try:
+            st = client.call_tool("get_request_status", {"request_id": rid, "wait_ms": wait_ms},
+                                  timeout=wait_ms / 1000.0 + 15.0)
+        except McpError:
+            return r
+        data = _reply_json(st) or {}
+        if st.get("is_error") or not data:
+            return r
+        state = str(data.get("state") or "").lower()
+        if state == "settled":
+            resp = data.get("response")
+            if not isinstance(resp, dict) or any(
+                    str(data.get(k) or "").lower() != "success"
+                    for k in ("outcome", "executionOutcome")):
+                return r
+            return {"text": json.dumps(resp), "images": [], "is_error": False,
+                    "raw": {"structuredContent": resp}, "request_id": rid}
+        if state != "pending" and str(data.get("stage") or "").lower() not in (
+                "queued", "dispatched", "executing"):
+            return r
+        if wait_ms < 1000:
+            time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+
+
 def settle_pending(client, r: dict, timeout: float) -> dict:
     """`r` itself unless it is a pending reply; then the settled outcome from
     get_request_status {request_id, wait_ms}, polled until it is no longer pending or
@@ -571,7 +624,9 @@ class CommunityStudio:
         # v0.181.298: robloxstudio-mcp 3.6.0 answers a playtest start/stop (and wait_until)
         # still running after its response budget (25 s) with state "pending" + requestId:
         # collect the outcome with get_request_status within the same timeout
-        return settle_pending(self.client, r, timeout - (time.monotonic() - start))
+        r = settle_pending(self.client, r, timeout - (time.monotonic() - start))
+        # an eval still running after the server's own 30 s wait: its result, not the timeout
+        return settle_late(self.client, r, timeout - (time.monotonic() - start))
 
     def tool_names(self) -> list:
         return self.client.tool_names()

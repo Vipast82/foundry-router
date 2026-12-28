@@ -629,6 +629,10 @@ def _strs(v, n=40, ln=600) -> list[str]:
     return [str(x)[:ln] for x in v[:n]]
 
 
+UNCLEAR = "unclear finding: "
+NOTHING = re.compile(r"(?i)(none|nothing|n/?a|-)?( (needed|required))?[.]?")
+
+
 def validate(text: str, *, project_id: str, task_id: str, head_sha: str,
              scope: list[str]) -> dict:
     """The normalized review, or ReviewInvalid. Checks: JSON shape, verdict,
@@ -653,11 +657,18 @@ def validate(text: str, *, project_id: str, task_id: str, head_sha: str,
     if not isinstance(d["findings"], list):
         raise ReviewInvalid("findings must be a list")
     findings, notes = [], []
+    if len(d["findings"]) > 60:
+        notes.append(f"{UNCLEAR}{len(d['findings']) - 60} findings after the 60th were left out")
     for f in d["findings"][:60]:
         if not isinstance(f, dict):
+            if str(f or "").strip():
+                notes.append(f"{UNCLEAR}a finding without its fields was left out: {str(f)[:200]!r}")
             continue
-        sev = str(f.get("severity") or "info").lower()
-        sev = sev if sev in SEVERITIES else "info"
+        sev = str(f.get("severity") or "").strip().lower()
+        if sev not in SEVERITIES:
+            notes.append(f"{UNCLEAR}severity {sev[:40]!r} is none of the known ones, read as info: "
+                         f"{str(f.get('message') or '')[:300]}")
+            sev = "info"
         path = str(f.get("file") or "").replace("\\", "/").strip()
         if path and (path.startswith("/") or ".." in path.split("/") or re.match(r"^[A-Za-z]:", path)):
             notes.append(f"finding path {path[:80]!r} is outside the repository; dropped the path")
@@ -680,6 +691,15 @@ def validate(text: str, *, project_id: str, task_id: str, head_sha: str,
     return out
 
 
+def objections(v: dict) -> list[str]:
+    """What a reviewer has against the change in a validated review, whatever its verdict: blocker
+    and major findings, required repairs, and findings nobody can tell the weight of."""
+    return [f"{f['severity']}: {f['message']}" for f in v["findings"]
+            if f["severity"] in ("blocker", "major")] \
+        + [r for r in v["required_repairs"] if not NOTHING.fullmatch(r.strip())] \
+        + [n for n in v["validator_notes"] if n.startswith(UNCLEAR)]
+
+
 def findings_for_repair(review: dict) -> list[str]:
     """Reviewer requests, quoted as advice for the repair session."""
     out = []
@@ -688,6 +708,7 @@ def findings_for_repair(review: dict) -> list[str]:
             loc = f"{f['file']}:{f['line']}" if f.get("file") and f.get("line") else f.get("file", "")
             out.append(f"reviewer ({f['severity']}){' ' + loc if loc else ''}: {f['message']}")
     out += [f"reviewer repair: {r}" for r in review.get("required_repairs") or []]
+    out += [f"reviewer: {n}" for n in review.get("validator_notes") or [] if n.startswith(UNCLEAR)]
     out += [f"reviewer: missing evidence: {m}" for m in review.get("missing_evidence") or []]
     return out[:30]
 

@@ -50,6 +50,7 @@ from .. import states as S
 from ..adapters.base import FAIL, PASS, UNKNOWN
 from ..adapters.git import GitError
 from ..adapters.project import failed_findings
+from ..profile import matches_any
 from . import candidate as CD
 from .manager import TrackError, _git
 
@@ -1378,7 +1379,8 @@ class MergeManager:
                 self._wait(P, row, f"merge Studio batch: {sid} already has a scripted run")
                 return
             cur = {"sprint": sid, "key": key, "since": self.clock(),
-                   "before": (d.get("last") or {}).get("run_id") or ""}
+                   "before": (d.get("last") or {}).get("run_id") or "",
+                   "dirty": self._outputs_before(P, sid)}
             batch["current"] = cur               # first: a run nobody waits for blocks Studio
             self._batch_set(P, row, batch)
             d["pending"] = {"req": dict(item["req"]), "session_id": "", "track": name,
@@ -1419,6 +1421,42 @@ class MergeManager:
                 self._batch_set(P, row, batch)
                 return
         self._batch_record(P, self.store.track(P.id, name) or row, item, outcome or {})
+
+    def _outputs_before(self, P, sid: str) -> dict:
+        """{path: hash} of what lies uncommitted where a scripted run of `sid` writes, before
+        it starts: until the run changes such a file it is not the run's (batch_files)."""
+        pats = self._output_patterns(P, sid) + [f"docs/evidence/{sid}/**"]
+        try:
+            return {p: P.ws.file_hash(p) for _, p in P.ws.status() if matches_any(p, pats)}
+        except Exception as e:                                    # noqa: BLE001
+            self.c.log(f"{P.id}: merge Studio batch: files before {sid}'s run not read: {e}")
+            return {}
+
+    @staticmethod
+    def _output_patterns(P, sid: str) -> list:
+        from .. import studio_calls as SC
+        return [str(x).replace("{task}", sid) for x in SC.settings(P).get("outputs") or []]
+
+    def batch_files(self, P, tid: str, paths) -> set:
+        """Those of `paths` that the Studio run of a track's merge batch is writing in P's
+        checkout now (v0.181.415): the output files [studio_calls] names for its sprint and the
+        pictures it logged, which the coordinator commits when the run ends (studio_calls._commit).
+        They say nothing about sprint `tid`, which is checked in the same checkout. Empty in a
+        track's own checkout, for the batch's own sprint, and as soon as the run has ended."""
+        if self.tm.is_track(P) or not paths:
+            return set()
+        sc, out = self.c.studio_calls, set()
+        for row in self.store.tracks(P.id):
+            cur = ((row.get("data") or {}).get("studio_batch") or {}).get("current") or {}
+            sid = str(cur.get("sprint") or "")
+            run = (sc._d(P, sid).get("run") or {}) if sid and sid != tid else {}
+            if not run or run.get("run_id") != cur.get("run_id"):
+                continue
+            pats, caps = self._output_patterns(P, sid), set(sc._run_captures(P, sid, run))
+            before = cur.get("dirty") or {}
+            out |= {p for p in paths if (matches_any(p, pats) or p in caps)
+                    and not (p in before and P.ws.file_hash(p) == before[p])}
+        return out
 
     def _batch_of_now(self, P, row: dict, batch: dict) -> dict:
         """The batch without the runs that main's code has left behind: a check that waited (for

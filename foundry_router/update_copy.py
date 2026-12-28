@@ -386,16 +386,21 @@ def limits_of(data: Path, config: Path, version: str = "") -> dict:
 
 def merge(a: dict, b: dict) -> dict:
     """The stricter of two: every stop of either, the lower cutoffs, the tighter limits."""
-    from .usage_stop import stricter
+    from .usage_stop import _known, by_cache, stricter
     if not b or not a:
         return a or b or {}
     rows = {k: v for k, v in b.get("rows") or []}
+    cache = {k.partition(":")[2] for x in (a, b) for k, v in x.get("rows") or []
+             if k.startswith(("stop:", "allow:")) and by_cache(_known(v))}
     for k, v in a.get("rows") or []:
         if k.startswith("cut:") and k in rows:
             v = _lower(v, rows[k])
         rows[k] = v
     stopped = {k[5:] for k in rows if k.startswith("stop:")}
     rows = {k: v for k, v in rows.items() if not (k.startswith("allow:") and k[6:] in stopped)}
+    for p in cache & stopped:            # whichever of the two rows stayed: it needs the long way
+        if _known(rows["stop:" + p]):
+            rows["stop:" + p] = json.dumps({**_known(rows["stop:" + p]), "unchecked": True})
     out = {"rows": [[k, v] for k, v in rows.items()]}
     x, y = a.get("usage_guard"), b.get("usage_guard")
     if x or y:

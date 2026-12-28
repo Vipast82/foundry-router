@@ -885,6 +885,111 @@ def test_capture_ready_never_writes_a_frame_of_the_wrong_size(tmp_path):
     assert (tmp_path / "docs/evidence/CS/plain.png").is_file() and len(sized) == 2
 
 
+MODAL = "Lighting Technology Migration"
+MODAL_FAIL = "Studio's Lighting Technology Migration window could not be hidden"
+
+
+class _Desktop:
+    """A slot's X desktop behind a fake xdotool: {window id: title} of the visible windows."""
+
+    def __init__(self, monkeypatch, windows, tool="/usr/bin/xdotool", platform="linux"):
+        self.windows, self.log, self.stuck, self.answer = dict(windows), [], False, {}
+        monkeypatch.setattr(G, "sys", type("S", (), {"platform": platform}))
+        monkeypatch.setattr(G.shutil, "which", lambda name: tool if name == "xdotool" else None)
+        monkeypatch.setattr(G.subprocess, "run", self.run)
+        monkeypatch.setattr(G.time, "sleep", lambda s: self.log.append("settle"))
+
+    def run(self, argv, **kw):
+        assert argv[0] == "/usr/bin/xdotool" and 0 < kw["timeout"] <= 10
+        self.log.append(" ".join(argv[1:]))
+        reply = self.answer.get(argv[1])
+        if isinstance(reply, Exception):
+            raise reply
+        if reply:
+            return subprocess.CompletedProcess(argv, *reply)
+        if argv[1] == "search":
+            assert argv[2:4] == ["--onlyvisible", "--name"] and len(argv) == 5
+            ids = [w for w, title in self.windows.items() if re.search(argv[4], title)]
+            return subprocess.CompletedProcess(argv, 0 if ids else 1, "".join(f"{i}\n" for i in ids), "")
+        assert argv[1] == "windowunmap" and len(argv) == 3, argv       # never close, kill or click
+        if not self.stuck:
+            del self.windows[argv[2]]
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def gate(self, tmp_path):
+        def shot(sized):
+            self.log.append("screenshot")
+            return _png(*((sized and sized[-1]) or (1920, 1080)))
+        return _capture_gate(tmp_path, shot)
+
+
+SEARCH = f"search --onlyvisible --name ^{MODAL}$"
+
+
+def test_capture_ready_hides_the_lighting_migration_window_before_the_screenshot(
+        tmp_path, monkeypatch):
+    """Studio's native "Lighting Technology Migration" window over the game view is put away
+    before the picture; when that fails, the picture fails."""
+    d = _Desktop(monkeypatch, {"41": MODAL, "42": MODAL})
+    g, sized = d.gate(tmp_path)
+    g.capture_ready("CAPTURE_READY docs/evidence/CS/a_390x844.png runtime=playtest")
+    assert d.log == [SEARCH, "windowunmap 41", "windowunmap 42", "settle", SEARCH, "screenshot"]
+    assert sized == [(390, 844), None]
+    assert (tmp_path / "docs/evidence/CS/a_390x844.png").is_file()
+    assert any(ln.startswith("NOTE: CAPTURE docs/evidence/CS/a_390x844.png - hid Studio's " + MODAL)
+               for ln in g.capture_log)
+    assert any(ln.startswith("PASS: CAPTURE") for ln in g.capture_log)
+
+
+@pytest.mark.parametrize("stuck, answer", [
+    (True, {}),
+    (False, {"search": (1, "", "Error: Can't open display: :1")}),
+    (False, {"search": (2, "", "")}),
+    (False, {"search": (0, "not-an-id\n", "")}),
+    (False, {"search": subprocess.TimeoutExpired("xdotool", 5)}),
+    (False, {"search": OSError("exec failed")}),
+    (False, {"windowunmap": (1, "", "BadWindow")}),
+    (False, {"windowunmap": subprocess.TimeoutExpired("xdotool", 5)}),
+])
+def test_a_modal_that_cannot_be_hidden_fails_the_capture_and_restores_the_viewport(
+        tmp_path, monkeypatch, stuck, answer):
+    d = _Desktop(monkeypatch, {"41": MODAL})
+    d.stuck, d.answer = stuck, answer
+    g, sized = d.gate(tmp_path)
+    rel = "docs/evidence/CS/a_390x844.png"
+    g.capture_ready(f"CAPTURE_READY {rel} runtime=playtest")
+    assert [ln for ln in g.capture_log if ln.startswith("FAIL:")] == [f"FAIL: CAPTURE {rel} - {MODAL_FAIL}"]
+    assert not any(ln.startswith("PASS:") for ln in g.capture_log)
+    assert "screenshot" not in d.log and not (tmp_path / rel).exists()
+    assert sized == [(390, 844), None]
+
+
+def test_only_the_exact_modal_title_is_touched_and_no_window_captures_as_before(
+        tmp_path, monkeypatch):
+    others = {"1": "[SLOT-A] Game - Roblox Studio", "2": f"{MODAL} Guide", "3": f"About {MODAL}"}
+    d = _Desktop(monkeypatch, others)
+    g, _ = d.gate(tmp_path)
+    g.capture_ready("CAPTURE_READY docs/evidence/CS/a.png runtime=playtest")
+    assert d.log == [SEARCH, "screenshot"] and d.windows == others
+    assert g.capture_log == [
+        "CAPTURE docs/evidence/CS/a.png runtime=playtest",
+        "PASS: CAPTURE docs/evidence/CS/a.png 1920x1080 written by the runner at CAPTURE_READY"]
+    d.windows["4"] = MODAL
+    g.capture_ready("CAPTURE_READY docs/evidence/CS/b.png runtime=playtest")
+    assert d.windows == others and "windowunmap 4" in d.log
+
+
+@pytest.mark.parametrize("tool, platform", [(None, "linux"), ("/usr/bin/xdotool", "win32")])
+def test_hiding_the_modal_is_a_no_op_without_xdotool_or_off_linux(
+        tmp_path, monkeypatch, tool, platform):
+    d = _Desktop(monkeypatch, {"41": MODAL}, tool=tool, platform=platform)
+    g, _ = d.gate(tmp_path)
+    g.capture_ready("CAPTURE_READY docs/evidence/CS/a.png runtime=playtest")
+    assert d.log == ["screenshot"] and d.windows == {"41": MODAL}
+    assert (tmp_path / "docs/evidence/CS/a.png").is_file()
+    assert not any(ln.startswith(("NOTE:", "FAIL:")) for ln in g.capture_log)
+
+
 
 def test_a_regression_suites_own_frame_is_skipped_not_failed(tmp_path):
     """2026-11-02 AS-AI1: its merge gate re-ran AS_P5 as regression; AS_P5's check staged its

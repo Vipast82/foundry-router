@@ -258,6 +258,48 @@ def hard_stop(P, persona: str) -> int:
     return max(1, u - HARD_MARGIN) if u else 0
 
 
+# How the message starts that asks a working session to finish (v0.181.415), and how long
+# the step it is in may still take before the session is stopped after all.
+ASK = "The coordinator asks this session to finish now:"
+STEP_S = 10 * 60
+
+
+def _reply(m) -> bool:
+    """A reply of the model that works: the server's own summary of the conversation is none."""
+    from .adapters.oc1 import _is_compaction
+    return ((m or {}).get("info") or {}).get("role") == "assistant" and not _is_compaction(m)
+
+
+def taken(client, session_id: str, directory: str) -> bool:
+    """Has the session begun a step that read the ASK message? Sent while a step runs, it
+    joins the conversation at once and is read when that step has ended (measured on Kilo
+    7.8 and OpenCode 2.3): an assistant message after it means it was read."""
+    def after(msgs) -> Optional[bool]:
+        for i in range(len(msgs or []) - 1, -1, -1):
+            m = msgs[i] or {}
+            if (m.get("info") or {}).get("role") == "user" and any(
+                    ASK in str(p.get("text") or "") for p in m.get("parts") or []):
+                return any(_reply(x) for x in msgs[i + 1:])
+        return None
+    recent = getattr(client, "recent", None)
+    got = after(recent(session_id, directory=directory, n=8)) if callable(recent) else None
+    if got is None:
+        got = after(client.transcript(session_id, directory=directory))
+    return bool(got)
+
+
+def running_model(client, session_id: str, directory: str) -> str:
+    """The model a working session's newest reply names ('' = it does not say)."""
+    recent = getattr(client, "recent", None)
+    try:
+        msgs = recent(session_id, directory=directory, n=8) if callable(recent) \
+            else client.transcript(session_id, directory=directory)
+    except Exception:                                             # noqa: BLE001
+        return ""
+    return next((str(m["info"]["modelID"]) for m in reversed(msgs or [])
+                 if _reply(m) and m["info"].get("modelID")), "")
+
+
 def lane_threshold(P, persona: str, lane: dict) -> int:
     """The handoff lane's threshold: lane context_pct of the usable window, else its
     fixed context_threshold."""

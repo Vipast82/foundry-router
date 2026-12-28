@@ -286,9 +286,11 @@ class UsageGuard(StopRules):
             return self._trip(p, aid.partition(":")[0], aid, title, detail)
         key = f"usage:{aid}:{int(now)}"      # each its own alert: one that was read stays read
         self._put(f"alarm:{aid}", {**alarm, "alerts": [key]})
+        if p and not stop and aid.startswith("cache:"):       # (the next stop knows of it)
+            self._put(f"allow:{p}", {**self._get(f"allow:{p}"), "cache": True})
         if stop:
             self._put(f"stop:{p}", {**stop, "also": (stop.get("also") or [])[-9:] + [
-                {"ts": now, "title": title}]})
+                {"ts": now, "title": title, "id": aid}]})
         self.svc.control.raise_alert(
             key, "usage", severity, title,
             detail + (" Nothing is stopped." if not p else f" {who} is stopped already."
@@ -702,7 +704,8 @@ class UsageGuard(StopRules):
         if now - self._checked < CHECK_EVERY_S:
             return await self.collect_all()
         self._checked = now
-        watched = any(now < float(self._get(f"allow:{p}").get("until") or 0) for p in PROVIDERS)
+        watched = any(now < float(a.get("until") or 0) or a.get("how") == "quick"
+                      for a in (self._get(f"allow:{p}") for p in PROVIDERS))
         # one without figures is asked again at the next look: it may only have started later
         every = CHECK_EVERY_S if any(self.unguarded(n, p) for n, p in self.plans()) else \
             READ_WATCHED_S if watched else READ_EVERY_S

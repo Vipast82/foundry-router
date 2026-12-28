@@ -258,6 +258,12 @@ async def ui_update_js():
                         headers={"cache-control": "no-cache"})
 
 
+@router.get("/ui/stopbox.js")
+async def ui_stopbox_js():
+    return FileResponse(STATIC_DIR / "stopbox.js", media_type="text/javascript",
+                        headers={"cache-control": "no-cache"})
+
+
 @router.get("/ui/kit.js")
 async def ui_kit_js():
     return FileResponse(STATIC_DIR / "kit.js", media_type="text/javascript",

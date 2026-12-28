@@ -39,7 +39,7 @@ OPEN = {
     "/v1/foundry/release-source": "the release source in effect (the read account only over TLS "
                                   "with a key; releases.py)",
     "/ui/kit.css": "a static file", "/ui/kit.js": "a static file", "/ui/forge.css": "a static file",
-    "/ui/update.js": "a static file",
+    "/ui/update.js": "a static file", "/ui/stopbox.js": "a static file",
     "/ui/dash.css": "a static file", "/ui/dash.js": "a static file",
     "/ui/dash_looks.js": "a static file", "/ui/styles.css": "a static file",
     "/ui/dash_deep.js": "a static file",

@@ -220,6 +220,51 @@ def host_port_open(port: int, timeout: float = 0.5) -> bool:
         return False
 
 
+STUDIO_MODAL_TITLE = "Lighting Technology Migration"
+XDOTOOL_TIMEOUT_S = 5.0
+MODAL_SETTLE_S = 0.5
+
+
+def hide_studio_modal() -> tuple:
+    """(windows hidden, "" or why the modal may still cover the viewport). Studio's native
+    Lighting Technology Migration window sits over the game view in a slot's screenshots. Only
+    on Linux with xdotool (the slot container); elsewhere a no-op. Unmapped, never closed:
+    closing a window of Studio's process could close Studio."""
+    tool = shutil.which("xdotool") if _plat.is_linux(sys) else None
+    if not tool:
+        return 0, ""
+
+    def run(*args):
+        return subprocess.run([tool, *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=XDOTOOL_TIMEOUT_S, **_NO_WINDOW)
+
+    def search() -> list:
+        p = run("search", "--onlyvisible", "--name", f"^{STUDIO_MODAL_TITLE}$")
+        ids, err = (p.stdout or "").split(), (p.stderr or "").strip()
+        if p.returncode == 1 and not ids and not err:
+            return []                             # xdotool's "no window matches"
+        if p.returncode or not all(re.fullmatch(r"[0-9]+", i) for i in ids):
+            raise RuntimeError(f"xdotool search exit {p.returncode}: {one_line(err or p.stdout)}")
+        return ids
+
+    try:
+        ids = search()
+        if not ids:
+            return 0, ""
+        for wid in ids:
+            p = run("windowunmap", wid)
+            if p.returncode:
+                raise RuntimeError(f"xdotool windowunmap {wid} exit {p.returncode}: "
+                                   f"{one_line(p.stderr)}")
+        time.sleep(MODAL_SETTLE_S)
+        left = search()
+    except (OSError, subprocess.SubprocessError, RuntimeError) as e:
+        return 0, one_line(f"{type(e).__name__}: {e}", 300)
+    if left:
+        return 0, f"still visible after xdotool windowunmap: {' '.join(left)}"
+    return len(ids), ""
+
+
 def strip_luau_comments(src: str) -> str:
     src = re.sub(r"--\[(=*)\[.*?\]\1\]", "", src, flags=re.S)
     return re.sub(r"--[^\n]*", "", src)
@@ -3796,12 +3841,19 @@ class Gate:
                 # the play client to it, takes the frame, checks its size, and restores.
                 want = capture_size(relp, rest)
                 resized = bool(want and want != PLAY_VIEWPORT)
-                png, why = None, ""
+                png, why, obstructed = None, "", ""
                 if resized:
                     why = self.set_play_viewport(f"capture {want[0]}x{want[1]}", [], want)
                     if why:
                         why = f"could not size the play client to {want[0]}x{want[1]}: {why}"
                 if not why:
+                    hidden, obstructed = hide_studio_modal()
+                    if obstructed:
+                        out.append(f"NOTE: CAPTURE {relp} - {obstructed}")
+                    elif hidden:
+                        out.append(f"NOTE: CAPTURE {relp} - hid Studio's {STUDIO_MODAL_TITLE} "
+                                   f"window before the screenshot")
+                if not why and not obstructed:
                     try:
                         r = self.community.call_tool("capture_screenshot", {"format": "png"},
                                                      timeout=self.call_timeout)
@@ -3813,7 +3865,10 @@ class Gate:
                 if resized:
                     self.set_play_viewport("capture restore", [])
                 got = png_size(png) if png is not None else None
-                if png is not None and want and not (
+                if obstructed:
+                    out.append(f"FAIL: CAPTURE {relp} - Studio's {STUDIO_MODAL_TITLE} window "
+                               f"could not be hidden")
+                elif png is not None and want and not (
                         got and abs(got[0] - want[0]) <= VIEWPORT_TOLERANCE_PX
                         and abs(got[1] - want[1]) <= VIEWPORT_TOLERANCE_PX):
                     out.append(f"FAIL: CAPTURE {relp} - got {got[0] if got else '?'}x"

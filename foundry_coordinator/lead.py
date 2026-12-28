@@ -2458,6 +2458,12 @@ class LeadManager:
                 return {"status": "deferred", "reason": f"Foundry refused the lead call "
                         f"({st.denial.get('category')})", "retry": st.denial.get("retry_after")}
             cw0 = d.get("ctx_wrapup") or {}
+            if cw0.get("stage") == "asked" and st.unanswered:
+                # its turn ended in the moment it was asked: the message starts a turn of its
+                # own any moment now, or is asked once more
+                if now - float(cw0.get("ts") or 0) < 30:
+                    return {"status": "pending"}
+                return self._lead_wrapup_prompt(P, case, key, sid, directory, persona, agent, cw0)
             if cw0.get("stage") == "aborted" and (st.unanswered or getattr(st, "stalled", False)):
                 # our context stop ended the turn and Kilo runs nothing (no abort message)
                 return self._lead_wrapup_prompt(P, case, key, sid, directory, persona, agent,
@@ -2467,9 +2473,11 @@ class LeadManager:
             dead = self._stall(key, d, st, now, abort_s)
             if dead:
                 return self._infra_defer(P, case, key, sid, directory, dead)
-            wrap = self._lead_context_guard(P, case, key, d, sid, persona, directory, now)
+            wrap = self._lead_context_guard(P, case, key, d, sid, persona, directory, now, agent)
             if wrap is not None:
                 return wrap
+            if cw0.get("stage") == "asked":          # the time of its last part, as after a stop
+                prompt_ts = max(prompt_ts, float(cw0.get("ts") or 0))
             if now - prompt_ts - float(d.get("usage_held_s") or 0) > timeout_s:
                 self._abort(P, sid, directory)
                 self._upd(key, status="failed", result=f"timeout after {int(timeout_s / 60)} min")
@@ -2498,6 +2506,21 @@ class LeadManager:
         sig = "" if denied else ("session_missing" if st.status == "missing" else
                                  infra_signature(st.error) if st.status == "error" else "")
         cw = d.get("ctx_wrapup") or {}
+        if cw.get("stage") == "asked" and st.status == "idle":
+            # its turn ended in the moment it was asked: is the message still to be read?
+            from . import context_window as CW
+            waited = now - float(cw.get("ts") or 0)
+            try:
+                taken = CW.taken(client, sid, directory)
+            except Exception as e:                               # noqa: BLE001
+                if waited < CW.STEP_S:
+                    return {"status": "pending", "error": str(e)}
+                taken = False
+            if not taken:
+                if waited < 30:
+                    return {"status": "pending"}
+                return self._lead_wrapup_prompt(P, case, key, sid, directory, persona, agent, cw)
+            cw = {**cw, "stage": "prompted"}
         if cw.get("stage") == "aborted" and st.status != "missing" and \
                 not (st.status == "error" and sig and sig != "kilo_aborted"):
             # the coordinator's own context stop ended the turn: one wrap-up prompt
@@ -2541,6 +2564,10 @@ class LeadManager:
         "this turn now with your " + REPORT_FENCE + " block: your best diagnosis from what you "
         "have found so far (classification, hypothesis, evidence and the action). If you "
         "changed or committed anything, say exactly what.")
+
+    # the same request, sent while the session works (v0.181.415)
+    LEAD_WRAPUP_ASK = (" its context is at {ctx:,} tokens and a large tool result could overflow it. "
+                       + LEAD_WRAPUP_PROMPT.split("would overflow it. ", 1)[1])
 
     MAX_MISMATCH_DEFERRALS = 3
 
@@ -2641,10 +2668,11 @@ class LeadManager:
         return ""
 
     def _lead_context_guard(self, P, case: dict, key: str, d: dict, sid: str, persona: str,
-                            directory: str, now: float) -> Optional[dict]:
+                            directory: str, now: float, agent: str) -> Optional[dict]:
         """The implementer's busy-session context guard (engine._context_guard) for a
-        lead / repair session: at the wrap-up line the turn is stopped and one prompt
-        asks for the report now; past the hard stop while wrapping up, the call ends
+        lead / repair session: at the wrap-up line one prompt asks the working session for
+        the report now (v0.181.415; it is stopped first only when the prompt cannot join its
+        turn, or its step does not end); past the hard stop while wrapping up, the call ends
         as deferred. None = nothing to do this poll."""
         from . import context_window as CW
         try:
@@ -2668,6 +2696,21 @@ class LeadManager:
         if ctx is None:
             return None
         cw = d.get("ctx_wrapup") or {}
+        if cw.get("stage") == "asked":
+            full = ctx >= CW.hard_stop(P, persona)
+            try:
+                if CW.taken(P.client, sid, directory):
+                    self._upd(key, ctx_wrapup={**cw, "stage": "prompted"},
+                              prompt_ts=float(cw.get("ts") or now))
+                    return {"status": "pending"}
+            except Exception:                                    # noqa: BLE001
+                pass
+            held = float(d.get("usage_held_s") or 0) - float(cw.get("held") or 0)
+            if now - float(cw.get("ts") or now) - held < CW.STEP_S and not full:
+                return {"status": "pending"}         # its running step ends first
+            self._abort(P, sid, directory)
+            self._upd(key, ctx_wrapup={**cw, "stage": "aborted"})
+            return {"status": "pending"}
         if cw:
             if cw.get("stage") in ("prompting", "prompted") and ctx >= CW.hard_stop(P, persona):
                 self._abort(P, sid, directory)
@@ -2680,12 +2723,20 @@ class LeadManager:
             return None
         if ctx < wrap or CW.sudden(msgs):
             return None
-        self._abort(P, sid, directory)
-        self._upd(key, ctx_wrapup={"stage": "aborted", "context": ctx, "threshold": wrap,
-                                   "ts": now})
-        self._act(case, "context_wrapup", result=f"context at {ctx:,} tokens (stop line "
-                                                 f"{wrap:,}): the turn was stopped for a report",
-                  detail={"op_key": key, "context": ctx, "threshold": wrap})
+        cw = {"stage": "asked", "context": ctx, "threshold": wrap, "ts": now,
+              "held": float(d.get("usage_held_s") or 0)}       # (a usage alarm is not its time)
+        self._upd(key, ctx_wrapup=cw)                # first: a restart in between waits, then asks again
+        try:
+            P.client.prompt(sid, CW.ASK + self.LEAD_WRAPUP_ASK.format(ctx=ctx), directory=directory,
+                            persona=CW.running_model(P.client, sid, directory) or persona, agent=agent)
+        except Exception:                                        # noqa: BLE001
+            self._abort(P, sid, directory)
+            cw["stage"] = "aborted"
+            self._upd(key, ctx_wrapup=cw)
+        asked = cw["stage"] == "asked"
+        self._act(case, "context_wrapup", result=f"context at {ctx:,} tokens (stop line {wrap:,}): "
+                  + ("it was asked for its report" if asked else "the turn was stopped for a report"),
+                  detail={"op_key": key, "context": ctx, "threshold": wrap, "asked": asked})
         return {"status": "pending"}
 
     def _lead_wrapup_prompt(self, P, case: dict, key: str, sid: str, directory: str,
@@ -3898,13 +3949,14 @@ class LeadManager:
             # supplied" names what this packet never holds. 2026-12-23 crfix8: approved twice,
             # info findings only, dropped twice, and the finished sprint did not merge. Only
             # that one reason is lifted: the reviewer itself said APPROVED, it listed missing
-            # evidence, and it has no blocker or major finding and asks for no repair.
-            blocking = [f for f in v["findings"] if f["severity"] in ("blocker", "major")]
+            # evidence, and it has no blocker or major finding (or one whose weight nobody can
+            # tell) and asks for no repair.
             if verdict == "CHANGES_REQUIRED" and v.get("said") == "APPROVED" \
-                    and v["missing_evidence"] and not blocking and not v["required_repairs"]:
+                    and v["missing_evidence"] and not R.objections(v):
                 verdict = "APPROVED"
             return {"approved": verdict == "APPROVED", "verdict": verdict,
-                    "findings": v["findings"], "repairs": v["required_repairs"],
+                    "findings": v["findings"], "repairs": v["required_repairs"] + [
+                        n for n in v["validator_notes"] if n.startswith(R.UNCLEAR)],
                     "missing_evidence": v["missing_evidence"],
                     "persona": reviewer, "served_model": (meta or {}).get("served_model"),
                     "error": ""}

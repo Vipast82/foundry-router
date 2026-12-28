@@ -12,7 +12,8 @@ one leaves the other open, and a refused call never goes to the other. Each is
 
 Nothing ends it by itself: no better numbers, no new week, no restart (it is a row in
 ug_state). `override` ends it without a check, by a typed sentence, until a further
-`again_after_pct` of the week is used. All of these, every looser setting of the guard and every
+`again_after_pct` of the week is used. `quick` does the same in one step for 5 or 10 percent more,
+only after a stop because of speed (`long_way`). All of these, every looser setting of the guard and every
 higher cutoff of a subscription need the owner (`the_owner`, asked in ConfigStore.save too): an
 admin who signed in, or, on a router without users, the admin key of the protected page, asked for
 again at that moment. No session, chat or tool can do it. When both are lost, usage_go_on.py does
@@ -50,6 +51,8 @@ WHY = {"cache": "conversations are read again on every call instead of from the 
        "daily": "too much of the week was used within a day",
        "runout": "at this pace the week is used up too early",
        "watch": "usage went up too fast right after it was let go on"}
+QUICK = (5, 10)                  # percent of the week that one quick unlock may give
+QUICK_KINDS = ("daily", "runout", "watch")       # stopped because of speed; every other kind: the long way
 _NO_PROOF = {"owner", "orchestration"}    # scopes of a key that is no proof
 KEYS_OPEN_S = 600
 WAITS_CALLS = 10                 # so many answers without figures: nobody can read them
@@ -156,6 +159,18 @@ def alarm_backend(aid: str) -> str:
     return what.rpartition("|")[0] or what if kind == "cache" else what.rpartition(":")[0]
 
 
+def by_cache(row: dict) -> bool:
+    """Has this stop, or this permission to go on, to do with a prompt cache that does not work? A
+    row of a version that did not write it down counts as one that has."""
+    if not row:
+        return False
+    if "kind" not in row:                                # allow:<provider>
+        return bool(row.get("cache", row.get("how") == "override"))
+    return row["kind"] == "cache" or bool(row.get("unchecked")) or any(
+        i.startswith("cache:") for i in (row.get("alarm") or "", *row.get("beside", ["cache:"]),
+                                         *(x.get("id") or "cache:" for x in row.get("also") or [])))
+
+
 def confirm_text(p: str) -> str:
     return f"Let {PROVIDERS[p]} go on without a check"
 
@@ -180,6 +195,7 @@ def owner_proof(cfg, headers: dict) -> dict:
     reg = get_registry()
     ok = bool(c) and "admin" in c["scopes"] and not _NO_PROOF & set(c["scopes"]) \
         and bool(getattr(cfg.client_auth, "protect_admin", False)) \
+        and not c.get("projects") \
         and not (reg is not None and reg.binds(c["client_id"]))     # a coordinator's own key
     return {"owner_proof": f"the admin key '{c['client_id']}'"} if ok else {"owner_proof_wrong": True}
 
@@ -220,6 +236,39 @@ def who_may(cfg) -> dict:
         "protect the page first: make a key with the admin scope and tick 'protect the web UI' "
         "(Access -> Clients & Keys), or switch on users (Access -> "
         "Users). Until then the router cannot tell the owner from a program")}
+
+
+async def typed_again(request, svc, secret: Any) -> str:
+    """The owner's name, when the password that came with this very request is theirs: of the admin
+    who is signed in, or, without users, an admin key. Never one that is sent along, and never for a
+    tool, a chat or a session. A wrong one counts as a wrong try to sign in, and makes wait like one."""
+    from starlette.concurrency import run_in_threadpool
+
+    from . import client_auth, users as U
+    cfg, c, addr = svc.config_store.config, client_auth.current(), U.peer(request)
+    who, store = who_may(cfg), U.store_svc(svc)
+    secret = secret if isinstance(secret, str) else ""
+    if who["code"] == "protect_first" or BY_TOOL.get() or c.get("full_admin_chat") \
+            or c.get("internal") or c.get("project_id"):
+        raise StopError(who["need"], who["code"], 403)
+    if who["code"] == "sign_in_needed":
+        name = the_owner()
+        if not name:
+            raise StopError(who["need"], who["code"], 403)
+        if not U._secure(request) and not U._ua(request).allow_http_login:
+            raise StopError("this router takes no password over plain HTTP: open the page over HTTPS",
+                            "https_only", 403)
+        async with U._login_slots():
+            await run_in_threadpool(store.again, name, secret, addr)
+        return name
+    tries = (f"a:{U.limit_key(addr)}",)
+    mark = store._begin(tries)
+    got = owner_proof(cfg, {PROOF_HEADER: secret.strip()[:512]})
+    if not got.get("owner_proof"):
+        raise U.UserError("that is not an admin key of this router, or it is one that a coordinator "
+                          "uses", "wrong_password", 403)
+    store._ok(tries, mark)
+    return got["owner_proof"]
 
 
 def takes_plan(b: Any) -> str:
@@ -522,15 +571,28 @@ class StopRules:
     def _trip(self, p: str, kind: str, aid: str, title: str, detail: str) -> None:
         now, who = self.clock(), PROVIDERS[p]
         key = f"usage_stop:{p}:{int(now)}"
+        # (let go on although the cache did not work, and stopped again: still no matter of speed)
+        unchecked = by_cache(self._get(f"allow:{p}"))
+        beside = self._cache_now(p) + [a["id"] for a in self.alarms()
+                                       if a.get("provider") == p and a["id"] != aid]
         self._drop(f"allow:{p}")
-        self._put(f"stop:{p}", {
+        stop = {
             "id": int(now), "provider": p, "state": "stopped", "since": now, "kind": kind,
             "why": WHY[kind], "backend": alarm_backend(aid), "alarm": aid, "title": title,
-            "detail": detail, "also": [], "alerts": [key], "evidence": {}, "cause": {},
-            "check": {}, "used": self._used(p)})
+            "detail": detail, "also": [], "beside": beside, "unchecked": unchecked,
+            "alerts": [key], "evidence": {}, "cause": {},
+            "check": {}, "used": self._used(p)}
+        self._put(f"stop:{p}", stop)
         self._note("router", f"{who} is stopped: {WHY[kind]}", f"{title}. {detail}")
+        how = HOW
+        try:
+            if not self.long_way(stop) and who_may(self.svc.config_store.config)["code"] != "protect_first":
+                how = HOW_QUICK
+        except Exception:                                        # noqa: BLE001 (the alert goes out)
+            log.warning("whether %s can go on in one step is not known", who, exc_info=True)
         self.svc.control.raise_alert(key, "usage", "critical", f"{who} is stopped: {title}",
-                                     detail + self.figures_age(p) + STOPPED.replace("{who}", who),
+                                     detail + self.figures_age(p) + STOPPED.replace(
+                                         "{who}", who).replace("{how}", how),
                                      {"facts": self.facts(p, aid)})
 
     def _used(self, p: str) -> dict:
@@ -566,14 +628,15 @@ class StopRules:
                            f"limit is {self.cfg.watch_pct:g}%. " + self.through(
                                more[1].rpartition(":")[0], p))
             return
-        over = more[0] >= self.cfg.again_after_pct
+        most = float(allow.get("pct") or self.cfg.again_after_pct)      # (pct: a quick unlock's own)
+        over = more[0] >= most
         if not on:
-            if allow.get("how") != "override" or now - float(allow["ts"]) >= 86400:
+            if allow.get("how") not in ("override", "quick") or now - float(allow["ts"]) >= 86400:
                 return self._drop(f"allow:{p}")
             if over:                     # let go on without a check: the share counts by itself
                 self._trip(p, "watch", f"daily:{more[1]}", f"{more[0]:g}% of the week used since "
                            f"{who} was let go on without a check", "Its limit for the first day is "
-                           f"{self.cfg.again_after_pct:g}%. " + self.through(
+                           f"{most:g}%. " + self.through(
                                more[1].rpartition(":")[0], p))
             return
         a, again = on[0], False
@@ -1036,8 +1099,111 @@ class StopRules:
         if str(confirm or "").strip() != confirm_text(p):
             raise StopError(f"type exactly: {confirm_text(p)}", "confirm")
         with self._lock:
-            self._finish(self._need_stop(p), actor, "override", {})
+            s = self._need_stop(p)
+            self._finish(s, actor, "override", {"cache": self._cache_in(s)})
         return self.view()
+
+    # ------------------------------------------------------------------ it ends in one step
+
+    def _cache_in(self, s: dict) -> bool:
+        """Has this stop anything to do with a prompt cache that does not work, then or now?"""
+        return by_cache(s) or bool(self._cache_now(s["provider"]))
+
+    def _cache_now(self, p: str) -> list[str]:
+        """The alarms about this provider's cache that are on, and its backends that hardly used
+        theirs today (check_shares). When that cannot be told, it counts: a stop is written down
+        in any case."""
+        from .usage_guard import _iso
+        try:
+            day = _iso(self.clock())[:10]
+            return [a["id"] for a in self.alarms() if a.get("provider") == p
+                    and a["id"].startswith("cache:")] + [
+                cache_alarm_id(n, p) for n, q in self.plans()
+                if q == p and self._get(f"share:{n}").get("day") == day]
+        except Exception:                                        # noqa: BLE001
+            log.warning("the cache alarms of %s could not be read", p, exc_info=True)
+            return ["cache:?"]
+
+    def _week(self, p: str) -> dict:
+        """The account of this provider that has used the most of its week, with its cutoff. One
+        that is at its cutoff only when they all are: the others can go on."""
+        cfg, rows = self.svc.config_store.config, []
+        cuts = plan_cutoffs(cfg) if hasattr(cfg, "backend_pool") else {}
+        for a, v in self.pace().items():
+            if account_provider(a) == p and v["used"] is not None:
+                cut = cuts.get(a.rpartition(":")[0])
+                rows.append({"used": v["used"], "resets_at": v.get("resets_at"), "cutoff": cut,
+                             "left": None if cut is None else round(max(0.0, cut - v["used"]), 1)})
+        return max(rows, key=lambda r: (r["left"] != 0, r["used"]), default={})
+
+    def long_way(self, s: dict, week: Optional[dict] = None) -> str:
+        """Why this stop cannot be ended in one step ("" = it can)."""
+        who, week = PROVIDERS[s["provider"]], self._week(s["provider"]) if week is None else week
+        if self._cache_in(s):
+            return ("When the prompt cache does not work, a week can be used up in hours. So the cause "
+                    "has to be found first")
+        if s["kind"] not in QUICK_KINDS:
+            return "This stop was not about how fast the week is used"
+        if not week:
+            return f"There are no weekly figures of {who}, so nothing would tell when to stop again"
+        if week["left"] is not None and week["left"] <= 0:
+            return (f"Your cutoff of {week['cutoff']:g}% is reached: {who} would get nothing more before "
+                    "the week starts over")
+        return ""
+
+    def boxes(self) -> list[dict]:
+        """What every page says about each stop that is on."""
+        out = []
+        for s in self.stops():
+            week = self._week(s["provider"])
+            out.append({"provider": s["provider"], "name": PROVIDERS[s["provider"]], "id": s["id"],
+                        "since": s["since"], "why": s["why"], "title": s["title"],
+                        "long_way": self.long_way(s, week), "waiting": self._waiting(s["provider"]),
+                        **week})
+        return out
+
+    def _waiting(self, p: str) -> int:
+        """How many sprints wait for this provider, as their coordinators reported them last. A
+        sprint that was stopped while it worked does not say for which one: it counts when only
+        one is stopped."""
+        n, alone = 0, len(self.stops()) == 1
+        try:
+            for r in self.db.reader().query(
+                    "SELECT data FROM cc_tasks WHERE data LIKE '%usage alarm has stopped%' OR data LIKE ?",
+                    (f"%waiting: {PROVIDERS[p]} is stopped%",)):
+                d = _known(r["data"])
+                n += str(d.get("next_action") or "").startswith(f"waiting: {PROVIDERS[p]} is stopped") \
+                    or alone and str(d.get("pause_reason") or "").startswith("a usage alarm has stopped")
+        except Exception:                                        # noqa: BLE001 (no control center here)
+            return 0
+        return n
+
+    def quick(self, actor: str, pct: Any, stop_id: Any, p: str = "claude") -> dict:
+        """Let it go on for a further `pct` percent of the week. Only the stop the owner saw
+        (`stop_id`), only one that is about speed, and only once."""
+        if type(pct) is not int or pct not in QUICK:
+            raise StopError(f"it can go on for {' or '.join(map(str, QUICK))} percent more")
+        if p not in PROVIDERS:
+            raise StopError(f"provider must be one of: {', '.join(PROVIDERS)}")
+        who = PROVIDERS[p]
+        with self._lock:
+            s, a = self.stop(p), self._get(f"allow:{p}")
+            if not s and a.get("how") == "quick" and a.get("stop") == stop_id:
+                raise StopError(f"{who} goes on already: {a['by']} let it, for {a['pct']}% more. Nothing "
+                                "was added", "already", 409)
+            if not s:
+                raise StopError(f"{who} is not stopped any more. Nothing was changed", "not_stopped", 409)
+            if type(stop_id) is not int or s["id"] != stop_id:
+                raise StopError(f"{who} was stopped anew since this page was drawn. Nothing was changed: "
+                                "read the new reason first", "changed", 409)
+            week = self._week(p)
+            why = self.long_way(s, week)
+            if why:
+                raise StopError(f"{why}. Nothing was changed", "long_way", 409)
+            self._finish(s, actor, "quick", {"pct": pct, "stop": stop_id})
+        until, cut = week["used"] + pct, week["cutoff"]
+        return {"provider": p, "name": who, "pct": pct, "until": round(until, 1),
+                "cutoff": cut if cut is not None and cut <= until else None}
 
     def _finish(self, s: dict, actor: str, how: str, extra: dict) -> None:
         now, p = self.clock(), s["provider"]
@@ -1045,7 +1211,8 @@ class StopRules:
         self._put(f"allow:{p}", {"how": how, "ts": now, "by": actor, "used": self._used(p),
                                  **extra})
         self.db.execute("INSERT INTO ug_past (ts, provider, stop) VALUES (?,?,?)", (
-            now, p, json.dumps({**s, "ended": now, "how": how, "by": actor}, default=str)))
+            now, p, json.dumps({**s, "ended": now, "how": how, "by": actor,
+                                **({"pct": extra["pct"]} if "pct" in extra else {})}, default=str)))
         self.db.execute("DELETE FROM ug_past WHERE id NOT IN (SELECT id FROM ug_past ORDER BY id "
                         "DESC LIMIT ?)", (KEEP_PAST,))
         self._drop(f"stop:{p}")
@@ -1055,6 +1222,7 @@ class StopRules:
         for key in s.get("alerts") or []:
             self.svc.control._resolve(key, f"{actor} let {who} go on")
         self._note(actor, f"{who} goes on after a passed check" if how == "resumed"
+                   else f"{who} goes on for {extra['pct']}% more (quick, without a check)" if how == "quick"
                    else f"{who} goes on WITHOUT a check", s["title"])
 
     def past(self, limit: int = 10) -> list[dict]:
@@ -1068,9 +1236,10 @@ class StopRules:
 
 
 STOPPED = (" Everything that runs by itself (sprints, reviews, helpers, the Lead) gets no {who} "
-           "until you let it go on, under Alerts & digest: write down the cause and run the check "
-           "there. A sprint keeps its work and its session. Your own chats go on. It does not end "
+           "until you let it go on, {how}. A sprint keeps its work and its session. Your own chats go on. It does not end "
            "by itself.")
+HOW = "under Alerts & digest: write down the cause and run the check there"
+HOW_QUICK = "with your password in the box at the top of the router's page"
 
 
 def _claude(model: str) -> bool:
@@ -1164,6 +1333,8 @@ def keep_limits(config_store, db, data: Any) -> list:
             put(k, v)
             db.execute("DELETE FROM ug_state WHERE key=?", ("allow:" + k[5:],))
             done.append(f"{PROVIDERS[k[5:]]} is stopped, as before")
+        elif k.startswith("stop:") and k in have and by_cache(_known(v)) and _known(have[k]):
+            put(k, json.dumps({**_known(have[k]), "unchecked": True}))      # the long way, as before
         elif k.startswith("had:") and k not in have:
             put(k, v)
         elif k.startswith("cut:"):

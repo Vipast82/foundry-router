@@ -104,9 +104,9 @@ change); a missing required human approval; a failed or unverified push.
 | `coordinator.commits` | nothing was committed (evidence from an uncommitted copy doesn't count) |
 | `coordinator.repair_changed` | a repair session committed nothing |
 | `coordinator.commit_messages` | a commit lacks the task prefix (profile `commit.prefix`) |
-| `coordinator.scope` | a file outside the task's scope changed. Scope is never widened. |
+| `coordinator.scope` | a file outside the task's scope changed. Scope is never widened. A changed file that `scope_auto_approve` covers gets its line before the revision is checked. |
 | `coordinator.clean` | task files have uncommitted changes |
-| `coordinator.unrelated_preserved` | uncommitted work that existed before the task was changed, or new stray files appeared |
+| `coordinator.unrelated_preserved` | uncommitted work that existed before the task was changed, or new stray files appeared. Not counted: the output files of the Studio run that a track's merge batch has going in this checkout (the names in `[studio_calls] outputs` for that sprint and the pictures the run logged), only while it runs; the coordinator commits them when it ends |
 | `coordinator.published` | the remote branch doesn't equal HEAD after closeout |
 
 Uncommitted work is never discarded. Work in the task's own files that existed
@@ -119,6 +119,16 @@ before the task blocks it before any session starts. A task's own leftovers
 - Each session is created with metadata `{project, task, run, phase, attempt,
   role}` and denies `agent_manager`, `external_directory`, `webfetch`,
   `websearch` and `doom_loop` (plus the profile's rules).
+- **A session that has to finish is asked, not cut off** (v0.181.415). At the size line (`[limits]
+  context_wrapup_margin_tokens`, measured every `context_guard_seconds`), and 15 minutes before
+  `session_timeout_minutes` when it made progress, a working session gets one message: commit and
+  report. Its running step ends first and the next one reads the message, so what the model has
+  cached stays usable. A fresh session goes on from the commit, and no attempt is used. The turn is
+  stopped, and then asked, only when the message cannot join it: the project is paused, the message
+  could not be sent, the step has not ended after 10 minutes, or the size reached the hard stop. A
+  session that writes the sprint's checks or waits for the look at its first model is stopped and
+  goes on by its own rules. The Lead's own sessions are asked for their report at the size line the
+  same way; their time limit is a plain one.
 - Kilo sends `x-session-id` on every model call. The coordinator binds that id
   in Foundry before prompting, so every call carries project / task / run /
   role. Helper subagents are bound too, with their parent session.

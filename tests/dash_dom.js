@@ -35,6 +35,7 @@ class El extends Target {
   set className(v) { this.classes.clear(); v.split(/\s+/).filter(Boolean).forEach(k => this.classes.add(k)); }
   setAttribute(k, v) { this.attrs[k] = v; if (k === "class") this.className = v; if (k === "id") this.id = v; if (k === "value") this.value = v;
     if (k.startsWith("data-")) this.dataset[k.slice(5)] = v; if (k === "hidden") this.hidden = true; }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
   get lastChild() { return this.children[this.children.length - 1]; }
   get firstChild() { return this.children[0]; }
   get textContent() { return this.text + this.children.map(c => c.textContent).join(""); }
