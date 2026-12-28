@@ -18,6 +18,8 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
+from .. import alert_buttons
+
 router = APIRouter()
 log = logging.getLogger(__name__)
 
@@ -25,7 +27,8 @@ FIELDS = ("enabled", "coordinator_down_minutes", "repeat_minutes", "repeat_times
           "quiet_from", "quiet_to", "money", "money_steps", "page_url", "digest_enabled",
           "digest_hour")
 WAY_FIELDS = ("name", "kind", "enabled", "webhook_url", "outside_url", "server", "port", "security", "user",
-              "sender", "to", "max_per_hour", "classes", "critical_only", "digest")
+              "sender", "to", "max_per_hour", "classes", "critical_only", "digest",
+              "buttons", "button_hours")
 # not kept: `secret` = the token or password typed on the page, "" keeps the one there is
 WAY_EXTRA = ("secret", "clear_secret")
 NTFY_SETUP = "ntfy-setup.json"           # beside config.yaml, written by install/ntfy.sh
@@ -133,13 +136,15 @@ def _rev(svc) -> str:
 
 def view(svc) -> dict:
     from ..alerts import CLASS_LABELS
-    from ..config import ALERT_CLASSES
+    from ..config import ALERT_CLASSES, AlertWay
     from ..usage_stop import who_may
     found, who = _setup(svc), who_may(svc.config_store.config)
     ntfy, may = dict(svc.alerts._get("ntfy") or {}), _may_change_places(svc) or who["code"] == "admin_key_needed"
     if not may:
         ntfy.pop("proxy_header", None)
     return {"settings": svc.alerts.settings_view(), "classes": list(ALERT_CLASSES),
+            # what is ticked in a place that is added
+            "first": {k: {c: AlertWay(kind=k).class_on(c) for c in ALERT_CLASSES} for k in ("ntfy", "json", "email")},
             "client": _client_view(svc), "labels": CLASS_LABELS, "rev": _rev(svc),
             # ("admin_key_needed": the page asks for the key when something is saved)
             "may": may,
@@ -559,3 +564,22 @@ async def alerts_digests(request: Request, limit: int = 7):
 async def alerts_digest_now(request: Request):
     svc = _svc(request)
     return {"digest": await asyncio.to_thread(svc.alerts.build_digest, "manual", "admin")}
+
+
+@router.post("/hooks/alert-answer")                      # alert_buttons.PATH
+async def alert_answer(request: Request):
+    """A button of an ntfy message (alert_buttons.py): the code in the body is the credential. A plain
+    line comes back; the app shows only whether it worked."""
+    from fastapi.responses import PlainTextResponse
+    got = b""
+    async for part in request.stream():
+        got += part
+        if len(got) > 200:
+            return PlainTextResponse("not a button's code", status_code=413)
+    svc = _svc(request)
+
+    def act() -> tuple:
+        return alert_buttons.press(svc, got.decode("ascii", "replace").strip(),
+                                   alert_buttons.refused_address(svc, request))
+    status, said = await asyncio.to_thread(act)
+    return PlainTextResponse(said, status_code=status, headers={"Cache-Control": "no-store"})

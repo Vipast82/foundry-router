@@ -274,10 +274,17 @@ def test_the_check_asks_no_model_and_sends_nothing(door, monkeypatch):
     door.eng.db.execute("UPDATE cc_tasks SET state='COMPLETE'")
     with door.svc.control._tx() as c:
         door.svc.control._feed(c, "task", "proj", "", "T-1")
-    before = door.eng.db.query("SELECT * FROM cc_tasks") + door.eng.db.query("SELECT * FROM cc_feed")
+    def kept():
+        return door.eng.db.query("SELECT * FROM cc_tasks"), door.eng.db.query("SELECT * FROM cc_feed ORDER BY seq")
+    (tasks, feed), top = kept(), door.eng.db.query_one("SELECT MAX(seq) AS m FROM cc_feed")["m"]
     assert OG.tick(door.svc)["reached"]
-    # it reads the control center's tables and writes none of them
-    assert before == door.eng.db.query("SELECT * FROM cc_tasks") + door.eng.db.query("SELECT * FROM cc_feed")
+    # it reads the control center's tables; all it adds there is the alert of the goal (v0.181.413)
+    now, after = kept()
+    assert now == tasks and [f for f in after if f["seq"] <= top] == feed
+    new = [f for f in after if f["seq"] > top]
+    assert [f["kind"] for f in new] == ["alert"]
+    a = door.eng.db.query("SELECT alert_id, kind FROM cc_alerts")
+    assert [(x["alert_id"], x["kind"]) for x in a] == [(new[0]["entity_id"], "goal")]
     src = (ROOT / "foundry_router" / "owner_goals.py").read_text(encoding="utf-8")
     for word in ("httpx", "urllib", "requests", "model_fn", "dispatch", "socket"):
         assert word not in src, word

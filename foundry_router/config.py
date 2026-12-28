@@ -1785,7 +1785,9 @@ class OwnerToolsConfig(BaseModel):
 # the classes that may be sent (alerts.py); everything else is digest-only
 ALERT_CLASSES = ("product_decision", "user_action", "image_ask", "stack_down",
                  "self_repair_exhausted", "prep_failed", "pause_forgotten", "watch",
-                 "training", "usage", "money", "router", "storage")
+                 "training", "usage", "money", "router", "storage", "goal")
+# not sent anywhere until ticked for a place
+CLASSES_OFF = ("goal",)
 # what goes out by e-mail unless the owner ticks more: usage, money, the router's own faults
 MAIL_CLASSES = ("usage", "money", "router")
 
@@ -1819,6 +1821,10 @@ class AlertWay(BaseModel):
     classes: dict[str, bool] = Field(default_factory=dict)
     critical_only: Optional[bool] = None
     digest: Optional[bool] = None
+    # v0.181.413, ntfy: buttons that answer an open question from the phone (alert_buttons.py), and
+    # for how long one works
+    buttons: bool = False
+    button_hours: int = Field(default=24, ge=1, le=72)
 
     @model_validator(mode="after")
     def _fits(self):
@@ -1856,7 +1862,7 @@ class AlertWay(BaseModel):
 
     def class_on(self, cls: str) -> bool:
         return cls in ALERT_CLASSES and bool(
-            self.classes.get(cls, cls in MAIL_CLASSES if self.mail else True))
+            self.classes.get(cls, cls in MAIL_CLASSES if self.mail else cls not in CLASSES_OFF))
 
 
 class AlertsConfig(BaseModel):

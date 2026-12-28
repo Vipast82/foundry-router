@@ -1,3 +1,19 @@
+## v0.181.413 - Answer a question from the phone
+
+An alert about an open question can now carry buttons: one press on the phone is your answer (docs/CONTROL_CENTER.md, "Answer from the phone"). **It is off until you switch it on:** Alerts & digest, your phone's place, "buttons that answer a question". "This page's address" has to be filled in below, because the phone answers there. Then press "Send a test": its button "It reached me" shows whether the way back works.
+
+- **Which questions:** those with one to three fixed answers. The message holds the whole question and every answer in full. Everything else opens the page, as before: pictures, permissions, approvals with evidence, Owner cards, usage stops, money.
+- **One press, one answer.** It goes the same way as an answer on the page. When the question changed or was answered already, the button is refused and the message stays.
+- **No sign-in and no key on the phone.** Each button holds a code for this one answer. It works once, for 24 hours (you can set 1 to 72), and opens nothing else. Whoever holds the phone can answer.
+- **On your home network only.** Away from home the message comes, but the button fails. The router is not opened to the internet.
+- **Answered on the page?** Then the message disappears from the phone.
+- **An alert when a goal is reached** (Automation, Chat, Owner). It is on the page while goals are on. To get it on your phone, tick "goal" under "Which alerts".
+- **Titles arrive as written,** also with letters like ü or é and with emoji.
+
+Tests: which questions get buttons and which do not, one press and one answer, a press that comes twice, late, with another code or after an answer on the page, requests from outside the home network and through a proxy, taking the message off the phone, titles with other letters, the goal alert and who sees it, the settings and their limits. In a real browser with made-up data: the page wide and as on a phone, light and dark. Not tested: a real phone and a real ntfy server. v0.181.413
+Independent review: one reviewer read the whole change and found nine points and one small one. All are fixed, with tests. Five of the fixes were taken out again one by one, and the tests failed each time. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.413
+Gate: on 7950ba5 the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 15224 passed, 340 skipped, 1 failed, in 1 h 19 min; and on Windows the 320 test files that name a changed file or use a helper that does: 7776 passed, 9 skipped, 1 failed. It was the same test both times: it reads the router's paths from the source and could not read the new one, which was written as a name. The path is now written out (41d5d79); the test is unchanged. The 47 test files that this touches ran again on 41d5d79: 1463 passed, 1 skipped, none failed on Windows, 1428 passed, 32 skipped, none failed on Linux. The whole suite was not run on Windows, and not again on Linux after that one line. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.413
+
 ## v0.181.412 - ChatGPT can use more of its week in a day than Claude
 
 The two limits for "The week used up too fast" (Alerts & digest, Usage safeguards) now have a line for Claude and a line for ChatGPT (docs/USAGE_GUARD.md). **After the update nothing is different: an empty ChatGPT field means the same as Claude.** You type your values there, with the admin key.

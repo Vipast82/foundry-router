@@ -533,6 +533,10 @@ def key_fp(token: str, key_ref: str) -> str:
                     hashlib.sha256).hexdigest()[:24]
 
 
+# alerts with the owner's own words: not for a sign-in or key that is limited to projects
+OWNER_ALERTS = ("goal",)
+
+
 class ControlError(ValueError):
     def __init__(self, message: str, code: str = "invalid", status: int = 400, **extra):
         super().__init__(message)
@@ -2011,6 +2015,8 @@ class ControlCenter:
             where.append(f"project_id IN ({ph})" if own_only
                          else f"(project_id='' OR project_id IN ({ph}))")
             args += projects
+            where.append(f"kind NOT IN ({','.join('?' * len(OWNER_ALERTS))})")
+            args += OWNER_ALERTS
         rows = self.db.query("SELECT * FROM cc_alerts" + (" WHERE " + " AND ".join(where)
                                                           if where else "")
                              + " ORDER BY updated_ts DESC LIMIT ?", (*args, max(1, min(500, limit))))
@@ -2025,7 +2031,8 @@ class ControlCenter:
         """Read/acknowledged: nothing else. It answers no question, grants no
         permission and resolves no blocker."""
         a = self.alert(alert_id)
-        if not a or (projects and a["project_id"] and a["project_id"] not in projects) \
+        if not a or (projects and (a["kind"] in OWNER_ALERTS or
+                                   a["project_id"] and a["project_id"] not in projects)) \
                 or (own_only and not a["project_id"]):
             raise ControlError("no such alert", "not_found", 404)
         now = self.clock()
@@ -2046,7 +2053,8 @@ class ControlCenter:
         """Hide an alert from the bell and the open list. It stays stored (filter
         "dismissed") with who dismissed it; nothing is answered or resolved."""
         a = self.alert(alert_id)
-        if not a or (projects and a["project_id"] and a["project_id"] not in projects) \
+        if not a or (projects and (a["kind"] in OWNER_ALERTS or
+                                   a["project_id"] and a["project_id"] not in projects)) \
                 or (own_only and not a["project_id"]):
             raise ControlError("no such alert", "not_found", 404)
         if a["status"] in OPEN_ALERT:
@@ -3662,6 +3670,14 @@ class ControlCenter:
                                          "'applied')", (rid,)):
                     raise ControlError("another reply to this request is already in progress or "
                                        "delivered (another tab?)", "duplicate_reply", 409)
+                # (asked above too: two answers that came at the same moment both passed there)
+                if kind == "decision_answer" and self._rows(
+                        c, "SELECT action_id FROM cc_actions WHERE project_id=? AND task_id=? AND "
+                           "kind='decision_answer' AND status IN ('accepted','claimed','queued',"
+                           "'delivered','applied') AND json_extract(payload, '$.decision_id')=?",
+                        (pid, tid, payload["decision_id"])):
+                    raise ControlError("an answer to this decision is already in progress or applied",
+                                       "duplicate_answer", 409)
                 seq = self._feed(c, "action", pid, sid, aid)
                 c.execute("INSERT INTO cc_actions (action_id, idem_key, actor, kind, project_id, "
                           "task_id, run_id, session_id, request_id, payload, summary, expected, "

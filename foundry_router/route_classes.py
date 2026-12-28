@@ -88,6 +88,8 @@ OWN = {
     "/auth/me/requests": "the session of a password sign-in; calls of the user's own keys only "
                          "(my_usage.py)",
     "/control/api/login": "an operator key (control_api.login)",
+    "/hooks/alert-answer": "the one-time code of a button in an alert, on the home network only "
+                           "(alert_buttons.py)",
     "/hooks/media-gen": "the HMAC signature with the secret set on the Media page",
     "/media/a/{token}": "the signed, expiring link token in the path (tool_media.py)",
     "/media/a/{token}/view": "the signed, expiring link token in the path (tool_media.py)",

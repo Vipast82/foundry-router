@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import re
+from email.header import Header
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
@@ -45,6 +46,7 @@ MAIL_WORDS = {
     "money": ("Calls paid per use", "Open the page, Alerts & digest."),
     "router": ("The router has a problem of its own", "Open the page: it says which."),
     "storage": ("A disk needs a look", "Open the page, Logs -> Storage."),
+    "goal": ("A goal is reached", "Open the page: Automation, Chat, Owner."),
     "digest": ("The daily digest is ready", "It is on the page."),
     "test": ("Test message", "If you can read this, alerts by e-mail work."),
 }
@@ -195,9 +197,9 @@ def many_text(n: int, critical: int, page_url: str, quiet: bool = False) -> tupl
 
 # ------------------------------------------------------------------------------ one message
 
-def _default_post(url: str, body: bytes, headers: dict, timeout: float) -> int:
+def _default_post(url: str, body: bytes, headers: dict, timeout: float, method: str = "POST") -> int:
     import httpx
-    return httpx.post(url, content=body, headers=headers, timeout=timeout).status_code
+    return httpx.request(method, url, content=body, headers=headers, timeout=timeout).status_code
 
 
 def scrub(text: str, way) -> str:
@@ -209,8 +211,18 @@ def scrub(text: str, way) -> str:
     return re.sub(r"https?://\S+", "<url>", text)[:300]
 
 
+def header_text(text: str) -> str:
+    """Text for a header, which carries ASCII only: other letters in the form of RFC 2047, which ntfy
+    reads back."""
+    if text.isascii() and text.isprintable():
+        return text
+    text = text.encode("utf-8", "replace").decode("utf-8")       # (half an emoji)
+    return Header(text, "utf-8").encode().replace("\n", "")
+
+
 def send_hook(way, post: Callable, title: str, body: str, cls: str, severity: str, ts: float,
-              page_url: str = "") -> None:
+              page_url: str = "", more: Optional[dict] = None) -> None:
+    """`more`: further headers for ntfy (its buttons, and the id the message can be taken back by)."""
     url = way.webhook_url
     if not url:
         raise WebhookError("no address is set", permanent=True)
@@ -218,14 +230,14 @@ def send_hook(way, post: Callable, title: str, body: str, cls: str, severity: st
     if way.webhook_token:
         headers["Authorization"] = f"Bearer {way.webhook_token}"
     if way.kind == "ntfy":
-        # HTTP headers are latin-1: keep the title readable without breaking
-        headers["Title"] = " ".join(title.split()).encode("latin-1", "replace").decode("latin-1")[:200]
+        headers["Title"] = header_text(" ".join(title.split())[:200])
         headers["Priority"] = {"critical": "urgent", "high": "high",
                                "info": "default"}.get(severity, "default")
         headers["Tags"] = {"stack_down": "rotating_light", "digest": "newspaper"}.get(cls, "bell")
         headers["Content-Type"] = "text/plain; charset=utf-8"
         if page_url and page_url.isascii():
             headers["Click"] = page_url
+        headers.update(more or {})
         # (ntfy takes 4,096 bytes as a text; what is longer it would take for a file)
         data = (body or title).encode("utf-8")
         if len(data) > 4000:

@@ -7737,12 +7737,20 @@ function alertWayHtml(w, i, d) {
       <p class="hint">Always encrypted, and the server's certificate is always checked. The password is kept in the secret store${w.secret_why ? `. <b>${esc(w.secret_why)}</b>` : ""}. A mail names the kind of alert, the provider or connection, figures, the time and what to do. The alert's own text stays on this page.</p>`
     : `<p><label>Address <input type="url" ${f("webhook_url", w.webhook_url || "")} placeholder="${w.kind === "ntfy" ? "http://192.0.2.10:8090/your-topic" : "https://hooks.example.com/…"}" style="width:min(520px,100%)"></label></p>
       ${w.kind === "ntfy" ? `<p><label>Address from outside <input type="url" ${f("outside_url", w.outside_url || "")} placeholder="https://ntfy.example.com" style="width:min(320px,100%)"></label> <span class="hint">optional: where the phone finds the same ntfy when it is not at home. Foundry keeps using the address above.</span></p>` : ""}
-      <p>${secret}${w.secret_set ? ` ${box("clear_secret", w.clear_secret, "remove the stored token")}` : ""}</p>${w.kind === "json" ? `<p class="hint">Gets JSON: {title, text, class, severity, ts, link}.</p>` : ""}`}
+      <p>${secret}${w.secret_set ? ` ${box("clear_secret", w.clear_secret, "remove the stored token")}` : ""}</p>${w.kind === "json" ? `<p class="hint">Gets JSON: {title, text, class, severity, ts, link}.</p>` : alertButtonsHtml(w, i, d, box, f)}`}
     <p>${box("critical_only", w.critical_only, "only critical ones")} ${box("digest", w.digest, "the daily digest too")}</p>
     <details><summary>Which alerts (${d.classes.filter(c => (w.classes || {})[c]).length} of ${d.classes.length})</summary>${d.classes.map(c => `<label style="display:block"><input type="checkbox" data-way="${i}" data-way-cls="${esc(c)}" ${off} ${(w.classes || {})[c] ? "checked" : ""}> ${esc((d.labels || {})[c] || c)} <span class="hint">(${esc(c)})</span></label>`).join("")}</details>
     <p>${w.fresh ? "" : `<button class="act" data-al-test="${esc(w.name)}">Send a test</button> <span data-al-asked="${esc(w.name)}" ${_alAsk.has(w.name) ? "" : "hidden"}>Did it reach you? <button class="act primary" data-al-yes="${esc(w.name)}">Yes</button> <button class="act" data-al-no="${esc(w.name)}">No</button></span>`}
       ${d.may ? `<button class="act danger" data-al-drop="${i}">Remove</button>` : ""}</p>
     ${w.kind === "ntfy" && !w.fresh && w.webhook_url ? alertPhoneHtml(w, d.ntfy || {}) : ""}</fieldset>`;
+}
+// buttons in a message that answer an open question (alert_buttons.py)
+function alertButtonsHtml(w, i, d, box, f) {
+  const b = w.button_last;
+  return `<p>${box("buttons", w.buttons, "buttons that answer a question")} <label>each works for <input type="number" ${f("button_hours", w.button_hours || 24)} min="1" max="72" style="width:64px"> hours</label></p>
+    ${w.buttons && !w.fresh && w.buttons_why ? `<p><b>No buttons yet:</b> ${esc(w.buttons_why)}.</p>` : ""}
+    ${b ? `<p>Last press, ${esc(alTs(b.ts))}: ${b.ok ? `<span class="pill ok">taken</span>` : `<span class="pill warn">refused</span>`} ${esc(b.what)}</p>` : ""}
+    <p class="hint">For an open question with one to three fixed answers: one press is your answer, without a sign-in, so whoever holds the phone can answer. Everything else opens this page. Buttons work on your home network only; away from home the message comes, the buttons fail and it stays. "Send a test" brings a button to try.</p>`;
 }
 // what to type into the app, and the same as a link and a QR code the router draws itself
 function alertPhoneHtml(w, n) {
@@ -7821,7 +7829,7 @@ function alertWaysRead() {
   });
 }
 function alertWaysBody() {
-  const keep = ["name", "kind", "enabled", "webhook_url", "outside_url", "server", "port", "security", "user", "sender", "to", "max_per_hour", "classes", "critical_only", "digest", "secret", "clear_secret"];
+  const keep = ["name", "kind", "enabled", "webhook_url", "outside_url", "server", "port", "security", "user", "sender", "to", "max_per_hour", "classes", "critical_only", "digest", "buttons", "button_hours", "secret", "clear_secret"];
   return _alWays.map(w => Object.fromEntries(keep.filter(k => w[k] !== undefined).map(k => [k, w[k]])));
 }
 
@@ -7832,7 +7840,7 @@ async function tabAlerts(again) {
   // drawn again: what is typed stays, what the router says about a place is the newest
   else for (const w of _alWays) {
     const now = w.fresh ? null : (s.ways || []).find(x => x.name === w.name);
-    if (now) for (const k of ["connected", "last", "waiting", "secret_set", "secret_why", "ready"]) w[k] = now[k];
+    if (now) for (const k of ["connected", "last", "waiting", "secret_set", "secret_why", "ready", "buttons_why", "button_last"]) w[k] = now[k];
   }
   const typed = again === true ? [...document.querySelectorAll('#main input[id^="al-"]')].map(i => [i.id, i.value, i.checked]) : [];
   const coState = co.age_s == null ? "no coordinator heartbeat seen yet"
@@ -7912,7 +7920,7 @@ async function tabAlerts(again) {
     let name = base; for (let n = 2; _alWays.some(w => w.name === name); n++) name = `${base}-${n}`;
     const mail = kind === "email";
     _alWays.push({fresh: true, name, kind, enabled: true, critical_only: mail, digest: !mail, port: mail ? 465 : undefined,
-      classes: Object.fromEntries(d.classes.map(c => [c, !mail || ["usage", "money", "router"].includes(c)]))});
+      classes: {...d.first[kind]}});
     tabAlerts(true);
   });
   if ($("#al-ntfy")) $("#al-ntfy").onclick = () => run(api("alerts/ntfy", {method: "POST", body: {}}).then(r => { if (r.note) alert(r.note); return r; }), d.ntfy.found_change ? "Taken over. Change the server on the phone, then send a test" : "ntfy connected. Send a test next");

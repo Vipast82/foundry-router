@@ -848,21 +848,7 @@ class MCPAggregator:
             headers = {k.decode("latin-1").lower(): v.decode("latin-1")
                        for k, v in scope.get("headers") or []}
             from ..users import known_peer
-            # a proxy's headers on a request that no trusted proxy brought: the address is the
-            # proxy's own (the headers as they came, before a trusted proxy's were taken out)
-            came = proxy_trust._headers(scope)
-            if proxy_trust.via_proxy(scope):
-                # ... and behind a trusted one: the caller's own address is the only entry it
-                # adds. A second one that is no trusted proxy is another proxy in front of it
-                # (a tunnel on the home network), and the address is that one's.
-                nets = proxy_trust.networks(self.svc.config_store.config)
-                hops = [proxy_trust._entry(e)
-                        for e in proxy_trust._values(came, b"x-forwarded-for")]
-                through = sum(1 for ip in hops
-                              if ip is None or not any(ip in n for n in nets)) > 1
-            else:
-                through = any(proxy_trust.is_forwarding(k.decode("latin-1").lower())
-                              for k, _ in came)
+            through = proxy_trust.other_proxy(scope, self.svc.config_store.config)
             peer = known_peer(scope)
             who, status, why = OD.caller(self.svc, headers, peer, through)
             if who is None:

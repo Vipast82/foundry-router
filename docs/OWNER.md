@@ -346,7 +346,9 @@ are a label. Only the "done when" is checked, and no model judges anything.
 - **Reached** goals are marked, written to the router's event log, and listed in `owner_inbox`
   and in the drawer until you close them. A goal that holds already when it is added is
   reached at once. A sprint that goes back afterwards does not reopen
-  the goal: you were told. Nothing is pushed to a phone or a screen in this release.
+  the goal: you were told. Since v0.181.413 the control center shows an alert for it, within a
+  minute, until you close the goal or switch goals off; to have it on your phone too, tick "goal" for that place (Alerts & digest,
+  Which alerts).
 - **The tools:** `owner_goals` reads them (and is part of `owner_brief`). `owner_goal_add` and
   `owner_goal_close` are changes of the class "memory": each waits for your OK as a card.
   A reached goal stays in the event log, and the closed goal stays listed with who closed it.

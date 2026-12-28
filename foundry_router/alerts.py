@@ -50,7 +50,7 @@ from urllib.parse import quote
 
 from foundry_platform import mailer
 
-from . import alert_ways as W
+from . import alert_buttons as B, alert_ways as W
 from .alert_ways import WebhookError
 from .config import ALERT_CLASSES, AlertsConfig, AlertWay
 
@@ -71,7 +71,9 @@ SCHEMA = [
 # v0.181.407: the place, the alert it is about, its how-many-eth message, the facts an e-mail may
 # name, "stopped" or "over", and whether it waited for the end of the quiet hours
 OUTBOX_COLUMNS = {"way": "TEXT DEFAULT ''", "alert_id": "TEXT DEFAULT ''", "nth": "INTEGER DEFAULT 1",
-                  "facts": "TEXT", "how": "TEXT DEFAULT ''", "held": "INTEGER DEFAULT 0"}
+                  "facts": "TEXT", "how": "TEXT DEFAULT ''", "held": "INTEGER DEFAULT 0",
+                  # v0.181.413: 1.. = on the phone with buttons (and how often taking it off was tried)
+                  "shown": "INTEGER DEFAULT 0"}
 
 CLASS_LABELS = {
     "product_decision": "Product decision",
@@ -87,6 +89,7 @@ CLASS_LABELS = {
     "money": "Calls paid per use: the first of a day, and shares of the limit",
     "router": "The router itself: its updates and where its releases come from",
     "storage": "Disks: one is nearly full or will be soon, or something is over its limit",
+    "goal": "A goal of yours is reached (Automation, Chat, Owner)",
 }
 MAX_ATTEMPTS = 6
 RETRY_BASE_S = 30
@@ -176,7 +179,7 @@ class AlertService:
         self._lock = threading.RLock()
         self._sending = threading.Lock()
         self._went: set = set()          # sent, not yet written down
-        for sql in SCHEMA:
+        for sql in (*SCHEMA, *B.SCHEMA):
             self.db.execute(sql)
         have = {r["name"] for r in self.db.query("PRAGMA table_info(al_outbox)")}
         for c, kind in OUTBOX_COLUMNS.items():
@@ -295,6 +298,8 @@ class AlertService:
             return "router"
         if kind == "storage":                      # v0.181.411: disks.py
             return "storage"
+        if kind == "goal":                         # v0.181.413: owner_goals.py
+            return "goal"
         if kind == "training":                     # v0.181.297: training_alerts.py
             return "training"
         if kind == "approval":
@@ -437,13 +442,13 @@ class AlertService:
         return [t for t in self._get(f"mails:{way.name}") or [] if now - HOUR_S < t <= now]
 
     def _send(self, cfg: AlertsConfig, way: AlertWay, title: str, body: str, cls: str,
-              severity: str, *, mail: tuple = ()) -> None:
+              severity: str, *, mail: tuple = (), more: Optional[dict] = None) -> None:
         """One message to one place. `mail` = (subject, text): what an e-mail says instead."""
         if not way.mail:
             if not self.token_fits(way):
                 raise WebhookError(W.OTHER_ADDRESS, permanent=True)
             return W.send_hook(way, self.post, title, body, cls, severity, self.clock(),
-                               self.link(cfg, cls))
+                               self.link(cfg, cls), more)
         password, why = self.password(way) if way.user else ("", "")
         if way.user and not password:
             raise WebhookError(why or "the password is not set", waits=True)
@@ -505,6 +510,10 @@ class AlertService:
                 sent += self._deliver_to(cfg, way, quiet)
             except Exception:                                    # noqa: BLE001
                 log.exception("the outbox of %s failed", way.name)     # the others go on
+        try:
+            B.withdraw(self, places)
+        except Exception:                                        # noqa: BLE001
+            log.exception("answered questions were not taken off the phone")
         self.db.execute_count("DELETE FROM al_outbox WHERE ts < ? AND status != 'pending'",
                               (now - 30 * 86400,))
         return sent
@@ -574,6 +583,8 @@ class AlertService:
         if len(g) == 1:
             again = int(r["nth"] or 1) - 1
             title = (f"Still unread ({again}): " if again else "") + (r["title"] or "")
+            if self._with_buttons(cfg, way, title, r):
+                return None
             return self._send(cfg, way, title, r["body"], r["cls"], r["severity"],
                               mail=self._mail_of(cfg, r) if way.mail else ())
         critical = sum(x["severity"] == "critical" for x in g)
@@ -584,6 +595,30 @@ class AlertService:
                    + (f"\n... and {len(g) - 30} more" if len(g) > 30 else ""), r["cls"], worst,
                    mail=W.many_text(len(g), critical, self.link(cfg, "test"),
                                     all(x["held"] for x in g)) if way.mail else ())
+
+    def _with_buttons(self, cfg: AlertsConfig, way: AlertWay, title: str, r: dict) -> bool:
+        """Sent with buttons (alert_buttons.py). False: it goes out without."""
+        try:
+            offer = B.offer(self, cfg, way, r)
+        except Exception:                                        # noqa: BLE001 (the message matters more)
+            log.exception("a message to %s goes out without buttons", way.name)
+            offer = None
+        if offer is None:
+            return False
+        try:
+            self._send(cfg, way, title, offer.text, r["cls"], r["severity"],
+                       more={"Actions": offer.actions, "X-Sequence-ID": r["alert_id"]})
+        except WebhookError as e:
+            if not e.permanent:          # it may have arrived all the same: its buttons stay good
+                raise
+            B.forget(self, offer.ids)
+            return False
+        try:
+            self.db.execute("UPDATE al_outbox SET shown=1 WHERE id=?", (r["id"],))
+        except Exception:                                        # noqa: BLE001
+            # it is on the phone: that this was not written down must not send it again
+            log.exception("a message of %s will not be taken off the phone by itself", way.name)
+        return True
 
     def _not_sent(self, way: AlertWay, g: list, e: WebhookError) -> None:
         now = self.clock()
@@ -639,9 +674,10 @@ class AlertService:
                 with self._sending:
                     if way.mail and len(self._hour(way)) >= way.max_per_hour:
                         raise WebhookError(f"the limit of {way.max_per_hour} e-mails an hour is used up")
-                    self._send(cfg, way, "Foundry test alert",
-                               f"Test alert sent by {actor}. If this reached your phone, alerts work.",
-                               "stack_down", "default",
+                    text = f"Test alert sent by {actor}. If this reached your phone, alerts work."
+                    offer = B.offer_test(self, cfg, way, text)
+                    self._send(cfg, way, "Foundry test alert", offer.text if offer else text,
+                               "stack_down", "default", more={"Actions": offer.actions} if offer else None,
                                mail=W.mail_text("test", {}, now, self.link(cfg, "test"),
                                                 localtime=self.localtime) if way.mail else ())
                 row["ok"] = True
@@ -919,7 +955,7 @@ class AlertService:
                          "classes": {c: w.class_on(c) for c in ALERT_CLASSES},
                          "critical_only": w.only_critical(), "digest": w.takes_digest(),
                          "connected": self.connected(w), "last": last,
-                         "waiting": int((waiting or {}).get("n") or 0)})
+                         "waiting": int((waiting or {}).get("n") or 0), **B.view(self, cfg, w)})
         lost = self.db.query_one("SELECT COUNT(*) AS n, MAX(ts) AS ts FROM al_outbox WHERE "
                                  "status IN ('nowhere','failed') AND ts > ?", (self.clock() - 7 * 86400,))
         return {**{k: getattr(cfg, k) for k in (

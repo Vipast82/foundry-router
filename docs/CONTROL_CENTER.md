@@ -238,6 +238,7 @@ Settings: dashboard → Monitor → **Alerts & digest** (stored under `alerts:` 
   Coordinator events raise the last three when their kind, or `detail.alert_class`, names
   the class (or a `self_heal` event has `exhausted: true`). `storage` (since v0.181.411):
   a disk that is nearly full or will be soon, or a thing over its limit (docs/STORAGE.md).
+  `goal` (since v0.181.413): a standing goal is reached (docs/OWNER.md); not sent until ticked.
 - **Places** (`alerts.ways`, since v0.181.407). Any number of them: a phone through ntfy
   (`Title`, `Priority`, `Tags` and a link to this page as headers), a JSON address (`{title,
   text, class, severity, ts, source, link}`) or an e-mail. Each has its own classes, "only
@@ -289,6 +290,32 @@ Settings: dashboard → Monitor → **Alerts & digest** (stored under `alerts:` 
   server's address under "Manage users" is not exactly the one shown (no slash at the end), the
   user or password is wrong, or the app follows another topic of this server, which this user
   may not read.
+- **Answer from the phone** (`alerts.ways[].buttons`, since v0.181.413; off at first; ntfy only).
+  A message about an open question then has a button for each of its answers.
+  - *Which questions.* One to three fixed answers, none of which wants words or work by hand with
+    it, and all of it fits in the message: the question, and every answer in full under its number.
+    The button has the number and the answer's first words. A picture request, a permission, an approval with evidence,
+    an Owner card, a usage stop or anything about money has no button: a tap opens this page.
+    Messages that waited through the quiet hours and come as one have none either.
+  - *What a press is.* Your answer, without a sign-in, so whoever holds the phone can give it. It
+    goes the way the page's own answer goes: a question that changed, was answered or is no longer
+    open is refused, and there is never a second answer. The history names "phone button" and the
+    place.
+  - *What a button holds.* A random code for this one answer to this one question. It opens
+    nothing else, works once and ends after `button_hours` (24, at most 72) or with the question's
+    own deadline. The router keeps only its hash. Whoever may read the topic can use it, so the
+    topic needs its access token (another token or topic ends the buttons already sent), and
+    ntfy.sh is not accepted: use your own ntfy.
+  - *What it needs.* "This page's address" below: the phone answers there
+    (`POST /hooks/alert-answer`). The page says what is missing.
+  - *At home only.* The router takes a press from a private address, directly or through a trusted
+    proxy, which must say for whom it asks (`X-Forwarded-For`). A VPN counts when it gives the phone a private address. Away from home the message comes,
+    the app says that the button failed, and the message stays. Nothing new is reachable from the
+    internet.
+  - *Answered somewhere else:* the message is taken off the phone (ntfy's `clear`; three tries, then
+    it stays, and its buttons answer nothing).
+  - *To try it:* "Send a test" brings the button "It reached me". The page then shows the last press,
+    and why one was refused.
 - **"Send a test"**, then "Did it reach you?": a place counts as connected only after a Yes.
 - **When this router is down** it can send nothing. The Foundry Client on a workstation does:
   see [CLIENT_MANAGER.md](CLIENT_MANAGER.md), "When the router is down". Your own ntfy runs on
