@@ -81,7 +81,7 @@ def _sha(text: str) -> str:
 
 def tier_of(outcomes: list, labels: list, rated_down: bool = False) -> str:
     """verified: a positive label and no negative one; failed: a negative label,
-    a thumbs-down (v0.181.387), or the conversation's last call did not end ok;
+    a thumbs-down (v0.181.416), or the conversation's last call did not end ok;
     ok: the router saw it end ok, and nobody checked it; unknown: the router has
     no record of how it ended."""
     names = {l for l in labels if l}
@@ -170,7 +170,7 @@ def _quality(call: dict, known) -> dict:
 def build_example(store, last: dict, inside: list, outcome_labels: dict,
                   known=None) -> Optional[dict]:
     """One conversation as neutral messages with authors, reasoning and labels.
-    `known` (v0.181.387): the router's own records, asked per request id
+    `known` (v0.181.416): the router's own records, asked per request id
     (foundry_router.training_quality.Known)."""
     f = store.unpack(last["facts"])
     raw = [m for m in (f.get("messages") or []) if isinstance(m, dict)]
@@ -385,7 +385,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
            known_secrets=(), out_root: Optional[str] = None, log=print,
            out_dir: Optional[str] = None, nested: str = "object",
            leave_out_clients=(), leave_out_call=None, hide_projects=(),
-           bench: Optional[dict] = None, known=None) -> dict:
+           bench: Optional[dict] = None, tick=None, known=None) -> dict:
     """Write the keep-everything dataset for `projects`. `tags` / `tiers` narrow
     it only when given (the default is everything).
 
@@ -406,6 +406,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
     router's suites), goes into the validation split, never into train, with `heldout` /
     `in_bench` in its meta. Nothing is left out; the manifest lists their ids.
 
+    `tick` (v0.181.397) is called after each session; what it raises ends the export.
     `known`: see build_example."""
     from pathlib import Path as _P
 
@@ -544,6 +545,8 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                             stats["tags"][t] += 1
                         for mdl, k in meta["models"].items():
                             stats["models"][mdl] += k
+                if tick is not None:
+                    tick()
                 if stats["sessions"] % 200 == 0:
                     log(f"  {stats['sessions']:,} sessions, {sum(stats['examples'].values()):,} examples")
     finally:

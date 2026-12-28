@@ -390,8 +390,14 @@ AUTOMATION_DEFAULTS: dict = {
     # v0.181.378 (slot_clean.py): an idle slot's old files, branches and history
     "slot_cleanup": True,
     "slot_history_days": 21,
+    # v0.181.389: the clean-up leaves finished sprints' evidence files out of a slot's checkout
+    "slot_cleanup_evidence": False,
+    # v0.181.388 (slot-checkout): tool sources the owner allows on the slots
+    "slot_tool_sources": [],
     # v0.181.379 (full_copy.py): the machine with the whole history has git read it again
     "full_copy_check_days": 7,
+    # v0.181.414 (tracks/folders.py): the folders of finished sprints that stayed; ships off
+    "clean_sprint_folders": False,
     # v0.181.355 (slot upgrade): an idle Windows slot whose scripts are behind runs its
     # installer's -Repair itself (foundry-slot upgrade); ships off
     "slot_auto_upgrade": False,
@@ -462,6 +468,8 @@ AUTOMATION_DEFAULTS: dict = {
     "review_beside_checks": True,
     # Team Lead tracks (2026-10-22): parallel sprints on git worktrees
     "max_agents": 1,
+    # v0.181.395: a sprint that waits for its own Studio run is not counted against max_agents
+    "max_agents_skip_gate_waits": False,
     "studio_idle_minutes": 10,
     "studio_track_max_minutes": 45,
     # 2026-11-13 BOT-1 / TT-1: a studio.lock whose task no longer needs it is kept while the
@@ -515,6 +523,9 @@ AUTOMATION_DEFAULTS: dict = {
     "self_heal_unowned_pause_hours": 12,
     "self_heal_reverify_fixed": True,
     "self_heal_rerun_after_upgrade": True,
+    # v0.181.391 (lead.py retry_after_upgrade, selfheal.holds): what a new release does by
+    # itself to sprints that were stopped under the old one
+    "retry_after_upgrade": True,
 }
 _SCOPE_RULE_KEYS = {"name", "path", "lines", "blocks", "json_paths_in_plan", "reason"}
 
@@ -1254,8 +1265,11 @@ _AUTO_DESC = {
                     "sprints with a picture approval; a plan line 'Checks first: no' takes one "
                     "sprint out). trial: every second such sprint, so the two groups can be "
                     "compared later. off: as before. One more session and one more model call for "
-                    "each sprint that takes part. This version records the checks; it does not yet "
-                    "stop a building session from changing them.",
+                    "each sprint that takes part. After the checks are agreed the building session "
+                    "cannot edit them with its edit tools, they are compared with the agreed text "
+                    "when a session's work is verified (adding is allowed), and a session that finds one wrong asks for "
+                    "a change: one more model call for each request, and for one that is "
+                    "agreed a short checks session and one more building session.",
     "checks_first_persona": "Who reads a sprint's checks before the build. Empty: the project's "
                             "reviewer. Never the persona that wrote them.",
     "checks_first_files": "For 'Checks first': the files that are a sprint's checks, as patterns; "
@@ -1392,6 +1406,20 @@ _AUTO_DESC = {
                     "the slot. Nothing is removed from this machine or from the project's git server. A step that fails ends "
                     "it, leaves the slot usable and is told on the status board. Off = nothing "
                     "is removed.",
+    "slot_tool_sources": "Tool sources (owner/repo, as rokit.toml writes them, e.g. "
+                         "lune-org/lune) a slot may install from beside the ones it has used. A "
+                         "slot installs the tools the game's rokit.toml pins by itself, at any "
+                         "version, when it has installed from that source before or the commit "
+                         "it stands on names it. A tool from a new source stops the slot's "
+                         "checkout (the gate says which source) until you add the source here. "
+                         "An entry that is not owner/repo is ignored.",
+    "slot_cleanup_evidence": "On: the slot clean-up also leaves the files under docs/evidence "
+                             "of finished sprints out of a slot's checkout (they stay in git; an "
+                             "open sprint's own folder stays on the disk). This saves the most "
+                             "disk, and a check that reads another sprint's evidence, or a "
+                             "shared folder under docs/evidence, does not find it on the slot. "
+                             "Off (the default): every file stays, and a checkout that was "
+                             "thinned before is made whole again at the next gate or clean-up.",
     "slot_history_days": "How many days of history a slot keeps when slot_cleanup shortens it "
                          "(at least 1), and how much a new slot starts with. Never less than "
                          "back to the start of every open sprint. The slot's disk needs room for the new copy beside the old "
@@ -1403,6 +1431,13 @@ _AUTO_DESC = {
                             "recent history only, so such a copy must be sound. 0 = never, except "
                             "the one check that makes a copy count as whole after it was fetched "
                             "whole later.",
+    "clean_sprint_folders": "Remove the folders of finished sprints that stayed in the game's .tracks folder on "
+                            "this machine (a sprint that is merged loses its folder at once; this is for one that was "
+                            "stopped, or whose folder could not be removed then; a failed one stays). Only when the sprint is complete and "
+                            "the main branch holds all of its commits, git finds nothing in the folder that it does "
+                            "not hold, no link in it leads outside and no program uses it. One at a time, never "
+                            "during a merge. The branch stays. The router lists them first (Logs, Storage): which "
+                            "would go, and why the others stay. Empty folders there go too. Off = nothing is removed.",
     "slot_auto_upgrade": "A remote Windows slot whose scripts are older than this "
                          "coordinator needs upgrades itself while it is idle: the upkeep runs "
                          "`foundry-slot upgrade` as its administrator, which runs the slot's "
@@ -1551,6 +1586,18 @@ _AUTO_DESC = {
                   "beside the main sprint; its Studio checks run at merge time in the "
                   "main checkout. Live; a profile value wins over an older chat/CLI value "
                   "set while the profile said something else.",
+    "max_agents_skip_gate_waits": "How sprints are counted against max_agents. Off: a sprint "
+                                  "that waits for the Studio run it asked for is counted like "
+                                  "any other, so its seat stays taken while it waits. On: "
+                                  "it is not counted while it waits, and another sprint may "
+                                  "start in the meantime. When the run is back the first "
+                                  "sprint goes on at once, so for a while more sprints than "
+                                  "max_agents can be at work. Changing this stops nothing that "
+                                  "is at work, but no sprint's session takes a new seat, neither "
+                                  "a new sprint's nor the next one of a sprint already begun, until the count "
+                                  "is under max_agents again. The limits on Claude sessions, "
+                                  "on the GPU and of the router's agent assignments are the "
+                                  "same either way.",
     "studio_idle_minutes": "A track's merge gate may take Studio only after the main sprint "
                            "has not used it for this long.",
     "studio_track_max_minutes": "Longest Studio lease of a track's merge gate (one run; never "
@@ -1627,6 +1674,15 @@ _AUTO_DESC = {
     "self_heal_reverify_fixed": "A BLOCKED task whose blocker a newer running release fixes "
                                 "(selfheal.FIXED_SIGNATURES) is re-verified once, with no "
                                 "attempt charged.",
+    "retry_after_upgrade": "When a new release starts running: a blocked sprint whose open "
+                           "Lead case is of the class coordinator has that case cancelled and "
+                           "is tried once on the new code, and a sprint the crash guard held "
+                           "under the old release goes on. Off: neither is done; the case "
+                           "takes its usual route, and the held sprint waits until you resume "
+                           "it. Neither is done while the project is paused; both are when it "
+                           "goes on. self_heal_rerun_after_upgrade and "
+                           "self_heal_reverify_fixed are other rules with switches of their "
+                           "own.",
     "self_heal_rerun_after_upgrade": "When a new release starts running, a sprint that was "
                                      "stopped by tooling under the older one (a tooling stop "
                                      "class, or the review refusing a diff it could not fit) "

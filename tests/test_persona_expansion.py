@@ -96,12 +96,12 @@ def test_model_allowlist_matches_base_name_across_tag():
         ranked2, {"model_allowlist": json.dumps(["qwen3.8:27b"])})] == ["qwen3.8"]
 
 
-def test_model_allowlist_degrades_when_none_reachable():
-    # safety valve: all listed models unreachable -> full list survives (a
-    # Claude-only plan persona keeps working locally if Meridian is down)
+def test_model_allowlist_has_no_way_out_when_none_is_reachable():
+    # v0.181.387: a persona with a list is answered by its own models or not at all (it
+    # used to go on with every other model when none of the listed ones was reachable)
     persona = {"model_allowlist": json.dumps(["claude-opus"]), "virtual_name": "p"}
     ranked = [_row("local-a"), _row("local-b")]
-    assert _filter_model_allowlist(ranked, persona) == ranked
+    assert _filter_model_allowlist(ranked, persona) == []
 
 
 def test_cline_personas_seeded_and_advertised(client):

@@ -43,6 +43,44 @@ bundled.
 
 ## Watchdog, requests and checks (workstream W5)
 
+A safe point is a moment when nothing of the coordinator's is working: no session of an active
+sprint, no gate runner, and no Lead or repair call in flight. A Lead call counts only while it
+can still be a session: its case is open, and the session it names, when it names one, is not
+recorded as over (a session with no record counts: it may be at work). A case that closes,
+by being resolved, cancelled or superseded, settles its own calls, so none is left "started".
+
+**Which keys a component gets.** A component starts with the environment of the client, less the
+Foundry, Kilo and OpenCode keys set there (a name with KEY, TOKEN, PASSWORD or SECRET in it), and
+with the secrets it declares under `components.<name>.secrets`. Of the keys set as variables of
+the user it also gets:
+
+- Kilo and OpenCode: their own (`KILO_...`, `OPENCODE_...`), those their config files name as
+  `{env:NAME}` (the project's, its `.kilo` or `.opencode` folder, the user's, and what `KILO_CONFIG`, `KILO_CONFIG_DIR` and `KILO_CONFIG_CONTENT`, or the same with `OPENCODE_`, point to or hold), and `FOUNDRY_KEY`
+  when one of these files has the media adapter;
+- the coordinator and the upgrade supervisor: those the coordinator declares, those the project
+  profiles name (`key_env`, `password_env` and the like), and `FOUNDRY_COORDINATOR_KEY`,
+  `FOUNDRY_TRAINING_KEY`, `KILO_SERVER_PASSWORD` and `OPENCODE_SERVER_PASSWORD`.
+
+No component gets the Owner agent's key. The start line in the component's log is followed by the
+names that were not passed on, and the Doctor lists the ones no component gets. When a component
+needs one of them: add the name to the component's keys under Settings
+and store the value on the Secrets tab. A declared key with no stored value keeps the component from
+starting. A config file that names another key counts from the component's next start.
+
+**A coordinator on another release than its checkout.** "Restart client" takes up the
+components that run already, so after the checkout moved, the coordinator can still be the
+code of before. The coordinator's card says so ("It runs v…; the checkout it starts from
+holds v…") with a button that restarts it: at a safe point when the coordinator's safe
+restart is on, at once when it is off, and the button says which. The versions come from the
+coordinator's heartbeat (one of the last ten minutes, from a process that is alive) and from
+the files of the tree a coordinator started now would run: the deploy checkout for an
+installed client with its venv; for a source install the deploy checkout when it holds the
+packages, else the client's own tree. An installed client with no such venv runs the code it
+was built with, and its card says nothing. Nothing
+is shown while a restart is pending or the client updates itself. While the heartbeat is
+fresh, the coordinator's command line refuses to write from a checkout of another release
+unless it is forced.
+
 **Settings.** `client.unhealthy_restart_seconds` (default 300, 0 = never): a component that
 stays unhealthy this long is restarted (at a safe point for Kilo and the coordinator).
 `client.safe_restart_max_wait_minutes` (default 60): a safe-point restart that has waited this
@@ -77,7 +115,7 @@ counts paid review calls in flight; a restart repeats such a call.
 old `[components.media]` table is dropped from `client.toml` on load (the previous file is kept
 as `client.toml.before-migration`). The Doctor checks that `kilo.jsonc` has a `foundry-media`
 entry whose script exists and that `FOUNDRY_KEY` reaches Kilo (entry environment, the Kilo
-component's secrets, the user environment, or the adapter's `foundry-media.json`). When none of
+component's secrets, the user environment, which is passed on for this adapter, or the adapter's `foundry-media.json`). When none of
 those has it but the entry runs a launcher script that loads the key itself (for example
 `config/workstation/start_media_adapter.ps1`, which reads the DPAPI file
 `~/.foundry-coordinator/media-credential.xml`), the Doctor runs the launcher's own check mode
@@ -162,7 +200,8 @@ holds. One update:
    upgrade is open and the upgrade supervisor holds no lock.
    `client.update_gap_max_minutes` (default 60) caps the wait. After that the pauses are
    released and the update fails; an automatic one tries again at the next check.
-3. **Installs:** an online backup of `coordinator.sqlite`, then
+3. **Installs:** an online backup of `coordinator.sqlite` (old ones go with
+   `client.clean_update_backups`, off as delivered: [STORAGE.md](STORAGE.md), "Clean-ups"), then
    `git checkout --detach <tag>`. When the release changed `pyproject.toml` or
    `requirements.txt`, it also runs `pip install -e <checkout>[client]` in the venv. A rollback
    installs the old release's requirements again.
@@ -355,6 +394,24 @@ files there, so "restart Kilo" works from the Automation page even when the coor
 3. Restart the client. Without a key the client logs "relay: no router key" and runs without
    the relay; with the coordinator's `orchestration` key present it falls back to that.
 4. `client.relay_enabled = false` in `client.toml` turns the relay off.
+
+## When the router is down (`router_watch.py`, v0.181.407)
+
+A router that is down cannot say so. The client asks it every 30 seconds; after
+`router_down.minutes` (10) without an answer, and one more question, it tells you, once, and
+again when the router is back. Time the PC slept does not count, and a restarted client tells
+nothing twice. On a slot (`lane.enabled`) it stays silent: the workstation does it.
+
+The message goes to the first of these that takes it:
+
+1. **The router's ntfy.** The router hands its address and a token that can only write there
+   to the client with a heartbeat, so the relay above must be on. Nothing to set.
+2. **E-mail** (`router_down.mail`, off by default). Type the mail settings on Settings, "Router
+   down", and the password on Secrets as **ROUTER_DOWN_MAIL_PASSWORD**. It is kept only in the
+   system's own credential store; where secrets are kept in a file, e-mail is not offered.
+3. **A notification on this PC**, once, while ntfy and e-mail are tried again.
+
+"Send a test" on the same page tries each. When the PC is off as well, nobody notices.
 
 ## Studio MCP relay (`mcp_relay.py`, v0.181.344)
 

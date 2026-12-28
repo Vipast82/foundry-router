@@ -89,6 +89,13 @@ def run_tray(mgr, settings_url: str, stop: threading.Event) -> bool:
     )
     icon = pystray.Icon("foundry-client", icon_image("busy"), APP_NAME, menu)
 
+    def notify(heading: str, text: str) -> bool:                 # v0.181.407 (router_watch.py)
+        if not getattr(icon, "HAS_NOTIFICATION", False):
+            return False
+        icon.notify(text, heading)
+        return True
+    mgr.notify = notify
+
     def refresh():
         last = None
         while not stop.wait(4):

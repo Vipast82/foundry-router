@@ -19,6 +19,8 @@ It came in two steps (Victor's choice, plan 17.1 D66):
    by the key, and only the commit that file names (`@commit`): a tag that points to another commit
    stops it before anything is checked out. `FOUNDRY_REPO` (a fork or a test copy, by hand) is taken
    as it is.
+4. **v0.181.404: the router's update helper checks it too.** `router-update.sh` has the same key and the
+   same check as `router.sh`.
 
 **The key:** `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERk8LVDH+fvBkYNt88uG1WJ9ZsQt5TZmqnfEM69L84V`,
 fingerprint `SHA256:6GTb/cn34UxK4vUR2AA9KkI7zl3iX7FFm5kNkR5V1eo`. A Claude session generated the pair
@@ -197,6 +199,6 @@ machines no longer pin it: replace it at once.
   key; prints the key's fingerprint.
 - `foundry_platform/sshsig.py`: the Python check (the router's Check sources and release copy, the Foundry Client's update and Setup).
 - The installers' `RELEASE_SIGNERS` / `$ReleaseSigners` and `SIGS_FROM` / `$SigsFrom` constants
-  (foundry-slot.sh too, from v0.181.363).
+  (foundry-slot.sh too, from v0.181.363; router-update.sh from v0.181.404).
 - `install/release-fetch.py`: reads a release from GitHub and the LAN copy and checks it; the same text
   is in each installer.

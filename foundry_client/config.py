@@ -16,8 +16,11 @@ from typing import Any
 import tomli_w
 
 from foundry_automation.agent_backends import OPENCODE, OPENCODE_LEGACY_PORT
+from foundry_platform import keys as KEYS
 
 from . import APP_ID
+
+OWNER_KEY = "FOUNDRY_OWNER_KEY"      # owner_agent.py KEY_ENV: for a program the owner starts
 
 # "opencode" (v0.181.247): an OpenCode server beside Kilo, off by default (agent_backends.py)
 COMPONENTS = ("kilo", "opencode", "coordinator", "supervisor", "rojo", "blender", "acestep-music",
@@ -56,6 +59,10 @@ DEFAULTS: dict[str, Any] = {
         "update_check_minutes": 60,
         "auto_update": False,
         "update_gap_max_minutes": 60,
+        # v0.181.414 (cleanup.py): remove the copies of the coordinator's database that updates
+        # made, beyond the newest so many
+        "clean_update_backups": False,
+        "keep_update_backups": 2,
         # router relay (relay.py): heartbeat + stack actions for the operator chat.
         # router_key names the keyring entry holding the router key (operator scope).
         # The one switch the relay obeys (v0.181.295: the settings page wrote a dead
@@ -157,6 +164,11 @@ DEFAULTS: dict[str, Any] = {
     # coordinator over ssh; listen = the address this API binds (0.0.0.0 inside a container,
     # whose port compose publishes on the slot host's 127.0.0.1 only).
     "lane": {"enabled": False, "root": "", "secrets_file": "", "listen": "127.0.0.1"},
+    # v0.181.407 (router_watch.py): who hears it when the router does not answer. The password of
+    # the mail account is the credential store's ROUTER_DOWN_MAIL_PASSWORD, never here
+    "router_down": {"enabled": True, "minutes": 10, "mail": False, "server": "",
+                    "security": "tls", "port": 465, "user": "", "sender": "", "to": "",
+                    "max_per_hour": 6},
 }
 
 LANE_LISTEN = ("127.0.0.1", "0.0.0.0", "::1", "::")
@@ -218,6 +230,10 @@ def validate(cfg: dict) -> list[str]:
         for k in ("args", "secrets"):
             if k in comp and not (isinstance(comp[k], list) and all(isinstance(x, str) for x in comp[k])):
                 errs.append(f"components.{name}.{k} must be a list of strings")
+        named = comp.get("secrets") if isinstance(comp.get("secrets"), list) else []
+        if any(not KEYS.but([str(x)], OWNER_KEY) for x in named):
+            errs.append(f"components.{name}.secrets names {OWNER_KEY}: that key is for a program "
+                        "the owner starts (docs/OWNER.md), no component gets it")
         if "env" in comp and not (isinstance(comp["env"], dict)
                                   and all(isinstance(v, str) for v in comp["env"].values())):
             errs.append(f"components.{name}.env must map names to strings")
@@ -251,11 +267,11 @@ def validate(cfg: dict) -> list[str]:
         v = c.get(k)
         if isinstance(v, bool) or not isinstance(v, int) or v < 0:
             errs.append(f"client.{k} must be a whole number, 0 or more")
-    for k, lo in (("update_check_minutes", 5), ("update_gap_max_minutes", 5)):
+    for k, lo in (("update_check_minutes", 5), ("update_gap_max_minutes", 5), ("keep_update_backups", 1)):
         v = c.get(k)
         if isinstance(v, bool) or not isinstance(v, int) or v < lo:
             errs.append(f"client.{k} must be a whole number, {lo} or more")
-    for k in ("relay_enabled", "update_check", "auto_update"):
+    for k in ("relay_enabled", "update_check", "auto_update", "clean_update_backups"):
         if not isinstance(c.get(k), bool):
             errs.append(f"client.{k} must be true or false")
     rh, rf = str(c.get("router_https") or ""), str(c.get("router_fingerprint") or "")
@@ -287,6 +303,9 @@ def validate(cfg: dict) -> list[str]:
     if isinstance(cfg.get("studio"), dict):
         from .studio import DEFAULTS as STUDIO_DEFAULTS, validate as studio_validate
         errs += studio_validate({**STUDIO_DEFAULTS, **cfg["studio"]})
+    if isinstance(cfg.get("router_down"), dict):
+        from .router_watch import validate as router_down_validate
+        errs += router_down_validate({**DEFAULTS["router_down"], **cfg["router_down"]})
     return errs
 
 

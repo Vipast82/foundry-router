@@ -39,6 +39,12 @@ OPEN = {
     "/v1/foundry/release-source": "the release source in effect (the read account only over TLS "
                                   "with a key; releases.py)",
     "/ui/kit.css": "a static file", "/ui/kit.js": "a static file", "/ui/forge.css": "a static file",
+    "/ui/update.js": "a static file", "/ui/stopbox.js": "a static file",
+    "/ui/dash.css": "a static file", "/ui/dash.js": "a static file",
+    "/ui/dash_looks.js": "a static file", "/ui/styles.css": "a static file",
+    "/ui/dash_deep.js": "a static file",
+    "/ui/look.js": "a static file, with the names of the style the router shows (from fixed lists)",
+    "/ui/fonts/{name}": "a static file: one of the fonts and licences named in ui/routes.py",
 }
 
 # own: the route checks its own credential. EXACT route paths, so a new route next to one
@@ -82,6 +88,8 @@ OWN = {
     "/auth/me/requests": "the session of a password sign-in; calls of the user's own keys only "
                          "(my_usage.py)",
     "/control/api/login": "an operator key (control_api.login)",
+    "/hooks/alert-answer": "the one-time code of a button in an alert, on the home network only "
+                           "(alert_buttons.py)",
     "/hooks/media-gen": "the HMAC signature with the secret set on the Media page",
     "/media/a/{token}": "the signed, expiring link token in the path (tool_media.py)",
     "/media/a/{token}/view": "the signed, expiring link token in the path (tool_media.py)",
@@ -99,7 +107,7 @@ OWN_PREFIX = {
 }
 # Foundry-MCP (facade/mcp_aggregator.py) is mounted at its configured base path when it is on;
 # it checks its own token (mcp_aggregator.token). The Owner door below it ({base}/owner,
-# v0.181.382) never takes that token: owner_door.caller wants an admin's own client key
+# v0.181.382) never takes that token: owner_door.caller wants an Owner key (scope owner)
 MCP_WHY = "Foundry-MCP's own token (mcp_aggregator.token)"
 
 

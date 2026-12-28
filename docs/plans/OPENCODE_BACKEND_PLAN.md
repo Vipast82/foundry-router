@@ -6,7 +6,7 @@ personas through an `opencode` client key, port 4097). Building in the order of 
 **Asked for (2026-11-22):** everything in Foundry-Router that talks to Kilo Code should also
 support the latest OpenCode, and Kilo should keep working as it does now and in future versions.
 Neither one replaces the other. Either agent CLI can be picked per project or per role.
-**Branch:** `feat/opencode-backend` (worktree `C:\Users\shock\foundry-revamp\opencode`).
+**Branch:** `feat/opencode-backend` (worktree `C:\Users\owner\foundry-revamp\opencode`).
 
 ## 1. What "the latest OpenCode" is (checked 2026-11-22)
 

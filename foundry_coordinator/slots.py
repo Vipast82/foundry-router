@@ -523,6 +523,39 @@ def blender_refusal(slot: Optional[dict]) -> str:
     return ""
 
 
+_TOOL_SOURCE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+TOOLS_ENV = "FOUNDRY_SLOT_TOOL_SOURCES"
+EVIDENCE_ENV = "FOUNDRY_SLOT_EVIDENCE"
+
+
+def tool_sources(value) -> str:
+    """The owner's allowed tool sources ([automation] slot_tool_sources, or the gate process's
+    environment value) as slot-checkout's --tool-sources word: owner/repo names with one blank
+    between them. Anything that is not such a name is left out. v0.181.388."""
+    items = re.split(r"[\s,]+", value) if isinstance(value, str) else list(value or [])
+    out = []
+    for x in items:
+        x = str(x or "").strip()
+        if _TOOL_SOURCE.match(x) and x.lower() not in out:
+            out.append(x.lower())
+    return " ".join(out[:50])
+
+
+def tools_refusal(text: str) -> str:
+    """slot-checkout's "SLOT-TOOLS ..." line in words, or '' when it said none."""
+    said = [ln for ln in (text or "").splitlines() if ln.startswith("SLOT-TOOLS ")]
+    if not said:
+        return ""
+    what = said[-1][len("SLOT-TOOLS "):].strip()[:300]
+    if what.startswith("new source:"):
+        names = what[len("new source:"):].strip()
+        return (f"the game's rokit.toml pins a tool from a source the slot has not used ({names}): "
+                "the slot stays on its commit until the owner allows the source (project "
+                "settings → slot_tool_sources)")
+    return (f"the game's tools: {what}. The slot stays on its commit until the commit's tool "
+            "list is put right (no setting lifts this)")
+
+
 def checkout_cmd(slot: dict) -> str:
     """v0.181.345 (D49 W2): the slot's slot-checkout: on a Linux slot the container's own
     (on its PATH), on a Windows slot install/slot.ps1's copy in C:/Foundry/bin."""
@@ -938,12 +971,21 @@ def history_ready(slot: dict, checkout: str, task: str = "") -> str:
     if not source or not checkout:
         return ""
     own = f"/docs/evidence/{task}/" if _TASK_RE.fullmatch(task or "") else ""
-    r = _docker(slot, f"""CO={shlex.quote(checkout)}; SRC={shlex.quote(source)}; OWN={shlex.quote(own)}
+    # v0.181.389: unless the project leaves old evidence out on purpose (studio_calls.
+    # slot_evidence_env), a checkout that was thinned is made whole before the gate reads it
+    whole = "0" if os.environ.get(EVIDENCE_ENV, "") == "out" else "1"
+    r = _docker(slot, f"""CO={shlex.quote(checkout)}; SRC={shlex.quote(source)}; OWN={shlex.quote(own)}; WHOLE={whole}
 {SHARE_FN}{EDGE_FN}if [ -s "$SRC/shallow" ]; then
     [ -d "$CO/.git" ] || au_new "$CO" "$SRC" || exit 1
     au_edge "$CO" "$SRC" || exit 1
 fi
-[ -n "$OWN" ] && [ "$(git -C "$CO" config --get core.sparseCheckout 2>/dev/null)" = true ] || exit 0
+[ "$(git -C "$CO" config --get core.sparseCheckout 2>/dev/null)" = true ] || exit 0
+if [ "$WHOLE" = 1 ]; then
+    echo "slot: the checkout gets back the evidence files an earlier clean-up left out"
+    git -C "$CO" sparse-checkout disable || exit 1
+    exit 0
+fi
+[ -n "$OWN" ] || exit 0
 git -C "$CO" sparse-checkout list | grep -qxF -- "$OWN" || echo "$OWN" | git -C "$CO" sparse-checkout add --stdin
 """, timeout=1800)
     said = (r.stdout or b"").decode("utf-8", "replace").strip()[-400:]
@@ -1525,6 +1567,10 @@ def _run_gate(a, slot: dict) -> int:
     # v0.181.329 (R1): --sync goes last (an older slot-checkout reads only its first three words,
     # serves Rojo as before, and does not answer "(sync mcp_push)")
     guard += " --sync mcp_push" if push else ""
+    # v0.181.388: the tool sources the owner allows (studio_calls.slot_tools_env); nothing is
+    # added when there are none, and an older slot-checkout does not read the words
+    allowed = tool_sources(os.environ.get(TOOLS_ENV, ""))
+    guard += f" --tool-sources {shlex.quote(allowed)}" if allowed else ""
     # v0.181.345 (D49 W2): a Windows slot's slot-checkout is C:/Foundry/bin's; the task names
     # the reopen in the Studio account's client
     cmd = checkout_cmd(slot)
@@ -1540,6 +1586,10 @@ def _run_gate(a, slot: dict) -> int:
     held = [ln for ln in text.splitlines() if ln.startswith("SLOT-GUARD ")]
     if held:
         print(f"SLOT FAIL: {held[-1][len('SLOT-GUARD '):]}", flush=True)
+        return 3
+    tools_said = tools_refusal(text)
+    if tools_said:
+        print(f"SLOT FAIL: {tools_said}", flush=True)
         return 3
     if r.returncode != 0 or not any(ln.startswith("SLOT-CHECKOUT ") and " OK" in ln
                                     for ln in text.splitlines()):

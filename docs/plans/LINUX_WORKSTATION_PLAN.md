@@ -25,7 +25,7 @@ the same move in the other direction.
 | Piece | Today | On Linux |
 |---|---|---|
 | Foundry Client (tray: starts and watches everything) | Windows tray, Startup folder, Credential Manager | **Ready:** headless mode, `install-service` (systemd --user), Secret Service keyring (gnome-keyring or KeePassXC; an LXC uses a file-backed keyring, see D-L5) |
-| Coordinator, upgrade supervisor | Python, `C:\Users\shock\foundry-deploy` checkout | Python as is. The deploy checkout path is hard-coded (`cli.py DEPLOY_CHECKOUT`): becomes a setting |
+| Coordinator, upgrade supervisor | Python, `C:\Users\owner\foundry-deploy` checkout | Python as is. The deploy checkout path is hard-coded (`cli.py DEPLOY_CHECKOUT`): becomes a setting |
 | Kilo server | `kilo.cmd` from npm | `kilo` from npm (the client already looks for it) |
 | Rojo | `rojo.exe` (rokit) | `rojo` (rokit; the client already looks for it) |
 | **Studio for main sprints** | Windows Studio: the client's `studio.py` reopens it, Kilo's Studio MCP servers start `npx.cmd` | **No native Studio on Linux.** The main checkout's Studio runs in the Studio slot image (Wine/Vinegar, noVNC on the LAN), on the same machine. See W2 |

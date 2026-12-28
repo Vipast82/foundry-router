@@ -221,7 +221,8 @@ async def messages(request: Request):
     if not isinstance(body, dict) or not body.get("messages"):
         return _err(400, "messages: field required")
     if body.get("metadata") and isinstance(body["metadata"], dict):
-        request_context.session_fallback(body["metadata"].get("user_id"))
+        request_context.session_fallback(
+            request_context.session_of(body["metadata"].get("user_id")))
     if not body.get("stream"):
         from . import buffered
         return await buffered.hold_open(lambda: _run(svc, body), buffered.seconds(svc))

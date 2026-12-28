@@ -20,7 +20,7 @@ from tests.test_installer_sig_sh_r2a_v358 import (BASH, BLOCK_END, BLOCK_START, 
                                                   keys, needs_bash)
 
 ROOT = Path(__file__).resolve().parents[1]
-REL, NEXT, OLDER = "0.181.400", "0.181.401", "0.181.399"
+REL, NEXT, OLDER = "0.181.9400", "0.181.9401", "0.181.9399"
 assert keys                                                       # the fixture
 
 

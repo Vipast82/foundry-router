@@ -316,12 +316,6 @@ class BackendConfig(BaseModel):
     # (its MERIDIAN_DEFAULT_AGENT, else the OpenCode adapter — which forwards
     # thinking blocks and returns tool_use to the caller, what Foundry needs).
     meridian_agent: Optional[str] = None
-    # Send a stable x-session-affinity derived from the conversation when the
-    # client didn't send its own session header, so Meridian resumes the same
-    # Claude session turn to turn (warm prompt cache, model sees its own prior
-    # turns). Off by default: two concurrent conversations that open with the
-    # identical system prompt + first message would share a session.
-    meridian_session_affinity: bool = False
     # Subscription backend that is NOT Meridian (e.g. CLIProxyAPI in front of a
     # ChatGPT Plus login): treated as paid for the guardrails — never as metered
     # dollars, never as free local. Meridian (anthropic-compatible) is always a
@@ -331,6 +325,10 @@ class BackendConfig(BaseModel):
     subscription: bool = False
     call_budget_5h: Optional[int] = None
     call_budget_daily: Optional[int] = None
+    # The owner says: no Claude or ChatGPT subscription is behind this server, although it
+    # serves models of those names (a local model, or an API paid by the token). Without it
+    # such a server has no usage guard and gets no automated calls (usage_stop.disguised).
+    no_plan: bool = False
     # CLIProxyAPI usage readings (flavor "cliproxyapi"): its management key
     # lets Foundry read the usage windows each signed-in account reported
     # (ChatGPT 5-hour / weekly %, Claude Code 5h / 7d utilization) from
@@ -396,6 +394,10 @@ class BackendPoolConfig(BaseModel):
     # small/fast. (The ultimate fix for unbounded generations is streaming, where
     # the timeout resets per chunk.)
     request_timeout_seconds: int = 1200
+    # A connection paid by the token serves a model that a subscription serves too, or a Claude
+    # model of any name while there is a Claude subscription: only the owner switches it on
+    # (connections.py). Off: such a call fails with a clear message.
+    paid_may_take_over: bool = False
     internal: InternalPoolConfig = Field(default_factory=InternalPoolConfig)
     olla: OllaConfig = Field(default_factory=OllaConfig)
     litellm: LiteLLMConfig = Field(default_factory=LiteLLMConfig)
@@ -502,7 +504,7 @@ class MeridianConfig(BaseModel):
     # so `sources.oauth` going null is caught within minutes (Events alert +
     # UI banner) instead of whenever someone happens to compare numbers with
     # the Claude app. The endpoint is read-only and free to poll. 0 disables.
-    quota_poll_seconds: int = 180
+    quota_poll_seconds: int = 300
     # Adaptive tier conservation (usage-aware routing): as the window fills,
     # progressively deny more expensive Claude tiers so remaining budget goes
     # to work that needs it. Both live-editable in the Guardrails tab.
@@ -793,7 +795,7 @@ class DataRetentionConfig(BaseModel):
         "assist_turns": 90,
     })
     prune_interval_minutes: int = 60
-    # v0.181.282 disk space (storage.py, Logs -> Data -> Storage). Pruning frees pages
+    # v0.181.282 disk space (storage.py, Logs -> Storage). Pruning frees pages
     # inside each database; these give them back to the disk.
     auto_shrink: bool = True               # after each prune, when enough is free
     shrink_min_mb: int = Field(default=512, ge=0, le=1_000_000)
@@ -811,6 +813,34 @@ class DataRetentionConfig(BaseModel):
     prune_without_archive: bool = False
 
 
+class StorageConfig(BaseModel):
+    """v0.181.411, Logs -> Storage (disks.py): every machine's disk, and an alert before one is full.
+    It looks and warns; what can remove something is off as delivered. A machine is named as the page names it: router,
+    router:docker, pc:<host>, slot:<project>:<slot>, archive. An item: <machine>|<its key>."""
+    alerts: bool = True
+    # full in fewer days than this at its present pace = an alert; 0 = none
+    forecast_alert_days: int = Field(default=14, ge=0, le=365)
+    # an alert below so many GB free; the router's own stays data_retention.warn_free_gb. 0 = none
+    free_limit_default_gb: float = Field(default=20, ge=0, le=1_000_000, allow_inf_nan=False)
+    free_limit_gb: dict[str, float] = Field(default_factory=dict, max_length=200)
+    # an alert when one thing takes more than this
+    item_limits_gb: dict[str, float] = Field(default_factory=dict, max_length=400)
+    # v0.181.414: the script on the router's machine removes the pictures that Meridian's sessions
+    # left in its /tmp and that are older than so many days (install/router-storage.sh)
+    clean_meridian_images: bool = False
+    meridian_images_days: int = Field(default=2, ge=1, le=365)
+
+    @model_validator(mode="after")
+    def _sane(self):
+        for d in (self.free_limit_gb, self.item_limits_gb):
+            for k, v in d.items():
+                if not k or len(k) > 240 or not k.isprintable():
+                    raise ValueError("a limit needs the name of a machine or an item")
+                if not 0 <= v <= 1_000_000:              # (also refuses "not a number")
+                    raise ValueError(f"the limit of {k} must be a number of GB from 0 to 1000000")
+        return self
+
+
 class ClientConfig(BaseModel):
     """One API client (Kilo, Cline, OpenWebUI, a script) with its own key.
     See client_auth.py for what each scope reaches."""
@@ -822,7 +852,7 @@ class ClientConfig(BaseModel):
     key_hash: Optional[str] = None
     key_hint: Optional[str] = None
     scopes: list[Literal["inference", "media", "admin", "orchestration", "telemetry",
-                         "operator", "secrets"]] = Field(default_factory=lambda: ["inference"])
+                         "operator", "secrets", "owner"]] = Field(default_factory=lambda: ["inference"])
     # Optional: only these coordinator projects (control center, telemetry,
     # operator actions). Empty = every project. For the `secrets` scope empty
     # means the `shared` group only (secrets_api.py).
@@ -1129,6 +1159,17 @@ class ReleasesConfig(BaseModel):
     release_copy_auto: bool = False
 
 
+class UpdatesConfig(BaseModel):
+    """v0.181.404 (self_update.py, Overview -> Update): newer releases of this router."""
+    # ask GitHub every check_hours which release is the newest. Nothing about this router is sent.
+    check: bool = True
+    check_hours: int = Field(default=6, ge=1, le=168)
+    # install a newer signed release without a click, in a gap within two hours of auto_at (the
+    # router's own clock). Only the owner can switch it on or move its time.
+    auto: bool = False
+    auto_at: str = Field(default="04:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
 class SetupConfig(BaseModel):
     """The first-run wizard (/ui/setup). A config.yaml made from the example on a fresh
     install gets `completed: false`, so the web UI opens the wizard until it is finished
@@ -1374,7 +1415,7 @@ class RecallConfig(BaseModel):
     (recall.py). Uses the semantic cache's embedding endpoint. Off until it is
     switched on and the index is built; a persona opts in with `recall`."""
     enabled: bool = False
-    # v0.181.387: "ok" (it ended without an error, nobody checked it) is a choice, not the
+    # v0.181.416: "ok" (it ended without an error, nobody checked it) is a choice, not the
     # default. Until then the nightly preparation graded no chat ok, so none was let in.
     tiers: list[str] = Field(default_factory=lambda: ["verified"])
     top_k: int = Field(default=3, ge=1, le=20)           # matches put in the prompt
@@ -1592,6 +1633,8 @@ class TrainingCaptureConfig(BaseModel):
     archive_capture: bool = True
     archive_prepared: bool = True      # the store the router keeps and builds datasets from       # a consistent copy of the capture store
     archive_datasets: bool = True      # the prepared datasets, as a trainer reads them
+    # v0.181.414: new dataset versions go there packed (train.jsonl.gz); what is there stays
+    archive_datasets_gzip: bool = False
     archive_hours: int = Field(default=24, ge=0, le=8760)    # 0 = only on demand
     # v0.181.297: days between dated snapshots of the prepared store on the archive
     # (prepared/<yyyy-mm-dd>/, never replaced); 0 = one at every archive run
@@ -1736,47 +1779,201 @@ class OperatorChatConfig(BaseModel):
 class OwnerToolsConfig(BaseModel):
     """v0.181.382, the Owner door (owner_door.py): the operator chat's tools as a tool server
     at <Foundry-MCP base>/owner, for an Owner agent in Kilo or OpenCode on the owner's own
-    machine. Off by default. It answers an admin's own client key only, on the home network
-    only; the shared Foundry-MCP token does not open it. It needs Foundry-MCP switched on
+    machine. Off by default. It answers an Owner key only (a client key with the scope owner),
+    on the home network only, and every change waits for a card on the router's page; the shared
+    Foundry-MCP token does not open it. It needs Foundry-MCP switched on
     (mcp_aggregator.enabled), which mounts the address; this switch is read at every call."""
     enabled: bool = False
-    # The classes of change that run at once at the door, with no confirm card on the
-    # router's page (the screen in front of the owner asked first). Empty = every change
-    # waits for a card. `admin` and `router_config` can never be listed (owner_door.py).
-    direct_classes: list[str] = Field(default_factory=list)
     # v0.181.386, standing goals (owner_goals.py): the owner's goals with a "done when" the
     # router checks by itself on its own timer, with no model. Off = the goal tools are not
     # offered and the timed check does nothing.
     goals: bool = False
 
 
-# the classes that may push an alert (alerts.py); everything else is digest-only
+# the classes that may be sent (alerts.py); everything else is digest-only
 ALERT_CLASSES = ("product_decision", "user_action", "image_ask", "stack_down",
                  "self_repair_exhausted", "prep_failed", "pause_forgotten", "watch",
-                 "training")
+                 "training", "usage", "money", "router", "storage", "goal")
+# not sent anywhere until ticked for a place
+CLASSES_OFF = ("goal",)
+# what goes out by e-mail unless the owner ticks more: usage, money, the router's own faults
+MAIL_CLASSES = ("usage", "money", "router")
+
+
+# (install/ntfy.sh takes the same)
+_OUTSIDE = re.compile(r"https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9](:[0-9]{2,5})?")
+
+
+class AlertWay(BaseModel):
+    """One place alerts go to (alert_ways.py). A token stands in provider-keys.env and is named
+    here as ${NAME}; a mail server's password is in the secret store and never named here."""
+    name: str = Field(default="phone", pattern=r"^[a-z0-9][a-z0-9-]{0,19}$")
+    kind: Literal["ntfy", "json", "email"] = "ntfy"
+    enabled: bool = True
+    # ntfy: the topic's address (text + Title header); json: any address that takes
+    # {title, text, class, severity, ts}
+    webhook_url: str = ""
+    webhook_token: Optional[str] = None
+    # ntfy: where the phone finds the same server from outside (its owner's https proxy); alerts
+    # go to webhook_url all the same. Empty = the phone uses that one too
+    outside_url: str = Field(default="", max_length=200)
+    # e-mail: always encrypted, the certificate always checked (foundry_platform/mailer.py)
+    server: str = ""
+    port: int = Field(default=465, ge=1, le=65535)
+    security: Literal["tls", "starttls"] = "tls"
+    user: str = ""
+    sender: str = ""
+    to: str = ""
+    max_per_hour: int = Field(default=6, ge=1, le=60)
+    # which classes, and only the critical ones of them. Not named = the kind's own default
+    classes: dict[str, bool] = Field(default_factory=dict)
+    critical_only: Optional[bool] = None
+    digest: Optional[bool] = None
+    # v0.181.413, ntfy: buttons that answer an open question from the phone (alert_buttons.py), and
+    # for how long one works
+    buttons: bool = False
+    button_hours: int = Field(default=24, ge=1, le=72)
+
+    @model_validator(mode="after")
+    def _fits(self):
+        from foundry_platform import mailer
+        self.classes = {c: on for c, on in self.classes.items() if c in ALERT_CLASSES}
+        if self.kind == "email":
+            if self.server:
+                mailer.check_host(self.server)
+            for v, what in ((self.sender, "sender's address"), (self.to, "receiver's address")):
+                if v:
+                    mailer.check_address(v, what)
+            if any(ord(c) < 32 or ord(c) == 127 for c in self.user):
+                raise ValueError("the user holds a line break or a control character")
+        elif self.webhook_url and not self.webhook_url.lower().startswith(("http://", "https://")):
+            raise ValueError("the address must start with http:// or https://")
+        if self.kind == "ntfy" and self.outside_url:
+            self.outside_url = self.outside_url.strip().lower().removesuffix("/")
+            if self.outside_url and not _OUTSIDE.fullmatch(self.outside_url):
+                raise ValueError("the address from outside is one like https://ntfy.example.com: https, a "
+                                 "name, nothing behind it")
+        return self
+
+    @property
+    def mail(self) -> bool:
+        return self.kind == "email"
+
+    def ready(self) -> bool:
+        return bool(self.server and self.sender and self.to) if self.mail else bool(self.webhook_url)
+
+    def only_critical(self) -> bool:
+        return self.mail if self.critical_only is None else self.critical_only
+
+    def takes_digest(self) -> bool:
+        return not self.mail if self.digest is None else self.digest
+
+    def class_on(self, cls: str) -> bool:
+        return cls in ALERT_CLASSES and bool(
+            self.classes.get(cls, cls in MAIL_CLASSES if self.mail else cls not in CLASSES_OFF))
 
 
 class AlertsConfig(BaseModel):
-    """Stack-down alert, alert policy and the daily digest (alerts.py; Admin ->
-    Alerts & digest). The control-center page always shows every alert; only the
-    classes switched on here are pushed to the webhook (a phone, e.g. ntfy)."""
+    """Which alerts leave the page, where to and when, and the daily digest (alerts.py; Admin ->
+    Alerts & digest). The page itself always shows every alert."""
     enabled: bool = True
     # no coordinator heartbeat for this long -> one "coordinator down" alert
     # (and one "recovered" alert when it comes back)
     coordinator_down_minutes: int = Field(default=10, ge=1, le=1440)
-    # optional push target: an ntfy topic URL (text + Title header) or any URL
-    # that takes JSON {title, text, class, severity, ts}. Empty = page only.
-    webhook_url: str = ""
-    webhook_format: Literal["auto", "ntfy", "json"] = "auto"
-    # optional bearer token for the webhook (ntfy access token); never shown
-    webhook_token: Optional[str] = None
-    classes: dict[str, bool] = Field(default_factory=lambda: {c: True for c in ALERT_CLASSES})
+    ways: list[AlertWay] = Field(default_factory=list, max_length=8)
+    # a critical alert that nobody has read goes out again after this long, so often at most
+    repeat_minutes: int = Field(default=30, ge=5, le=1440)
+    repeat_times: int = Field(default=3, ge=0, le=20)
+    # quiet hours (router local time): what is not critical waits, and comes as one message
+    quiet: bool = False
+    quiet_from: str = Field(default="22:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    quiet_to: str = Field(default="07:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    # calls paid per use (spend_alerts.py): the day's first one, then shares of the spend caps;
+    # without a cap these dollars a day
+    money: bool = True
+    money_steps: list[float] = Field(default_factory=lambda: [5.0, 20.0, 50.0], max_length=6)
+    # the address of this page in a message (http://<router>:11435/ui); empty = no link
+    page_url: str = ""
     digest_enabled: bool = True
     digest_hour: int = Field(default=8, ge=0, le=23)      # router local time
-    digest_to_webhook: bool = True
 
-    def class_on(self, cls: str) -> bool:
-        return bool(self.classes.get(cls, True)) if cls in ALERT_CLASSES else False
+    @model_validator(mode="before")
+    @classmethod
+    def _one_address(cls, v):
+        """Before v0.181.407 there was one address: it is the first way."""
+        if not isinstance(v, dict) or not any(k in v for k in _OLD_ALERT_KEYS):
+            return v
+        v = dict(v)
+        old = {k: v.pop(k) for k in _OLD_ALERT_KEYS if k in v}
+        url = str(old.get("webhook_url") or "").strip()
+        if url and not url.lower().startswith(("http://", "https://")):
+            log.warning("alerts.webhook_url does not start with http:// or https://: nothing could be "
+                        "sent there, so it is not taken over. Set the place on Alerts & digest")
+            url = ""
+        if url and not v.get("ways"):
+            fmt = old.get("webhook_format") or "auto"
+            if fmt == "auto":
+                fmt = "ntfy" if "ntfy" in url.split("://", 1)[-1].split("/", 1)[0].lower() else "json"
+            v["ways"] = [{"name": "phone", "kind": fmt, "webhook_url": url,
+                          "webhook_token": old.get("webhook_token"),
+                          "classes": {c: bool(on) for c, on in (old.get("classes") or {}).items()
+                                      if c in ALERT_CLASSES},
+                          "digest": bool(old.get("digest_to_webhook", True))}]
+        return v
+
+    @model_validator(mode="after")
+    def _fits(self):
+        names = [w.name for w in self.ways]
+        if len(set(names)) != len(names):
+            raise ValueError("two ways have the same name")
+        if any(not 0 < s <= 1_000_000 for s in self.money_steps):
+            raise ValueError("the dollar steps are amounts above 0")
+        self.money_steps = sorted(set(self.money_steps))
+        if self.page_url and not re.fullmatch(r"https?://[^\s<>\"']{1,300}", self.page_url):
+            raise ValueError("the page's address must start with http:// or https://")
+        return self
+
+
+_OLD_ALERT_KEYS = ("webhook_url", "webhook_format", "webhook_token", "classes", "digest_to_webhook")
+
+
+class UsageGuardConfig(BaseModel):
+    """Safeguards against runaway subscription usage (usage_guard.py; Admin -> Alerts &
+    digest)."""
+    enabled: bool = True
+    # the cache watch (it has no switch of its own): most follow-up calls of a backend read
+    # their history again
+    cache_window_minutes: int = Field(default=30, ge=5, le=240)
+    cache_min_calls: int = Field(default=6, ge=3, le=100)
+    # more than this share of the follow-up calls, and this many tokens in them
+    cache_share_pct: float = Field(default=50.0, ge=10, le=95)
+    cache_fresh_tokens: int = Field(default=500_000, ge=0, le=1_000_000_000)
+    # the same on a local server: a warning from this many tokens on, never a stop
+    local_fresh_tokens: int = Field(default=300_000, ge=0, le=1_000_000_000)
+    # the pace watch: a subscription's weekly window
+    pace_alarm: bool = True
+    daily_share_pct: float = Field(default=20.0, ge=1, le=100)
+    # "used up before the week starts over" counts from this much of the week on
+    runout_from_pct: float = Field(default=30.0, ge=0, le=100)
+    # the same two for ChatGPT (v0.181.412). None = the same as Claude's
+    gpt_daily_share_pct: Optional[float] = Field(default=None, ge=1, le=100)
+    gpt_runout_from_pct: Optional[float] = Field(default=None, ge=0, le=100)
+    # Claude was let go on without a check: stop again once this much more of the week is used
+    again_after_pct: float = Field(default=5.0, ge=0.5, le=100)
+    # a new or changed Claude backend is judged after so many follow-up calls
+    trial_calls: int = Field(default=4, ge=2, le=50)
+    # the first time after a stop: this much of the week, or this many tokens read again
+    watch_minutes: int = Field(default=60, ge=10, le=1440)
+    watch_pct: float = Field(default=2.0, ge=0.5, le=100)
+    watch_tokens: int = Field(default=100_000, ge=0, le=1_000_000_000)
+    # how long the last usage figure of a Claude backend counts while none can be read
+    reading_gap_minutes: int = Field(default=60, ge=10, le=1440)
+
+    def pace_limits(self, provider: str) -> tuple[float, float]:
+        """(the limit for a day, "used up too early" counts from) for an account of this provider."""
+        own = (self.gpt_daily_share_pct, self.gpt_runout_from_pct) if provider == "gpt" else (None, None)
+        return (self.daily_share_pct if own[0] is None else own[0],
+                self.runout_from_pct if own[1] is None else own[1])
 
 
 class QueueClassConfig(BaseModel):
@@ -1826,6 +2023,7 @@ class AppConfig(BaseModel):
     semantic_cache: SemanticCacheConfig = Field(default_factory=SemanticCacheConfig)
     turn_assist: TurnAssistConfig = Field(default_factory=TurnAssistConfig)
     data_retention: DataRetentionConfig = Field(default_factory=DataRetentionConfig)
+    storage: StorageConfig = Field(default_factory=StorageConfig)
     mcp_aggregator: MCPAggregatorConfig = Field(default_factory=MCPAggregatorConfig)
     agents: list[AgentConfig] = Field(default_factory=list)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
@@ -1837,6 +2035,7 @@ class AppConfig(BaseModel):
     agent_leases: AgentLeasesConfig = Field(default_factory=AgentLeasesConfig)
     machine_specs: MachineSpecsConfig = Field(default_factory=MachineSpecsConfig)
     releases: ReleasesConfig = Field(default_factory=ReleasesConfig)
+    updates: UpdatesConfig = Field(default_factory=UpdatesConfig)
     users_auth: UsersAuthConfig = Field(default_factory=UsersAuthConfig)
     setup: SetupConfig = Field(default_factory=SetupConfig)
     media: MediaConfig = Field(default_factory=MediaConfig)
@@ -1858,6 +2057,7 @@ class AppConfig(BaseModel):
     owner_tools: OwnerToolsConfig = Field(default_factory=OwnerToolsConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
     alerts: AlertsConfig = Field(default_factory=AlertsConfig)
+    usage_guard: UsageGuardConfig = Field(default_factory=UsageGuardConfig)
     queue: QueueConfig = Field(default_factory=QueueConfig)
 
 
@@ -1937,6 +2137,21 @@ def _m4_helpers_on_backends(raw: dict) -> list[str]:
     return notes
 
 
+def _drop_gone(raw: dict) -> None:
+    """Switches that are gone since v0.181.406 (prompt caching is always on). An older config
+    may still hold them: they are read, mean nothing, and leave the file with the next save."""
+    pool = raw.get("backend_pool") if isinstance(raw.get("backend_pool"), dict) else {}
+    inner = pool.get("internal") if isinstance(pool.get("internal"), dict) else {}
+    for b in inner.get("backends") or []:
+        if isinstance(b, dict):
+            b.pop("meridian_session_affinity", None)
+    guard = raw.get("usage_guard")
+    if isinstance(guard, dict) and "cache_alarm" in guard:
+        guard.pop("cache_alarm")
+        if not guard:
+            raw.pop("usage_guard")
+
+
 def _m5_higher_tool_steps(raw: dict) -> list[str]:
     """v5: tool loops may run longer: worker_tool_max_steps 6 -> 25 and the brain's
     max_steps_per_request 12 -> 30. Only the shipped values are raised; an edited one stays."""
@@ -1953,7 +2168,7 @@ def _m5_higher_tool_steps(raw: dict) -> list[str]:
 
 
 def _m6_recall_checked_only(raw: dict) -> list[str]:
-    """v6 (v0.181.387): recall indexes checked work only. Chats that merely ended without
+    """v6 (v0.181.416): recall indexes checked work only. Chats that merely ended without
     an error are graded "ok" from this release on; before, none was, so the shipped
     ["verified", "ok"] let in checked work only. Only that value is changed."""
     r = raw.get("recall") if isinstance(raw.get("recall"), dict) else None
@@ -2045,6 +2260,8 @@ class ConfigStore:
         _FILE_ENV.clear()
         _FILE_ENV.update(read(self.path.parent))
 
+    refresh_keys = _refresh_file_env
+
     def load(self) -> AppConfig:
         self.fresh = False
         if not self.path.exists():
@@ -2087,10 +2304,21 @@ class ConfigStore:
         return self.config
 
     def reexpand(self) -> AppConfig:
-        """Expand ${NAME} again after provider-keys.env changed (no file write)."""
-        self._refresh_file_env()
-        self.config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
+        """Expand ${NAME} again after provider-keys.env changed (no file write). What a save
+        would be refused for is refused here too: the caller puts the file back."""
+        with _SAVE_LOCK:
+            self._refresh_file_env()
+            config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
+            self._guard(config)
+            self.config = config
         return self.config
+
+    def _guard(self, config: AppConfig) -> None:
+        """v0.181.403: a looser usage limit, and what the owner alone may switch, need the owner."""
+        from .usage_stop import guard_save
+        kept = getattr(self, "owner_cutoffs", None)
+        keys = getattr(self, "keys_open", None)
+        guard_save(self.config, config, kept() if kept else None, bool(keys and keys()))
 
     def save(self, mutate) -> AppConfig:
         """Apply ``mutate(raw_dict)`` to the raw document, persist, reload.
@@ -2109,13 +2337,15 @@ class ConfigStore:
             # the document back too. Only a validation failure used to, so a rejected
             # edit stayed in memory and the next unrelated save wrote it to disk.
             mutate(self.raw)
+            _drop_gone(self.raw)
             self._refresh_file_env()
             config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
+            self._guard(config)
             self._write_raw()
         except BaseException:
             self.raw = before            # never keep a document that wasn't saved
             raise
-        self.config = config
+        self.before_save, self.config = self.config, config
         for cb in list(getattr(self, "on_saved", [])):
             try:
                 cb(before, self.raw)

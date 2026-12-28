@@ -544,7 +544,8 @@ class ControlChannel:
         st["slots"] = {
             sid: {"lanes": s.get("lanes") is True, "os": str(s.get("os") or "linux"),
                   "studio": str(s.get("studio") or "container"),
-                  **{k: (kept.get(sid) or {})[k] for k in ("disk_pct", "foundry", "behind",
+                  **{k: (kept.get(sid) or {})[k] for k in ("disk_pct", "free_gb", "total_gb",
+                                                           "disk_at", "foundry", "behind",
                                                            "image", "image_created",
                                                            "image_pending", "specs",
                                                            "account",
@@ -571,6 +572,13 @@ class ControlChannel:
             st["remote_lanes"] = auto_get(P, "remote_lanes") is True
         except Exception:                                         # noqa: BLE001
             st["remote_lanes"] = False
+        try:
+            from .tracks import folders              # v0.181.414: the router's Storage page
+            v = folders.view(self.store, tm.main_of(P))
+            if v:
+                st["cleanup"] = [v]
+        except Exception:                                         # noqa: BLE001
+            pass
         raw = getattr(P.profile, "raw", None) or {}
         st["client_kind"] = str(((raw.get("client") or {}) if isinstance(raw, dict) else {})
                                 .get("kind") or "kilo")
@@ -578,7 +586,8 @@ class ControlChannel:
             import shutil
             du = shutil.disk_usage(str(P.profile.workspace))
             st["junction"] = {"disk_pct": round(du.used * 100 / du.total) if du.total else None,
-                              "free_gb": round(du.free / 2 ** 30, 1)}
+                              "free_gb": round(du.free / 2 ** 30, 1),
+                              "total_gb": round(du.total / 2 ** 30, 1)}
         except Exception:                                         # noqa: BLE001
             st["junction"] = {}
         try:
@@ -1423,6 +1432,11 @@ class ControlChannel:
         from . import progress_limits
         if p.get("via") == "chat" and (self.c.obligations.decision(did) or {}).get("kind") == progress_limits.KIND:
             return self._report(a, "rejected", f"{a['task_id']}: " + progress_limits.ONLY_YOU.format(did),
+                                {"decision_id": did})
+        from . import checks_lock
+        if p.get("via") == "chat" and checks_lock.is_mine(self.c.obligations.decision(did) or {}):
+            # its question holds a session's own words: never answered by a chat for the owner
+            return self._report(a, "rejected", f"{a['task_id']}: " + checks_lock.ONLY_YOU.format(did),
                                 {"decision_id": did})
         try:
             res = self.c.decision_answer(a["project_id"], a["task_id"], did,

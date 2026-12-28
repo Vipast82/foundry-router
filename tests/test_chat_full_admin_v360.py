@@ -300,7 +300,9 @@ def test_ordinary_config_changes_still_work(router):  # noqa: F811
     ("POST", "/admin/api/a2a"), ("POST", "/admin/api/mcp-aggregator"),
     ("POST", "/admin/api/media/webhook"), ("PUT", "/admin/api/alerts/settings"),
     ("DELETE", "/admin/api/setup/retired-names/x"), ("POST", "/admin/api/users"),
-    ("POST", "/admin/api/restart"), ("POST", "/admin/api/secrets/unlock")])
+    ("POST", "/admin/api/restart"), ("POST", "/admin/api/secrets/unlock"),
+    ("POST", "/admin/api/dash/layouts"), ("POST", "/admin/api/dash/layouts/delete"),
+    ("POST", "/admin/api/dash/settings")])
 def test_what_moved_behind_full_admin(method, path):
     assert "turns on Full admin" in T._admin_path_problem(path, method)
     assert T._admin_path_problem(path, method, full=True) == ""

@@ -143,7 +143,8 @@ class RetryGuidance:
                                 "retry_at": self.c.clock() + 60 if transient else None,
                                 "reason": reason})
             return False
-        if not admission.get("admit") and cfg["local_fallback"]:
+        if not admission.get("admit") and cfg["local_fallback"] and \
+                not admission.get("usage_hold"):     # v0.181.403: that waits
             base["route_note"] = ("quota admission refused the paid routes ("
                                   + str(admission.get("reason") or admission.get("state"))[:300]
                                   + "); asking anyway: the chain's local route serves it")

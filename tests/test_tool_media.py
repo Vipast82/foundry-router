@@ -47,9 +47,21 @@ LINK_RE = re.compile(r"\((http://testserver/media/a/[A-Za-z0-9_\-.]+)\)")
 @pytest.fixture()
 def svc(app, client):
     s = app.state.services
-    s.mcp.servers["tts"] = MCPServerConfig(name="tts", url="http://192.168.0.115:8934/sse")
-    s.mcp.servers["comfy"] = MCPServerConfig(name="comfy", url="http://192.168.0.115:8188/mcp",
+    s.mcp.servers["tts"] = MCPServerConfig(name="tts", url="http://192.0.2.115:8934/sse")
+    s.mcp.servers["comfy"] = MCPServerConfig(name="comfy", url="http://192.0.2.115:8188/mcp",
                                              long_running=True)
+    # v0.181.396: no tool server is asked for its tools, whatever a test saves or syncs. A test
+    # that wants tools puts its own functions there; `asked` says that these were called
+    s.mcp.asked = []
+
+    async def list_tools(name):
+        s.mcp.asked.append(name)
+        return []
+
+    async def list_all():
+        s.mcp.asked.append("*")
+        return {name: [] for name in s.mcp.servers}
+    s.mcp.list_tools, s.mcp.list_all = list_tools, list_all
     from foundry_router import request_context
     request_context._origin.set("http://testserver")
     yield s
@@ -174,12 +186,12 @@ def test_media_url_fetched_only_from_the_tool_servers_host(svc, client):
     old = svc.http
     svc.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
-        text = ("Speech ready: http://192.168.0.115:8934/files/out.wav. Mirror: "
-                "http://evil.example/steal.wav and docs http://192.168.0.115:8934/readme")
+        text = ("Speech ready: http://192.0.2.115:8934/files/out.wav. Mirror: "
+                "http://evil.example/steal.wav and docs http://192.0.2.115:8934/readme")
         cap = _store(client, svc, ToolResult([{"type": "text", "text": text}]))
     finally:
         svc.http = old
-    assert fetched == ["http://192.168.0.115:8934/files/out.wav"]
+    assert fetched == ["http://192.0.2.115:8934/files/out.wav"]
     assert len(cap.items) == 1 and cap.items[0].mime == "audio/wav"
     assert cap.items[0].label == "speak audio"
 
@@ -292,7 +304,7 @@ def mp4(n=3000) -> bytes:
     return b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41" + b"\x00" * n
 
 
-MG = "http://192.168.0.115:8934/files"
+MG = "http://192.0.2.115:8934/files"
 
 
 def _fetching(svc, files):
@@ -329,7 +341,7 @@ def test_a_video_comes_back_as_a_link_that_plays_and_one_that_downloads(svc, cli
     md = tool_media.render(svc, cap.items)
     url = tool_media.link(svc, it)
     assert f"🎬 [media_check_job video (mp4, 2 KB)]({url}) · [download]({url}?download=1)" in md
-    assert "<video" not in md and "192.168.0.115" not in md       # the stored copy, not the GPU host
+    assert "<video" not in md and "192.0.2.115" not in md       # the stored copy, not the GPU host
     svc.config_store.config.media.video_html = True
     try:
         assert f'<video controls preload="metadata" src="{url}"></video>' in tool_media.render(
@@ -365,7 +377,7 @@ def test_a_page_named_mp4_is_not_a_video_and_an_m4a_stays_sound(svc, client):
 def test_one_copy_per_result_and_side_files_stay_links(svc, client):
     """Media_Gen lists a sound as ogg, mp3 and flac: the chat showed three links to
     the same second of sound. A finished presenter video lists five files."""
-    hosts = {"192.168.0.115"}
+    hosts = {"192.0.2.115"}
     sfx = (f"Files:\n  ogg: {MG}/game/sfx/poison_9b.ogg\n  mp3: {MG}/game/sfx/poison_9b.mp3\n"
            f"  flac: {MG}/game/sfx/poison_9b.flac\nUse the .ogg or .mp3 in Roblox.")
     assert tool_media.pick_urls([sfx], hosts) == [f"{MG}/game/sfx/poison_9b.mp3"]
@@ -376,9 +388,9 @@ def test_one_copy_per_result_and_side_files_stay_links(svc, client):
     assert tool_media.pick_urls([presenter], hosts) == [f"{MG}/personal/video/host_f34a.mp4"]
     # links without such labels are all kept, in order; another host never is
     plain = (f"two pictures {MG}/a.png and {MG}/b.png, also http://evil.example/c.png and "
-             f"http://192.168.0.115:8934/view?filename=d.png&type=output")
+             f"http://192.0.2.115:8934/view?filename=d.png&type=output")
     assert tool_media.pick_urls([plain], hosts) == [
-        f"{MG}/a.png", f"{MG}/b.png", "http://192.168.0.115:8934/view?filename=d.png&type=output"]
+        f"{MG}/a.png", f"{MG}/b.png", "http://192.0.2.115:8934/view?filename=d.png&type=output"]
     assert tool_media.pick_urls([f"Speech ready: {MG}/out.wav. Docs {MG}/readme"], hosts) == [
         f"{MG}/out.wav"]
     restore, fetched = _fetching(svc, {f"{MG}/game/sfx/poison_9b.mp3": b"ID3" + b"\x00" * 400})

@@ -533,6 +533,10 @@ def key_fp(token: str, key_ref: str) -> str:
                     hashlib.sha256).hexdigest()[:24]
 
 
+# alerts with the owner's own words: not for a sign-in or key that is limited to projects
+OWNER_ALERTS = ("goal",)
+
+
 class ControlError(ValueError):
     def __init__(self, message: str, code: str = "invalid", status: int = 400, **extra):
         super().__init__(message)
@@ -731,7 +735,7 @@ def compat_state(payload: dict, server_version: str = "") -> tuple[str, str]:
 _TIMEOUT_CODES = ("startup_failed", "timeout", "poll_unreadable", "handoff_timeout",
                   "execution_timeout")
 _WAITING_CODES = ("denied_deferred", "admission_denied", "admission_unavailable",
-                  "binding_failed", "provider_retry")
+                  "binding_failed", "provider_retry", "usage_hold")
 
 
 def helper_phase(u: dict) -> str:
@@ -781,6 +785,8 @@ class ControlCenter:
         cols = {r["name"] for r in db.query("PRAGMA table_info(cc_actions)")}
         if "req_hash" not in cols:               # v0.181.371: what was asked under the key
             db.execute("ALTER TABLE cc_actions ADD COLUMN req_hash TEXT")
+        if not any(r["name"] == "facts" for r in db.query("PRAGMA table_info(cc_alerts)")):
+            db.execute("ALTER TABLE cc_alerts ADD COLUMN facts TEXT")   # v0.181.407: alert_ways.FACTS
 
     # ------------------------------------------------------------------ plumbing
 
@@ -946,6 +952,14 @@ class ControlCenter:
             if isinstance(payload.get("specs"), dict):
                 from .machine_specs import summary as _spec_summary
                 detail["specs"] = _spec_summary(payload["specs"])
+            # v0.181.411: its disks and what takes the room (disks.py)
+            if isinstance(payload.get("disk"), list):
+                from .disks import clean_report
+                detail["disk"] = clean_report(payload["disk"], self.clock())
+            # v0.181.414: the old update copies there, and which of them may go
+            if isinstance(payload.get("cleanup"), list):
+                from .disks import clean_cleanup
+                detail["cleanup"] = clean_cleanup(payload["cleanup"], self.clock())
             # Team Lead 5: the MCP servers Kilo can see here and the service registry
             mcp = payload.get("mcp")
             detail["mcp"] = [
@@ -1602,7 +1616,8 @@ class ControlCenter:
         if state == "COMPLETE" and prev != "COMPLETE":
             out.append(("raise", f"complete:{pid}:{tid}", "completion", "info",
                         f"{tid} COMPLETE (coordinator verdict)", _s(o.get("published"), 300), ref))
-        if state == "PAUSED" and o.get("pause_until"):
+        if state == "PAUSED" and o.get("pause_until") and \
+                "usage alarm" not in str(o.get("pause_reason") or ""):   # (it has its own alert)
             out.append(("raise", f"budget_wait:{pid}:{tid}:{int(_f(o.get('pause_until')) or 0)}",
                         "budget_wait", "info", f"{tid} paused until a reset",
                         _s(o.get("pause_reason"), 400), ref))
@@ -1914,8 +1929,12 @@ class ControlCenter:
 
     def raise_alert(self, key: str, kind: str, severity: str, title: str, detail: str,
                     ref: dict) -> Optional[dict]:
+        """ref: project_id, task_id, session_id, request_id it is about, and `facts`: the figures
+        and names an e-mail about it may hold (alert_ways.FACTS)."""
         now = self.clock()
         reopened = False
+        from .alert_ways import clean_facts
+        facts = _j(clean_facts(ref.get("facts"))) if isinstance(ref.get("facts"), dict) else None
         with self._tx() as c:
             row = self._rows(c, "SELECT * FROM cc_alerts WHERE dedupe_key=?", (key,))
             if row and row[0]["status"] in ("new", "acknowledged"):
@@ -1949,18 +1968,18 @@ class ControlCenter:
                 if not reopened:
                     c.execute("UPDATE cc_alerts SET status='new', severity=?, title=?, detail=?, "
                               "updated_ts=?, ack_by=NULL, ack_ts=NULL, resolved_ts=NULL, "
-                              "resolution=NULL, seq=? WHERE alert_id=?",
-                              (severity, title[:300], detail[:2000], now, seq, aid))
+                              "resolution=NULL, seq=?, facts=? WHERE alert_id=?",
+                              (severity, title[:300], detail[:2000], now, seq, facts, aid))
             else:
                 aid = f"al-{uuid.uuid4().hex[:16]}"
                 seq = self._feed(c, "alert", ref.get("project_id"), ref.get("session_id"), aid)
                 c.execute("INSERT INTO cc_alerts (alert_id, dedupe_key, kind, severity, project_id, "
                           "task_id, session_id, request_id, title, detail, status, created_ts, "
-                          "updated_ts, seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                          "updated_ts, seq, facts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                           (aid, key, kind, severity if severity in SEVERITIES else "warning",
                            _s(ref.get("project_id"), 120), _s(ref.get("task_id"), 120),
                            _s(ref.get("session_id"), 160), _s(ref.get("request_id"), 160),
-                           title[:300], detail[:2000], "new", now, now, seq))
+                           title[:300], detail[:2000], "new", now, now, seq, facts))
             if not reopened:
                 c.execute("INSERT INTO cc_alert_log (alert_id, ts, event, actor, detail) VALUES "
                           "(?,?,?,?,?)", (aid, now, "raised", "foundry", key))
@@ -2000,6 +2019,8 @@ class ControlCenter:
             where.append(f"project_id IN ({ph})" if own_only
                          else f"(project_id='' OR project_id IN ({ph}))")
             args += projects
+            where.append(f"kind NOT IN ({','.join('?' * len(OWNER_ALERTS))})")
+            args += OWNER_ALERTS
         rows = self.db.query("SELECT * FROM cc_alerts" + (" WHERE " + " AND ".join(where)
                                                           if where else "")
                              + " ORDER BY updated_ts DESC LIMIT ?", (*args, max(1, min(500, limit))))
@@ -2014,7 +2035,8 @@ class ControlCenter:
         """Read/acknowledged: nothing else. It answers no question, grants no
         permission and resolves no blocker."""
         a = self.alert(alert_id)
-        if not a or (projects and a["project_id"] and a["project_id"] not in projects) \
+        if not a or (projects and (a["kind"] in OWNER_ALERTS or
+                                   a["project_id"] and a["project_id"] not in projects)) \
                 or (own_only and not a["project_id"]):
             raise ControlError("no such alert", "not_found", 404)
         now = self.clock()
@@ -2035,7 +2057,8 @@ class ControlCenter:
         """Hide an alert from the bell and the open list. It stays stored (filter
         "dismissed") with who dismissed it; nothing is answered or resolved."""
         a = self.alert(alert_id)
-        if not a or (projects and a["project_id"] and a["project_id"] not in projects) \
+        if not a or (projects and (a["kind"] in OWNER_ALERTS or
+                                   a["project_id"] and a["project_id"] not in projects)) \
                 or (own_only and not a["project_id"]):
             raise ControlError("no such alert", "not_found", 404)
         if a["status"] in OPEN_ALERT:
@@ -2501,7 +2524,7 @@ class ControlCenter:
         return r
 
     _OB_DONE = ("verified", "waived", "superseded", "done", "waived_by_human")
-    CHECKS_FIRST_STAGES = ("writing", "revising", "agreed", "not_agreed", "skipped")
+    CHECKS_FIRST_STAGES = ("writing", "revising", "agreed", "not_agreed", "skipped", "changing")
 
     @classmethod
     def _checks_first_view(cls, v) -> Optional[dict]:
@@ -2517,8 +2540,25 @@ class ControlCenter:
             back = max(0, min(9, int(v.get("sent_back") or 0)))
         except (TypeError, ValueError, OverflowError):
             back = 0
+        reqs = []
+        for r in (v.get("requests") if isinstance(v.get("requests"), list) else [])[:6]:
+            if isinstance(r, dict):
+                cut = lambda k, n: str(r.get(k) or "")[:n]                           # noqa: E731
+                try:
+                    n = max(0, min(99, int(r.get("n") or 0)))
+                except (TypeError, ValueError, OverflowError):
+                    n = 0
+                ans = cut("answer", 5)
+                reqs.append({"n": n, "file": cut("file", 300), "check": cut("check", 600),
+                             "wrong": cut("wrong", 600), "should": cut("should", 600),
+                             "answer": ans if ans in ("yes", "no") else "", "who": cut("who", 80),
+                             "why": cut("why", 600),
+                             # True: made; False: agreed and not made; None: not there yet
+                             "changed": r.get("changed") if isinstance(r.get("changed"), bool) else None,
+                             "change_note": cut("change_note", 200)})
         return {"stage": stage if stage in cls.CHECKS_FIRST_STAGES else "", "group": text("group", 10),
-                "answered": v.get("answered") is True,
+                "answered": v.get("answered") is True, "locked": v.get("locked") is True,
+                "retried": v.get("retried") is True, "requests": reqs,
                 "why": text("why", 400), "commit": text("commit", 64), "files": many("files", 20, 300),
                 "labels": many("labels", 40, 20), "reader": text("reader", 80), "note": text("note", 200),
                 "remarks": many("remarks", 12, 400), "sent_back": back, "red_first": text("red_first", 200)}
@@ -3248,6 +3288,9 @@ class ControlCenter:
         if not client or not ({"operator", "admin"} & set(client.get("scopes") or [])):
             raise ControlError("the control center needs a client key with the operator (or "
                                "admin) scope", "operator_key_required", 401)
+        if "owner" in client["scopes"]:                          # v0.181.399: it only asks
+            raise ControlError("an Owner key opens the Owner tools only; sign in with another key",
+                               "operator_key_required", 401)
         token = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(24)
         now = self.clock()
@@ -3631,6 +3674,14 @@ class ControlCenter:
                                          "'applied')", (rid,)):
                     raise ControlError("another reply to this request is already in progress or "
                                        "delivered (another tab?)", "duplicate_reply", 409)
+                # (asked above too: two answers that came at the same moment both passed there)
+                if kind == "decision_answer" and self._rows(
+                        c, "SELECT action_id FROM cc_actions WHERE project_id=? AND task_id=? AND "
+                           "kind='decision_answer' AND status IN ('accepted','claimed','queued',"
+                           "'delivered','applied') AND json_extract(payload, '$.decision_id')=?",
+                        (pid, tid, payload["decision_id"])):
+                    raise ControlError("an answer to this decision is already in progress or applied",
+                                       "duplicate_answer", 409)
                 seq = self._feed(c, "action", pid, sid, aid)
                 c.execute("INSERT INTO cc_actions (action_id, idem_key, actor, kind, project_id, "
                           "task_id, run_id, session_id, request_id, payload, summary, expected, "

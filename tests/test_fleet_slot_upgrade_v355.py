@@ -123,27 +123,27 @@ def test_no_warning_unless_it_failed(app, client, state):
 
 
 @pytest.mark.parametrize("last,rc,words,by_hand", [
-    ("v0.181.400's SHA256SUMS does not verify against its signature by the release key (SHA256SUMS.sig)", 1,
+    ("v0.181.9400's SHA256SUMS does not verify against its signature by the release key (SHA256SUMS.sig)", 1,
      "do not force it", False),
-    ("v0.181.400's SHA256SUMS is signed, but its signed lines do not name it (@release  0.181.400 and @file  SHA256SUMS)", 1,
+    ("v0.181.9400's SHA256SUMS is signed, but its signed lines do not name it (@release  0.181.9400 and @file  SHA256SUMS)", 1,
      "do not force it", False),
-    ("v0.181.400's SHA256SUMS from GitHub is not signed by the release key", 1,
+    ("v0.181.9400's SHA256SUMS from GitHub is not signed by the release key", 1,
      "do not force it", False),
-    ("v0.181.400's SHA256SUMS from GitHub is signed for another release or file", 1,
+    ("v0.181.9400's SHA256SUMS from GitHub is signed for another release or file", 1,
      "do not force it", False),
-    ("v0.181.400's signed SHA256SUMS from GitHub names another commit than its tag", 1,
+    ("v0.181.9400's signed SHA256SUMS from GitHub names another commit than its tag", 1,
      "do not force it", False),
-    ("v0.181.400 is not on main of GitHub", 1,
+    ("v0.181.9400 is not on main of GitHub", 1,
      "do not force it", False),
-    ("the tag v0.181.400 of GitHub is not a commit", 1,
+    ("the tag v0.181.9400 of GitHub is not a commit", 1,
      "do not force it", False),
-    ("v0.181.400's SHA256SUMS has no line for install/slot.ps1", 1,
+    ("v0.181.9400's SHA256SUMS has no line for install/slot.ps1", 1,
      "do not force it", False),
-    ("v0.181.400's install/slot.ps1 has SHA-256 aa, not the published bb", 1,
+    ("v0.181.9400's install/slot.ps1 has SHA-256 aa, not the published bb", 1,
      "do not force it", False),
-    ("the release sources name different commits for v0.181.400: GitHub a, the LAN copy b", 1,
+    ("the release sources name different commits for v0.181.9400: GitHub a, the LAN copy b", 1,
      "look at the LAN git server", False),
-    ("v0.181.400's SHA256SUMS could not be read yet", 12, "release workflow's sums job", False),
+    ("v0.181.9400's SHA256SUMS could not be read yet", 12, "release workflow's sums job", False),
     ("install: FAIL the settings pull", 1, FIX, True)])
 def test_a_stop_over_the_release_itself_is_not_told_to_repair(app, client, last, rc, words, by_hand):
     """v0.181.365 (R2b): as the coordinator's notice (slotkeep.upgrade_fix)."""

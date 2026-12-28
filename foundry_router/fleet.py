@@ -54,7 +54,8 @@ LIVE_TRACK_STATES = ("planned", "running", "merging", "failed")
 # v0.181.378: the entrypoint makes the checkout from a copy that keeps the recent history only
 # v0.181.379: slot-secrets and the lane agent take an https router with a trusted certificate (no
 # fingerprint), the host's CA list included
-SLOT_IMAGE_RELEASE = "0.181.379"
+# v0.181.388: slot-checkout installs the tools the game's rokit.toml pins whenever that list moved
+SLOT_IMAGE_RELEASE = "0.181.388"
 DISK_WARN_PCT = 85
 
 

@@ -25,7 +25,7 @@ first, and rebuilt on a schedule after the dataset is prepared. Every failure
 degrades to "no recall": an embedding outage must never take down routing, and
 a missing index must never fail a request.
 
-What was checked (v0.181.387): an entry keeps the grade its work earned, and the prompt
+What was checked (v0.181.416): an entry keeps the grade its work earned, and the prompt
 says it: "verified" passed a gate or a review; "ok" ended without an error and nobody
 checked it. Only checked work is indexed unless `recall.tiers` says otherwise. A chat with
 a thumbs-down anywhere in it is never indexed, and one rated down later is taken out by the
@@ -247,7 +247,7 @@ def _digest(request: str, solution: str) -> str:
 
 def _case_id(meta: dict, request: str, solution: str) -> str:
     """The same answer in the same chat is the same piece of work, whatever was said after
-    it. Until v0.181.387 this was the task and the answer's position, the same for every
+    it. Until v0.181.416 this was the task and the answer's position, the same for every
     chat of one length, and all but one of those were left out."""
     return "-".join(str(x) for x in (meta.get("task_id") or "work", meta.get("session_id"),
                                      _digest(request, solution)) if x)
@@ -274,7 +274,7 @@ def _entry(example: dict) -> Optional[dict]:
             "request": asked, "solution": solution}
 
 
-_OLD_ID = re.compile(r"--\d+$")        # an id from before v0.181.387
+_OLD_ID = re.compile(r"--\d+$")        # an id from before v0.181.416
 
 
 def _old_entries(db) -> dict:
@@ -817,7 +817,7 @@ def note(hits: list, max_chars: int = 4000) -> str:
     """The block that goes into the prompt. Says plainly where it came from, so
     a model is never led to believe this is instruction rather than precedent.
 
-    v0.181.387: and whether it was checked. When every match was, the block reads
+    v0.181.416: and whether it was checked. When every match was, the block reads
     as it always did (what the benchmark measured); otherwise each match says it.
 
     `max_chars` is the whole block, which is what the setting of that name says

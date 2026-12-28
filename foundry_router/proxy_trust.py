@@ -524,6 +524,22 @@ def has_forwarding(request_or_scope) -> bool:
     return any(is_forwarding(k.decode("latin-1").lower()) for k, _ in _headers(request_or_scope))
 
 
+def other_proxy(request_or_scope, cfg) -> bool:
+    """The request came through a proxy that is not a trusted one, so its address says nothing about
+    who called."""
+    # a proxy's headers on a request that no trusted proxy brought: the address is the proxy's own
+    # (the headers as they came, before a trusted proxy's were taken out)
+    came = _headers(request_or_scope)
+    if not via_proxy(request_or_scope):
+        return any(is_forwarding(k.decode("latin-1").lower()) for k, _ in came)
+    # ... and behind a trusted one: the caller's own address is the only entry it adds. A second one
+    # that is no trusted proxy is another proxy in front of it (a tunnel on the home network), and
+    # the address is that one's.
+    nets = networks(cfg)
+    hops = [_entry(e) for e in _values(came, b"x-forwarded-for")]
+    return sum(1 for ip in hops if ip is None or not any(ip in n for n in nets)) > 1
+
+
 def own_origin(request_or_scope) -> str:
     """The public address, for a request that came in on it (through the trusted proxy); else ""."""
     return _info(request_or_scope).get("public") or "" if via_proxy(request_or_scope) else ""

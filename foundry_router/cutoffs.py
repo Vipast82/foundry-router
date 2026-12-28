@@ -17,13 +17,24 @@ class CutoffError(ValueError):
         self.status = status
 
 
+def _kind(svc, b) -> Optional[str]:
+    """Which plan a backend draws on, whatever its type (v0.181.403)."""
+    from .usage_guard import claude_model
+    from .usage_stop import takes_plan
+    plan_ = takes_plan(b)
+    st = (getattr(svc.pool, "backends", None) or {}).get(b.name)
+    if plan_ == "meridian" or plan_ == "other" and any(
+            claude_model(m) for m in getattr(st, "models", None) or []):
+        return "claude"
+    return "gpt" if plan_ == "cliproxy" else None
+
+
 def rows(svc) -> list[dict]:
     from .guardrails import effective_cutoff
     cfg = svc.config_store.config
     out = []
     for b in cfg.backend_pool.internal.backends:
-        kind = ("claude" if b.type == "anthropic-compatible"
-                else "gpt" if b.effective_flavor == "cliproxyapi" else None)
+        kind = _kind(svc, b)
         if kind is None:
             continue
         out.append({"name": b.name, "kind": kind, "enabled": b.enabled,
@@ -65,7 +76,7 @@ def plan(svc, body: dict) -> tuple[dict, Optional[float]]:
     per: dict = {}
     if "claude" in body:
         for b in cfg.backend_pool.internal.backends:
-            if b.type == "anthropic-compatible":
+            if _kind(svc, b) == "claude":
                 per[b.name] = _pct(body["claude"])
     known = {b.name for b in cfg.backend_pool.internal.backends}
     for name, v in (body.get("backends") or {}).items():
@@ -88,7 +99,13 @@ def apply(svc, body: dict) -> dict:
                     b["usage_limit_pct"] = per[b["name"]]
         if gpt is not None:
             raw.setdefault("subscription_usage", {})["limit_pct"] = gpt
-    svc.config_store.save(mutate)
+    from .usage_stop import UsageLimitRefused
+    try:
+        svc.config_store.save(mutate)
+    except UsageLimitRefused as e:
+        err = CutoffError(str(e), 403)
+        err.code = e.code
+        raise err from None
     # The pool's live backend configs feed backend_info(): update in place.
     for name, st in (getattr(svc.pool, "backends", None) or {}).items():
         if name in per:

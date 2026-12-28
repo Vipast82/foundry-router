@@ -96,6 +96,8 @@ BY_PATH = {x.path: x for x in LEAVES}
 
 # By design: not a GUI setting. Reason per entry.
 EXEMPT = {
+    "alerts.ways[].webhook_token": "typed on the page as `secret`, kept in provider-keys.env "
+                                   "(test_alert_ways_v407.py)",
     "config_version": "migration stamp written by the loader",
     "server.host": "the container's bind address; set by compose / env, a UI change would break the published port",
     "server.port": "the container's bind port; set by compose / env, a UI change would break the published port",
@@ -130,6 +132,7 @@ class Owner:
     regions: list = field(default_factory=list)
     page_keys: bool = True                     # False: a JSON editor posts the whole object / list
     attr_keys: tuple = ()                      # data-* attributes whose values are keys (data-qf)
+    page_rx: tuple = ()                        # more patterns of a key within the regions
     static: Optional[Callable[[], str]] = None # handler source / key list, for owners not POSTed here
     body: Optional[Callable[[dict, dict], Any]] = None   # (values by relative path, ctx) -> body
     read: Optional[Callable[[dict], dict]] = None         # raw -> the object the fields land in
@@ -224,6 +227,11 @@ OWNERS = [
         Region(I, '$("#mer-auth-save").onclick', '$("#save-backends").onclick')]),
     Owner("subscription_usage", ("POST", "/admin/api/config/subscription_usage"), [
         Region(I, "function bindSubUsageCard()", '$("#su-refresh").onclick')]),
+    Owner("usage_guard", ("PUT", "/admin/api/usage-guard"), [
+        Region(I, "const UG_FIELDS = [", "function usageFoundHtml("),
+        Region(I, "function usageGuardCard(", "// The places alerts go to (alert_ways.py)")],
+        # the controls are written by box("key", ...) and from the UG_FIELDS table
+        page_rx=(r'(?:box\(|^ *\[)"([a-z_]+)"',)),
     Owner("helper_policy", ("PUT", "/control/api/helpers/policy"), [
         Region("control.html", '$("#hp-save").onclick', 'api("helpers/policy", {method: "PUT"')],
         static=_helper_policy_src),
@@ -246,8 +254,12 @@ OWNERS = [
     Owner("turn_assist", ("POST", "/admin/api/config/turn_assist"), [
         Region(I, '$("#ta-save").onclick', '$("#ta-reset").onclick')]),
     Owner("data_retention", ("POST", "/admin/api/config/data_retention"), [
-        Region(I, '$("#st-save").onclick', "async function tabData()"),
+        Region(I, '$("#st-save").onclick', "// Logs -> Storage (v0.181.411"),
         Region(I, '$("#dx-save").onclick', "bindOpsCards();")]),
+    Owner("storage", ("POST", "/admin/api/config/storage"), [
+        # two save buttons: the clean-ups' (v0.181.414), and the alerts and limits'
+        Region(I, '$("#ds-psave").onclick = () => {', '$("#ds-save").onclick = () => {'),
+        Region(I, 'keepTyped(i => !_dsOfBase(i) && !["ds-pics", "ds-pdays"].includes(i.id));', "async function tabData()")]),
     Owner("mcp_aggregator", ("POST", "/admin/api/mcp-aggregator"), [
         Region(I, '$("#save-agg").onclick', '$("#restart-foundry").onclick')]),
     Owner("agents[]", ("POST", "/admin/api/agents"), [
@@ -321,6 +333,12 @@ OWNERS = [
         static=_owner_tools_src),
     Owner("alerts", ("PUT", "/admin/api/alerts/settings"), [
         Region(I, '$("#al-save").onclick', '$("#al-test").onclick')]),
+    # v0.181.407: the places; the token is typed as `secret` and lands in provider-keys.env
+    Owner("alerts.ways[]", ("PUT", "/admin/api/alerts/settings"), [
+        Region(I, "function alertWaysBody()", "async function tabAlerts(")],
+        page_rx=(r'"([a-z_]+)"',),
+        body=lambda v, c: {"ways": [{"name": "gui", "kind": "email", **v}]},
+        read=lambda raw: raw["alerts"]["ways"][0]),
     Owner("queue", ("POST", "/admin/api/setup/queue"), [
         Region(I, 'run(api("setup/queue", {method: "POST"', window=300)]),
     Owner("queue.classes{}", ("POST", "/admin/api/setup/queue"), [
@@ -361,6 +379,10 @@ OWNERS = [
         static_only={"release_source": "R1 saves only github (local and both answer 409 "
                                        "not_ready, D67), checked in the handler source"},
         admin_key=True),
+    # v0.181.404 Overview → Update (self_update.py): switching "by itself" on needs the owner's proof
+    Owner("updates", ("PUT", "/admin/api/config/updates"), [
+        Region("update.js", 'const n = v.newest', 'function ask(v)')],
+        page_rx=(r'data-upd="([a-z_]+)"',), admin_key=True),
     # v0.181.315 Access → Users (users.py): turning users on needs an admin user with a
     # password and the HTTPS listener, so `enabled` is checked in the handler source
     Owner("users_auth", ("POST", "/admin/api/config/users_auth"), [
@@ -407,6 +429,8 @@ def _values(ctx: dict) -> dict:
         # v0.181.338: turning the host name check on must keep the saving page's own name
         "users_auth.host_names": ["testserver", "router.home.lan"],
         "users_auth.keyless_personas": ["Foundry-Chat"],            # v0.181.371: one that exists
+        "updates.auto_at": "05:30",                                 # v0.181.404: a time of day
+        "usage_guard.gpt_daily_share_pct": 50.0,                    # v0.181.412: not set, and at least 1
         "agent_brain.routing_mode": "brain",
         "agent_brain.provider": "openrouter",
         "agent_brain.endpoint": "http://127.0.0.1:8",
@@ -438,6 +462,8 @@ def _values(ctx: dict) -> dict:
         "turn_assist.fix_rules": [{"pattern": "x", "replace": "y"}],
         "turn_assist.error_patterns": ["Traceback"],
         "data_retention.days": {"interventions": 181, "assist_turns": 91},
+        "storage.free_limit_gb": {"pc:desk": 50},
+        "storage.item_limits_gb": {"pc:desk|kilo/db": 12},
         "mcp_aggregator.advertise_url": "http://192.0.2.1:11435",
         "mcp_aggregator.profiles": {"music": ["acestep-music"]},
         "mcp_aggregator.base_path": "/mcp2",
@@ -488,9 +514,19 @@ def _values(ctx: dict) -> dict:
         "bench.judge_model": "claude-haiku-5-5",
         "bench.permissive_judge_model": "gpt-5.5",
         "perf.subscription_rates": [{"match": "cliproxy*", "usd_per_call": 0.01}],
-        "alerts.webhook_url": "https://ntfy.example.com/foundry",
-        "alerts.webhook_format": "ntfy",
-        "alerts.classes": {"product_decision": False},
+        "alerts.ways[].name": "gui-parity",
+        "alerts.ways[].kind": "email",
+        "alerts.ways[].webhook_url": "https://ntfy.example.com/foundry",
+        "alerts.ways[].server": "smtp.example.com",
+        "alerts.ways[].sender": "router@example.com",
+        "alerts.ways[].to": "me@example.com",
+        "alerts.ways[].classes": {"product_decision": False},
+        "alerts.ways[].critical_only": False,
+        "alerts.ways[].digest": True,
+        "alerts.quiet_from": "21:30",
+        "alerts.quiet_to": "06:30",
+        "alerts.page_url": "http://192.0.2.10:11435/ui",
+        "alerts.money_steps": [1.0, 2.0],
         "queue.default_class": "B",
         "agent_leases.groups[].name": "gui-parity",
         "agent_leases.assignments[].project": "gui-parity",
@@ -591,6 +627,8 @@ def page_keys(o: Owner) -> set:
         text = region_text(r)
         for rx in _KEY_RES:
             keys |= set(rx.findall(text))
+        for rx in o.page_rx:
+            keys |= set(re.findall(rx, text, re.M))
     for attr in o.attr_keys:
         for r in o.regions:
             keys |= set(re.findall(attr + r'="([A-Za-z_]\w*)"', _page(r.page)))
@@ -678,6 +716,8 @@ def test_handler_accepts_every_owned_field(o, client, tmp_path, monkeypatch):
     """Every owned field changed in one request lands in config_store.raw."""
     import logging
     svc = client.app.state.services
+    # v0.181.403: a looser limit of a subscription is the owner's to save, as the page asks
+    monkeypatch.setattr("foundry_router.usage_stop.the_owner", lambda: "the owner")
     ctx = {"tmp": tmp_path}
     overrides = _values(ctx)
     leaves = [x for x in owned(o) if rel(o, x.path).rsplit(".", 1)[-1] not in o.static_only]

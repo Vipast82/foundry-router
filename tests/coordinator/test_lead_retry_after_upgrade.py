@@ -15,7 +15,8 @@ def _lead(actions=()):
     lm._act = lambda case, kind, **kw: seen["acts"].append(kind)
     lm.cancel = lambda cid, why, actor="", P=None: seen["cancel"].append(cid)
     lm.c = SimpleNamespace(unblock=lambda pid, tid, why, reset_attempts=False, actor="":
-                           seen["unblock"].append((tid, reset_attempts)))
+                           seen["unblock"].append((tid, reset_attempts)),
+                           store=SimpleNamespace(project=lambda pid: {"paused": 0}))
     lm.store = SimpleNamespace(event=lambda pid, tid, kind, detail=None:
                                seen["events"].append(kind))
     return lm, seen

@@ -2,9 +2,11 @@
 whether a restart must wait for a safe point (no live coding session)."""
 from __future__ import annotations
 import foundry_platform as _plat
+from foundry_platform import keys as KEYS
 
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -134,10 +136,27 @@ def stack_argv(cfg: dict) -> list:
 def deploy_version(cfg: dict) -> str:
     """__version__ in the deploy checkout's working tree ('' when there is none)."""
     deploy = expand((cfg.get("workspace") or {}).get("deploy") or "")
-    if not deploy:
-        return ""
+    return tree_version(deploy) if deploy else ""
+
+
+def launch_version(cfg: dict) -> str:
+    """__version__ in the tree a coordinator started now would run (v0.181.391). An
+    installed manager with its venv (manager_python): the deploy checkout; with no such
+    venv: '', it runs the code it was built with, which no checkout moves. A source
+    install starts it with the deploy checkout as its working folder, so a checkout that
+    holds the packages is the code that runs; else this client's own tree."""
+    if frozen():
+        return deploy_version(cfg) if manager_python(cfg) else ""
+    deploy = expand((cfg.get("workspace") or {}).get("deploy") or "")
+    if deploy and os.path.isdir(os.path.join(deploy, "foundry_client")):
+        return tree_version(deploy)
+    return tree_version(str(Path(__file__).resolve().parent.parent))
+
+
+def tree_version(root: str) -> str:
+    """__version__ as the files under `root` say it now ('' when they do not)."""
     try:
-        with open(os.path.join(deploy, "foundry_router", "__init__.py"), encoding="utf-8") as f:
+        with open(os.path.join(root, "foundry_router", "__init__.py"), encoding="utf-8") as f:
             for line in f:
                 if line.startswith("__version__"):
                     return line.split("=", 1)[1].strip().strip("\"'")
@@ -260,15 +279,62 @@ def safe_point(state_dir: str, game_dir: str = "") -> tuple[bool, str]:
     return (not busy), ("safe" if not busy else "; ".join(busy))
 
 
+_CASE_CLOSED = ("RESOLVED", "CANCELLED")
+_SESSION_OVER = ("ended", "aborted")
+
+
 def _lead_busy(c) -> list[str]:
     """Lead / repair sessions in flight (the lead edits a BLOCKED task, so the task
-    state alone never shows it)."""
+    state alone never shows it).
+
+    v0.181.388: a started row counts only while it can still be a session: its case is
+    open, and the session it names, when it names one, is not recorded as over. A row left
+    behind by a case that was cancelled weeks ago counted as "1 lead session in flight" for
+    ever, so no safe point ever came and every restart had to be forced."""
     try:
-        n = c.execute("SELECT count(*) FROM recovery_actions WHERE kind IN "
-                      "('lead_call','repair_session') AND status='started'").fetchone()[0]
+        rows = c.execute("SELECT case_id, detail FROM recovery_actions WHERE kind IN "
+                         "('lead_call','repair_session') AND status='started'").fetchall()
     except sqlite3.Error:
-        return []                                   # no lead tables: no lead
+        try:                                        # an older table without `detail`
+            rows = [(r[0], None) for r in c.execute(
+                "SELECT case_id FROM recovery_actions WHERE kind IN "
+                "('lead_call','repair_session') AND status='started'").fetchall()]
+        except sqlite3.Error:
+            return []                               # no lead tables: no lead
+    n = sum(1 for case_id, detail in rows
+            if not _case_closed(c, case_id) and not _session_over(c, detail))
     return [f"{n} lead session(s) in flight"] if n else []
+
+
+def _case_closed(c, case_id) -> bool:
+    """Is the row's case resolved, cancelled or gone? (No cases table: it cannot be told, so
+    the row counts, as before.)"""
+    try:
+        r = c.execute("SELECT state FROM recovery_cases WHERE case_id=?", (case_id,)).fetchone()
+    except sqlite3.Error:
+        return False
+    return r is None or str(r[0] or "") in _CASE_CLOSED
+
+
+def _session_over(c, detail) -> bool:
+    """Does the row name a session whose record says it is over? A row that names none (the
+    call is still being made) is not over, and neither is one whose session has no record: a
+    session taken up again after a restart can be at work without one, and the coordinator
+    never removes a record."""
+    try:
+        sid = str((json.loads(detail or "{}") or {}).get("session_id") or "")
+    except (ValueError, TypeError, AttributeError):
+        sid = ""
+    if not sid:
+        return False
+    try:
+        r = c.execute("SELECT status, ended_ts FROM sessions WHERE session_id=?", (sid,)).fetchone()
+    except sqlite3.Error:
+        try:
+            r = c.execute("SELECT status, NULL FROM sessions WHERE session_id=?", (sid,)).fetchone()
+        except sqlite3.Error:
+            return False
+    return r is not None and (str(r[0] or "") in _SESSION_OVER or bool(r[1]))
 
 
 def _runner_busy(c) -> list[str]:
@@ -537,6 +603,50 @@ def _hb_health(state: str) -> tuple[bool, str]:
         return False, f"heartbeat {int(age)} s ago, but its process (pid {pid}) has ended"
     busy = _heartbeat_busy(state)
     return age < 90, f"heartbeat {int(age)} s ago" + (f"; busy: {busy}" if busy else "")
+
+
+HEARTBEAT_FRESH_S = 600.0        # as the command line's own guard: an older one says nothing
+
+
+def _plain_version(v) -> str:
+    return str(v or "").strip().lstrip("vV")
+
+
+def heartbeat_version(state_dir: str) -> str:
+    """The Foundry release the running coordinator wrote into its heartbeat ('' when there is
+    no heartbeat, it names none, it is older than HEARTBEAT_FRESH_S, or its process has
+    ended)."""
+    p = Path(expand(state_dir)) / "coordinator.heartbeat"
+    try:
+        hb = json.loads(_plat.read_shared(str(p)))
+        if not isinstance(hb, dict) or \
+                time.time() - float(hb.get("ts") or 0) >= HEARTBEAT_FRESH_S:
+            return ""
+        pid = int(hb.get("pid") or 0)
+    except (OSError, ValueError, TypeError):
+        return ""
+    if not pid or not pid_alive(pid):
+        return ""
+    v = hb.get("release") or hb.get("version")
+    return _plain_version(v) if isinstance(v, str) else ""
+
+
+def other_version(cfg: dict) -> dict:
+    """v0.181.391: the coordinator that runs is another release than the tree it starts from
+    holds now (the client took up a coordinator that was running already, after the checkout
+    moved). {} when they are the same or one of them cannot be told."""
+    state = str((cfg.get("client") or {}).get("state_dir") or "")
+    if not state:
+        return {}
+    try:
+        running, checkout = heartbeat_version(state), _plain_version(launch_version(cfg))
+    except Exception:                                             # noqa: BLE001
+        return {}
+    if not running or not checkout or running == checkout:
+        return {}
+    return {"running": running, "checkout": checkout,
+            "text": f"It runs v{running}; the checkout it starts from holds v{checkout}. "
+                    "That code runs only after a restart."}
 
 
 def _heartbeat_busy(state_dir: str) -> str:
@@ -831,6 +941,73 @@ def kilo_config_path(cfg: dict, project: str = "") -> str:
     ws = project_workspace(cfg, project)
     return expand(ws.get("kilo_config") or "") or (
         os.path.join(expand(ws["game"]), "kilo.jsonc") if ws.get("game") else "")
+
+
+_ENV_REF = re.compile(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+# what the coordinator and the training import read when a profile names no variable
+_COORDINATOR_KEYS = ("FOUNDRY_COORDINATOR_KEY", "FOUNDRY_TRAINING_KEY", "KILO_SERVER_PASSWORD",
+                     "OPENCODE_SERVER_PASSWORD")
+# an entry of the media adapter in a Kilo or OpenCode config: it reads FOUNDRY_KEY from the
+# environment it inherits, so no {env:...} names it
+ADAPTER_MARKERS = ("foundry_media_mcp", "foundry-media")
+
+
+def keys_from_the_user(cfg: dict, name: str) -> set:
+    """The keys a component may still take from this user's own variables, by name, beside the
+    secrets it declares (v0.181.398). Never the Owner agent's, which is for a program the owner
+    starts.
+
+    Kilo and OpenCode: their own (KILO_..., OPENCODE_...), those their config files name as
+    {env:NAME}, in the projects and in the user's own folder, and FOUNDRY_KEY when one of these
+    files has the media adapter. The coordinator and the upgrade supervisor: those the
+    coordinator declares, those the project profiles name, and its defaults."""
+    from foundry_automation import owner_agent as OA
+    comps = cfg.get("components") or {}
+    if name in ("coordinator", "supervisor"):
+        out = {*_COORDINATOR_KEYS, *((comps.get("coordinator") or {}).get("secrets") or [])}
+        root = expand((cfg.get("workspace") or {}).get("profiles") or "")
+        for f in (sorted(Path(root).glob("*/project.toml")) if root else []):
+            out |= KEYS.named(_toml(f))
+        return KEYS.but(out, OA.KEY_ENV)
+    if name not in ("kilo", "opencode"):
+        return set()
+    env = {**os.environ, **((comps.get(name) or {}).get("env") or {})}
+    files = [OA.config_dir(name, env) / f for f in OA.FILES[name]]
+    pre = name.upper()
+    if env.get(f"{pre}_CONFIG"):
+        files.append(Path(expand(env[f"{pre}_CONFIG"])))
+    if env.get(f"{pre}_CONFIG_DIR"):
+        files += [Path(expand(env[f"{pre}_CONFIG_DIR"])) / f for f in OA.FILES[name]]
+    for pid in ["", *((cfg.get("workspace") or {}).get("projects") or {})]:
+        try:
+            kilo = kilo_config_path(cfg, pid)
+        except Exception:                                         # noqa: BLE001
+            continue
+        if kilo:
+            here = Path(kilo).parent
+            files += [Path(kilo)] + [d / f for d in (here, here / f".{name}") for f in OA.FILES[name]]
+    out = {k for k in os.environ if k.upper().startswith(name.upper() + "_")}
+    texts = [str(env.get(f"{pre}_CONFIG_CONTENT") or "")]
+    for f in files:
+        try:
+            texts.append(f.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+    for text in texts:
+        out |= set(_ENV_REF.findall(text))
+        if any(m in text.lower() for m in ADAPTER_MARKERS):
+            out.add("FOUNDRY_KEY")
+    return KEYS.but(out, OA.KEY_ENV)
+
+
+def _toml(f: Path) -> dict:
+    import tomllib
+    try:
+        return tomllib.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def _q(x: str) -> str:

@@ -5,13 +5,12 @@ Kilo or OpenCode on the owner's own machine. One catalog behind every door: the 
 checks and their classes are the chat engine's (chat_engine.py); this module only decides who
 may come in, which calls run at once, and where a change waits.
 
-- Off until `owner_tools.enabled`. It answers an admin's own client key only (admin scope, not
-  limited to projects or personas, not a user's key), and only on the home network. The shared
-  Foundry-MCP token does not open it: that one is handed to other programs.
-- Reads, drafts and previews run at once. A call of a class that needs a confirm card in the chat
-  makes a card here too, confirmed on the router's Automation page; the reply says where. A class
-  listed in `owner_tools.direct_classes` runs at once instead: there the screen in front of the
-  owner asked first (the agent's own "ask" rule). `admin` and `router_config` are never direct.
+- Off until `owner_tools.enabled`. It answers an Owner key only (a client key with the scope
+  `owner`, which opens this door and nothing else beside the model), and only on the home network.
+  Any other key, the shared Foundry-MCP token included, does not open it.
+- Reads, drafts and previews run at once. Every other call makes a card, confirmed or declined on
+  the router's Automation page by an admin; the reply says where. The call then runs with the
+  rights of the admin who confirmed it, not the key's: the key can ask, never approve or send.
 - Full admin is not here: `admin_call` is not offered and a call that needs Full admin is refused.
 - Every call is in the chat's audit log under the key's name, in the thread `owner-door`.
 
@@ -29,7 +28,12 @@ from typing import Any, Optional
 from .chat_engine import AUTO_CLASSES, CONFIRM_CLASSES, OWNER_DOOR as DOOR, ChatError, Ctx, _s, _uj
 
 LEFT_OUT = ("ask_operator", "admin_call")
-NEVER_DIRECT = ("admin", "router_config")
+SCOPE = "owner"                        # what a key needs here
+BESIDE = ("inference", "media")        # ... and what it may have beside that
+# what a read, a draft or a preview runs with: the coordinator's planner takes an operator's word
+READS_WITH = ("operator",)
+MAKE_ONE = ("make one on the router's page: Access -> Clients & Keys, Add a client, for: owner "
+            "(scopes owner and inference), and set it as FOUNDRY_OWNER_KEY")
 KINDS = ("preference", "approval", "never", "decision")
 KIND_LABEL = {"preference": "How the owner wants things done", "approval": "Standing approvals",
               "never": "Never do", "decision": "Decisions taken"}
@@ -50,8 +54,8 @@ INSTRUCTIONS = (
     "settings, tracks, memory). At the start of a conversation call owner_brief once: it gives the "
     "owner's standing preferences and approvals, what waits for them, and one line per project. At "
     "the start of each later turn call owner_inbox. A tool whose description starts with [read], "
-    "[draft] or [preview] runs at once. Any other tool changes something: unless the reply has a "
-    "result, it says `waiting` and gives a link; tell the owner in plain words what waits and give "
+    "[draft] or [preview] runs at once. Any other tool changes something: its reply says "
+    "`waiting` and gives a link; tell the owner in plain words what waits and give "
     "them that link, and do not say it was done. Never work around a refusal.")
 
 
@@ -63,28 +67,6 @@ def cfg(svc):
 
 def enabled(svc) -> bool:
     return bool(getattr(cfg(svc), "enabled", False))
-
-
-def may_be_direct() -> list:
-    return [c for c in CONFIRM_CLASSES if c not in NEVER_DIRECT]
-
-
-def direct_classes(svc) -> list:
-    """The classes that run at once at this door, in the catalog's order. A name that is no class,
-    or one that may never be direct, counts for nothing."""
-    want = set(getattr(cfg(svc), "direct_classes", None) or [])
-    return [c for c in may_be_direct() if c in want]
-
-
-def clean_direct(value: Any) -> list:
-    """What the page may save as `direct_classes`, or ChatError."""
-    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
-        raise ChatError("direct_classes must be a list of class names")
-    bad = [x for x in value if x not in may_be_direct()]
-    if bad:
-        raise ChatError(f"{', '.join(sorted(set(bad)))}: not a class that may run at once at the "
-                        f"Owner door (those are: {', '.join(may_be_direct())})")
-    return [c for c in may_be_direct() if c in set(value)]
 
 
 # ---------------------------------------------------------------------------- who may come in
@@ -104,7 +86,7 @@ def address_ok(addr: str) -> bool:
 
 
 def caller(svc, headers: dict, peer: str, through: bool = False) -> tuple[Optional[dict], int, str]:
-    """(who, 200, "") for an admin's own key from the home network, else (None, status, why).
+    """(who, 200, "") for an Owner key from the home network, else (None, status, why).
     `through`: the request carries a proxy's headers and did not come through a trusted proxy.
     Its address is then the proxy's (a tunnel on the router's machine looks like loopback), so
     it is refused: an Owner agent calls the router itself."""
@@ -128,28 +110,47 @@ def caller(svc, headers: dict, peer: str, through: bool = False) -> tuple[Option
     conf = svc.config_store.config
     c, presented = client_auth.identify(conf, headers)
     if c is None:
-        return None, 401, ("send an admin's own Foundry client key as 'Authorization: Bearer <key>'"
+        return None, 401, ("send the Owner key as 'Authorization: Bearer <key>'"
                            + (" (this one is not a client key; the shared Foundry-MCP token does "
                               "not open the Owner tools)" if presented else ""))
     name = str(c.get("client_id") or "")
     if c.get("internal") or c.get("full_admin_chat") or c.get("lanes_key") or name.startswith("agent:"):
-        return None, 403, "this is not an admin's own client key"
+        return None, 403, "this is not an Owner key; " + MAKE_ONE
     if not name.strip():                # a card is confirmed by a different sign-in, told by name
         return None, 403, "this client key has no name; give it one (Access -> Clients & Keys)"
     try:
         from .owners import key_owner_user, key_refused
         if key_owner_user(svc, name) is not None:
-            return None, 403, "a user's key is never an admin's; use a key that belongs to an admin"
+            return None, 403, "a user's key does not open the Owner tools; use an admin's Owner key"
         why = key_refused(svc, name, bool(conf.users_auth.enabled))
     except Exception:                                            # noqa: BLE001
         why = "this key's owner could not be checked"
     if why:
         return None, 403, why
-    if "admin" not in (c.get("scopes") or []):
-        return None, 403, f"the key {name!r} has no admin scope"
-    if c.get("projects") or c.get("personas"):
-        return None, 403, f"the key {name!r} is limited to projects or personas"
-    return {"client_id": name, "scopes": list(c.get("scopes") or []), "peer": peer}, 200, ""
+    has = set(c.get("scopes") or [])
+    if SCOPE not in has:
+        return None, 403, f"the key {name!r} is not an Owner key; {MAKE_ONE}"
+    if has - {SCOPE, *BESIDE}:
+        return None, 403, (f"the key {name!r} may do more than an Owner key does "
+                           f"({', '.join(sorted(has - {SCOPE, *BESIDE}))}); {MAKE_ONE}")
+    if c.get("projects"):
+        return None, 403, f"the key {name!r} is limited to projects; the Owner tools are for all of them"
+    return {"client_id": name, "peer": peer}, 200, ""
+
+
+def keys(svc) -> list:
+    """The names of the enabled keys that open this door, for the page's drawer."""
+    return [c.name for c in svc.config_store.config.clients or []
+            if c.enabled and SCOPE in (c.scopes or []) and not set(c.scopes) - {SCOPE, *BESIDE}
+            and not c.projects]
+
+
+def scopes_ok(scopes: list) -> None:
+    """An Owner key asks and an admin confirms, so it never carries another right (ValueError)."""
+    more = [x for x in scopes if x not in (SCOPE, *BESIDE)]
+    if SCOPE in scopes and more:
+        raise ValueError(f"a key with the owner scope can only ask: it cannot also have "
+                         f"{', '.join(more)} (beside it: {', '.join(BESIDE)}). Make a second key for that")
 
 
 def base_of(scope, headers: dict) -> str:
@@ -203,20 +204,17 @@ def input_schema(tool) -> dict:
     return {"type": "object", "properties": props, "required": list(tool.required)}
 
 
-def how(tool, direct: list) -> str:
+def how(tool) -> str:
     """What a call of this tool does at the door, said in front of its description."""
     if tool.cls in AUTO_CLASSES:
         return f"[{tool.cls}]"
-    if tool.cls in direct:
-        return f"[{tool.cls}: changes something, runs at once]"
     return f"[{tool.cls}: changes something, waits for the owner's OK on the router's page]"
 
 
 def mcp_tools(svc) -> list:
     import mcp.types as types
-    direct = direct_classes(svc)
     return [types.Tool(
-        name=t.name, description=f"{how(t, direct)} {t.description}"[:1000], inputSchema=input_schema(t),
+        name=t.name, description=f"{how(t)} {t.description}"[:1000], inputSchema=input_schema(t),
         annotations=types.ToolAnnotations(readOnlyHint=t.cls in ("read", "preview")))
         for t in offered(svc.chat)]
 
@@ -229,7 +227,7 @@ async def call(svc, who: dict, name: str, args: Optional[dict]) -> dict:
     """One call at the door: the engine's own check, then at once, or a card that waits."""
     eng = svc.chat
     turn = "od-" + uuid.uuid4().hex[:12]
-    ctx = Ctx(eng, who["client_id"], [], list(who.get("scopes") or []), DOOR, turn)
+    ctx = Ctx(eng, who["client_id"], [], list(READS_WITH), DOOR, turn)
     tool = eng.tools.get(name)
     if tool is None or name in LEFT_OUT:
         eng._audit(DOOR, turn, "refused", ctx.actor, f"{_s(name, 80)}: not a tool of the Owner door")
@@ -243,9 +241,7 @@ async def call(svc, who: dict, name: str, args: Optional[dict]) -> dict:
         return {"ok": False, "code": "full_admin_only",
                 "error": "this call needs Full admin, which is only in the chat on the router's own "
                          "page: " + _link(who)}
-    forced = bool(tool.force_confirm is not None and tool.force_confirm(clean["args"]))
-    at_once = tool.cls in AUTO_CLASSES or (tool.cls in direct_classes(svc) and not forced)
-    if not at_once:
+    if tool.cls not in AUTO_CLASSES:
         if len(cards(eng, limit=100)) >= WAITING_MAX:
             eng._audit(DOOR, turn, "refused", ctx.actor, f"{name}: {WAITING_MAX} changes wait already")
             return {"ok": False, "code": "too_many_waiting",
@@ -629,9 +625,8 @@ async def brief(svc) -> dict:
         except Exception as e:                                   # noqa: BLE001 (the rest stands)
             more["goals"] = {"error": f"the goals could not be read: {type(e).__name__}: {str(e)[:160]}"}
     return {"memory": memory_view(eng.db), **more, "inbox": box, "projects": projects,
-            "how_changes_go": {"at_once": [*AUTO_CLASSES, *direct_classes(svc)],
-                               "wait_for_the_owner_on_the_page": [
-                                   c for c in CONFIRM_CLASSES if c not in direct_classes(svc)]}}
+            "how_changes_go": {"at_once": list(AUTO_CLASSES),
+                               "wait_for_the_owner_on_the_page": list(CONFIRM_CLASSES)}}
 
 
 # ---------------------------------------------------------------------------- the catalog
@@ -705,7 +700,7 @@ def register(eng) -> None:
     def _goal_problem(a: dict, ctx: Ctx) -> str:
         def go():
             OG.need_on(ctx.svc)
-            OG.clean(eng.db, a.get("text"), a.get("done_when"), a.get("project"), a.get("sprints"))
+            OG.addable(eng.db, a.get("text"), a.get("done_when"), a.get("project"), a.get("sprints"))
         return _problem(go)
 
     @eng._add("owner_goal_add", "Add a standing goal, in the owner's own words, with how the router "

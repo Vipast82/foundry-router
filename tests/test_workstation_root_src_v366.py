@@ -149,7 +149,7 @@ def test_root_runs_only_its_own_signed_copy_of_the_release(host, keys):
     r = install(host, keys).ok()
     src = root_src(host)
     assert git(src, "rev-parse", "HEAD") == host.commit
-    assert "root's own copy of v0.181.400 in" in r.out and "(the commit its SHA256SUMS names)" in r.out
+    assert "root's own copy of v0.181.9400 in" in r.out and "(the commit its SHA256SUMS names)" in r.out
     assert not (src.parent / "src.new").exists()
     # the machine-wide tools: root's copy of foundry_client, from /, no user site, no game
     runs = ran_as_root(host)
@@ -194,10 +194,10 @@ def test_another_commit_than_the_signed_one_stops_before_the_code_and_runs_nothi
     assert git(root_src(host), "rev-parse", "HEAD") == host.commit      # the old copy is kept, unused
     assert not (root_src(host).parent / "src.new").exists()
     assert ran_as_root(host) == [] and not (host.stub / "setuphost.txt").exists()
-    for says in ("the machine-wide tools were not installed or checked (root has no copy of v0.181.400)",
-                 "the Studio slot installer did not run (root has no copy of v0.181.400)",
-                 "foundry-workstation not written or updated (root has no copy of v0.181.400)",
-                 "NOT DONE: root had no checked copy of v0.181.400"):
+    for says in ("the machine-wide tools were not installed or checked (root has no copy of v0.181.9400)",
+                 "the Studio slot installer did not run (root has no copy of v0.181.9400)",
+                 "foundry-workstation not written or updated (root has no copy of v0.181.9400)",
+                 "NOT DONE: root had no checked copy of v0.181.9400"):
         assert says in r.out, r.out
     assert not (host.tmp / "local" / "bin" / "foundry-workstation").exists()
     # the foundry user's own steps go on
@@ -251,7 +251,7 @@ def test_root_src_takes_only_a_release_number(tmp_path):
     t = H.text_of(WS)
     fn = t[t.index("root_src() {"):t.index("\n}\n", t.index("root_src() {")) + 3]
     # "" too: it once matched the empty marker of a copy already checked
-    for bad in ("0.181.400;id", "0.181", "../0.181.400", "0.181.400 x", "v0.181.400", "0.181.400x", "1.2.3.4", ""):
+    for bad in ("0.181.9400;id", "0.181", "../0.181.9400", "0.181.9400 x", "v0.181.9400", "0.181.400x", "1.2.3.4", ""):
         r = subprocess.run([BASH, "-c", 'warn() { echo "! $*"; }; ok() { echo "ok $*"; }\n'
                             'sums_load() { echo LOADED; }\n' + fn + '\nROOT_SRC_OK=""; root_src "$1"; echo "rc=$?"',
                             "x", bad], capture_output=True, text=True, timeout=60)
@@ -448,8 +448,8 @@ def test_a_bad_signature_on_a_repair_skips_roots_steps_and_says_so(host, keys):
     (host.stub / "SIG").write_bytes(keys.sign((host.stub / "SUMS").read_bytes(), "other"))
     (host.stub / "rootpy.jsonl").unlink()
     r = again(host, keys).ok()
-    assert "v0.181.400's SHA256SUMS did not pass its signature check" in r.out, r.text
-    assert "NOT DONE: root had no checked copy of v0.181.400" in r.out
+    assert "v0.181.9400's SHA256SUMS did not pass its signature check" in r.out, r.text
+    assert "NOT DONE: root had no checked copy of v0.181.9400" in r.out
     assert "nothing changed" not in r.out + r.err and "verify): stopped" not in r.out + r.err
     assert "its signature does not verify)" in r.out + r.err and ran_as_root(host) == []
 

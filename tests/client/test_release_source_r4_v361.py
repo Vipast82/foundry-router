@@ -730,7 +730,11 @@ def test_git_reads_the_lan_copy_with_exactly_the_pinned_certificate(lan, repos, 
     # client's own check decides, and one shown to git alone is a note (Known since v0.181.361)
     assert e.type is RS.PinMismatch or GNUTLS in str(e.value)
     assert len(lan.lan.seen) == n                # git sent nothing
-    monkeypatch.undo()
+    # this test's own settings go before the fixtures are taken down (only its own: the
+    # suite's guards stay)
+    for name in ("GIT_CONFIG_GLOBAL", "GIT_SSL_NO_VERIFY", "GIT_ASKPASS", "SSH_ASKPASS",
+                 "GIT_TRACE_CURL"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def test_a_401_is_the_sign_in_text_and_never_asks(lan, repos, tmp_path, monkeypatch):  # noqa: F811

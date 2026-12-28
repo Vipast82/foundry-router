@@ -17,7 +17,8 @@ SINCE = "0.181.365"
 SH = {"ws": "install/workstation.sh", "sh": "contrib/studio-slot/proxmox/setup-host.sh",
       "fs": "contrib/studio-slot/proxmox/foundry-slot.sh", "gsrv": "install/git-server.sh",
       "cgit": "install/create-git-lxc.sh", "cws": "install/create-workstation-lxc.sh",
-      "csl": "contrib/studio-slot/proxmox/create-slot-lxc.sh", "rt": "install/router.sh"}
+      "csl": "contrib/studio-slot/proxmox/create-slot-lxc.sh", "rt": "install/router.sh",
+      "up": "install/router-update.sh"}
 PS1 = {"slot": "install/slot.ps1", "workstation": "install/workstation.ps1"}
 
 

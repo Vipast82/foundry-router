@@ -404,6 +404,31 @@ class Updater:
                 "installed": self.installed(),
                 "cancellable": bool(job and job.get("phase") in CANCELLABLE)}
 
+    def busy(self) -> bool:
+        """An update runs, or one that was cut off may still carry on or go back."""
+        with self.lock:
+            if self.thread and self.thread.is_alive():
+                return True
+            try:
+                with open(self.path(), encoding="utf-8") as fh:
+                    return bool(json.load(fh).get("job"))
+            except FileNotFoundError:
+                return False
+            except (OSError, ValueError, AttributeError):
+                return True                       # not readable: nobody knows, so take it as yes
+
+    def not_put_back(self) -> Optional[set]:
+        """The updates that failed and could not be put back, as far as the notes go: the copy of such a one may
+        be the only database from before it. None = the notes could not be read."""
+        with self.lock:
+            try:
+                with open(self.path(), encoding="utf-8") as fh:
+                    return {str(h["id"]) for h in json.load(fh).get("history") or [] if h.get("status") == "failed"}
+            except FileNotFoundError:
+                return set()
+            except (OSError, ValueError, AttributeError, KeyError, TypeError):
+                return None
+
     def installed(self) -> str:
         dep = self.deploy()
         if not dep or not os.path.isdir(os.path.join(dep, ".git")):

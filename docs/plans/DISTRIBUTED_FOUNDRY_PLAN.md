@@ -16,7 +16,7 @@ cut-over step is approved on its own.
 - **One release per phase step**, version bump + `vX.Y.Z` tag, main = cline (docs/CONVENTIONS.md).
 - **Off by default.** Every new behaviour sits behind a switch that ships off. With every switch
   off, the release behaves exactly like the one before; a test asserts that.
-- **Built on a branch** in a worktree off `C:\Users\shock\foundry-revamp\_base` (the OneDrive
+- **Built on a branch** in a worktree off `C:\Users\owner\foundry-revamp\_base` (the OneDrive
   checkout cannot make worktrees). **Tested on a spare machine** (D7): a fourth Linux slot and, for
   the Windows parts, a Windows VM. Never on slot-1/2/3 or the live coordinator.
 - **The gate runs in parts** under the client's 60-minute pytest limit: `tests` without

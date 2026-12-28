@@ -122,7 +122,7 @@ def test_turning_users_on_needs_a_key_an_admin_and_https(env):
     assert st["https_running"] is False
 
 
-def test_signed_in_admin_reaches_the_pages_and_writes_need_csrf(env):
+def test_the_owner_reaches_the_pages_and_writes_need_csrf(env):
     c = env["c"]
     _admin(env)
     _on(env, allow_http_login=True)

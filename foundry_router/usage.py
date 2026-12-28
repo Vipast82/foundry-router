@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -403,9 +404,17 @@ class MeridianUsage:
         # of the exhausted buckets. While the source keeps serving that exact
         # reading, it's ignored (the window evidently isn't exhausted).
         self._contradicted: dict[str, tuple] = {}
+        self._limited_n: dict[str, int] = {}             # base_url -> 429 answers in a row
+        self._limited_until: dict[str, tuple] = {}       # base_url -> (deadline, what it said)
+        self._read_ts: dict[str, float] = {}             # base_url -> when it last answered
 
-    def clear_cache(self) -> None:
+    def clear_cache(self, limited: bool = False) -> None:
+        """Read again at the next look. `limited` (a person's own ask: "Refresh token" on the
+        Meridian panel, or signing in again there) also ends a wait after a 429; the router's
+        own refreshes leave that wait alone."""
         self._cache.clear()
+        if limited:
+            self._limited_until.clear()
 
     # -- oauth staleness alert (edge-triggered) -------------------------------
 
@@ -516,11 +525,41 @@ class MeridianUsage:
                         f"(quota endpoint reports no data); backing off ~{minutes} "
                         f"min or until a Claude call succeeds"}
 
-    async def snapshot(self, base_url: str, api_key: Optional[str] = None) -> dict:
+    # After the usage endpoint answered "too many requests" it is left alone for this long
+    # before the next read: 2 minutes, then 5, then 10 (v0.181.389). Before, the next read came
+    # 30 seconds later, every time, so a limited endpoint was asked again and again and the last
+    # good reading grew too old to use.
+    LIMITED_WAITS_S = (120, 300, 600)
+
+    # One reading serves everybody who asks for this long (v0.181.407); one that failed is tried
+    # again sooner. `fresh`: whoever needs a newer one.
+    READ_KEEP_S = 300
+    FAILED_KEEP_S = 30
+
+    async def snapshot(self, base_url: str, api_key: Optional[str] = None,
+                       fresh: Optional[float] = None) -> dict:
+        now = time.monotonic()
+        held = self._limited_until.get(base_url)
+        if held and now < held[0]:
+            # still asked to wait: what it said then, whatever dropped the cache meanwhile
+            return self._decorate(base_url, held[1])
         cached = self._cache.get(base_url)
-        if cached and time.monotonic() - cached[0] < 30:
+        if cached and now - cached[0] < (self.FAILED_KEEP_S if cached[1].get("fetch_error") else
+                                         self.READ_KEEP_S if fresh is None else fresh):
             return self._decorate(base_url, cached[1])
         snap = await self._fetch(base_url, api_key)
+        if re.search(r"\b429\b", str(snap.get("fetch_error") or "")):
+            n = self._limited_n[base_url] = self._limited_n.get(base_url, 0) + 1
+            wait = self.LIMITED_WAITS_S[min(n, len(self.LIMITED_WAITS_S)) - 1]
+            snap = {**snap, "retry_in_s": wait,
+                    "note": f"the usage endpoint asked to wait (HTTP 429); next read in "
+                            f"{wait // 60} min"}
+            self._limited_until[base_url] = (time.monotonic() + wait, snap)
+        else:
+            self._limited_n.pop(base_url, None)
+            self._limited_until.pop(base_url, None)
+        if not snap.get("fetch_error"):
+            self._read_ts[base_url] = time.time()
         self._cache[base_url] = (time.monotonic(), snap)
         return self._decorate(base_url, snap)
 
@@ -546,6 +585,7 @@ class MeridianUsage:
     def _decorate(self, base_url: str, snap: dict) -> dict:
         snap = self._apply_contradiction(base_url, snap)
         snap = self._apply_observed(base_url, snap)
+        snap = {**snap, "read_ts": self._read_ts.get(base_url)}
         alert_since = self._oauth_alert.get(base_url)
         return {**snap, "oauth_alert_since": alert_since} if alert_since else snap
 
@@ -730,7 +770,9 @@ class MeridianUsage:
 
 ANTHROPIC_API_PRICES = {
     # USD per 1M tokens: (input, output, cache read). Anthropic first-party rates
-    # (2026-10); cache writes are 1.25x input (5-minute TTL) or 2x (1-hour TTL).
+    # (2026-12-26); cache writes are 1.25x input (5-minute TTL) or 2x (1-hour TTL).
+    "claude-fable-5-2": (8.0, 40.0, 0.20), "claude-opus-5-6": (4.0, 20.0, 0.20),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10),
     "claude-fable-5-1": (10.0, 50.0, 0.25), "claude-fable-5": (10.0, 50.0, 1.0),
     "claude-opus-5-5": (4.0, 20.0, 0.20), "claude-opus-5": (5.0, 25.0, 0.50),
     "claude-opus-4-8": (5.0, 25.0, 0.50), "claude-opus-4-7": (5.0, 25.0, 0.50),
@@ -739,6 +781,21 @@ ANTHROPIC_API_PRICES = {
     "claude-sonnet-4-6": (3.0, 15.0, 0.30),
     "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4-5": (1.0, 5.0, 0.10),
 }
+# (a prompt above so many tokens, the prices then)
+ANTHROPIC_LONG_PRICES = {"claude-haiku-5-5": (100_000, (0.50, 2.50, 0.05))}
+
+
+UNKNOWN_AS = "claude-opus-5-5"
+
+
+def _price_name(model: str) -> str:
+    """The name in the price table: in full, or with a date behind it. A newer model is not the
+    older one whose name its own begins with."""
+    return re.sub(r"-(?:20\d{6}|latest)$", "", (model or "").split("@")[0].strip().lower())
+
+
+def anthropic_price(model: str) -> Optional[tuple]:
+    return ANTHROPIC_API_PRICES.get(_price_name(model))
 
 
 def anthropic_api_cost(model: str, prompt_tokens: int, cached_tokens: int,
@@ -747,11 +804,11 @@ def anthropic_api_cost(model: str, prompt_tokens: int, cached_tokens: int,
     the whole context (fresh + cache read + cache write, _anthropic_usage); with the
     router's automatic caching every uncached prompt token is written to the cache,
     so it is priced at the write rate (a slight over-estimate for the fresh tail).
-    An unknown model is priced as Opus 5.5 (the conservative side)."""
-    base = (model or "").split("@")[0]
-    pin, pout, pread = ANTHROPIC_API_PRICES.get(base) or next(
-        (v for k, v in ANTHROPIC_API_PRICES.items() if base.startswith(k)),
-        ANTHROPIC_API_PRICES["claude-opus-5-5"])
+    A model without a price here counts as Opus 5.5; the page names it (spend_alerts.py)."""
+    pin, pout, pread = anthropic_price(model) or ANTHROPIC_API_PRICES[UNKNOWN_AS]
+    over, more = ANTHROPIC_LONG_PRICES.get(_price_name(model), (0, ()))
+    if over and int(prompt_tokens or 0) > over:
+        pin, pout, pread = more
     write = pin * (2.0 if cache_ttl == "1h" else 1.25)
     cached = max(0, min(int(cached_tokens or 0), int(prompt_tokens or 0)))
     fresh = max(0, int(prompt_tokens or 0) - cached)
@@ -767,9 +824,10 @@ def estimate_cost_usd(meta: Optional[dict], prompt_tokens: int,
     "anthropic-api" backend (binfo) is priced from Anthropic's own rates with its
     cached tokens: the registry row is per model name and shared with Meridian."""
     if (binfo or {}).get("type") == "anthropic-api":
+        from .pool.caching import one_time       # (those are cached for five minutes)
         return anthropic_api_cost(model or (meta or {}).get("model_id") or "", prompt_tokens,
                                   cached_tokens, completion_tokens,
-                                  (binfo or {}).get("cache_ttl") or "1h")
+                                  "5m" if one_time() else (binfo or {}).get("cache_ttl") or "1h")
     if not meta:
         return 0.0
     # a price below 0 says "it varies" (OpenRouter's routers): never money back
@@ -1096,7 +1154,7 @@ class RequestLogger:
 
 _TIMEOUT_MARKERS = ("timed out", "timeout", "no output for", "stalled", "readtimeout")
 _DENIED_MARKERS = ("budget", "denied", "paused", "refused", "route_unavailable",
-                   "strict routing", "usage limit")
+                   "strict routing", "usage limit", "model list is fixed")
 
 
 def outcome_of(status: str, error: str = "") -> str:

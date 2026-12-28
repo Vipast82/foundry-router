@@ -93,7 +93,8 @@ What Foundry does with it:
 - **Stops using a model at 85%** of any window that covers it (Usage tab →
   "stop using at", or `subscription_usage.limit_pct`; per-backend
   `usage_limit_pct`). The guardrail denies it, so a Plan persona's cascade
-  moves to its next pinned model (e.g. Claude via Meridian), then local. It
+  moves to its next pinned model (e.g. Claude via Meridian), and to a local model only if
+  one is in its list. It
   resumes automatically once the window resets.
 - With several accounts of the same kind, the model stays usable while **any**
   account is under the limit (CLIProxyAPI rotates between them).
@@ -122,7 +123,8 @@ Put the GPT model in your Plan persona's paid cascade (Personas → `claude-clin
 - `model_allowlist`: add e.g. `gpt-5.5`
 - `pinned_models`: the order to try, e.g. `["claude-opus-4-8", "gpt-5.5"]`.
   Swap them to make GPT first. If the first is rate-limited or down,
-  Foundry moves to the next, then to local.
+  Foundry moves to the next. A local model answers after them only if it is on the persona's
+  list too ("Only these models" when that is set, else the pinned models).
 
 Then follow the hand-off workflow in `docs/CLINE.md` ("Escalation"). Start a
 **new** Plan task with the failing output and file paths, have the big model

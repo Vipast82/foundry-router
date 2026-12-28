@@ -65,6 +65,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import foundry_platform as _plat        # standard library only, beside this package
+from foundry_platform import keys as KEYS
 
 PROTOCOL = 1
 KINDS = ("official", "community")
@@ -923,7 +924,7 @@ class RelayServer:
         job = _job()
         try:
             p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, **kw)
+                                 stderr=subprocess.PIPE, env=KEYS.without(), **kw)
         except OSError as e:
             with self.lock:
                 self.sessions.pop(sid, None)

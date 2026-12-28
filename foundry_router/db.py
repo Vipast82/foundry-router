@@ -248,13 +248,13 @@ KILO_REVIEW_PERSONA = {
 
 # v0.181.382: the model behind the Owner agent in Kilo and OpenCode (owner_door.py,
 # docs/OWNER.md). Inserted whole, once, switched off: the owner turns it on when the Owner
-# agent is set up. Claude Sonnet, then GPT, then the local model (no allow-list and no
-# "refuse", so a call both paid models are denied goes to the local one).
+# agent is set up. Claude Sonnet, then GPT. Its pinned route is its model list
+# (persona_list.py, v0.181.387): when neither can answer, the request fails and says so.
 OWNER_SEED_TAG = "foundry-default:owner@1"
 OWNER_PERSONA = {
     "virtual_name": "Foundry-Owner",
     "description": "The Owner agent's model (Kilo's chat panel, OpenCode): runs the factory "
-                   "through the Owner tools. Claude Sonnet, then GPT, then the local model. "
+                   "through the Owner tools. Claude Sonnet, then GPT (its pinned route is its model list). "
                    "Switched off until the Owner agent is set up.",
     "benchmark_category": "coding",
     "local_bias_strength": "prefer_paid",
@@ -455,6 +455,7 @@ class Database:
         self._init_schema()
         self._migrate()
         self._fix_negative_costs()
+        self._forget_burst_speeds()
         self._seed_personas()
 
     # -- setup ----------------------------------------------------------------
@@ -476,6 +477,24 @@ class Database:
             self.execute("UPDATE models SET cost_per_1k_input=NULL, cost_per_1k_output=NULL, "
                          "relative_cost_tier=NULL WHERE cost_per_1k_input<0 OR cost_per_1k_output<0")
         self.kv_set("negative_costs_fixed", "1")
+
+    def _forget_burst_speeds(self) -> None:
+        """Once (v0.181.402): an answer that arrived in one go was taken for a very fast one, and
+        a model's average speed held it for good. The averages of models whose speed the router
+        works out itself start over; every call that is recorded stays as it is."""
+        if self.kv_get("burst_speeds_forgotten"):
+            return
+        try:
+            # (the newest calls only: the table has millions of rows on a busy router)
+            self.execute(
+                "UPDATE models SET eval_tps_avg=NULL, eval_samples=0, last_eval_tps=NULL, "
+                "decode_ms_avg=NULL, last_decode_ms=NULL WHERE id IN (SELECT model FROM "
+                "perf_samples WHERE id > (SELECT MAX(id) FROM perf_samples) - 20000 "
+                "AND timing_src='estimated')")
+        except sqlite3.OperationalError:                          # tried again at the next start
+            log.warning("could not start the average speeds over", exc_info=True)
+            return
+        self.kv_set("burst_speeds_forgotten", "1")
 
     def _migrate(self) -> None:
         """Additive column migrations. schema.sql's CREATE TABLE IF NOT EXISTS
@@ -590,6 +609,13 @@ class Database:
             ("perf_samples", "first_token_at", "TEXT"),
             ("perf_samples", "prev_reply_at", "TEXT"),
             ("perf_samples", "clock_diff_ms", "REAL"),
+            # v0.181.403: tokens written to the prompt cache, and the conversation (a hash)
+            ("perf_samples", "cache_write_tokens", "INTEGER"),
+            ("perf_samples", "conversation", "TEXT"),
+            # v0.181.406: the size of the conversation where the server counted more than one
+            # call as one, and whether the answer came as a stream
+            ("perf_samples", "context_tokens", "INTEGER"),
+            ("perf_samples", "streamed", "INTEGER"),
             # time the call waited in Foundry for a backend stream / queue
             # slot before it was sent (router time, not server wait)
             ("perf_samples", "queue_ms", "REAL"),
@@ -623,8 +649,8 @@ class Database:
             ("personas", "output_style", "TEXT"),
             # Hard candidate restriction (JSON list of model ids). Empty/NULL =
             # no restriction (brain picks from all). One id locks the persona to
-            # it; a few ids limit the brain's choice to that set. Filtered in
-            # agent._filter_model_allowlist with a degrade-to-full safety valve.
+            # it; a few ids limit the brain's choice to that set. A persona with
+            # a list never answers from outside it (persona_list.py, v0.181.387).
             ("personas", "model_allowlist", "TEXT"),
             # Per-persona reasoning effort (thinking level). Empty/NULL = fall
             # through to the global agent_brain.reasoning_effort. One of
@@ -914,7 +940,7 @@ class Database:
         self.kv_set("persona_seed_v12_owner", now)
         self.log_event("info", "main",
                        "persona seed v12: " + ("added Foundry-Owner, switched off (claude-sonnet-5-5, "
-                                               "then gpt-6.1-sol, then the local model)"
+                                               "then gpt-6.1-sol)"
                                                if added else "Foundry-Owner already exists; "
                                                "left unchanged"))
 

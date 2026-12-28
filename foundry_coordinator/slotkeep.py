@@ -94,7 +94,8 @@ _NO_WINDOW = _plat.NO_WINDOW
 # v0.181.376: studio-reopen says when Rojo did not restart; an option without its value ends; the
 # installer starts again what it stopped
 # v0.181.379: an https router with a trusted certificate needs no fingerprint (the installer, slot keys)
-WINDOWS_SCRIPTS_RELEASE = "0.181.379"
+# v0.181.388: slot-checkout installs the tools the game's rokit.toml pins whenever that list moved
+WINDOWS_SCRIPTS_RELEASE = "0.181.388"
 REPAIR_HINT = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle "
                "(with -StudioUser again if it runs Studio gates)")
 # v0.181.355 (slot upgrade): with [automation] slot_auto_upgrade on, an idle remote Windows slot
@@ -1992,7 +1993,9 @@ def view(c, P) -> dict:
             row["sync_refused"] = unsynced[sid][:400]
         disk, fnd = st.get("disk") or {}, st.get("foundry") or {}
         if disk.get("pct") is not None:
-            row.update(disk_pct=disk["pct"], free_gb=disk.get("free_gb"))
+            # v0.181.411: total and when it was read, for the router's Storage page
+            row.update(disk_pct=disk["pct"], free_gb=disk.get("free_gb"), total_gb=disk.get("total_gb"),
+                       disk_at=st.get("read_ts"))
         if fnd.get("version") or fnd.get("head"):
             row["foundry"] = fnd.get("version") or fnd.get("head")
             if fnd.get("version") and fnd["version"] != mine:

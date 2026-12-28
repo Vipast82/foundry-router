@@ -270,10 +270,12 @@ def test_plan_from_a_generic_task_spec():
     assert A.plan_from_spec(s3).needs == ["backend"]
 
 
-AU_PLANS = r"C:\Roblox\AnimalUprising\docs\progress"
+# v0.181.392: only the checkout AU_REPO names: its plans are what its sprints are editing
+AU_PLANS = os.path.join(os.environ["AU_REPO"], "docs", "progress") if os.environ.get("AU_REPO") else ""
 
 
-@pytest.mark.skipif(not os.path.isdir(AU_PLANS), reason="the AU repo is not on this machine")
+@pytest.mark.skipif(not (AU_PLANS and os.path.isdir(AU_PLANS)),
+                    reason="no AU checkout named by AU_REPO")
 def test_smoke_every_real_au_plan_parses_read_only():
     import glob
     seen = {}

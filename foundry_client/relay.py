@@ -141,7 +141,34 @@ class Relay:
                 "config_problems": list(st.get("config_problems") or []),
                 "events": list(st.get("events") or [])[-10:],
                 "specs": _saved_specs(),
+                # v0.181.407: whether this client tells the owner when the router is down
+                **self._router_watch(),
+                # v0.181.411: this machine's disks and what takes the room (disk.py)
+                **self._disk(),
+                # v0.181.414: the old update copies, and which of them may go (cleanup.py)
+                **self._cleanup(),
                 "sent_ts": self.clock()}
+
+    def _disk(self) -> dict:
+        try:
+            return {"disk": self.mgr.disk.beat()} if hasattr(self.mgr, "disk") else {}
+        except Exception as e:                                   # noqa: BLE001
+            self.log(f"relay: the disks could not be read: {type(e).__name__}")
+            return {}
+
+    def _cleanup(self) -> dict:
+        try:
+            return {"cleanup": self.mgr.cleanup.beat()} if hasattr(self.mgr, "cleanup") else {}
+        except Exception as e:                                   # noqa: BLE001
+            self.log(f"relay: the old update copies could not be listed: {type(e).__name__}")
+            return {}
+
+    def _router_watch(self) -> dict:
+        try:
+            return {"router_watch": self.mgr.router_watch.beat()} if hasattr(self.mgr, "router_watch") else {}
+        except Exception as e:                                   # noqa: BLE001
+            self.log(f"relay: the router watch has no answer: {type(e).__name__}")
+            return {}
 
     def heartbeat(self) -> dict:
         out = self._post("/v1/foundry/telemetry/heartbeat", self.beat_payload())
@@ -150,6 +177,11 @@ class Relay:
                        "server_version": out.get("server_version")}
         if out.get("compat") in ("warn", "refuse") and out.get("compat_reason"):
             self.log(f"relay: router says {out['compat']}: {out['compat_reason']}")
+        if hasattr(self.mgr, "router_watch"):
+            try:                         # (orders are fetched after this, whatever comes of it)
+                self.mgr.router_watch.take(out.get("alert_place"))
+            except Exception as e:                               # noqa: BLE001
+                self.log(f"relay: the router's ntfy was not stored: {type(e).__name__}")
         return out
 
     # ---------------------------------------------------------------- actions

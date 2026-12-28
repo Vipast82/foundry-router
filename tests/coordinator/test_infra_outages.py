@@ -220,9 +220,9 @@ def test_progress_near_the_session_timeout_wraps_up_free(tmp_path):
             break
     t = c.store.task("game", "T1")
     assert t["state"] == S.COMPLETE, (t["state"], t["next_action"])
-    assert len(k.aborts) == 1
+    assert not k.aborts                                        # asked, not cut off (v0.181.415)
     [w] = events(c, "timeout_wrapup")
-    assert w["timeout"] == 20 and "HEAD moved" in w["progress"]
+    assert w["timeout"] == 20 and "HEAD moved" in w["progress"] and w["asked"] is True
     assert sum("is stopped at the limit" in p for p in prompts) == 1
     assert [s["attempt"] for s in k.starts] == [1, 1]          # the handoff was free
     assert any("timeout wrap-up" in h["why"] for h in events(c, "context_handoff"))
@@ -411,8 +411,103 @@ def test_lead_context_guard_asks_for_the_report(lead_env, monkeypatch):
     assert case["state"] == "RESUMING"                       # the wrap-up report was used
     acts = lm.actions(case["case_id"])
     assert any(a["kind"] == "context_wrapup" for a in acts)
-    sid = e["P"].client.starts[0]["session_id"]
-    assert sid in e["fake"].aborts and len(e["P"].client.starts) == 1
+    # asked while it worked: not cut off (v0.181.415), and one session did it all
+    assert not e["fake"].aborts and len(e["P"].client.starts) == 1
+
+
+class _Always(dict):
+    def get(self, key, default=None):            # the guard looks at every poll
+        return default
+
+
+def _full_lead(e, monkeypatch, on_prompt, size=5000, hard=10 ** 9):
+    lm, clk = _lead(e)
+    lm._ctx_guard_ts = _Always()
+    monkeypatch.setattr(CW, "wrapup", lambda P, persona: 1000)
+    monkeypatch.setattr(CW, "hard_stop", lambda P, persona: hard)
+    monkeypatch.setattr(CW, "context_of", lambda tr: size)
+    e["fake"].on_prompt = on_prompt
+    return _drive(e, open_case(e), state_is("RESUMING", "DEFERRED", "NEEDS_VICTOR"), clk,
+                  step_s=0.02, limit=200)
+
+
+@pytest.mark.parametrize("hard,step_s", [(10 ** 9, 0.1), (4000, 600)],
+                         ids=["its step does not end", "the hard stop line"])
+def test_a_lead_that_does_not_read_the_request_is_stopped_and_asked_again(
+        lead_env, monkeypatch, hard, step_s):
+    e, seen = lead_env, []
+    monkeypatch.setattr(CW, "STEP_S", step_s)
+
+    def on_prompt(f, sid, text):
+        seen.append((sid in f.aborts, text))
+        if "The coordinator stopped your last step" in text:
+            f.finish(sid, reply(report()))
+        else:
+            f.set_status(sid, "busy")            # the request waits behind the running step
+    case = _full_lead(e, monkeypatch, on_prompt, hard=hard)
+    assert case["state"] == "RESUMING" and len(e["fake"].aborts) == 1
+    assert [a for a, _ in seen] == [False, False, True] and CW.ASK in seen[1][1]
+    assert len(e["P"].client.starts) == 1
+
+
+def test_a_lead_that_read_the_request_but_gives_no_report_is_deferred(lead_env, monkeypatch):
+    e, seen = lead_env, []
+
+    def on_prompt(f, sid, text):
+        seen.append(text)
+        if CW.ASK in text:
+            f.finish(sid, "I looked at the logs.")
+        else:
+            f.set_status(sid, "busy")
+    case = _full_lead(e, monkeypatch, on_prompt)
+    assert case["state"] == "DEFERRED" and len(seen) == 2 and not e["fake"].aborts
+    call = next(a for a in e["lm"].actions(case["case_id"]) if a["kind"] == "lead_call")
+    assert "wrap-up ended without a" in call["result"]
+
+
+def test_a_usage_alarm_is_not_the_time_a_lead_needs_for_its_step(lead_env, monkeypatch):
+    e = lead_env
+    lm, clk = _lead(e)
+    lm._ctx_guard_ts = _Always()
+    monkeypatch.setattr(CW, "wrapup", lambda P, persona: 1000)
+    monkeypatch.setattr(CW, "hard_stop", lambda P, persona: 10 ** 9)
+    monkeypatch.setattr(CW, "context_of", lambda tr: 5000)
+    e["fake"].on_prompt = lambda f, sid, text: f.set_status(sid, "busy")
+    case = open_case(e)
+
+    def call():
+        return next((a for a in lm.actions(case["case_id"]) if a["kind"] == "lead_call"), None)
+    _drive(e, case, lambda c: ((call() or {}).get("detail") or {}).get("ctx_wrapup"), clk)
+    a = call()
+    d, sid = a["detail"], e["P"].client.starts[0]["session_id"]
+    assert d["ctx_wrapup"]["stage"] == "asked"
+
+    def look(held):
+        lm._lead_context_guard(e["P"], case, a["op_key"], {**d, "usage_held_s": held}, sid, "L",
+                               e["P"].profile.workspace, clk() + 3600, "lead")
+        return len(e["fake"].aborts)
+    assert look(3500.0) == 0 and look(0.0) == 1
+
+
+def test_a_lead_that_cannot_be_asked_is_stopped_as_before(lead_env, monkeypatch):
+    e, seen = lead_env, []
+    real, sent = e["P"].client.prompt, []
+
+    def prompt(sid, text, **kw):
+        if CW.ASK in text:
+            sent.append(sid)
+            raise OSError("connection reset")
+        return real(sid, text, **kw)
+    monkeypatch.setattr(e["P"].client, "prompt", prompt)
+
+    def on_prompt(f, sid, text):
+        seen.append(text)
+        if "The coordinator stopped your last step" in text:
+            f.finish(sid, reply(report()))
+        else:
+            f.set_status(sid, "busy")
+    case = _full_lead(e, monkeypatch, on_prompt)
+    assert case["state"] == "RESUMING" and len(sent) == 1 and len(e["fake"].aborts) == 1
 
 
 def test_write_access_lead_timeout_defaults_to_90(tmp_path):

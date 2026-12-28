@@ -203,3 +203,14 @@ def test_full_admin_opens_no_unlisted_route():
     assert T._admin_path_problem("/admin/api/bench/run", "POST") == ""
     for undone in ("snapshots/3/restore", "recall/clear", "bench/delete", "data/clear"):
         assert T.IRREVERSIBLE.search("/admin/api/" + undone)       # always a card
+
+
+@pytest.mark.parametrize("path", ["alerts.ways", "alerts.ways.mail.to", "alerts.ways.phone.webhook_url",
+                                  "alerts.page_url", "alerts"])
+def test_a_chat_does_not_change_who_gets_the_alerts(path):
+    assert T.config_reason(path, "x") and not T.config_reason("alerts.digest_hour", 7)
+
+
+@pytest.mark.parametrize("what", ["alerts/ntfy", "alerts/arrived", "alerts/read", "usage-guard/read"])
+def test_a_chat_does_not_answer_for_the_person_who_gets_the_alerts(what):
+    assert T._admin_path_problem("/admin/api/" + what, "POST")

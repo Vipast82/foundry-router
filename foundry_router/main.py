@@ -47,6 +47,7 @@ from .tools.mcp_client import MCPManager
 from .agents import AgentManager
 from .facade.mcp_aggregator import MCPAggregator
 from .tools.sync import ToolRegistry
+from . import self_update as _self_update
 from .ui import router as ui_router
 from .cliproxy_usage import CliproxyUsage
 from .usage import MeridianUsage
@@ -164,7 +165,7 @@ class Services:
                                backend_kind=_backend_kind)
         _usage.set_subscription_rates(lambda: self.config_store.config.perf.subscription_rates)
         self.brain = BrainClient(cfg.agent_brain, self.http, db=db)
-        self.brain.capture = self.capture
+        self.brain.capture, self.brain.held = self.capture, self._brain_held
         self.research = ResearchAgent(
             cfg.registry.research, db, self.registry, self.mcp,
             llm=self._research_llm, available_models=lambda: list(_all_models(self.pool)))
@@ -203,7 +204,14 @@ class Services:
         self.control = ControlCenter(db, secrets_fn=lambda: secret_values(self))
         # stack-down alert, alert policy, webhook push and the daily digest
         from .alerts import AlertService
-        self.alerts = AlertService(self.control, lambda: self.config_store.config.alerts)
+        from .alert_ways import password_of
+        self.alerts = AlertService(self.control, lambda: self.config_store.config.alerts,
+                                   password=lambda way: password_of(self, way))
+        from .spend_alerts import SpendAlerts
+        self.spend_alerts = SpendAlerts(self)
+        from .usage_guard import UsageGuard                      # v0.181.403
+        self.usage_guard = UsageGuard(self)
+        self.ledger.usage_hold = self.usage_guard.holds_call
         from .automation_store import AutomationStore
         self.automation = AutomationStore(db)
         # the central secret store: its own file beside the DB, locked until the
@@ -216,6 +224,12 @@ class Services:
         self.machines = Machines(db)
         self.config_store.on_saved = getattr(self.config_store, "on_saved", [])
         self.config_store.on_saved.append(keys_saved(self))
+        self.config_store.on_saved.append(self.usage_guard.saved)
+        from . import connections                                # v0.181.406
+        self.config_store.on_saved.append(connections.saved(self))
+        self.config_history.tell_connections()
+        self.config_store.owner_cutoffs = self.usage_guard.owner_cutoffs
+        self.config_store.keys_open = self.usage_guard.keys_open
         # the slot pool (plan 8.2): Assign to finishes a move on the coordinator's slot_release
         from .slot_pool import install as install_slot_pool
         install_slot_pool(self)
@@ -453,10 +467,14 @@ class Services:
         except Exception:                                          # noqa: BLE001
             log.exception("filling persona backends failed")
 
+    def _brain_held(self, cfg) -> str:
+        from .connections import router_model_held
+        return router_model_held(self.pool, cfg)
+
     def rebuild_brain(self) -> None:
         self.brain = BrainClient(self.config_store.config.agent_brain, self.http,
                                  db=self.db)
-        self.brain.capture = self.capture
+        self.brain.capture, self.brain.held = self.capture, self._brain_held
         self.agent.brain = self.brain
         # New brain config — invalidate the health snapshot (unknown until the
         # next probe reflects the new endpoint/model).
@@ -506,6 +524,7 @@ class Services:
             asyncio.create_task(self._server_samples_loop()),
             asyncio.create_task(self._control_watchdog_loop()),
             asyncio.create_task(self.health.loop()),
+            asyncio.create_task(_self_update.loop(self)),
         ]
         # The slow, network-bound start-up work (agent probes, MCP handshakes,
         # context lengths) must not hold the port closed: it runs after the app
@@ -567,9 +586,19 @@ class Services:
                     except Exception:
                         log.exception("the goals check failed")
                 try:
-                    await asyncio.to_thread(self.alerts.tick)
+                    await asyncio.to_thread(self.spend_alerts.tick)
+                except Exception:
+                    log.exception("the look at paid calls failed")
+                try:
+                    # (sent from a thread of its own: a server that hangs holds up nothing here)
+                    await asyncio.to_thread(self.alerts.tick, False)
+                    self.alerts.send_soon()
                 except Exception:
                     log.exception("alerts tick failed")
+                try:
+                    await self.usage_guard.tick()
+                except Exception:
+                    log.exception("the usage check failed")
                 if n % 4 == 0:
                     try:
                         from . import slot_pool                   # v0.181.375: a move that waits
@@ -694,11 +723,21 @@ class Services:
             except Exception:
                 log.exception("storage check failed")
             try:
+                # v0.181.411: today's reading of every machine's disk, and the alerts about them
+                from . import disks
+                await asyncio.to_thread(disks.tick, self)
+            except Exception:
+                log.exception("the machines' disks could not be looked at")
+            try:
                 from . import training_prep
-                if training_prep.due(self):
+                # v0.181.397: folders of builds that never finished go first; then records
+                # are taken in, and a version is written when one is due and fits
+                await asyncio.to_thread(training_prep.tidy, self)
+                todo = await asyncio.to_thread(training_prep.plan, self)
+                if todo["go"]:
                     # its own process; v0.181.340: off the loop (the leave-out list reads
                     # the captured rows of the users' sessions first)
-                    await asyncio.to_thread(training_prep.start, self)
+                    await asyncio.to_thread(training_prep.start, self, todo["build"])
             except Exception:
                 log.exception("training dataset preparation check failed")
             try:
@@ -838,11 +877,11 @@ class Services:
                 continue
             await asyncio.sleep(max(30, interval))
             try:
-                for s in getattr(self.pool, "backends_of_type",
-                                 lambda t: [])("anthropic-compatible"):
-                    # snapshot's 30s cache is far shorter than any sane poll
-                    # interval, so this always reaches the endpoint.
-                    await self.meridian_usage.snapshot(s.config.url, s.config.api_key)
+                from .usage_stop import claude_backends, usage_root
+                for s in claude_backends(self):
+                    # nobody else's reading within this interval: then it reaches the endpoint
+                    await self.meridian_usage.snapshot(usage_root(s.config.url), s.config.api_key,
+                                                       fresh=0.9 * interval)
             except Exception:
                 log.exception("quota poll loop error")
 
@@ -897,7 +936,11 @@ def create_app(config_path: Optional[Path] = None,
     _fastjson.install()
     # a restore staged from a backup (backup.py) goes in place before anything is opened
     from . import backup as _backup
+    from . import self_update as _self_update
+    from . import usage_stop as _usage_stop
     _data = Path(database_path).parent if database_path else data_dir()
+    _file = Path(database_path or (_data / "foundry.sqlite"))
+    _before, _again = _backup.before_restore(_data, _file, Path(config_store.path))
     try:
         restored = _backup.apply_pending(_data, Path(config_store.path).parent)
     except Exception:                                            # noqa: BLE001
@@ -909,8 +952,25 @@ def create_app(config_path: Optional[Path] = None,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     db = Database(database_path or (data_dir() / "foundry.sqlite"))
+    if restored or _again:                       # (again: the start that restored was cut off right after)
+        _stops = _before["stops"]
+        _usage_stop.put_back(db, _stops)         # v0.181.403: a restore ends no usage stop
+        if any(k.startswith("stop:") for k, _ in _stops) and not cfg.usage_guard.enabled:
+            config_store.save(lambda raw: raw.setdefault("usage_guard", {}).update(enabled=True))
+        _usage_stop.keep_paid(config_store, _stops, _before["paid"])     # v0.181.406
+        _self_update.after_restore(config_store, db, _before["by_itself"])
+    _backup.before_restore_done(_data)
+    try:
+        kept = _usage_stop.keep_limits(config_store, db, _data)  # v0.181.404: over an update
+    except Exception:                                            # noqa: BLE001
+        logging.getLogger("foundry_router").exception("the usage limits from before the update")
+        kept = ["they could not be compared: look at Alerts & digest, Usage safeguards"]
     services = Services(config_store, db)
     services.restored_from = restored
+    if kept:
+        services.control.raise_alert(
+            f"usage_limits_kept:{__version__}:{int(time.time())}", "usage", "warning",
+            "The usage limits from before the update were put back", "; ".join(kept)[:900], {})
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -952,6 +1012,13 @@ def create_app(config_path: Optional[Path] = None,
     # proxy reports (Access → Secrets → Transport); nothing changes while none is set.
     from .proxy_trust import ProxyTrustMiddleware
     app.add_middleware(ProxyTrustMiddleware, get_config=lambda: config_store.config)
+
+    from .usage_stop import UsageLimitRefused
+
+    @app.exception_handler(UsageLimitRefused)
+    async def _limit_refused(request, exc):                      # v0.181.403
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"error": str(exc), "code": exc.code}, status_code=403)
 
     @app.exception_handler(Exception)
     async def _unhandled(request, exc):
@@ -1005,6 +1072,15 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(slot_pool_router)
     from .slot_access import router as slot_access_router
     app.include_router(slot_access_router)
+    # the live dashboard's one answer (dash.py, v0.181.402)
+    from .dash import router as dash_router
+    app.include_router(dash_router)
+    # what its detail pages ask for (dash_deep.py, v0.181.408)
+    from .dash_deep import router as dash_deep_router
+    app.include_router(dash_deep_router)
+    # its saved layouts and what holds for every browser (v0.181.402)
+    from .dash_store import router as dash_store_router
+    app.include_router(dash_store_router)
     # Access → Agent assignments and the lease API (agent_leases.py; plan 8.3, v0.181.309)
     from .agent_leases import router as agent_leases_router
     app.include_router(agent_leases_router)
@@ -1018,6 +1094,9 @@ def create_app(config_path: Optional[Path] = None,
     # Fleet → Setup → Releases and the open release source (releases.py; phase 8 R1, v0.181.357)
     from .releases import router as releases_router
     app.include_router(releases_router)
+    # Overview -> Update (self_update.py, v0.181.404)
+    from .self_update import router as update_router
+    app.include_router(update_router)
     # Access → Users, /ui/login and /auth/* (users.py; plan 10.1-10.2, v0.181.315)
     from .users import router as users_router
     app.include_router(users_router)

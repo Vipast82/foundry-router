@@ -257,7 +257,11 @@ def blockers(c, P) -> list:
         row = _row(c, pid, t, now)
         d = t.get("data") or {}
         out.append({**row, "holds_up": held[:12], "holds_up_n": len(held),
-                    "waits_itself": bool(d.get("auto_heal") or d.get("hold")),
+                    # v0.181.391: a crash guard's hold kept by retry_after_upgrade = false
+                    # waits for the owner (selfheal._hold_kept)
+                    "waits_itself": bool(d.get("auto_heal") or (
+                        d.get("hold") and not (isinstance(d.get("hold"), dict)
+                                               and d["hold"].get("kept") == "off"))),
                     "lead_case": str(d.get("recovery_case") or "")})
     out.sort(key=lambda r: (-r["holds_up_n"], -(r["minutes"] or 0)))
     return out

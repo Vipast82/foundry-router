@@ -50,6 +50,11 @@ class TrackError(ValueError):
     pass
 
 
+# A lane's first checkout of a large game (19 GB, 16 of them evidence) took 4.5 to 5.5 minutes;
+# 300 s cut four of eight starts short although the folder was whole (v0.181.388).
+WORKTREE_ADD_TIMEOUT_S = 3600
+
+
 def _git(cwd: str, *args, check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess:
     from ..adapters.git import git_env
     # track worktrees sit one level under the workspace: core.longpaths (see git_env)
@@ -232,11 +237,59 @@ class TrackManager:
     def writer_slots(self, P, t: Optional[dict] = None) -> range:
         """Writer slots this task may take: the main checkout any of 0..n-1, a
         track 1..n-1 (the main sprint is counted first)."""
-        n = self.max_agents()
+        lent = self.waiting_in_a_gate()
+        if self.agents_running(lent) >= self.max_agents():
+            # by count, not by seat number: a sprint that took a seat past the cap while
+            # another waited in its gate is counted too once that one is back at work, or
+            # once max_agents_skip_gate_waits is switched off
+            return range(0)
+        n = self.max_agents() + lent
         return range(1, n) if self.is_track(P) else range(0, n)
 
-    def agents_running(self) -> int:
-        return len([l for l in self.store.locks() if l["resource"].startswith("writer:")])
+    def agents_running(self, lent: Optional[int] = None) -> int:
+        """Sprints counted against max_agents: every one that holds a writer seat, less those
+        that wait in their gate where the project does not count them (waiting_in_a_gate)."""
+        held = len([l for l in self.store.locks() if l["resource"].startswith("writer:")])
+        return max(0, held - (self.waiting_in_a_gate() if lent is None else lent))
+
+    def _skips_gate_waits(self, pid: str) -> bool:
+        """[automation] max_agents_skip_gate_waits of the project; what cannot be read is off."""
+        P = self.c.projects.get(pid)
+        try:
+            return P is not None and self.setting(P, "max_agents_skip_gate_waits") is True
+        except Exception:                                         # noqa: BLE001
+            return False
+
+    def waiting_in_a_gate(self) -> int:
+        """Writer seats that are not counted against max_agents because their sprint waits
+        for the Studio run its session asked for (the run is under way, or it waits for
+        Studio or a slot). 0 unless the sprint's own project has [automation]
+        max_agents_skip_gate_waits on (v0.181.395, off by default): with it off such a sprint
+        is counted like any other. The one place that reads the setting: writer_slots,
+        agents_running, slotfill, the status and the engine's notes all ask here.
+
+        With it on another sprint may start meanwhile (v0.181.389). The waiting sprint keeps
+        its seat: when its run is back it goes on at once, so for a while more than max_agents
+        sessions can be at work, by at most the number of runs that came back; no new sprint
+        starts until the count is under max_agents again (writer_slots gives no seat while it
+        is not). That also makes a change of the setting safe: switched off with more sprints
+        at work than max_agents, nothing is stopped and nothing new starts until the count is
+        under it. With max_agents 1 the main checkout's next sprint too waits for a track that
+        started during a gate."""
+        n = 0
+        for l in self.store.locks():
+            if not l["resource"].startswith("writer:") or \
+                    not self._skips_gate_waits(l["project_id"]):
+                continue
+            try:
+                t = self.store.task(l["project_id"], l["task_id"]) or {}
+            except Exception:                                     # noqa: BLE001
+                continue
+            calls = (t.get("data") or {}).get("studio_calls") or {}
+            if t.get("state") == S.IMPLEMENTING and isinstance(calls, dict) and (
+                    calls.get("run") or calls.get("pending")):
+                n += 1
+        return n
 
     # ------------------------------------------------------------------ track projects
 
@@ -512,6 +565,53 @@ class TrackManager:
                                  detail={"track": row["name"], "error": str(e)[:300]})
         return dst if os.path.isfile(dst) else ""
 
+    @staticmethod
+    def _whole_or_raise(path: str, branch: str, after: str = "") -> None:
+        """A track folder that is there already is taken only when its checkout is whole: it
+        is on the track's branch, git is not still writing it (no index lock), and no tracked
+        file is missing. A folder of holes alone is finished; anything else raises and says
+        what to do."""
+        say = (after + ": ") if after else ""
+        try:
+            TrackManager._whole(path, branch, say)
+        except subprocess.TimeoutExpired:
+            raise TrackError(f"{say}git did not finish reading {path} in time. Start the track "
+                             "again; if that keeps happening, remove the folder (`git worktree "
+                             "remove --force`) first") from None
+
+    @staticmethod
+    def _whole(path: str, branch: str, say: str) -> None:
+        r = _git(path, "rev-parse", "--abbrev-ref", "HEAD", check=False)
+        if r.returncode != 0 or r.stdout.strip() != branch:
+            raise TrackError(f"{say}{path} is not a finished checkout of {branch} "
+                             f"({(r.stderr or r.stdout).strip()[:200] or 'no HEAD'}). Remove the "
+                             "folder (`git worktree remove --force`) and start the track again")
+        gd = _git(path, "rev-parse", "--git-dir", check=False).stdout.strip()
+        if gd and os.path.exists(os.path.join(gd if os.path.isabs(gd) else os.path.join(path, gd),
+                                              "index.lock")):
+            raise TrackError(f"{say}git is still writing {path} (index.lock). Wait for it and "
+                             "start the track again: the folder is taken once it is whole. If "
+                             "no git is at work there, remove the folder (`git worktree remove "
+                             "--force`) and start again")
+        st = _git(path, "status", "--porcelain=v1", "-z", "--untracked-files=no", check=False,
+                  timeout=600)
+        if st.returncode != 0:
+            raise TrackError(f"{say}{path} could not be read: {(st.stderr or '').strip()[:200]}")
+        rows = [x for x in st.stdout.split("\0") if x]
+        # a file is missing when the folder does not hold it (second letter D) or the index
+        # says it is deleted; only rows that are nothing but that are a checkout cut short
+        holes = [x for x in rows if x[:2] in (" D", "D ")]
+        gone = [x for x in rows if x[1:2] == "D" or x[:2] == "D "]
+        if not gone:
+            return
+        if len(holes) == len(rows):                 # nothing but holes: finish the checkout
+            fin = _git(path, "reset", "-q", "--hard", check=False, timeout=WORKTREE_ADD_TIMEOUT_S)
+            if fin.returncode == 0:
+                return
+        raise TrackError(f"{say}the checkout of {path} is not whole ({len(gone)} file(s) missing"
+                         + ("" if len(holes) == len(rows) else ", and it holds changed files")
+                         + "). Remove the folder and start the track again")
+
     def create(self, P, name: str, sprints: list[str], needs: Optional[list[str]] = None,
                actor: str = "operator", kind: str = "parallel", slot: str = "") -> dict:
         """Create the worktree + branch and register the track (state planned). `slot`: a
@@ -574,14 +674,20 @@ class TrackManager:
         if os.path.exists(path):
             if tip and os.path.isdir(os.path.join(path, ".git")) or os.path.isfile(
                     os.path.join(path, ".git")):
-                pass                                               # a crashed create: adopt
+                # a create that was cut short: adopt it, when its checkout is whole
+                self._whole_or_raise(path, branch)
             else:
                 raise TrackError(f"{path} exists and is not a track worktree")
         else:
-            if tip:
-                _git(P.profile.workspace, "worktree", "add", path, branch)
-            else:
-                _git(P.profile.workspace, "worktree", "add", "-b", branch, path, base)
+            add = (("worktree", "add", path, branch) if tip
+                   else ("worktree", "add", "-b", branch, path, base))
+            try:
+                _git(P.profile.workspace, *add, timeout=WORKTREE_ADD_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                # git may have finished the checkout all the same (the limit ends the wait,
+                # not always the work): a whole folder is taken, anything else says why
+                self._whole_or_raise(path, branch, f"git worktree add did not finish in "
+                                                   f"{WORKTREE_ADD_TIMEOUT_S // 60} minutes")
         data = {"created_ts": self.clock()}
         if slot:
             data["slot"] = slot
@@ -1045,7 +1151,7 @@ class TrackManager:
         calls = getattr(self.c, "studio_calls", None)
         for tid in sprints:
             try:
-                busy = bool(calls is not None and calls.active(P, tid))
+                busy = bool(calls is not None and getattr(calls, "running", calls.active)(P, tid))
             except Exception:                                     # noqa: BLE001
                 busy = False
             if busy:
@@ -1481,6 +1587,7 @@ class TrackManager:
         return {"max_agents": self.max_agents(),
                 "max_agents_override": getattr(self.c, "max_writers_override", None),
                 "agents_running": self.agents_running(),
+                "waiting_in_a_gate": self.waiting_in_a_gate(),
                 "main": {"sprint": self.main_running_sprint(P), "quiescent": quiet, "why": why},
                 "tracks": rows, "studio": self.resources.studio_view(P),
                 "lane_tunnels": tunnels}

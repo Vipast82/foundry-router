@@ -61,7 +61,7 @@ def test_a_file_only_in_the_structured_content_is_still_handled():
 
 
 def test_the_file_type_decides_what_is_media():
-    hosts = {"192.168.0.115"}
+    hosts = {"192.0.2.115"}
     lua, png_noext = f"{MG}/game/vehicles/car_1.lua", f"{MG}/game/image/thumb?id=7"
     text = f"lua: {lua}\npreview_png: {png_noext}\nfake_png: {MG}/game/x/fake.png"
     mimes = {lua: "text/x-lua", png_noext: "image/png", f"{MG}/game/x/fake.png": "application/json"}

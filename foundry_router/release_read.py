@@ -1182,7 +1182,7 @@ def _chat() -> bool:
     return bool(cur.get("internal") or cur.get("full_admin_chat"))
 
 
-MODEL_SCOPES = {"inference", "media"}
+MODEL_SCOPES = {"inference", "media", "owner"}
 
 
 def _has_key(svc) -> bool:

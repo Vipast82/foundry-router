@@ -149,13 +149,16 @@ async def call_frontier(svc, cfg: dict, persona: dict, conversation_key: str,
     avail = set(svc.pool.available_models())
     for m in models:
         if m not in avail:
-            reasons.append(f"{m}: not available")
+            from .connections import why_held
+            reasons.append(f"{m}: not available{why_held(svc.pool, m)}")
             continue
         info = svc.pool.backend_info(m)
         v = await svc.guardrails.check_paid_call(m, info, svc.registry.get(m),
                                                  RequestGuardState(), eff)
         if not v.allowed:
             reasons.append(f"{m}: {v.reason}")
+            if getattr(v, "code", "") == "usage_hold":   # v0.181.403: a stopped call goes to no other model
+                break
             continue
         try:
             from . import capture as _capture

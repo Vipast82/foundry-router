@@ -15,14 +15,17 @@ Backups carry this file inside their encrypted archive (backup.py).
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+
+log = logging.getLogger(__name__)
 
 FILE = "provider-keys.env"
 NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
@@ -176,9 +179,22 @@ async def list_keys(request: Request):
             "file": str(path_for(_dir(svc)))}
 
 
-async def _apply(svc) -> None:
-    """Re-expand ${NAME} in the config and rebuild the backends, so a new key works now."""
-    svc.config_store.reexpand()
+async def _apply(svc, name: str, before: Optional[str]) -> None:
+    """Re-expand ${NAME} in the config and rebuild the backends, so a new key works now. When the
+    configuration does not take the value, the key is what it was before."""
+    try:
+        svc.config_store.reexpand()
+    except Exception as e:
+        if not before:
+            clear(_dir(svc), name)
+        else:
+            set_value(_dir(svc), name, before)
+        svc.config_store.refresh_keys()
+        if isinstance(e, ValueError):        # e.g. a word where the configuration needs a number
+            log.warning("a value of %s does not fit the configuration: %s", name, type(e).__name__)
+            raise ProviderKeyError(f"the configuration does not take this where it uses {name}: "
+                                   "nothing was changed") from e
+        raise
     await svc.rebuild_pool()
 
 
@@ -200,11 +216,12 @@ async def put_key(request: Request, name: str):
         if os.environ.get(n):
             return _bad(f"{n} is set in the router host's .env, which wins over this page. "
                         "Change it there, or remove it there to manage it here.", 409)
+        before = read(_dir(svc)).get(n)
         set_value(_dir(svc), n, (body or {}).get("value"))
+        await _apply(svc, n, before)
     except ProviderKeyError as e:
         return _bad(str(e))
     svc.db.log_event("info", "provider_keys", f"provider key {n} set from the UI")
-    await _apply(svc)
     return {"ok": True, "keys": status(svc.config_store.raw, _dir(svc))}
 
 
@@ -213,10 +230,12 @@ async def delete_key(request: Request, name: str):
     svc = _svc(request)
     try:
         n = check_name(name)
+        before = read(_dir(svc)).get(n)
         removed = clear(_dir(svc), n)
+        if removed:
+            await _apply(svc, n, before)
     except ProviderKeyError as e:
         return _bad(str(e))
     if removed:
         svc.db.log_event("info", "provider_keys", f"provider key {n} cleared from the UI")
-        await _apply(svc)
     return {"ok": True, "removed": removed, "keys": status(svc.config_store.raw, _dir(svc))}

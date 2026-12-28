@@ -187,6 +187,43 @@ def claude_thinking(think, max_tokens: int):
     return {"type": "enabled", "budget_tokens": budget}, max_tokens
 
 
+_CLAUDE_FAMILY = re.compile(r"claude-(?:opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?![\d.])")
+_CLAUDE_OLD = re.compile(r"claude-(\d+)(?:-(\d{1,2}))?-(?:opus|sonnet|haiku)")
+
+
+def claude_takes_budget(model: str) -> bool:
+    """Does this Claude model think against a token budget (`thinking: {type: enabled,
+    budget_tokens}`)? Only the models up to 4.5 do; every later one takes `{type: adaptive}`
+    and refuses a budget (Opus 4.7 and later, every 5.x, Fable, Mythos), and the 4.5 models
+    refuse adaptive. (Thinking configuration, "Thinking types by model", read 2026-12-23.)
+    A name that tells no version counts as a current model."""
+    name = str(model or "").lower().rsplit("/", 1)[-1]
+    m = _CLAUDE_FAMILY.search(name) or _CLAUDE_OLD.search(name)
+    if not m:
+        return False
+    return (int(m.group(1)), int(m.group(2) or 0)) <= (4, 5)
+
+
+def claude_takes_effort(model: str) -> bool:
+    """Does this Claude model take `output_config.effort`? Every model that thinks adaptively
+    does, and of the budget models only Opus 4.5 (Effort, "Availability", read 2026-12-23)."""
+    if not claude_takes_budget(model):
+        return True
+    name = str(model or "").lower().rsplit("/", 1)[-1]
+    m = _CLAUDE_FAMILY.search(name)
+    return bool(m) and "opus" in m.group(0) and (int(m.group(1)), int(m.group(2) or 0)) == (4, 5)
+
+
+def claude_thinking_for(model: str, think, max_tokens: int):
+    """`claude_thinking` for one model: the budget block where the model takes one, else the
+    adaptive block (its depth is `output_config.effort`, see claude_effort). The room for
+    thinking on top of max_tokens is the same in both."""
+    got = claude_thinking(think, max_tokens)
+    if got is None or claude_takes_budget(model):
+        return got
+    return {"type": "adaptive"}, got[1]
+
+
 def claude_effort(think) -> Optional[str]:
     """The Claude `output_config.effort` level for a normalized think value
     (Meridian passes it to the SDK's --effort: low/medium/high/xhigh/max).

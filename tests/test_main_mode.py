@@ -240,7 +240,8 @@ def test_every_model_failing_is_an_error_not_a_router_call(tmp_path):
     runner, ctx, pool, _ = _make(tmp_path, {
         "main": [AllBackendsFailed("main down")], "small": [AllBackendsFailed("small down")]})
     evs = _run(runner.run_main(ctx))
-    assert evs[-1].kind == "error" and "could answer" in evs[-1].text and "small" in evs[-1].text
+    assert evs[-1].kind == "error" and "can answer" in evs[-1].text and "small down" in evs[-1].text
+    assert evs[-1].text.startswith("Foundry-Chat: none of this persona's own models can answer")
 
 
 def test_a_busy_main_model_is_not_waited_for(tmp_path, monkeypatch):

@@ -776,6 +776,11 @@ def _rerun(c, P, t: dict, why: str, mark: dict, ref: str,
 def upgrade_reruns(c, P) -> list[dict]:
     if not _setting(P, "self_heal_rerun_after_upgrade"):
         return []
+    proj = c.store.project(P.id)
+    if proj and proj.get("paused"):
+        # v0.181.389: a paused project moves no sprint. Nothing is marked as done, so the
+        # reruns come with the first look after it goes on
+        return []
     reg = note_version(c)
     v = _running_version()
     if len(reg) < 2 or v not in reg:
@@ -981,6 +986,8 @@ def stale_locks(c, P) -> list[dict]:
         t = c.store.task(P.id, tid)
         if t is None or (t["state"] not in LOCKLESS_STATES and not _paused_idle(c, P, t)):
             continue                 # a track lease / a live state: not ours to judge
+        if t["state"] == S.PAUSED and (t.get("data") or {}).get("usage_hold"):
+            continue                 # v0.181.403: its session goes on in this checkout
         if _task_busy(c, P, t) or not _allowed(c, P, tid):
             continue
         if t["state"] == S.BLOCKED and all(str(r).split("#", 1)[0] == "gpu" for r in res):
@@ -1049,7 +1056,7 @@ def studio_owner(c, P) -> str:
                 continue                 # its Studio is its slot's, never the workstation's
         except Exception:                                         # noqa: BLE001
             pass
-        if c.studio_calls.active(P, tid):
+        if c.studio_calls.running(P, tid):
             return f"{tid} has a scripted Studio run queued or running"
         if (t.get("data") or {}).get("recovery_case") and c._lead_writer_open(P, tid):
             return f"{tid}'s Lead has a write-access call in flight"
@@ -1275,6 +1282,52 @@ def _paused_ts(c, P, tid: str) -> float:
     return float((r[0]["ts"] if r else 0) or 0)
 
 
+HOLD_KEPT = {"off": "retry_after_upgrade is off, so it waits until you resume it",
+             "paused": "the project is paused, so it goes on when the project does"}
+
+
+def _same_hold(c, P, tid: str, hold: dict) -> bool:
+    """The task is still PAUSED under this very hold (a pass reads every task once, and a
+    resume before this one can take seconds)."""
+    cur = c.store.task(P.id, tid) or {}
+    h = (cur.get("data") or {}).get("hold")
+    return cur.get("state") == S.PAUSED and isinstance(h, dict) and \
+        (h.get("owner"), h.get("set_ts")) == (hold.get("owner"), hold.get("set_ts"))
+
+
+def _hold_not_kept(c, P, tid: str, hold: dict) -> dict:
+    """The reason a hold was kept for is gone: the mark goes, whatever happens next."""
+    if "kept" not in hold:
+        return hold
+    plain = {k: v for k, v in hold.items() if k != "kept"}
+    if _same_hold(c, P, tid, hold):
+        c.store.merge_data(P.id, tid, hold=plain)
+    return plain
+
+
+def _hold_kept(c, P, t: dict, hold: dict, why: str) -> list[dict]:
+    """A crash guard's hold that another release would end, kept (v0.181.391). The sprint
+    says why (next_action, and `kept` in the hold for the board). With the switch off
+    nothing ends it by itself, so the owner is told, once per hold."""
+    if why not in HOLD_KEPT or hold.get("kept") == why:
+        return []
+    tid = t["task_id"]
+    if not _same_hold(c, P, tid, hold):
+        return []                    # resumed or held anew since this pass read it
+    release = str(hold.get("owner") or "").partition(":")[2] or "an older release"
+    text = (f"The crash guard held {tid} under {release}. Another release runs now, but "
+            + HOLD_KEPT[why] + ".")
+    c.store.merge_data(P.id, tid, hold={**hold, "kept": why})
+    c.store.update_task(P.id, tid, next_action=text[:500])
+    if why != "off":
+        return []
+    c.store.event(P.id, tid, "operator_notice", detail={
+        "text": text, "kind": "hold_kept", "alert_class": "watch", "task_id": tid,
+        "title": f"{tid} stays held: retry_after_upgrade is off"})
+    return [_record(c, P, tid, "hold", "operator notice: hold_kept",
+                    {"hold": {**hold, "kept": why}, "alert_class": "watch"})]
+
+
 def holds(c, P) -> list[dict]:
     out = []
     now = c.clock()
@@ -1290,7 +1343,17 @@ def holds(c, P) -> list[dict]:
             expired = bool(exp) and now >= float(exp)
             alive = owner_alive(c, hold["owner"])
             if not expired and alive is not False:
+                _hold_not_kept(c, P, tid, hold)      # (its release runs again)
                 continue
+            if not expired and str(hold["owner"]).startswith("crash_guard:"):
+                # v0.181.391: its owner is the release that hung, so a new release ends the
+                # hold: only with retry_after_upgrade on and the project not paused
+                from .lead import upgrade_held_back
+                back = upgrade_held_back(c, P)
+                if back:
+                    out += _hold_kept(c, P, t, hold, back)
+                    continue
+            hold = _hold_not_kept(c, P, tid, hold)
             if not _allowed(c, P, tid):
                 continue
             why = (f"the hold expired ({hold.get('reason') or 'no reason'})" if expired else

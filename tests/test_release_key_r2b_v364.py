@@ -1,6 +1,6 @@
 """v0.181.365 (phase 8 R2b, D66): the release key is pinned.
 
-The shipped constants: the same key and the same first signed release in all nine installers and in
+The shipped constants: the same key and the same first signed release in every installer, in the router's update helper and in
 foundry_platform/sshsig.py, the fingerprint Victor's public line has, and scripts that differ from
 the tested ones (tests with throwaway keys pinned in a copy) in nothing but those two lines. Then the
 shipped installers, the client and the router's Check sources with a release that is not signed, is

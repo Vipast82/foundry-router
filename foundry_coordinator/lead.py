@@ -49,6 +49,7 @@ import time
 import uuid
 from typing import Any, Optional
 
+from foundry_platform import keys as KEYS
 from .adapters.foundry import FoundryError
 from .adapters.clientset import for_role, worker_client_of
 from .obligations import clause_negated, directive_violations, is_model_actor, migrate_schema
@@ -338,6 +339,32 @@ def _redactor(known):
         return Redactor(known)
     except Exception:                                            # noqa: BLE001
         return _FallbackRedactor(known)
+
+
+def known_secrets(P) -> set:
+    """The secret values the project's profile names by variable, so that none is written down
+    or sent on."""
+    out = set()
+
+    def walk(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if str(k).endswith("_env") and isinstance(v, str) and v:
+                    out.add(KEYS.get(v))
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(getattr(getattr(P, "profile", None), "raw", None) or {})
+    for obj in (getattr(P, "foundry", None),):
+        out.add(str(getattr(obj, "key", "") or ""))
+    return {s for s in out if s and len(s) >= 6}
+
+
+def redacted(P, text: str) -> str:
+    """`text` without the project's known secrets and common token shapes; raises when that
+    cannot be done. Works with the Lead manager off."""
+    return _redactor(known_secrets(P)).text(str(text or ""))
 
 
 def test_id_ok(tid: str, need_py: bool = True) -> bool:
@@ -1124,6 +1151,10 @@ class _ReviewUncertain(RuntimeError):
     pass
 
 
+class _UsageWaits(RuntimeError):
+    """A usage alarm keeps this review waiting (v0.181.403): nothing was asked or charged."""
+
+
 class _JournaledFoundry:
     """P.foundry for the repair gate: the paid review chat is journaled under
     one op key BEFORE it is sent and its response stored after; a re-entry
@@ -1149,7 +1180,10 @@ class _JournaledFoundry:
                 raise _ReviewUncertain("the independent review may already have been sent "
                                        "(its outcome was not recorded): it is not repeated")
             raise _ReviewUncertain(f"the independent review failed earlier: {a['result']}")
+        from . import usage_hold
         case = L.case(self._case["case_id"])
+        if usage_hold.why(self._P, persona) or L._usage_later(case):
+            raise _UsageWaits(usage_hold.STOPPED)
         if L._bound_exhausted(case, self._s, "quota_calls"):
             raise _ReviewUncertain("max_quota_calls is exhausted: no independent review")
         with L.store.tx():
@@ -1159,6 +1193,13 @@ class _JournaledFoundry:
         try:
             text, meta = self._P.foundry.chat(persona, messages, **kw)
         except Exception as e:                                   # noqa: BLE001
+            if getattr(e, "code", "") == usage_hold.CODE:
+                with L.store.tx():
+                    L._bump(case["case_id"], quota_calls=-1)
+                    L.store.x("DELETE FROM recovery_actions WHERE op_key=?", (key,))
+                    L._merge_validation(case["case_id"], usage_not_before=L.clock()
+                                        + usage_hold.again(self._P, persona))
+                raise _UsageWaits(usage_hold.STOPPED) from e
             L._upd(key, status="failed", result=f"review call failed: {e}"[:500])
             raise
         L._upd(key, status="done", result="review received",
@@ -1178,6 +1219,30 @@ class _ReviewJournal:
 
 
 # -- the manager -----------------------------------------------------------------------------
+
+def upgrade_held_back(c, P) -> str:
+    """Why a new release does not act by itself on this project's stopped sprints
+    (v0.181.391), or "" when it may: "off" with [automation] retry_after_upgrade off,
+    "paused" while the project is paused, "unread" when the pause cannot be read (whoever
+    asks does so again at its next pass). Nothing is marked as done when it is held back, so
+    it acts once the reason is gone. A setting that cannot be read counts as on, its
+    default."""
+    try:
+        from .automation import get as auto_get
+        if auto_get(P, "retry_after_upgrade") is False:
+            return "off"
+    except Exception:                                             # noqa: BLE001
+        pass
+    try:
+        proj = c.store.project(P.id)
+    except Exception:                                             # noqa: BLE001
+        return "unread"
+    return "paused" if proj and proj.get("paused") else ""
+
+
+def upgrade_acts(c, P) -> bool:
+    return not upgrade_held_back(c, P)
+
 
 class LeadManager:
     def __init__(self, coordinator, clock=None, repair_factory=None):
@@ -1322,6 +1387,27 @@ class LeadManager:
             self.store.event(P.id, case["task_id"], "lead_waiting", detail={
                 "case_id": case["case_id"], "why": why[:300]})
         return case
+
+    def _usage_waits(self, case: dict) -> None:
+        """A usage alarm keeps this case waiting (v0.181.403): that time is off its clock, as an
+        operator's pause is, and it is no stuck case."""
+        cid = case.get("case_id")
+        case = self.case(cid) if cid else None
+        if not case:
+            return
+        now, last = self.clock(), float((case.get("validation") or {}).get("usage_wait_ts") or 0)
+        span = now - last
+        if last and span < 30:
+            return
+        if last and span <= 600:         # (a longer gap: another wait, or nobody looked)
+            self._save(cid, **{k: float(case[k]) + span for k in
+                               ("deadline_ts", "state_ts", "paused_total")
+                               if case.get(k) or k == "paused_total"})
+        self._merge_validation(cid, usage_wait_ts=now)
+
+    def _usage_later(self, case: dict) -> bool:
+        """Was this case's review refused a moment ago (usage_hold.LATER_S)?"""
+        return self.clock() < float((case.get("validation") or {}).get("usage_not_before") or 0)
 
     def _merge_validation(self, case_id: str, **kv) -> dict:
         with self.store.tx():
@@ -1758,6 +1844,7 @@ class LeadManager:
             for r in self.store.q(open_sql, (P.id, tid, *OPEN_STATES)):
                 old = self.case(r["case_id"])
                 self._cancel_upgrade(old, "the case was superseded")
+                self._settle_calls(old["case_id"], "the case was superseded")
                 self._withdraw_escalation(old, "superseded by a new blocker")
                 self._save(old["case_id"], state="CANCELLED",
                            outcome=f"superseded: new fingerprint {fp}")
@@ -1880,21 +1967,7 @@ class LeadManager:
     # ------------------------------------------------------------------ dossier
 
     def _known_secrets(self, P) -> set:
-        out = set()
-
-        def walk(o):
-            if isinstance(o, dict):
-                for k, v in o.items():
-                    if str(k).endswith("_env") and isinstance(v, str) and v:
-                        out.add(os.environ.get(v, ""))
-                    walk(v)
-            elif isinstance(o, list):
-                for v in o:
-                    walk(v)
-        walk(getattr(getattr(P, "profile", None), "raw", None) or {})
-        for obj in (getattr(P, "foundry", None),):
-            out.add(str(getattr(obj, "key", "") or ""))
-        return {s for s in out if s and len(s) >= 6}
+        return known_secrets(P)
 
     def redact(self, P, text: str) -> str:
         return _redactor(self._known_secrets(P)).text(text or "")
@@ -2221,12 +2294,20 @@ class LeadManager:
         a = self._action(key)
         marker = (a or {}).get("detail", {}).get("marker") or f"[{key}.{uuid.uuid4().hex[:4]}]"
         if a is None:
+            from . import usage_hold                              # v0.181.403
+            why = usage_hold.why(P, persona)
+            if why:
+                self._usage_waits(case)
+                return {"status": "pending", "waiting": why}
             # the game workspace lock for the session's lifetime: no other writer
             # runs while the lead / repair session can see the workspace, so the
             # post-session guard can attribute any change to the session
             locks = self._ws_locks(P) if locks is None else list(locks)
             held = self.store.acquire(locks, P.id, t["task_id"])
             if held:
+                other = self.store.task(held.get("project_id"), held.get("task_id")) or {}
+                if other.get("state") == "PAUSED" and (other.get("data") or {}).get("usage_hold"):
+                    self._usage_waits(case)      # the checkout is kept by a stopped sprint
                 return {"status": "pending", "waiting": f"workspace lock held by "
                         f"{held.get('project_id')}/{held.get('task_id')}"}
             guard = self._guard_snapshot(P, t["task_id"])
@@ -2252,6 +2333,14 @@ class LeadManager:
                               reconciled_create=True)["detail"]
         if not sid:
             self._upd(key, create_sent=True)
+            try:
+                # v0.181.388: the persona's context limit in the client's config follows the
+                # router before the session is made (the Lead's context guard reads that file)
+                follow = getattr(self.c, "_limits_follow_router", None)
+                if callable(follow):
+                    follow(P, t["task_id"], persona)
+            except Exception:                                    # noqa: BLE001 (never the start)
+                pass
             try:
                 sid = client.start_session(
                     directory=directory, title=f"{marker} {title}"[:120], persona=persona,
@@ -2352,6 +2441,16 @@ class LeadManager:
             d = self._upd(key, poll_error_since=0)["detail"]
         now = self.clock()
         if st.status == "busy":
+            from . import usage_hold
+            if usage_hold.refused(st.denial):
+                # v0.181.403: a usage alarm. Its client asks again by itself: the session keeps
+                # its work, and neither its time nor the case's runs
+                self._usage_waits(case)
+                self._upd(key, usage_from=d.get("usage_from") or now)
+                return {"status": "pending", "waiting": "waiting: " + usage_hold.STOPPED}
+            if d.get("usage_from"):
+                d = self._upd(key, usage_from=0, usage_held_s=float(d.get("usage_held_s") or 0)
+                              + now - float(d["usage_from"]))["detail"]
             if st.denial and st.denial.get("category") in ("budget", "pause", "route"):
                 self._abort(P, sid, directory)
                 self._upd(key, status="failed", result=f"Foundry refused: {st.denial}")
@@ -2359,6 +2458,12 @@ class LeadManager:
                 return {"status": "deferred", "reason": f"Foundry refused the lead call "
                         f"({st.denial.get('category')})", "retry": st.denial.get("retry_after")}
             cw0 = d.get("ctx_wrapup") or {}
+            if cw0.get("stage") == "asked" and st.unanswered:
+                # its turn ended in the moment it was asked: the message starts a turn of its
+                # own any moment now, or is asked once more
+                if now - float(cw0.get("ts") or 0) < 30:
+                    return {"status": "pending"}
+                return self._lead_wrapup_prompt(P, case, key, sid, directory, persona, agent, cw0)
             if cw0.get("stage") == "aborted" and (st.unanswered or getattr(st, "stalled", False)):
                 # our context stop ended the turn and Kilo runs nothing (no abort message)
                 return self._lead_wrapup_prompt(P, case, key, sid, directory, persona, agent,
@@ -2368,10 +2473,12 @@ class LeadManager:
             dead = self._stall(key, d, st, now, abort_s)
             if dead:
                 return self._infra_defer(P, case, key, sid, directory, dead)
-            wrap = self._lead_context_guard(P, case, key, d, sid, persona, directory, now)
+            wrap = self._lead_context_guard(P, case, key, d, sid, persona, directory, now, agent)
             if wrap is not None:
                 return wrap
-            if now - prompt_ts > timeout_s:
+            if cw0.get("stage") == "asked":          # the time of its last part, as after a stop
+                prompt_ts = max(prompt_ts, float(cw0.get("ts") or 0))
+            if now - prompt_ts - float(d.get("usage_held_s") or 0) > timeout_s:
                 self._abort(P, sid, directory)
                 self._upd(key, status="failed", result=f"timeout after {int(timeout_s / 60)} min")
                 self._end_session(P, key, "timeout")
@@ -2399,10 +2506,29 @@ class LeadManager:
         sig = "" if denied else ("session_missing" if st.status == "missing" else
                                  infra_signature(st.error) if st.status == "error" else "")
         cw = d.get("ctx_wrapup") or {}
+        if cw.get("stage") == "asked" and st.status == "idle":
+            # its turn ended in the moment it was asked: is the message still to be read?
+            from . import context_window as CW
+            waited = now - float(cw.get("ts") or 0)
+            try:
+                taken = CW.taken(client, sid, directory)
+            except Exception as e:                               # noqa: BLE001
+                if waited < CW.STEP_S:
+                    return {"status": "pending", "error": str(e)}
+                taken = False
+            if not taken:
+                if waited < 30:
+                    return {"status": "pending"}
+                return self._lead_wrapup_prompt(P, case, key, sid, directory, persona, agent, cw)
+            cw = {**cw, "stage": "prompted"}
         if cw.get("stage") == "aborted" and st.status != "missing" and \
                 not (st.status == "error" and sig and sig != "kilo_aborted"):
             # the coordinator's own context stop ended the turn: one wrap-up prompt
             return self._lead_wrapup_prompt(P, case, key, sid, directory, persona, agent, cw)
+        from . import usage_hold
+        if st.status == "error" and usage_hold.refused(st.denial):
+            # v0.181.403: its client gave up asking. The call is not counted
+            return self._infra_defer(P, case, key, sid, directory, usage_hold.STOPPED, abort=False)
         if sig:
             # a dead lead session (Kilo lost it, or it died on infrastructure, e.g.
             # ContextOverflowError) while the coordinator still had it running
@@ -2438,6 +2564,10 @@ class LeadManager:
         "this turn now with your " + REPORT_FENCE + " block: your best diagnosis from what you "
         "have found so far (classification, hypothesis, evidence and the action). If you "
         "changed or committed anything, say exactly what.")
+
+    # the same request, sent while the session works (v0.181.415)
+    LEAD_WRAPUP_ASK = (" its context is at {ctx:,} tokens and a large tool result could overflow it. "
+                       + LEAD_WRAPUP_PROMPT.split("would overflow it. ", 1)[1])
 
     MAX_MISMATCH_DEFERRALS = 3
 
@@ -2538,10 +2668,11 @@ class LeadManager:
         return ""
 
     def _lead_context_guard(self, P, case: dict, key: str, d: dict, sid: str, persona: str,
-                            directory: str, now: float) -> Optional[dict]:
+                            directory: str, now: float, agent: str) -> Optional[dict]:
         """The implementer's busy-session context guard (engine._context_guard) for a
-        lead / repair session: at the wrap-up line the turn is stopped and one prompt
-        asks for the report now; past the hard stop while wrapping up, the call ends
+        lead / repair session: at the wrap-up line one prompt asks the working session for
+        the report now (v0.181.415; it is stopped first only when the prompt cannot join its
+        turn, or its step does not end); past the hard stop while wrapping up, the call ends
         as deferred. None = nothing to do this poll."""
         from . import context_window as CW
         try:
@@ -2558,12 +2689,28 @@ class LeadManager:
             wrap = CW.wrapup(P, persona)
             if not wrap:
                 return None
-            ctx = CW.context_of(P.client.transcript(sid, directory=directory))
+            msgs = P.client.transcript(sid, directory=directory)
+            ctx = CW.context_of(msgs)
         except Exception:                                        # noqa: BLE001
             return None
         if ctx is None:
             return None
         cw = d.get("ctx_wrapup") or {}
+        if cw.get("stage") == "asked":
+            full = ctx >= CW.hard_stop(P, persona)
+            try:
+                if CW.taken(P.client, sid, directory):
+                    self._upd(key, ctx_wrapup={**cw, "stage": "prompted"},
+                              prompt_ts=float(cw.get("ts") or now))
+                    return {"status": "pending"}
+            except Exception:                                    # noqa: BLE001
+                pass
+            held = float(d.get("usage_held_s") or 0) - float(cw.get("held") or 0)
+            if now - float(cw.get("ts") or now) - held < CW.STEP_S and not full:
+                return {"status": "pending"}         # its running step ends first
+            self._abort(P, sid, directory)
+            self._upd(key, ctx_wrapup={**cw, "stage": "aborted"})
+            return {"status": "pending"}
         if cw:
             if cw.get("stage") in ("prompting", "prompted") and ctx >= CW.hard_stop(P, persona):
                 self._abort(P, sid, directory)
@@ -2574,14 +2721,22 @@ class LeadManager:
                         "reason": f"the lead session reached {ctx} context tokens while "
                                   f"wrapping up and was stopped"}
             return None
-        if ctx < wrap:
+        if ctx < wrap or CW.sudden(msgs):
             return None
-        self._abort(P, sid, directory)
-        self._upd(key, ctx_wrapup={"stage": "aborted", "context": ctx, "threshold": wrap,
-                                   "ts": now})
-        self._act(case, "context_wrapup", result=f"context at {ctx:,} tokens (stop line "
-                                                 f"{wrap:,}): the turn was stopped for a report",
-                  detail={"op_key": key, "context": ctx, "threshold": wrap})
+        cw = {"stage": "asked", "context": ctx, "threshold": wrap, "ts": now,
+              "held": float(d.get("usage_held_s") or 0)}       # (a usage alarm is not its time)
+        self._upd(key, ctx_wrapup=cw)                # first: a restart in between waits, then asks again
+        try:
+            P.client.prompt(sid, CW.ASK + self.LEAD_WRAPUP_ASK.format(ctx=ctx), directory=directory,
+                            persona=CW.running_model(P.client, sid, directory) or persona, agent=agent)
+        except Exception:                                        # noqa: BLE001
+            self._abort(P, sid, directory)
+            cw["stage"] = "aborted"
+            self._upd(key, ctx_wrapup=cw)
+        asked = cw["stage"] == "asked"
+        self._act(case, "context_wrapup", result=f"context at {ctx:,} tokens (stop line {wrap:,}): "
+                  + ("it was asked for its report" if asked else "the turn was stopped for a report"),
+                  detail={"op_key": key, "context": ctx, "threshold": wrap, "asked": asked})
         return {"status": "pending"}
 
     def _lead_wrapup_prompt(self, P, case: dict, key: str, sid: str, directory: str,
@@ -2980,6 +3135,15 @@ class LeadManager:
         now = self.clock()
         st = case["state"]
         since = float(case.get("state_ts") or case.get("updated_ts") or now)
+        # v0.181.391: asked before the time limits. No step runs while the project is paused
+        # or the coordinator is down, and the limits go on counting: a pause or a stop that
+        # outlasted them would turn the one retry on the new code into an escalation. Past
+        # its time a case is retried with a call still in flight too: the escalation would
+        # end that call as well.
+        late = st in ("DIAGNOSING", "REPAIRING", "DEFERRED") and \
+            now > float(case.get("deadline_ts") or 0)
+        if self.retry_after_upgrade(P, t, case, past_its_time=late):
+            return self.case(case["case_id"])
         if st in ("DIAGNOSING", "REPAIRING", "DEFERRED", "UPGRADING") and \
                 now > float(case.get("deadline_ts") or 0):
             return self._escalate_bound(P, t, case, "minutes")
@@ -2987,15 +3151,14 @@ class LeadManager:
             return self._escalate_bound(P, t, case, "upgrade_minutes")
         if st == "RESUMING" and now - since > float(s["max_resuming_minutes"]) * 60:
             return self._escalate_bound(P, t, case, "resuming_minutes")
-        if self.retry_after_upgrade(P, t, case):
-            return self.case(case["case_id"])
         fn = {"DIAGNOSING": self._diagnosing, "REPAIRING": self._repairing,
               "UPGRADING": self._upgrading, "DEFERRED": self._deferred,
               "NEEDS_VICTOR": self._needs_victor, "RESUMING": lambda P, t, c, s: c}[st]
         return fn(P, t, case, s)
 
     def retry_after_upgrade(self, P, t: Optional[dict], case: dict,
-                            started: Optional[float] = None) -> bool:
+                            started: Optional[float] = None,
+                            past_its_time: bool = False) -> bool:
         """2026-10-29: four cases classified "coordinator" (gate -Files, review packet,
         unmounted check) sat DEFERRED for an hour after the coordinator was upgraded with
         their fixes; their repair sessions kept ending on infrastructure. A coordinator
@@ -3006,6 +3169,8 @@ class LeadManager:
         so a plain restart gave a stopped sprint a new budget each time."""
         if str(case.get("classification") or "") != "coordinator":
             return False
+        if not upgrade_acts(self.c, P):
+            return False                     # switched off, or the project is paused
         if started is None:
             from .selfheal import _running_version, note_version
             seen = note_version(self.c)
@@ -3019,8 +3184,9 @@ class LeadManager:
         if t is None or t.get("state") != "BLOCKED":
             return False
         try:
-            if any(a.get("status") == "started" for a in self.actions(case["case_id"])):
-                return False
+            if not past_its_time and any(a.get("status") == "started"
+                                         for a in self.actions(case["case_id"])):
+                return False         # (past its time, cancel() below ends that call)
         except Exception:                                        # noqa: BLE001
             return False
         why = ("the coordinator was upgraded after this coordinator-class case opened; the "
@@ -3735,7 +3901,8 @@ class LeadManager:
 
     def _track_review(self, P, case: dict, tr: dict, head: str, s: dict) -> Optional[dict]:
         """The independent review of a resolved conflict, bound to its commit, as a background
-        job; None while it runs. {approved, verdict, findings, persona, error}. Without this the
+        job; None while it runs. {approved, verdict, findings, repairs, missing_evidence,
+        persona, error}. Without this the
         only reader of an AI's resolution was the gate's tests, which it may have edited."""
         from . import review as R
         reviewer = self._track_reviewer(P, s)
@@ -3773,8 +3940,24 @@ class LeadManager:
                 session_id=f"lead-track-review-{cid}-{head[:12]}", schema=R.SCHEMA,
                 max_tokens=8000)
             v = R.validate(text, project_id=P.id, task_id=cid, head_sha=head, scope=files)
-            return {"approved": v["verdict"] == "APPROVED", "verdict": v["verdict"],
-                    "findings": v["findings"], "repairs": v["required_repairs"],
+            verdict = v["verdict"]
+            # This packet is a diff and nothing else, by design. _track_verify has looked at
+            # the commit's shape before this review; the merge gate runs after it (with
+            # merge_test_first off, main has moved by then, as after any approved resolution).
+            # validate() turns "APPROVED with missing evidence" into CHANGES_REQUIRED, which is
+            # right for a sprint review and wrong here: a reviewer who says "no Lune run was
+            # supplied" names what this packet never holds. 2026-12-23 crfix8: approved twice,
+            # info findings only, dropped twice, and the finished sprint did not merge. Only
+            # that one reason is lifted: the reviewer itself said APPROVED, it listed missing
+            # evidence, and it has no blocker or major finding (or one whose weight nobody can
+            # tell) and asks for no repair.
+            if verdict == "CHANGES_REQUIRED" and v.get("said") == "APPROVED" \
+                    and v["missing_evidence"] and not R.objections(v):
+                verdict = "APPROVED"
+            return {"approved": verdict == "APPROVED", "verdict": verdict,
+                    "findings": v["findings"], "repairs": v["required_repairs"] + [
+                        n for n in v["validator_notes"] if n.startswith(R.UNCLEAR)],
+                    "missing_evidence": v["missing_evidence"],
                     "persona": reviewer, "served_model": (meta or {}).get("served_model"),
                     "error": ""}
 
@@ -3787,6 +3970,9 @@ class LeadManager:
         except Exception as e:                                   # noqa: BLE001
             st, val = "done", e
         if st != "done":
+            return None
+        if isinstance(val, _UsageWaits):
+            self._usage_waits(case)
             return None
         if isinstance(val, BaseException):
             return {"approved": False, "verdict": "", "findings": [], "persona": reviewer,
@@ -4009,11 +4195,15 @@ class LeadManager:
             notes = [f"{f.get('severity')} {f.get('file') or ''}: {f.get('message') or ''}"[:600]
                      for f in rev.get("findings") or []] + \
                     [f"repair: {x}"[:600] for x in rev.get("repairs") or []]
+            # what the reviewer was not shown is for the record only: the Lead cannot repair
+            # it, so it is not among the findings a next round is asked to repair
             self._act(case, "track_repair_review", repo="game",
                       status="done" if rev["approved"] else "failed",
                       result=rev["verdict"] or rev["error"],
                       detail={"head": head, "round": n, "reviewer": rev["persona"],
                               "served_model": rev.get("served_model"), "findings": notes[:20],
+                              "missing_evidence": [str(x)[:600] for x in
+                                                   (rev.get("missing_evidence") or [])[:20]],
                               "error": rev["error"]})
             if not rev["approved"]:
                 if rev["verdict"] == "CHANGES_REQUIRED" and n < TRACK_REVIEW_ROUNDS:
@@ -4245,16 +4435,27 @@ class LeadManager:
                 def gate():
                     try:
                         return rw.validate(journal, path, **kw)
+                    except _UsageWaits:
+                        return {"ok": False, "usage_waits": True}
                     except _ReviewUncertain as e:
                         return {"ok": False, "reasons": [str(e)]}
                     except Exception as e:                       # noqa: BLE001
                         return {"ok": False, "reasons": [f"validation error: {e}"]}
 
+                from . import usage_hold
+                job = validation_job_key(P.id, case["task_id"], n, rep.get("candidate_sha") or "")
+                bg = getattr(self.c, "bg_checks", None)
+                if job not in getattr(bg, "_jobs", {}) and (usage_hold.why(P, reviewer)
+                                                           or self._usage_later(case)):
+                    self._usage_waits(case)      # not the tests without the review after them
+                    return self.case(case["case_id"])
                 # 2026-11-02: off the tick (GF-LOBBY1's candidate pytest froze the whole
                 # coordinator for 16 minutes); the case stays here until the job is done
                 res = self._validate_in_background(P, case, n, rep.get("candidate_sha") or "",
                                                    gate)
-                if res is None:
+                if res is None or res.get("usage_waits"):
+                    if res:
+                        self._usage_waits(case)
                     return self.case(case["case_id"])
                 case = self._note_wait(P, self.case(case["case_id"]), "")
                 slow = [r for r in _test_runs(res) if r["timed_out"]]
@@ -4887,6 +5088,7 @@ class LeadManager:
         c = self.case(case_id)
         if c and c["state"] in OPEN_STATES:
             self._end_case_sessions(None, c, "case_resolved")
+            self._settle_calls(case_id, "the case was resolved")
             self._withdraw_escalation(c, f"the case was resolved: {outcome}")
             self._act(c, "resolve", result=outcome[:500], actor=actor)
             out = self._save(case_id, state="RESOLVED", outcome=outcome[:500])
@@ -4923,11 +5125,28 @@ class LeadManager:
             if P is not None:
                 self._abort_sessions(P, c, reason)
             self._end_case_sessions(P, c, "case_cancelled")
+            self._settle_calls(case_id, "the case was cancelled")
             self._cancel_upgrade(c, reason)
             self._withdraw_escalation(c, reason)
             self._act(c, "cancel", result=reason[:500], actor=actor)
             return self._save(case_id, state="CANCELLED", outcome=f"cancelled: {reason}"[:500])
         return c
+
+    def _settle_calls(self, case_id: str, why: str) -> None:
+        """A case that closes leaves no call of its own "started": every lead call, repair
+        session and track repair still open is settled as failed. (v0.181.388: such a row
+        outlived its case and counted as a lead session in flight for ever; _abort_sessions
+        settles only the latest row of a kind, and only when the project is known.)"""
+        try:
+            self.store.x(
+                "UPDATE recovery_actions SET status='failed', result=? WHERE case_id=? AND "
+                "kind IN ('lead_call','repair_session',?) AND status IN ('started','uncertain')",
+                (f"closed with its case: {why}"[:500], case_id, TRACK_REPAIR_KIND))
+        except Exception as e:                                    # noqa: BLE001 (the case still closes)
+            try:
+                self.c.log(f"lead: the calls of case {case_id} could not be settled: {type(e).__name__}: {e}")
+            except Exception:                                     # noqa: BLE001
+                pass
 
     def _cancel_upgrade(self, case: dict, reason: str) -> Optional[str]:
         """An upgrade request the supervisor has not started yet is cancelled

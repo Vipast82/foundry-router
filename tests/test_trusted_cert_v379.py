@@ -93,7 +93,7 @@ def colons(sha: str) -> str:
 
 
 SLOT = {"kind": "slot", "machine": "m-1", "project": "game1", "slot": "slot-9", "key": KEY,
-        "router_version": "0.181.400", "settings": {},
+        "router_version": "0.181.9400", "settings": {},
         # what a router says about the check never counts
         "tls_pinned": "AB:" * 31 + "AB", "tls_trusted": True}
 
@@ -112,7 +112,7 @@ class Router:
             router.bodies.append(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
             h.do_GET(self)
         h.do_POST = do_POST
-        for p, d in (("/health", {"version": "0.181.400"}), ("/v1/foundry/enroll", SLOT),
+        for p, d in (("/health", {"version": "0.181.9400"}), ("/v1/foundry/enroll", SLOT),
                      ("/v1/foundry/secrets/enrollment", SLOT), ("/v1/foundry/secrets/ready", {}),
                      ("/v1/foundry/git-server/enroll", {"server": "git-lan", "report_token": "t0k"}),
                      ("/v1/foundry/git-server/status", {}),
@@ -121,7 +121,7 @@ class Router:
                      ("/v1/foundry/release-source", {"sources": []}),
                      ("/v1/foundry/control/workstation-enrollment",
                       {"kind": "workstation", "machine": "ws-1", "project": "game1",
-                       "router_version": "0.181.400", **{k: SLOT[k] for k in ("tls_pinned", "tls_trusted")}})):
+                       "router_version": "0.181.9400", **{k: SLOT[k] for k in ("tls_pinned", "tls_trusted")}})):
             self.web.files[p] = (200, json.dumps(d).encode())
 
     def use(self, case: str) -> str:
@@ -320,7 +320,7 @@ def test_the_git_servers_report_checks_too(tmp_path, router):
     router.use("renewed")
     r = run(tmp_path, router, GIT, "report", answer="{}")
     assert r.returncode == 0 and router.web.seen, r.text
-    assert run(tmp_path, router, GIT, "version").text.strip() == "0.181.400"
+    assert run(tmp_path, router, GIT, "version").text.strip() == "0.181.9400"
     router.use("expired")
     for cmd in ("report", "version"):
         r = run(tmp_path, router, GIT, cmd, answer="{}")
@@ -364,7 +364,7 @@ def test_the_programs_connections(router, who):
         router.use(case)
         c = go(router.url, "")
         c.request("GET", "/health")
-        assert json.loads(c.getresponse().read())["version"] == "0.181.400"
+        assert json.loads(c.getresponse().read())["version"] == "0.181.9400"
         c.close()
     for case in BAD:
         sha = router.use(case)
@@ -645,7 +645,7 @@ def test_foundry_slot_reads_the_list_over_a_trusted_address(host, router):
 
     def go():
         host.tls.seen.clear()
-        return host.sh(fs, "update", "--version", "0.181.400", "--no-switch", "--min-free-gb", "0",
+        return host.sh(fs, "update", "--version", "0.181.9400", "--no-switch", "--min-free-gb", "0",
                        **host.env)
     host.slot_env(host, fp="")
     r = go()

@@ -2,20 +2,23 @@
 
 A map of the whole system for someone new to it: the moving parts, how a request
 flows, what each tab in the web UI controls, and how to install the optional
-companion services. For client setup and the "why", see the root
-[README](../README.md) and the design doc it links.
+companion services. For a short tour with pictures and for client setup, see the root
+[README](../README.md).
 
 ---
 
 ## In one paragraph
 
-Foundry Router presents an **Ollama-compatible API** to your chat/coding clients,
-but instead of one fixed model it puts a small **routing brain** in front of a
-pool of backends (local Ollama models, llama.cpp/OpenAI-compatible servers, and
-Claude via a Meridian subscription bridge). Per request the brain decides whether
-work stays local (free/private) or escalates to Claude, runs multi-step agentic
-loops with **MCP tools**, and keeps a self-maintaining **model registry** current
-via a background **Research Agent**. It's internal/LAN-only — no auth.
+Foundry Router presents **Ollama-, OpenAI- and Anthropic-compatible APIs** to your
+chat/coding clients. Behind them is a pool of backends (local Ollama models,
+llama.cpp/vLLM/OpenAI-compatible servers, Claude via a Meridian subscription bridge,
+ChatGPT via CLIProxyAPI, OpenRouter). What a client picks as a "model" is a
+**persona**: a policy that names the models that may answer and their order. A persona
+either forwards straight to the first of them that can answer, or lets a small **routing
+brain** choose per request and run multi-step loops with **MCP tools**. A background
+**Research Agent** keeps the **model registry** current. It is made for a private network:
+the web UI is open until you set an admin key and turn on its protection
+(Access → Clients & Keys).
 
 ---
 
@@ -25,10 +28,11 @@ via a background **Research Agent**. It's internal/LAN-only — no auth.
 client (AnythingLLM / Open WebUI / Kilo / Cline)
    │  picks a "model" that is actually a PERSONA (Foundry-Coding, Foundry-Chat…)
    ▼
-Ollama-compatible facade  (/api/chat, /api/tags, /api/show, /api/generate)
+API facade  (Ollama /api/*, OpenAI /v1/chat/completions and /v1/responses,
+   │         Anthropic /v1/messages)
    ▼
-Routing brain  — reads the persona policy + live usage, picks a worker model,
-   │             decides local-vs-Claude, plans tool use
+Persona policy — its models in order, live usage and cutoffs. Personas in brain
+   │             mode: the routing brain picks the model and plans tool use
    ▼
 Backend pool  — dispatches to the chosen backend (one dispatch path for every
    │             mode), sets Ollama num_ctx from the persona's context_window,
@@ -136,7 +140,7 @@ panel. Override any default via env vars (see the top of each script) — e.g.
 
 If Foundry runs as a Docker container on the **same** host as a companion,
 `127.0.0.1` inside the container is *not* the host. Point Foundry at the host's
-**LAN IP** (e.g. `http://192.168.0.112:8898`) — the companion binds `0.0.0.0`, so
+**LAN IP** (e.g. `http://192.168.1.20:8898`) — the companion binds `0.0.0.0`, so
 it's listening there. Verify from inside the container:
 
 ```bash

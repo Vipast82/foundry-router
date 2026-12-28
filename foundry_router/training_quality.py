@@ -12,7 +12,7 @@ The join is made when records are read (GET /v1/foundry/capture/records, the
 download in the Training tab, the nightly preparation), never written into the
 capture store, so a label that arrives after the call still reaches the training
 pipeline on the next read. The prepared store keeps each call as it was first
-read, so whoever grades from that store also asks `Known` (v0.181.387).
+read, so whoever grades from that store also asks `Known` (v0.181.416).
 The pipeline turns it into `outcome.router` on an episode (foundry_training.labels)
 and the curate policy tokens `router_ok` / `router_verified` test it. Which
 model's output may become a training target is still the project's

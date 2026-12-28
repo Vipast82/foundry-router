@@ -35,9 +35,22 @@ def effective_cutoff(config, backend_name: str) -> float:
                 if b.name == backend_name), None)
     if cfg is not None and cfg.usage_limit_pct:
         return float(cfg.usage_limit_pct)
-    if cfg is not None and cfg.type == "anthropic-compatible":
+    from .usage_stop import takes_plan
+    if cfg is not None and takes_plan(cfg) == "meridian":        # v0.181.403: whatever its type
         return float(config.meridian.conserve_strong_at) * 100.0
     return float(config.subscription_usage.limit_pct)
+
+
+def _claude_plan(model: str, info: dict) -> bool:
+    """v0.181.403: does this call draw on a Claude plan although the backend's type is another
+    one than Meridian's? Then the plan's usage and its cutoff hold for it too."""
+    from types import SimpleNamespace
+    from .usage_guard import claude_model
+    from .usage_stop import takes_plan
+    return claude_model(model) and takes_plan(SimpleNamespace(
+        type=info.get("type") or "", url=info.get("url") or "",
+        effective_flavor=info.get("flavor"),
+        is_subscription=bool(info.get("subscription")))) in ("meridian", "other")
 
 
 def tool_steps(persona: Optional[dict], default):
@@ -74,7 +87,7 @@ class Verdict:
     allowed: bool
     reason: str = ""
     retry_after: Optional[float] = None     # seconds, when the denial knows its reset
-    code: str = ""                          # "paused" for an operator pause switch
+    code: str = ""                          # "paused": an operator pause switch; "usage_hold": a usage alarm
 
 
 class GuardrailEngine:
@@ -144,7 +157,7 @@ class GuardrailEngine:
                               denial.rule, denial.message)
                 state.events.append(f"denied {model_id}: {denial.message}")
                 return Verdict(False, denial.message, denial.reset_s,
-                               code="paused" if denial.code == "paused" else "")
+                               code=denial.code if denial.code in ("paused", "usage_hold") else "")
         backend_type = (backend_info or {}).get("type", "")
         is_meridian = backend_type == "anthropic-compatible"
         is_subscription = is_meridian or bool((backend_info or {}).get("subscription"))
@@ -179,10 +192,12 @@ class GuardrailEngine:
                     state.events.append(f"denied {model_id}: {msg}")
                     return Verdict(False, msg)
 
-        if is_meridian and backend_info and backend_info.get("url"):
+        if backend_info and backend_info.get("url") and (
+                is_meridian or _claude_plan(model_id, backend_info)):
             from .usage import claude_premium_level
+            from .usage_stop import usage_root
             snap = await self.meridian_usage.snapshot(
-                backend_info["url"], backend_info.get("api_key"))
+                usage_root(backend_info["url"]), backend_info.get("api_key"))
             mcfg = self.meridian_usage.cfg
             level = claude_premium_level(model_id)
             fable_used = snap.get("fable_used")

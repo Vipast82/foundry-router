@@ -13,10 +13,11 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from foundry_platform import keys as KEYS
 from . import __version__, secrets
 from . import components as _components
 from .components import (Spec, build, kilo_config_path, project_ids, safe_point, stack_argv)
-from .config import COMPONENTS, config_path, expand, validate
+from .config import COMPONENTS, OWNER_KEY, config_path, expand, validate
 from .link import RouterLink
 from .probe import pid_alive
 from .release_source import SourceList
@@ -145,6 +146,13 @@ class Manager:
         self._owner_agent_lock = threading.Lock()         # v0.181.383 (owner_agent)
         self.alerts: dict[str, dict] = {}       # things the operator must act on or know
         self.link = RouterLink(lambda: self.cfg["client"]["backend_url"], clock)
+        # v0.181.407: tells the owner when the router does not answer. The tray sets `notify`
+        self.notify: Optional[Callable[[str, str], bool]] = None
+        from .router_watch import RouterWatch
+        self.router_watch = RouterWatch(
+            lambda: self.cfg, self.link, lambda: expand(self.cfg["client"]["state_dir"]), clock,
+            alert=self._alert, clear_alert=self._clear_alert, event=self._event,
+            notify=lambda title, text: bool(self.notify and self.notify(title, text)))
         # v0.181.361 (phase 8 R4): the router says where releases come from (GitHub by default)
         self.release_sources = SourceList(self._cfg_with_router,
                                           lambda: str(Path(self.cfg_path or config_path()).parent),
@@ -158,6 +166,14 @@ class Manager:
         self.updater = Updater(self)
         from .client_requests import RequestQueue
         self.requests = RequestQueue(self)
+        # v0.181.411: what takes the room here, measured once a day (the router's Storage page)
+        from .disk import DiskReport
+        self.disk = DiskReport(lambda: self.cfg, lambda: expand(self.cfg["client"]["state_dir"]), self.stop_evt,
+                               clock, event=self._event)
+        # v0.181.414: old copies of the coordinator's database that updates left (off as delivered)
+        from .cleanup import Cleanup
+        self.cleanup = Cleanup(lambda: self.cfg, lambda: expand(self.cfg["client"]["state_dir"]), self.updater.busy,
+                               self.stop_evt, clock, event=self._event, broken_fn=self.updater.not_put_back)
         from .resources import ResourceWatch
         self.resources = ResourceWatch(
             lambda: self.cfg.get("resources") or {},
@@ -296,6 +312,9 @@ class Manager:
         while not self.stop_evt.is_set():
             try:
                 self.link.poll()
+                self.router_watch.tick()
+                self.disk.maybe_start()
+                self.cleanup.maybe_start()
                 cl = self.cfg["client"]
                 if cl.get("update_check", True) and self.clock() >= next_update:
                     self.update.poll()
@@ -659,10 +678,15 @@ class Manager:
         missing = [k for k in s.secrets if not secrets.get(k)]
         if missing:
             pr.state, pr.detail = "error", "missing secret(s): " + ", ".join(missing) + \
-                " (set them in Settings)"
+                " (set them on the Secrets tab)"
             pr.next_try = self.clock() + 30
             return
-        env = {**os.environ, **s.env, **secrets.env_for(s.secrets)}
+        # v0.181.398: a component gets the keys it declares and those its own config names, not
+        # every key this user has set; the log says which were left out (names, never a value)
+        keep = _components.keys_from_the_user(self.cfg, s.name)
+        env = {**KEYS.without(keep=keep), **s.env, **secrets.env_for(s.secrets)}
+        env = {k: env[k] for k in KEYS.but(env, OWNER_KEY)}     # also when old settings name it
+        left = sorted(k for k in os.environ if KEYS.is_key(k) and k not in env)
         path = self.log_dir / f"{s.name}.log"
         try:
             if path.stat().st_size > LOG_MAX:
@@ -672,6 +696,9 @@ class Manager:
         logf = open(path, "ab", buffering=0)
         logf.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} start: {self._show(s.argv)}\n"
                    .encode())
+        if left:
+            logf.write(("=== not passed on (this component does not name them): "
+                        + ", ".join(left) + "\n").encode())
         try:
             pr.p = self.popen(s.argv, cwd=s.cwd or None, env=env, stdout=logf,
                               stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -897,7 +924,7 @@ class Manager:
                 expand(cfg["workspace"]["profiles"]), "kilo-config", project, "--path", path]
         if not dry_run:
             argv.append("--apply")
-        env = {**os.environ, **secrets.env_for(cfg["components"]["coordinator"].get("secrets") or [])}
+        env = {**KEYS.without(), **secrets.env_for(cfg["components"]["coordinator"].get("secrets") or [])}
         try:
             r = self.run(argv, capture_output=True, text=True, timeout=120, env=env,
                          cwd=expand(cfg["workspace"]["deploy"]) or None, creationflags=NO_WINDOW)
@@ -953,6 +980,7 @@ class Manager:
     # ---------------------------------------------------------------- views
 
     def status(self, name: Optional[str] = None) -> dict:
+        ov = self._other_version_read()                  # files: read before the lock
         with self.lock:
             def one(n):
                 pr = self.procs[n]
@@ -968,7 +996,8 @@ class Manager:
                         "pending_for_s": round(self.clock() - pr.pending_since)
                         if pr.pending_restart else 0,
                         "last_exit": pr.last_exit if pr.want else "",
-                        "restart_result": pr.restart_result, "info": pr.info}
+                        "restart_result": pr.restart_result, "info": pr.info,
+                        "other_version": self._other_version(n, pr, ov)}
             if name:
                 return one(name)
             comps = [one(n) for n in self.order()]
@@ -981,6 +1010,34 @@ class Manager:
                     "events": self.events[-30:], "alerts": list(self.alerts.values()),
                     "router": self.link.snapshot(), "update": self.update.snapshot(),
                     "self_update": self._self_update()}
+
+    OTHER_VERSION_EVERY_S = 5.0
+
+    def _other_version_read(self) -> dict:
+        """components.other_version, read at most every OTHER_VERSION_EVERY_S (the page asks
+        every few seconds) and not at all while the client updates itself: the checkout
+        moves then and the updater restarts the coordinator itself. Never raises."""
+        now = time.monotonic()
+        got = self.__dict__.get("_ov")
+        if got and now - got[0] < self.OTHER_VERSION_EVERY_S:
+            return got[1]
+        try:
+            ov = {} if self._self_update().get("running") else \
+                _components.other_version(self.cfg)
+        except Exception:                                         # noqa: BLE001
+            ov = {}
+        self.__dict__["_ov"] = (now, ov)
+        return ov
+
+    @staticmethod
+    def _other_version(name: str, pr, ov: dict) -> dict:
+        """The coordinator's row: it runs another release than its checkout holds
+        (v0.181.391). Only while it runs and no restart is pending already. `safe`: its
+        restart waits for a safe point (the button says which)."""
+        if name != "coordinator" or not ov or pr.pending_restart or \
+                pr.state not in ("running", "unhealthy"):
+            return {}
+        return {**ov, "safe": bool(pr.spec.safe_restart)}
 
     def _self_update(self) -> dict:
         try:

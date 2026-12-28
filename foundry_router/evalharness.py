@@ -848,19 +848,24 @@ class EvalHarness:
         if name in self.inflight:
             return None
         self.inflight[name] = utcnow()
+        from .usage_stop import UNATTENDED
         if wait:
             async def _one():
+                UNATTENDED.set(True)     # v0.181.403: a usage stop stops it too
                 try:
                     return await self.run(name, judge_model, categories, **run_kw)
                 finally:
                     self.inflight.pop(name, None)
             return _one()
+        tok = UNATTENDED.set(True)
         try:
             task = asyncio.get_running_loop().create_task(
                 self.run(name, judge_model, categories, **run_kw))
         except BaseException:
             self.inflight.pop(name, None)
             raise
+        finally:
+            UNATTENDED.reset(tok)
         task.add_done_callback(lambda _t: self.inflight.pop(name, None))
         return task
 
@@ -915,7 +920,8 @@ class EvalHarness:
             return None, why
         info = self.svc.pool.backend_info(judge_model)
         if info is None:
-            return None, "judge model unreachable"
+            from .connections import why_held
+            return None, "judge model unreachable" + why_held(self.svc.pool, judge_model)
         from .guardrails import RequestGuardState
         verdict = await self.svc.guardrails.check_paid_call(
             judge_model, info, self.svc.registry.get(judge_model),

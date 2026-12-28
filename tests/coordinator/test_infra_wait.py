@@ -29,7 +29,7 @@ FOUND_0 = ("scripted Studio gate: McpError: need exactly one Studio matching '[T
            "(open: none)")
 # FIN-4a, 2026-11-20 18:25 (class studio_calls_error)
 PUSH_TIMEOUT = ("scripted Studio gate: the pipeline exited with code 1 without a result; log "
-                "C:\\Users\\shock\\.foundry-coordinator\\evidence\\animaluprising\\FIN-4a\\"
+                "C:\\Users\\owner\\.foundry-coordinator\\evidence\\animaluprising\\FIN-4a\\"
                 "7e845dfef533\\studio_calls.log: raise TimeoutExpired(self.args, orig_timeout) "
                 "subprocess.TimeoutExpired: Command '['git', '-C', "
                 "'C:\\\\Roblox\\\\AnimalUprising\\\\.tracks\\\\fin4a', 'push', '-q', '--force', "

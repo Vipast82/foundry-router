@@ -206,11 +206,11 @@ def test_six_hours_between_starts_for_the_same_target(monkeypatch):
 
 
 @pytest.mark.parametrize("last,differ", [
-    ("the release sources name different commits for v0.181.400: GitHub a, the LAN copy b", True),
+    ("the release sources name different commits for v0.181.9400: GitHub a, the LAN copy b", True),
     ("the LAN copy (https://git.lan) showed a certificate (SHA-256 ab) that is not the pinned one", True),
     ("git was shown another certificate by the LAN copy (https://git.lan) than the pinned one", True),
-    ("v0.181.400 is not on main of the LAN copy (https://git.lan:3000)", True),
-    ("v0.181.400's SHA256SUMS from the LAN copy (https://git.lan) is signed for another release", True),
+    ("v0.181.9400 is not on main of the LAN copy (https://git.lan:3000)", True),
+    ("v0.181.9400's SHA256SUMS from the LAN copy (https://git.lan) is signed for another release", True),
     ("install: FAIL the settings pull", False)])
 def test_a_stop_over_the_release_sources_does_not_say_run_repair(monkeypatch, last, differ):
     """v0.181.363: a repair by hand would stop the same way; the sources are the thing to look at."""
@@ -226,15 +226,15 @@ def test_a_stop_over_the_release_sources_does_not_say_run_repair(monkeypatch, la
 
 
 @pytest.mark.parametrize("last", [
-    "v0.181.400's SHA256SUMS does not verify against its signature by the release key (SHA256SUMS.sig)",
-    "v0.181.400's SHA256SUMS is signed, but its signed lines do not name it (@release  0.181.400 and @file  SHA256SUMS)",
-    "v0.181.400's SHA256SUMS from GitHub is not signed by the release key",
-    "v0.181.400's SHA256SUMS from GitHub is signed for another release or file",
-    "v0.181.400's signed SHA256SUMS from GitHub names another commit than its tag",
-    "v0.181.400 is not on main of GitHub",
-    "the tag v0.181.400 of GitHub is not a commit",
-    "v0.181.400's SHA256SUMS has no line for install/slot.ps1",
-    "v0.181.400's install/slot.ps1 has SHA-256 aa, not the published bb"])
+    "v0.181.9400's SHA256SUMS does not verify against its signature by the release key (SHA256SUMS.sig)",
+    "v0.181.9400's SHA256SUMS is signed, but its signed lines do not name it (@release  0.181.9400 and @file  SHA256SUMS)",
+    "v0.181.9400's SHA256SUMS from GitHub is not signed by the release key",
+    "v0.181.9400's SHA256SUMS from GitHub is signed for another release or file",
+    "v0.181.9400's signed SHA256SUMS from GitHub names another commit than its tag",
+    "v0.181.9400 is not on main of GitHub",
+    "the tag v0.181.9400 of GitHub is not a commit",
+    "v0.181.9400's SHA256SUMS has no line for install/slot.ps1",
+    "v0.181.9400's install/slot.ps1 has SHA-256 aa, not the published bb"])
 def test_a_stop_over_the_signature_says_do_not_force_it(monkeypatch, last):
     """v0.181.365 (R2b): in the notice and on the board; a repair by hand would stop the same way."""
     c, P, s = _w(monkeypatch)

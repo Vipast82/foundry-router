@@ -321,7 +321,8 @@ class Pairwise:
             return parse_verdict(content), ""
         info = self.svc.pool.backend_info(judge_model)
         if info is None:
-            return None, "judge model unreachable"
+            from .connections import why_held
+            return None, "judge model unreachable" + why_held(self.svc.pool, judge_model)
         from .guardrails import RequestGuardState
         verdict = await self.svc.guardrails.check_paid_call(
             judge_model, info, self.svc.registry.get(judge_model),

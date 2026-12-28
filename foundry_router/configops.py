@@ -115,6 +115,18 @@ def _other_address(new: dict, cur: dict, path: str) -> bool:
     return False
 
 
+def places_kept(new: Any, current: Any) -> Any:
+    """`new`, a config from before v0.181.407 with one masked address for alerts, with the places
+    of now: that address cannot be read from it, and nothing of now would match it."""
+    a, c = ((d.get("alerts") if isinstance(d, dict) else None) or {} for d in (new, current))
+    if not (isinstance(a, dict) and isinstance(c, dict) and c.get("ways") and not a.get("ways")
+            and REDACTED in str(a.get("webhook_url") or "")):
+        return new
+    from .config import _OLD_ALERT_KEYS
+    return {**new, "alerts": {**{k: v for k, v in a.items() if k not in _OLD_ALERT_KEYS},
+                              "ways": copy.deepcopy(c["ways"])}}
+
+
 def merge_redacted(new: Any, current: Any, lost: Optional[list] = None, path: str = "") -> Any:
     """`new` with every <redacted> value replaced by the value at the same
     path in `current` (list items matched by `name` when they have one), or
@@ -249,10 +261,18 @@ class ConfigHistory:
         before = redact(yaml.safe_load(last["yaml"]) or {}) if last else {}
         if last is None or before != raw:
             src = "startup" if last is None else "changed outside Foundry (file edited)"
+            self._found = (before, raw) if last is not None else None
             notes = getattr(self.svc.config_store, "migration_notes", None)
             if notes:
                 src += " · " + "; ".join(notes)
             self._insert(src, changed_sections(before, raw), raw)
+
+    def tell_connections(self) -> None:
+        """A connection that was changed in the file itself is told like any other."""
+        found, self._found = getattr(self, "_found", None), None
+        if found:
+            from .connections import tell
+            tell(self.svc, *found, who="in the config file, not on a page")
 
     def _insert(self, source: str, sections: list, raw: dict) -> int:
         """A version holds no secret, only that one was set (restore() takes it from the config)."""
@@ -296,7 +316,7 @@ class ConfigHistory:
             raise KeyError(vid)
         lost: list = []
         now = self.svc.config_store.raw
-        target = merge_redacted(redact(yaml.safe_load(row["yaml"]) or {}), now, lost)
+        target = merge_redacted(places_kept(redact(yaml.safe_load(row["yaml"]) or {}), now), now, lost)
         kept = []                       # who may sign in stays as it is: a revoked key stays revoked
         for k in ACCESS_SECTIONS:
             if (target.get(k) or None) != (now.get(k) or None):
@@ -332,7 +352,7 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
     there = new_raw.get("secrets") if isinstance(new_raw.get("secrets"), dict) else {}
     access_kept = [f"secrets.{k}" for k in PROXY_KEYS
                    if (there.get(k) or None) != (here.get(k) or None)]
-    # v0.181.382: nor the Owner door's switch and what runs there at once. They are changed in
+    # v0.181.382: nor the Owner door's switch and its goals. They are changed in
     # the drawer, by an admin who is asked; an older version must not open the door again.
     door_kept = (new_raw.get("owner_tools") or None) != (before.get("owner_tools") or None)
     try:
@@ -378,9 +398,10 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
 
 # Sections every component reads live from config_store.config (no action needed).
 _LIVE = {"budgets", "media", "health", "subscription_usage", "clients", "client_auth",
-         "persona_profiles", "data_retention", "config_version", "turn_assist",
+         "persona_profiles", "data_retention", "storage", "config_version", "turn_assist",
          "training_capture", "perf", "operator_chat", "helper_policy",
          "releases",               # v0.181.357 (R1): release_source.py reads it per call
+         "updates",                # v0.181.404: self_update.py reads it every 15 seconds
          "owner_tools"}            # v0.181.382: owner_door.py reads it at every request
 _RESTART = {"server", "mcp_servers", "agents", "mcp_aggregator", "logging", "registry",
             "tool_sync", "semantic_cache"}
@@ -537,8 +558,8 @@ async def import_bundle(svc, bundle: dict, sections: list, persona_mode: str = "
     if "config" in sections and isinstance(bundle.get("config"), dict):
         from .config import migrate_raw
         lost: list = []
-        new_raw, notes = migrate_raw(merge_redacted(copy.deepcopy(bundle["config"]),
-                                                    svc.config_store.raw, lost))
+        new_raw, notes = migrate_raw(merge_redacted(
+            places_kept(copy.deepcopy(bundle["config"]), svc.config_store.raw), svc.config_store.raw, lost))
         report["config"] = await apply_raw(svc, new_raw, source="import")
         if lost:                        # masked in the bundle and not known here
             report["config"]["secrets_missing"] = lost

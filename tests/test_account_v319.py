@@ -53,6 +53,13 @@ def _login(env, name="son", pw=PW):
     return c, {"x-foundry-csrf": c.cookies.get(U.HOST_PREFIX + U.CSRF_COOKIE)}
 
 
+def _users_off(env):
+    """As the owner does it: nobody else can (v0.181.403)."""
+    from unittest import mock
+    with mock.patch("foundry_router.usage_stop.the_owner", lambda: "victor"):
+        env["svc"].config_store.save(lambda raw: raw["users_auth"].update(enabled=False))
+
+
 def test_my_account_shows_me(env):
     c, _ = _login(env)
     me = c.get("/auth/me").json()
@@ -76,7 +83,7 @@ def test_who_may_use_it(env):
     assert c.post("/auth/me", json={"roblox_user_id": 5}).status_code == 403       # no CSRF header
     assert c.post("/auth/me", json={"roblox_user_id": 5},
                   headers={**h, "origin": "https://evil.example"}).status_code == 403
-    env["svc"].config_store.save(lambda raw: raw.update(users_auth={"enabled": False}))
+    _users_off(env)
     assert c.get("/auth/me").status_code == 409
 
 
@@ -196,7 +203,7 @@ def test_a_users_keys_stop_when_users_are_off_or_the_user_is_disabled(env):
     assert k.post("/control/api/login", json={"key": key}).status_code == 200
     assert k.get("/v1/models", headers=kh).status_code == 200
     # users turned off: nothing would hold the key to its user's projects
-    env["svc"].config_store.save(lambda raw: raw["users_auth"].update(enabled=False))
+    _users_off(env)
     r = k.get("/v1/models", headers=kh)
     assert r.status_code == 403 and "key_owner_off" in r.text
     assert k.get("/control/api/session").status_code == 401
@@ -279,7 +286,7 @@ def test_turning_a_key_off_ends_its_control_sessions(env):
     from foundry_router.client_keys import hash_key
     env["svc"].config_store.save(lambda raw: raw["clients"].append(
         {"name": "op3", "key_hash": hash_key("fnd_op3_key_123456"), "scopes": ["operator"]}))
-    env["svc"].config_store.save(lambda raw: raw["users_auth"].update(enabled=False))
+    _users_off(env)
     k = TestClient(env["peer"], base_url="https://testserver")
     assert k.post("/control/api/login", json={"key": "fnd_op3_key_123456"}).status_code == 200
     assert env["c"].patch("/admin/api/setup/clients/op3", headers=H,

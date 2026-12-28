@@ -253,6 +253,22 @@ async def persona_route_info(name: str, request: Request, client: str = ""):
     p = svc.personas.get(name)
     res = {"name": name, "exists": p is not None, "enabled": bool(p and p.get("enabled")),
            "strict": False, "routes": [], "client_allowed": False, "client": "", "reason": ""}
+    if p is not None:
+        # v0.181.388: the window and output cap a session of this persona runs with (what
+        # /api/show and /v1/models say), so a coordinator can keep its coding client's
+        # config in step with the router
+        # Only where the figure is the persona's own: a strict persona (the lowest window of
+        # its whole chain, from the registry) or one with a context window set. For any other
+        # persona the window is the largest among the models reachable right now, which moves
+        # when a backend goes away and comes back; a config file must not follow that.
+        try:
+            from .ollama_api import persona_meta
+            m = persona_meta(svc, p)
+            fixed = bool(m.get("strict")) or int(p.get("context_window") or 0) > 0
+            res["limits"] = ({"context": m.get("context_length"),
+                              "output": m.get("max_output_tokens")} if fixed else None)
+        except Exception:                                         # noqa: BLE001
+            res["limits"] = None
     if client:
         c = next((c for c in svc.config_store.config.clients or [] if c.name == client), None)
         res["client"] = client
@@ -364,6 +380,20 @@ async def usage(request: Request, project: str = "", task: str = "", run: str = 
     return _work(request).usage(project, task, run, session)
 
 
+
+
+@router.get("/v1/foundry/usage-hold")
+async def usage_hold(request: Request, persona: str = ""):
+    """May a session of this persona start or go on now (v0.181.403)? {hold, reason, since}:
+    hold = Claude or ChatGPT is stopped (usage_stop.py) and the persona's first route is one of its
+    models; without a persona, whether anything is stopped. A
+    coordinator asks before a sprint, a review, a close-out and the Lead, and before it goes on
+    with a stopped session. The reason names no figure: it reaches a sprint's row, which a user
+    may see."""
+    g = request.app.state.services.usage_guard
+    return g.hold_for(persona) if persona else g.hold_any()
+
+
 @router.get("/v1/foundry/helpers/admission")
 async def helper_admission(request: Request, persona: str = "", backend: str = "",
                            model: str = "", vision: bool = False, purpose: str = "",
@@ -449,6 +479,12 @@ async def helper_admission(request: Request, persona: str = "", backend: str = "
            "model": first["model"], "next_eligible": first.get("next_eligible"),
            "streams_free": free, "routes": out, "pinned": False,
            "route": {"backend": first["backend"], "model": first["model"]}}
+    if pol.optional_enabled:
+        # v0.181.403: its provider is stopped; no later route is taken instead
+        held = svc.usage_guard._route_hold((first["backend"], first["model"]))
+        if held["hold"]:
+            return {**res, "admit": False, "state": DEFER, "usage_hold": True,
+                    "next_eligible": None, "reason": held["reason"]}
     if admit or not pol.optional_enabled or first["state"] not in (UNKNOWN, DEFER):
         return res
     from .ollama_api import is_strict

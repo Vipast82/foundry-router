@@ -52,10 +52,12 @@ def test_include_users_needs_an_admin_key(env):                 # noqa: F811
 
 # ------------------------------------------------------------------------------ D51
 
-def test_users_on_needs_a_foundry_mcp_token(env):              # noqa: F811
+def test_users_on_needs_a_foundry_mcp_token(env, monkeypatch):     # noqa: F811
     c, svc = env["c"], env["svc"]
-    assert c.post("/admin/api/config/users_auth", json={"enabled": False},
-                  headers=H).status_code == 200
+    with monkeypatch.context() as m:         # (an admin who signed in, v0.181.403)
+        m.setattr("foundry_router.usage_stop.the_owner", lambda: "victor")
+        assert c.post("/admin/api/config/users_auth", json={"enabled": False},
+                      headers=H).status_code == 200
 
     def mcp(raw, token):
         raw.setdefault("mcp_aggregator", {}).update(enabled=True, token=token)

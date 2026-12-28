@@ -55,7 +55,7 @@ FORMAT = 1
 CHUNK = 1 << 20
 MIN_PASSPHRASE = 12
 KDF = {"alg": "scrypt", "n": 2 ** 15, "r": 8, "p": 1}
-SKIP_DIRS = {"restore", "backups"}
+SKIP_DIRS = {"restore", "backups", "update"}        # (update/: notes to and from the update helper)
 SIDE_SUFFIXES = ("-wal", "-shm", "-journal")
 CONFIG_FILES = ("config.yaml", "provider-keys.env")
 MAX_HEADER = 64 * 1024
@@ -606,6 +606,33 @@ def _continue(data: Path, config: Path) -> tuple[int, Optional[dict]]:
     return int(st.get("tries") or 1), None
 
 
+def before_restore(data: Path, db_file: Path, config_file: Path) -> tuple:
+    """(what a staged restore must not loosen, whether it was noted at an earlier start). Noted
+    on the disk before the files change, so a start that is cut off right after the restore
+    leaves it to the next one."""
+    from . import self_update, update_box, usage_stop
+    note = Path(data) / "restore" / "before.json"
+    try:
+        v = json.loads(note.read_text(encoding="utf-8"))
+        return {"stops": [(str(k), x) for k, x in v["stops"]], "by_itself": tuple(v["by_itself"]),
+                "paid": v.get("paid") is True}, True
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    if not pending_dir(Path(data)).is_dir():
+        return {"stops": [], "by_itself": (False, ""), "paid": False}, False
+    out = {"stops": usage_stop.read_kept(db_file), "by_itself": self_update.by_itself(config_file),
+           "paid": usage_stop.paid_allowed(config_file)}
+    try:
+        update_box._write(note, json.dumps(out).encode())
+    except OSError:
+        log.exception("what was before the restore could not be noted")
+    return out, False
+
+
+def before_restore_done(data: Path) -> None:
+    (Path(data) / "restore" / "before.json").unlink(missing_ok=True)
+
+
 def apply_pending(data: Path, config: Path) -> Optional[dict]:
     """Put a staged restore in place. Call before the config or any DB is opened.
     The replaced files go to <data>/restore/previous/ (the generation before is removed).
@@ -745,6 +772,11 @@ async def backup_status(request: Request):
             "restored": getattr(svc, "restored_from", None), "version": _version()}
 
 
+def under_way() -> bool:
+    """Is a backup being written right now? (self_update.py waits for it)"""
+    return bool(_making)
+
+
 @router.post(A)
 async def make_backup(request: Request):
     """{passphrase, include_files?, note?} -> {download: url}. The file is made now and can
@@ -846,6 +878,17 @@ async def restore_backup(request: Request):
     from .secrets_api import _need_transport
     from .secret_store import SecretStoreError
     svc = _svc(request)
+    from .usage_stop import the_owner, who_may
+    ug = svc.usage_guard                 # (owner_cutoffs: also of backends that are gone)
+    who = who_may(svc.config_store.config)
+    had = getattr(getattr(svc.pool, "plan_models", None), "had", "")       # v0.181.406: connections.py
+    limits = bool(ug.stops() or ug.plans() or ug.owner_cutoffs() or had)  # v0.181.403: it brings old ones back
+    # v0.181.404: and the keys, the users and the settings of then, so whoever has an owner asks
+    # them. A page that is open to everyone (a new router) has none.
+    if (limits or who["code"] != "protect_first") and not the_owner():
+        what = "the subscriptions' old limits" if limits else "the keys and settings of then"
+        return JSONResponse({"error": f"it brings {what} back: {who['need']}", "code": who["code"]},
+                            status_code=403)
     try:
         _need_transport(request)
     except SecretStoreError as e:

@@ -213,6 +213,8 @@ def _sub(kit_dir: Path, rel: str) -> str:
 def kit_shipped(rel: str, kit_dir: Path = NG.KIT_DIR) -> bool:
     """The kit ships `rel` now, or shipped it in this Foundry checkout's history. Only such
     paths are ever deleted (a lock in a game repo is not trusted to name what to delete)."""
+    if NG.is_cache(rel):
+        return False
     if (kit_dir / "template" / rel).is_file():
         return True
     root = kit_root(kit_dir)

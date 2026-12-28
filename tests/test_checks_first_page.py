@@ -26,7 +26,8 @@ def test_the_four_settings_are_on_the_page_with_their_choices():
     assert schema._AUTO_ENUMS["checks_first"] == ("off", "trial", "on") == schema.CHECKS_FIRST_MODES
     for k in ("checks_first", "checks_first_persona", "checks_first_files", "checks_first_command"):
         assert len(schema._AUTO_DESC[k]) > 40, k
-    assert "does not yet" in schema._AUTO_DESC["checks_first"]          # the lock is not there yet
+    said = schema._AUTO_DESC["checks_first"]                            # with the lock (checks_lock.py)
+    assert "cannot edit them with its edit tools" in said and "does not yet" not in said
     assert list(by["automation.checks_first"].enum) == ["off", "trial", "on"]
     assert by["automation.checks_first_persona"].role_binding == "reviewer"
 
@@ -83,7 +84,17 @@ def test_the_sprints_view_carries_what_the_coordinator_recorded(client, cc):  # 
     ingest(client, task_obs("IMPLEMENTING", checks_first=RECORD), headers=COORD)
     login(client)
     v = view(client)["checks_first"]
-    assert v == {**RECORD, "group": "", "why": "", "red_first": "", "answered": False}
+    assert v == {**RECORD, "group": "", "why": "", "red_first": "", "answered": False,
+                 "locked": False, "retried": False, "requests": []}       # an older coordinator's record
+    ingest(client, task_obs("IMPLEMENTING", checks_first={**RECORD, "locked": True, "retried": True, "requests": [
+        {"n": 1, "file": "tests/checks/T_1_check.lua", "check": "C2", "wrong": "w", "should": "s",
+         "answer": "yes", "who": "Foundry-Kilo-Sonnet", "why": "y", "changed": True, "secret": "x"}]}),
+        headers=COORD)
+    v = view(client)["checks_first"]
+    assert v["locked"] is True and v["retried"] is True
+    assert v["requests"] == [{"n": 1, "file": "tests/checks/T_1_check.lua", "check": "C2", "wrong": "w",
+                              "should": "s", "answer": "yes", "who": "Foundry-Kilo-Sonnet", "why": "y",
+                              "changed": True, "change_note": ""}]
     # what the page does not draw does not travel with the task either
     t0 = client.get("/control/api/overview").json()["tasks"][0]
     assert "checks_first" not in (t0.get("data") or {})
@@ -132,10 +143,26 @@ def test_the_page_draws_the_record(tmp_path):
     for piece in ("agreed", "<code>aaaaaaaaaaaa</code>", "<code>tests/checks/T_1_check.lua</code>", "C1, C2, L3",
                   "Read by", "Foundry-Kilo-Sonnet", "1 remark(s)", "<li>C2: the check presses F, the plan says E</li>",
                   "1 time(s)", "not run: lune not on PATH", "with the step",
-                  "It does not yet stop a building session from changing them."):
-        assert piece in html, piece
+                  "This coordinator is an older version: it records the checks and does not stop"):
+        assert piece in html, piece                    # RECORD is what an older coordinator sends
+    held = _draw(tmp_path, {**RECORD, "answered": True, "locked": True, "retried": True, "requests": [
+        {"n": 1, "file": "tests/checks/T_1_check.lua", "check": "C2", "wrong": "<b>it wants F</b>",
+         "should": "it must want E", "answer": "no", "who": "Foundry-Kilo-Sonnet", "why": "the plan says F"},
+        {"n": 2, "file": "tests/checks/T_1_check.lua", "wrong": "a typo", "should": "Shop", "answer": "yes",
+         "who": "victor", "why": "allowed by the owner", "changed": True},
+        {"n": 3, "file": "tests/checks/T_1_check.lua", "wrong": "x", "should": "y", "answer": ""},
+        {"n": 4, "file": "tests/checks/T_1_check.lua", "wrong": "x", "should": "y", "answer": "yes", "who": "v", "why": "y"}]})
+    for piece in ("cannot edit these files with its edit tools", "Adding checks is allowed",
+                  "Requests to change an agreed check", "&lt;b&gt;it wants F&lt;/b&gt;", "Should say: it must want E",
+                  "Foundry-Kilo-Sonnet: the plan says F", "victor: allowed by the owner",
+                  "The check was changed and recorded again.", ">waiting<", "started a second time"):
+        assert piece in held, piece
+    assert "<b>it wants F</b>" not in held and "an older version" not in held and "The change is being made." in held
+    changing = _draw(tmp_path, {**RECORD, "stage": "changing", "locked": True})
+    assert "one check is being changed as agreed" in changing and "cannot edit these files" in changing
     skipped = _draw(tmp_path, {"stage": "skipped", "why": "a tier C sprint"})
-    assert "not for this sprint" in skipped and "a tier C sprint" in skipped and "does not yet stop" not in skipped
+    assert "not for this sprint" in skipped and "a tier C sprint" in skipped and "does not stop" not in skipped
+    assert "cannot edit" not in skipped
     assert "Nothing recorded." in _draw(tmp_path, None) and "Nothing recorded." in _draw(tmp_path, {})
 
 

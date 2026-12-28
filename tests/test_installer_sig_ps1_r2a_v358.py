@@ -711,8 +711,8 @@ def test_the_release_is_read_before_the_code_whatever_certificate_the_router_sho
                                                               "OUT": str(tmp_path / "out"), "UNATTENDED": ""})
             assert r.returncode == 0 and not r.stderr, r.stderr
             return r.stdout.strip()
-        web.files["/health"] = (200, b'{"version": "0.181.400"}')
-        assert ask("release", web.url) == "0.181.400" and ask("health", web.url) == ""
+        web.files["/health"] = (200, b'{"version": "0.181.9400"}')
+        assert ask("release", web.url) == "0.181.9400" and ask("health", web.url) == ""
         for body in (b"not json", b"[]", b"{}"):
             web.files["/health"] = (200, body)
             assert ask("release", web.url) == ""

@@ -331,25 +331,25 @@ def wipe(p: Path) -> None:
         shutil.rmtree(p, onerror=again)
 
 
-WS_NEW_362 = ["as=foundry git [-c] [advice.detachedHead=false] [clone] [-q] [--branch] [v0.181.400] "
+WS_NEW_362 = ["as=foundry git [-c] [advice.detachedHead=false] [clone] [-q] [--branch] [v0.181.9400] "
               f"[--] [{GITHUB}] [<root>/app]",
               "as=foundry git [-C] [<root>/app] [describe] [--tags]",
               "as=foundry git [-C] [<root>/game/game1] [rev-parse] [--abbrev-ref] [HEAD]"]
 WS_REPAIR_362 = ["as=foundry git [-C] [<root>/app] [describe] [--tags] [--exact-match]",
                  f"as=foundry git [-C] [<root>/app] [fetch] [-q] [-f] [{GITHUB}] "
-                 "[+refs/tags/v0.181.400:refs/tags/v0.181.400]",
+                 "[+refs/tags/v0.181.9400:refs/tags/v0.181.9400]",
                  "as=foundry git [-C] [<root>/app] [-c] [advice.detachedHead=false] [checkout] [-q] "
-                 "[--force] [v0.181.400]"] + WS_NEW_362[1:]
+                 "[--force] [v0.181.9400]"] + WS_NEW_362[1:]
 # v0.181.366: after the checkout, root reads the release's SHA256SUMS for its own copy (here none
 # is published, so root makes none and skips what it would run from it)
 ROOT_SUMS = ("as=root curl [-fsSL] [-m] [20] "
-             "[https://github.com/Vipast82/foundry-router/releases/download/v0.181.400/SHA256SUMS]")
+             "[https://github.com/Vipast82/foundry-router/releases/download/v0.181.9400/SHA256SUMS]")
 WS_NEW = WS_NEW_362[:2] + [ROOT_SUMS] + WS_NEW_362[2:]
 WS_REPAIR = WS_REPAIR_362[:4] + [ROOT_SUMS] + WS_REPAIR_362[4:]
 
 
-ROOT_366 = {"root has no copy of v0.181.400": 2, "root's record of this machine's router": 1,
-            "NOT DONE: root had no checked copy of v0.181.400": 1}
+ROOT_366 = {"root has no copy of v0.181.9400": 2, "root's record of this machine's router": 1,
+            "NOT DONE: root had no checked copy of v0.181.9400": 1}
 
 
 def same_text(old: tuple, new: tuple, untrusted: bool, ws: bool = False) -> None:
@@ -473,7 +473,7 @@ def test_ws_the_routers_own_installer_gets_the_stored_address_and_its_pin(host):
     host.put(host.bin / "curl", LOGGED + r"""
 out=""; for a in "$@"; do [ "$out" = next ] && out="$a"; case "$a" in -*o) out=next ;; esac; done
 case "$*" in
-    */health*) echo '{"version": "0.181.400"}' ;;
+    */health*) echo '{"version": "0.181.9400"}' ;;
     */install/workstation.sh*) /usr/bin/cp "$STUB_DIR/router-copy.sh" "$out" ;;
     *) exit 22 ;;
 esac
@@ -634,10 +634,10 @@ def test_a_release_that_is_not_signed_stops_before_the_code_is_used(host, keys, 
     for change in ({"SIG": None}, {"SIG": None, "SUMS": None}):  # by hand, loudly
         used, r = go(env={"FOUNDRY_ALLOW_UNVERIFIED": "1"}, **change)
         assert used and r.rc == 0, r.text                        # the release's own check follows
-        assert ("NOT VERIFIED" in r.out.replace("root's own copy of v0.181.400 is NOT VERIFIED", "")) \
+        assert ("NOT VERIFIED" in r.out.replace("root's own copy of v0.181.9400 is NOT VERIFIED", "")) \
             is ("SUMS" not in change), r.text
         # v0.181.366: root's own copy says so too when no SHA256SUMS names its commit
-        assert ("root's own copy of v0.181.400 is NOT VERIFIED" in r.out) is (script == "ws" and "SUMS" in change), r.text
+        assert ("root's own copy of v0.181.9400 is NOT VERIFIED" in r.out) is (script == "ws" and "SUMS" in change), r.text
     used, r = go()
     assert used and r.rc == 0, r.text + r.log
     # no release from the router: the enrolment itself says why; no key in the script: nothing is read
@@ -679,17 +679,17 @@ ENDS = "as=studio git [-C] [game1.git] [config] [receive.shallowUpdate] [true]" 
 
 def git_lines(state: str) -> list:
     """setup-host.sh's git commands of v0.181.362, for a new slot, a repair and a running one."""
-    s, tag = "as=studio git ", "[+refs/tags/v0.181.400:refs/tags/v0.181.400]"
+    s, tag = "as=studio git ", "[+refs/tags/v0.181.9400:refs/tags/v0.181.9400]"
     out = []
     if state == "new":
         out += [s + "[init] [-q] [--bare] [-b] [master] [game1.git]",
                 s + "[init] [-q] [--bare] [-b] [deploy] [foundry.git]",
-                s + "[-c] [advice.detachedHead=false] [clone] [-q] [--branch] [v0.181.400] "
+                s + "[-c] [advice.detachedHead=false] [clone] [-q] [--branch] [v0.181.9400] "
                     f"[{GITHUB}] [foundry]"]
     elif state == "repair":
         out += [s + f"[-C] [foundry] [fetch] [-q] [{GITHUB}] {tag}",
                 s + "[-C] [foundry] [-c] [advice.detachedHead=false] [checkout] [-q] [--force] "
-                    "[v0.181.400]"]
+                    "[v0.181.9400]"]
     if state != "running":
         out += [s + "[-C] [foundry] [push] [-q] [--force] [<root>/foundry.git] "
                     "[HEAD:refs/heads/deploy]",
@@ -699,7 +699,7 @@ def git_lines(state: str) -> list:
         out.append(s + "[init] [-q] [<root>/image-src]")
     return out + [s + f"[-C] [<root>/image-src] [fetch] [-q] [--depth] [1] [{GITHUB}] {tag}",
                   s + "[-C] [<root>/image-src] [-c] [advice.detachedHead=false] [checkout] [-q] "
-                      "[--force] [v0.181.400]"]
+                      "[--force] [v0.181.9400]"]
 
 
 SLOT_REPOS = ("foundry", "foundry.git", "game1.git", "image-src")
@@ -814,8 +814,8 @@ def fs(h: Host, *args, rel: str = REL, **kw) -> Out:
 def fs_lines(new: bool = True) -> list:
     s, src = "as=studio git ", "[-C] [<root>/image-src] "
     return ([s + "[init] [-q] [<root>/image-src]"] if new else []) + [
-        s + src + f"[fetch] [-q] [--depth] [1] [{GITHUB}] [+refs/tags/v0.181.400:refs/tags/v0.181.400]",
-        s + src + "[-c] [advice.detachedHead=false] [checkout] [-q] [--force] [v0.181.400]"]
+        s + src + f"[fetch] [-q] [--depth] [1] [{GITHUB}] [+refs/tags/v0.181.9400:refs/tags/v0.181.9400]",
+        s + src + "[-c] [advice.detachedHead=false] [checkout] [-q] [--force] [v0.181.9400]"]
 
 
 def built(h: Host, r: Out) -> Out:

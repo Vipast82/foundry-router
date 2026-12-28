@@ -24,7 +24,7 @@ sections it changed.
 renamed or reshaped setting), start-up upgrades the file, keeps the old one as
 `config.yaml.v<N>.bak`, and notes the migration in the history. A file from a
 newer Foundry is left untouched. The current format is `CONFIG_VERSION` in
-`foundry_router/config.py` (6 as of v0.181.387). Migrations can change values, not only names:
+`foundry_router/config.py` (6 as of v0.181.416). Migrations can change values, not only names:
 
 - v2: the version stamp itself.
 - v3: helper limits per account.
@@ -32,7 +32,11 @@ newer Foundry is left untouched. The current format is `CONFIG_VERSION` in
 - v5: raised `agent_brain.worker_tool_max_steps` 6 -> 25 and `max_steps_per_request` 12 -> 30
   where they were still the shipped values.
 - v6: `recall.tiers` `verified, ok` -> `verified` where it was still the shipped value: chats that
-  ended without an error are graded `ok` from v0.181.387 on, and nobody checked those.
+  ended without an error are graded `ok` from v0.181.416 on, and nobody checked those.
+
+## Disks
+
+Every machine's free room, what takes it and when it is full: docs/STORAGE.md.
 
 ## Snapshots
 

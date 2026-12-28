@@ -242,10 +242,10 @@ def test_the_route_refuses_what_is_not_a_pending_windows_sign_in(app, client, us
     _windows_again(svc)
     # a user's key never sets it
     from foundry_router import project_limits
-    monkeypatch.setattr(project_limits, "owner_limited", lambda svc, cur=None: True)
-    r = client.post(PW_PATH, headers=COORD, json=body)
-    assert r.status_code == 403
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(project_limits, "owner_limited", lambda svc, cur=None: True)
+        r = client.post(PW_PATH, headers=COORD, json=body)
+        assert r.status_code == 403
     # locked: not taken (the coordinator runs no reset), and not shown
     svc.secret_store.lock()
     r = client.post(PW_PATH, headers=COORD, json=body)
@@ -269,14 +269,14 @@ def test_only_an_admins_coordinator_key_of_the_project_sets_it(app, client, user
         r = client.post(PW_PATH, headers=h, json=body)
         assert r.status_code in (401, 403), (h, r.status_code, r.text)
     from foundry_router import project_limits
-    monkeypatch.setattr(project_limits, "owner_limited", lambda svc, cur=None: True)
-    assert client.post(PW_PATH, headers=COORD, json=body).status_code == 403
 
     def unreadable(svc, cur=None):
         raise RuntimeError("the key owners could not be read")
-    monkeypatch.setattr(project_limits, "owner_limited", unreadable)
-    assert client.post(PW_PATH, headers=COORD, json=body).status_code == 403
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(project_limits, "owner_limited", lambda svc, cur=None: True)
+        assert client.post(PW_PATH, headers=COORD, json=body).status_code == 403
+        mp.setattr(project_limits, "owner_limited", unreadable)
+        assert client.post(PW_PATH, headers=COORD, json=body).status_code == 403
     # v0.181.354 (C-9): an admin's key for every project that is not the one a coordinator of
     # the project heart-beats with is refused; a key limited to the project (its own [foundry]
     # key may differ from the heart-beat one) and the heart-beat key are taken

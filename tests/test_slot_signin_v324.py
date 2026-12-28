@@ -163,10 +163,10 @@ def test_a_slot_with_lanes_or_on_windows_does_not_change_users(app, client, user
 
     def boom(*a):
         raise RuntimeError("cannot read")
-    monkeypatch.setattr(lane_keys, "key_names", boom)                # cannot tell: lanes
-    r = client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
-    assert r.status_code == 409 and "has lanes" in r.json()["error"]["message"]
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(lane_keys, "key_names", boom)                      # cannot tell: lanes
+        r = client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+        assert r.status_code == 409 and "has lanes" in r.json()["error"]["message"]
     from foundry_router import owners as O
     monkeypatch.setattr(O, "users_on", lambda svc: True)
     svc.automation.put_slot("animaluprising", "slot-2", {"os": "windows"}, "test")

@@ -25,6 +25,8 @@ _client_headers: contextvars.ContextVar[dict] = contextvars.ContextVar(
     "foundry_client_headers", default={})
 _request_id: contextvars.ContextVar[str] = contextvars.ContextVar(
     "foundry_request_id", default="")
+# v0.181.406: the caller says that nobody goes on with this conversation (pool/caching.py)
+_one_time: contextvars.ContextVar[bool] = contextvars.ContextVar("foundry_one_time", default=False)
 # How long the current backend call waited in Foundry for a stream / queue slot
 # (pool -> facade, so sent_at and ttft are measured from the real send).
 _slot_wait: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
@@ -164,8 +166,10 @@ def capture(headers) -> None:
                 # session or agent conversation: its session headers are kept apart per user
                 picked[k] = (f"user:{user}:{v}" if user else str(v))[:200]
         rid = clean_request_id(headers.get("x-request-id") or "")
+        once = str(headers.get("x-foundry-one-time") or "") == "1"
     except Exception:
-        rid = ""
+        rid, once = "", False
+    _one_time.set(once)
     _client_headers.set(picked)
     _request_id.set(rid or uuid.uuid4().hex)
     _agent_caller.set(agent_caller_from(headers) or "")
@@ -175,6 +179,21 @@ def capture(headers) -> None:
     if shared:
         global _last_origin
         _last_origin = shared
+
+
+def session_of(user_id) -> str:
+    """The session inside an Anthropic client's metadata.user_id (Claude Code writes
+    "user_..._session_<id>", or JSON with a session_id), or "". A plain user id names a person
+    and not a conversation: as a name it would put all of that person's chats into one."""
+    import json
+    v = str(user_id or "")
+    if v.startswith("{"):
+        try:
+            v = str((json.loads(v) or {}).get("session_id") or "")
+        except (ValueError, AttributeError):
+            return ""
+        return v
+    return v if "session_" in v else ""
 
 
 def session_fallback(value) -> None:
@@ -313,6 +332,10 @@ def pin_backend(name: Optional[str]):
 
 def backend_pin() -> Optional[str]:
     return _backend_pin.get()
+
+
+def one_time() -> bool:
+    return _one_time.get()
 
 
 def client_headers() -> dict:

@@ -18,6 +18,8 @@ in the logs and budgets) and its scopes decide what it may reach:
   operator   the coordinator control center (/control/api/*): a person signs in
              once with this key and gets an HttpOnly session; the key is never
              kept by the browser (control_api.py). admin also works.
+  owner      <Foundry-MCP base>/owner (owner_door.py): the Owner agent's tools. Such a key
+             asks and never confirms; beside it only inference and media are allowed.
 
 `client_auth.mode`:
   optional (default) — keyless requests pass as client "anonymous" (so Cline's
@@ -137,6 +139,10 @@ def scope_for(path: str) -> Optional[str]:
         # one stored image/audio file (tool_media.py). A browser rendering a
         # chat's markdown image sends no Foundry key; the HMAC token in the
         # path is the capability. No listing, nothing else under this prefix.
+        return None
+    if path == "/hooks/alert-answer":
+        # a button in an alert on the phone (alert_buttons.py): the one-time code in the body is the
+        # credential, for one answer to one question, on the home network only
         return None
     if path == "/hooks/media-gen":
         # Media_Gen's job webhook (facade/media_hooks.py): Media_Gen sends no Foundry key;
@@ -488,6 +494,10 @@ class ClientAuthMiddleware:
             elif client is not None and need not in client["scopes"]:
                 problem = _deny(403, f"client {client['client_id']!r} has no {need} access",
                                 "insufficient_scope")
+        elif need == "admin" and client is not None and "owner" in client["scopes"]:
+            # v0.181.399: an Owner key asks at the Owner door; an admin decides on the page
+            problem = _deny(403, "an Owner key opens the Owner tools only, never the admin API",
+                            "owner_key")
         elif need == "admin" and protect_admin:
             if client is None and users_on:
                 problem = _deny(401, "sign in first (/ui/login)", "login_required")
@@ -530,6 +540,11 @@ class ClientAuthMiddleware:
             info["personas"] = list(getattr(ua, "keyless_personas", None) or []) or [NO_PERSONA]
         if users_on and client is not None:
             info["owner_user"] = owner_user     # read once here (agent_guard, request_context)
+        if not users_on and path.startswith("/admin"):
+            # v0.181.403: the admin key typed again for this one request (usage_stop.the_owner)
+            from .usage_stop import PROOF_HEADER, owner_proof
+            if headers.get(PROOF_HEADER):
+                info.update(owner_proof(cfg, headers))
         info.pop("csrf", None)                  # never in the request context or the logs
         token = _client.set(info)
         from .capture import reset_request
@@ -569,7 +584,7 @@ def _cookie_client(scope, headers: dict) -> Optional[dict]:
 # the scopes a key given to a user who is not an admin loses while users are on (v0.181.317).
 # v0.181.323: only admin; the orchestration and telemetry routes keep to the user's projects
 # (project_limits, v0.181.322), so a user's own enrolled workstation reports and coordinates
-USERS_KEY_DROPS = ("admin",)
+USERS_KEY_DROPS = ("admin", "owner")
 _BINDING_FIELDS = ("session_id", "project_id", "run_id", "role", "work_task_id",
                    "parent_task_id", "purpose")
 

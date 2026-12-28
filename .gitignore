@@ -44,3 +44,6 @@ contrib/studio-slot/secrets/
 # router's own; on Windows config/ also matches the template's Config/ folder)
 !kits/roblox/template/.vscode/
 !kits/roblox/template/src/shared/Config/
+
+# install/ntfy.sh keeps its container's files here when the checkout holds the config
+/foundry-ntfy/

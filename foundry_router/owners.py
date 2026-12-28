@@ -660,13 +660,15 @@ def key_projects(svc, client_id: str, have: list) -> Optional[list]:
 
 
 def admin_key_owner_ok(svc, scopes: list, owner: str) -> None:
-    """An admin-scoped key is never given to a user who is not an admin (plan 10.3)."""
-    if not owner or "admin" not in (scopes or []):
+    """An admin-scoped key is never given to a user who is not an admin (plan 10.3), and
+    neither is an Owner key (v0.181.399)."""
+    kind = next((x for x in ("admin", "owner") if x in (scopes or [])), "")
+    if not owner or not kind:
         return
     row = svc.db.query_one("SELECT role FROM users WHERE name=?", (owner,))
     if row and row["role"] != "admin":
-        raise OwnerError(f"{owner} is not an admin: an admin-scoped key cannot be theirs "
-                         "(take the admin scope off first)", "admin_key", 400)
+        raise OwnerError(f"{owner} is not an admin: a key with the {kind} scope cannot be theirs "
+                         f"(take that scope off first)", "admin_key", 400)
 
 
 def owner_ok_for_user(svc, owner: str) -> str:

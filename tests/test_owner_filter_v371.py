@@ -263,7 +263,7 @@ S.agOwner = "son"; S.view = "queue";
 globalThis.qFetch = async pid => ({rows: [pid], tracks: []});
 globalThis.qMergeLive = r => r;
 globalThis.qLanes = r => [{name: "", now: [{task_id: r[0] + "-Q", state: "READY"}], next: []}];
-globalThis.qStatePill = () => "";
+globalThis.qStatePill = () => ""; globalThis.usageHoldHtml = () => "";
 setAllGames(true);
 const live = $("#ag-body").innerHTML;
 renderAllQueues().then(() => console.log(JSON.stringify({one, live, q: $("#qb-body").innerHTML,

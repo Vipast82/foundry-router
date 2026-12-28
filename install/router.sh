@@ -150,7 +150,7 @@ yesno() { # yesno "question" default(y|n) -> 0 for yes
     read -r -p "$1 [$([ "$2" = y ] && echo Y/n || echo y/N)]: " ans < "$TTY" || true
     ans="${ans:-$2}"; case "$ans" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
 }
-[ "$(id -u)" = 0 ] || die "run this as root (sudo bash router.sh)"
+[ "$(id -u)" = 0 ] || die "run this as root (bash router.sh)"
 
 echo
 echo "Foundry router installer"

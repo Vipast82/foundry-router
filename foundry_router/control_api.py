@@ -495,7 +495,10 @@ async def queue(request: Request, project: str):
     edits go through POST /control/api/actions (queue_approve, queue_reorder,
     queue_deps, queue_requeue)."""
     s = _op(request)
-    return _cc(request).queue_view(s["projects"], project)
+    out = _cc(request).queue_view(s["projects"], project)
+    if s.get("role") != "user" and isinstance(out, dict):
+        out["usage_hold"] = request.app.state.services.usage_guard.hold()   # v0.181.403
+    return out
 
 
 @router.get("/control/api/inbox")
@@ -995,6 +998,15 @@ async def telemetry_heartbeat(request: Request):
         from . import git_repos                # v0.181.371: the LAN copy syncs after a push
         git_repos.note_pushes(request.app.state.services, b["pushes"],
                               c.get("projects") or [])
+    if (b.get("source") or {}).get("kind") == "client" and isinstance(b.get("router_watch"), dict):
+        # v0.181.407: the workstation tells the owner when this router is down, through the same
+        # ntfy with a write token of its own. Only a key that may act as the Foundry Client gets it
+        from .ui.alerts_routes import client_place, may_have_place
+        svc = request.app.state.services
+        place = await asyncio.to_thread(client_place, svc, b["router_watch"]) \
+            if may_have_place(svc, c) else None
+        if place is not None:
+            out = {**out, "alert_place": place}
     return out
 
 

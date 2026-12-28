@@ -22,10 +22,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from typing import Any, Optional
 
 from .chat_engine import ChatError, _s, _uj
+
+log = logging.getLogger(__name__)
 
 CHECKS = ("sprints_complete", "queue_empty", "by_hand")
 CHECK_SAYS = {
@@ -185,16 +188,22 @@ def reached(db) -> list:
     return [_out(r) for r in db.query("SELECT * FROM owner_goals WHERE state='done' ORDER BY id")]
 
 
-def add(db, text: Any, check: Any, project: Any, sprints: Any, by: str, now: float) -> dict:
+def addable(db, text: Any, check: Any, project: Any, sprints: Any) -> tuple[str, str, dict]:
+    """clean(), and the goal is not there yet and has room: (text, project, done_when).
+    Asked when a goal is asked for too, so no card is made for one that could not be added."""
     text, project, when = clean(db, text, check, project, sprints)
     n = db.query_one("SELECT COUNT(*) AS n FROM owner_goals WHERE state IN ('open','done')")["n"]
     if n >= OPEN_MAX:
         raise ChatError(f"at most {OPEN_MAX} goals stand at once ({n} now); close some first")
-    blob = json.dumps(when, sort_keys=True)
     if db.query_one("SELECT id FROM owner_goals WHERE state IN ('open','done') AND text=? AND "
-                    "project=? AND done_when=?", (text, project, blob)):
+                    "project=? AND done_when=?", (text, project, json.dumps(when, sort_keys=True))):
         raise ChatError("this goal stands already", "duplicate", 409)
-    m = measure(db, project, when)
+    return text, project, when
+
+
+def add(db, text: Any, check: Any, project: Any, sprints: Any, by: str, now: float) -> dict:
+    text, project, when = addable(db, text, check, project, sprints)
+    blob, m = json.dumps(when, sort_keys=True), measure(db, project, when)
     db.execute("INSERT INTO owner_goals (text, project, done_when, state, progress, mark, created_ts, "
                "by_who, checked_ts, changed_ts, done_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                (text, project, blob, "done" if m["done"] else "open", json.dumps(m), _mark(m), now,
@@ -235,6 +244,31 @@ def close(db, goal_id: Any, why: Any, by: str, now: float) -> dict:
     return _out(db.query_one("SELECT * FROM owner_goals WHERE id=?", (r["id"],)))
 
 
+OFF = "goals were switched off"
+
+
+def _alerts(svc) -> None:
+    """v0.181.413: each reached goal has an alert (class "goal": it leaves the page only where that is
+    ticked) until it is closed or goals are switched off. The alert names no project: goals are the
+    owner's, and a project's alerts are shown to that project's users."""
+    db, up = svc.db, on(svc)
+    for r in db.query("SELECT a.dedupe_key, g.state FROM cc_alerts a LEFT JOIN owner_goals g ON "
+                      "a.dedupe_key='goal:'||g.id WHERE a.dedupe_key >= 'goal:' AND a.dedupe_key < 'goal;' "
+                      "AND a.status IN ('new','acknowledged','dismissed')"):
+        if not up or r["state"] != "done":
+            svc.control._resolve(r["dedupe_key"], "the goal was closed" if up else OFF)
+    if not up:
+        return
+    for r in db.query("SELECT g.id, g.text, g.project, g.progress FROM owner_goals g LEFT JOIN cc_alerts a ON "
+                      "a.dedupe_key='goal:'||g.id WHERE g.state='done' AND (a.alert_id IS NULL OR "
+                      "(a.status='resolved' AND a.resolution=?)) ORDER BY g.id", (OFF,)):
+        says = _dict(r["progress"]).get("says") or "reached"
+        svc.control.raise_alert(
+            f"goal:{r['id']}", "goal", "info", f"Goal reached: {_s(r['text'], 200)}",
+            (f"{r['project']}: " if r["project"] else "") + f"{says}. Close it on the page: Automation, "
+            "Chat, Owner.", {})
+
+
 def view(svc) -> dict:
     """For the Owner drawer and the tool `owner_goals`."""
     db = svc.db
@@ -261,7 +295,18 @@ def _feed(db, since: Optional[int]) -> tuple:
 
 
 def tick(svc) -> dict:
-    """One pass. {"skipped": why} or {"looked": n, "moved": [ids], "reached": [ids]}."""
+    """One pass, and the alerts of what is reached. {"skipped": why} or {"looked": n, "moved": [ids],
+    "reached": [ids]}."""
+    try:
+        return _look(svc)
+    finally:
+        try:
+            _alerts(svc)
+        except Exception:                                        # noqa: BLE001 (tried again next time)
+            log.exception("the alerts of reached goals were not set")
+
+
+def _look(svc) -> dict:
     if not on(svc):
         return {"skipped": "off"}
     db = svc.db

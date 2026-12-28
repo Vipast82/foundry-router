@@ -258,6 +258,8 @@ def hold(c, P, t: dict, rev: dict) -> dict | None:
     c._end_review_binding(P, prep["rsid"], "error" if err else "done")
     if err is not None:
         return end("none", why=f"{type(err).__name__}: {err}"[:200])
+    from . import packet_tokens
+    packet_tokens.note_call(c.store, prep, meta)
     try:
         from . import quality
         quality.note_review_call(c, P, t, {**prep, "role": "blind_reviewer"}, meta)

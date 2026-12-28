@@ -49,7 +49,7 @@ def test_svg_stl_subtitles_and_transcripts_are_download_links(svc, client):
 
 
 def test_a_rig_keeps_its_rigged_glb_beside_the_shown_preview():
-    hosts = {"192.168.0.115"}
+    hosts = {"192.0.2.115"}
     text = (f"rigged_glb: {MG}/game/3d/king_rig.glb\nrigged_fbx: {MG}/game/3d/king_rig.fbx\n"
             f"preview_png: {MG}/game/3d/king_rig_preview.png")
     assert set(tool_media.pick_urls([text], hosts)) == {f"{MG}/game/3d/king_rig.glb",

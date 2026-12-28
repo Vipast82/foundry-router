@@ -134,8 +134,14 @@ WRITE_DENY = [
     (re.compile(r"^/admin/api/mcp-aggregator"), "Foundry-MCP's token and address are set in "
      "MCP Servers"),
     (re.compile(r"^/admin/api/media/webhook"), "the webhook secret is set on the Media page"),
-    (re.compile(r"^/admin/api/alerts/settings"), "the alert webhook's address and token are set "
-     "on the Alerts page"),
+    # v0.181.407: also connecting ntfy (it stores tokens), and what a person says: "it reached
+    # me", "I have read it" (that ends the reminders)
+    (re.compile(r"^/admin/api/alerts/(settings|ntfy|arrived|read)"), "where alerts go is set, a "
+     "test confirmed and an alert marked as read on the Alerts page"),
+    (re.compile(r"^/admin/api/usage-guard"), "what guards the subscriptions is set, and "
+     "Claude let go on after a stop, on the Alerts page by an admin's own sign-in"),
+    (re.compile(r"^/admin/api/(update|config/updates)(/|$)"), "the router is updated by its owner, on "
+     "Overview -> Update"),
     (re.compile(r"^/admin/api/gateway/inspect_config"), "the inspect service's address and "
      "token are set in MCP Servers"),
     (re.compile(r"^/admin/api/setup/retired-names"), "a deleted key's name is freed in "
@@ -147,6 +153,9 @@ WRITE_DENY = [
      "dashboard"),
     (re.compile(r"^/admin/api/config/agent_leases"), "who may use which agents is set on "
      "Access -> Agent assignments"),
+    # v0.181.402: a layout is a picture of the page, made where it is seen
+    (re.compile(r"^/admin/api/dash/"), "layouts, the first page and the router's style are set "
+     "on the Dashboard page (Customize)"),
 ]
 # v0.181.371: every other admin write the chat may make, one per line. A write route that is on
 # neither list is refused, also with Full admin: a new route starts closed. Adding one here is a
@@ -209,6 +218,7 @@ WRITE_ALLOW = """
 /admin/api/config/registry
 /admin/api/config/research
 /admin/api/config/semantic_cache
+/admin/api/config/storage
 /admin/api/config/subscription_usage
 /admin/api/config/tool_sync
 /admin/api/config/turn_assist
@@ -290,7 +300,7 @@ _ALLOWED = [re.compile("^" + re.sub(r"\\\{\w+\\\}", "[^/]+", re.escape(p)) + "/?
 # as the admin themself) - except these: a file goes up or comes down, or a typed tool does it
 FULL_ADMIN_KEEP = re.compile(
     r"^/admin/api/(import|branding/logo|backup|personas/?$|personas/clone|backends/enabled|"
-    r"config/cutoffs|eval/run|models/research$|automation/)")
+    r"config/cutoffs|eval/run|models/research$|automation/|usage-guard|update/|config/updates)")
 # config.yaml sections set_router_config never writes, and the route that does (its page's own
 # checks: the address you are on, the last admin, the release repository's typed confirm)
 ADMIN_SECTIONS = {
@@ -303,6 +313,7 @@ ADMIN_SECTIONS = {
     "code_checks": ("the dashboard", "POST /admin/api/code-checks"),
     "releases": ("Fleet -> Setup -> Releases", "POST /admin/api/config/releases"),
     "server": ("the dashboard", "POST /admin/api/config/server"),
+    "updates": ("Overview -> Update", "PUT /admin/api/config/updates"),
     "agent_leases": ("Access -> Agent assignments", "POST /admin/api/config/agent_leases"),
 }
 # keys whose value is a secret wherever it stands (configops.is_secret_key, and these)
@@ -330,15 +341,17 @@ _MODEL_FROM = re.compile(r"^\s*FROM\s+(\S+)", re.I | re.M)
 # Meridian key goes to base + quota_path; the 3D page runs that script on the router's own
 # address; chat attachments and all model traffic go to the other two addresses; how long Full
 # admin lasts is an admin's. a2a and mcp_aggregator offer personas and tools to the network:
-# their routes need Full admin too. owner_tools (v0.181.382) opens the chat's tools to an agent
-# and says which changes run there without a card: an admin's, on the page's own Owner drawer
+# their routes need Full admin too. owner_tools (v0.181.382) opens the chat's tools to an agent:
+# an admin's, on the page's own Owner drawer
 _ADMIN_SETTINGS = ("meridian.quota_path", "media.model_viewer_url", "media.attachments_upload_url",
                    "media.public_base_url", "media.tool_fetch_hosts",
                    "media.attachments_fetch_hosts", "audio.fetch_hosts",
                    "training_capture.archive_dir",
                    "registry.research.search", "registry.research.fetch",
                    "backend_pool.olla.url", "a2a", "mcp_aggregator",
-                   "operator_chat.full_admin_minutes", "owner_tools")
+                   "operator_chat.full_admin_minutes", "owner_tools",
+                   # who gets the alerts, and the link that stands in each of them
+                   "alerts.ways", "alerts.page_url")
 # routes that keep text in the database, where ${name} is never a reference (a prompt, a template)
 _TEXT_ROUTES = re.compile(r"^/admin/api/(ollama/|eval/prompts|eval/pairwise|lessons/|bench/|"
                           r"feedback|recall/|pricing/?$)")

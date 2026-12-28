@@ -224,7 +224,7 @@ def test_json_webhook_body_and_token(env):
     env["holder"]["cfg"] = C(webhook_url="https://hooks.example.com/x",
                                         webhook_token="tok-abcdef")
     r = env["al"].test_alert("victor")
-    assert r["webhook"] == "sent" and r["format"] == "json"
+    assert [(w["ok"], w["kind"]) for w in r["ways"]] == [(True, "json")]
     call = env["post"].calls[0]
     body = json.loads(call["body"])
     assert body["title"] == "Foundry test alert" and "victor" in body["text"]
@@ -258,7 +258,7 @@ def test_permanent_4xx_gives_up_at_once(env):
     env["post"].status = 404
     al = env["al"]
     al.tick()
-    al._enqueue("x", "product_decision", "t", "b", "high")
+    al._enqueue("x", "product_decision", "t", "b", "high", way="phone")
     al.deliver(al.cfg())
     assert al.outbox()[0]["status"] == "failed" and al.outbox()[0]["attempts"] == 1
 
@@ -331,32 +331,38 @@ def test_settings_api_roundtrip_and_token_is_write_only(client, app_cc):
     assert r.status_code == 200
     s = r.json()["settings"]
     assert s["coordinator_down_minutes"] == 10 and s["digest_hour"] == 8
-    assert set(s["classes"]) >= {"product_decision", "stack_down", "prep_failed"}
+    assert s["ways"] == [] and s["leaves_page"] is False
+    assert set(r.json()["classes"]) >= {"product_decision", "stack_down", "prep_failed", "money", "router"}
+    way = {"name": "phone", "kind": "ntfy", "webhook_url": HOOK}
     r = client.put("/admin/api/alerts/settings", json={
-        "webhook_url": HOOK, "webhook_token": "tk_secret_123", "coordinator_down_minutes": 15,
-        "digest_hour": 7, "classes": {"prep_failed": False}})
+        "ways": [{**way, "secret": "tk_secret_123", "classes": {"prep_failed": False}}],
+        "coordinator_down_minutes": 15, "digest_hour": 7})
     assert r.status_code == 200, r.text
     s = r.json()["settings"]
-    assert s["webhook_token_set"] and "tk_secret_123" not in r.text
-    assert s["classes"]["prep_failed"] is False and s["classes"]["stack_down"] is True
+    assert s["ways"][0]["secret_set"] and "tk_secret_123" not in r.text and s["leaves_page"]
+    assert s["ways"][0]["classes"]["prep_failed"] is False and s["ways"][0]["classes"]["stack_down"] is True
     raw = app_cc.config_store.raw["alerts"]
-    assert raw["coordinator_down_minutes"] == 15 and raw["webhook_token"] == "tk_secret_123"
-    # an empty token keeps the stored one; clear_token drops it
-    client.put("/admin/api/alerts/settings", json={"webhook_token": ""})
-    assert app_cc.config_store.config.alerts.webhook_token == "tk_secret_123"
-    client.put("/admin/api/alerts/settings", json={"clear_token": True})
-    assert app_cc.config_store.config.alerts.webhook_token is None
+    # config.yaml names the token; its value is in provider-keys.env beside it
+    assert raw["coordinator_down_minutes"] == 15
+    assert raw["ways"][0]["webhook_token"] == "${ALERT_TOKEN_PHONE}"
+    assert "tk_secret_123" not in app_cc.config_store.path.read_text(encoding="utf-8")
+    token = lambda: app_cc.config_store.config.alerts.ways[0].webhook_token       # noqa: E731
+    # an empty token keeps the stored one; clear_secret drops it
+    client.put("/admin/api/alerts/settings", json={"ways": [{**way, "secret": ""}]})
+    assert token() == "tk_secret_123"
+    client.put("/admin/api/alerts/settings", json={"ways": [{**way, "clear_secret": True}]})
+    assert token() is None
     assert client.put("/admin/api/alerts/settings",
                       json={"digest_hour": 25}).status_code == 400
     assert client.put("/admin/api/alerts/settings",
-                      json={"webhook_url": "ftp://x"}).status_code == 400
+                      json={"ways": [{**way, "webhook_url": "ftp://x"}]}).status_code == 400
     assert client.put("/admin/api/alerts/settings",
-                      json={"classes": {"nope": True}}).status_code == 400
+                      json={"ways": [{**way, "classes": {"nope": True}}]}).status_code == 400
 
 
 def test_test_alert_and_digest_endpoints(client, app_cc):
     r = client.post("/admin/api/alerts/test")
-    assert r.status_code == 200 and r.json() == {"page": True, "webhook": "not set"}
+    assert r.status_code == 200 and r.json() == {"page": True, "ways": []}
     r = client.post("/admin/api/alerts/digest")
     assert r.status_code == 200 and "Sprints completed" in r.json()["digest"]["text"]
     assert len(client.get("/admin/api/alerts/digests").json()["digests"]) == 1

@@ -111,6 +111,8 @@ class FoundryClient:
                 code, msg = str((body or {}).get("code") or ""), str(err or "")
                 cat = str((body or {}).get("category") or "")
                 retry = (body or {}).get("reset_seconds")
+            if code == "usage_hold":     # the body's time is for a coordinator before v0.181.403
+                retry = None
             if not retry and e.headers.get("retry-after", "").isdigit():
                 retry = int(e.headers["retry-after"])
             if cat:
@@ -154,6 +156,12 @@ class FoundryClient:
         if purpose:
             q["purpose"] = purpose
         return self._req("GET", "/v1/foundry/helpers/admission", query=q, timeout=20)[0]
+
+    def usage_hold(self, persona: str) -> dict:
+        """May a session of this persona start now? {hold, reason} (router usage_guard.py,
+        v0.181.403)."""
+        return self._req("GET", "/v1/foundry/usage-hold", query={"persona": persona},
+                         timeout=10)[0]
 
     # -- agent leases (router agent_leases.py; plan 8.3, v0.181.310) ------------------
 
@@ -274,6 +282,26 @@ class FoundryClient:
             f"/v1/foundry/personas/{urllib.parse.quote(persona, safe='')}/routes",
             {"client": client} if client else None)
 
+    def persona_limits(self, persona: str) -> Optional[dict]:
+        """{context, output}: the persona's window and output cap as the router serves them
+        (v0.181.388). None when the router is older, unreachable, or knows no window."""
+        info = self.persona_info(persona) or {}
+        lim = info.get("limits")
+        try:
+            ctx = int((lim or {}).get("context") or 0)
+        except (TypeError, ValueError):
+            ctx = 0
+        if ctx <= 0:
+            return None
+        try:
+            out = int((lim or {}).get("output") or 0)
+        except (TypeError, ValueError):
+            out = 0
+        # (the first route's model: whose tokens a review packet is counted in)
+        first = next((r for r in info.get("routes") or [] if isinstance(r, dict)), {})
+        return {"context": ctx, "output": out,
+                **({"model": str(first["model"])} if first.get("model") else {})}
+
     # -- the player walk (router: player_walk.py; coordinator: walk.py) -------------------
 
     def walk_info(self, project_id: str, run_id: str = "") -> dict:
@@ -343,9 +371,12 @@ class FoundryClient:
 
     def chat(self, persona: str, messages: list, *, session_id: str = "",
              max_tokens: int = 4000, schema: Optional[dict] = None,
-             timeout: Optional[float] = None) -> tuple[str, dict]:
+             timeout: Optional[float] = None, one_time: bool = True) -> tuple[str, dict]:
         """One non-streaming completion. session_id is sent as x-session-id so
-        the call is bound like any Kilo call (project/task/run/role)."""
+        the call is bound like any Kilo call (project/task/run/role). `one_time` (v0.181.406):
+        nobody goes on with this conversation, so its prompt is cached for five minutes (for a
+        repeat) and not for an hour, which costs more to write. A caller that sends the next
+        turn of the same conversation passes False."""
         body = {"model": persona, "messages": messages, "stream": False,
                 "max_tokens": max_tokens, "temperature": 0}
         if schema:
@@ -353,7 +384,8 @@ class FoundryClient:
                                        "json_schema": {"name": "review",
                                                        "schema": strict_schema(schema)}}
         data, headers = self._req("POST", "/v1/chat/completions", body,
-                                  headers={"x-session-id": session_id} if session_id else None,
+                                  headers={**({"x-session-id": session_id} if session_id else {}),
+                                           **({"x-foundry-one-time": "1"} if one_time else {})},
                                   timeout=timeout)
         choice = (data.get("choices") or [{}])[0]
         text = ((choice.get("message") or {}).get("content")) or ""

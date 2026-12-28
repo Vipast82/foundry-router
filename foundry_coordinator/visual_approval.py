@@ -777,6 +777,9 @@ def _judge(c, P, t: dict, revision: str, arts: dict, findings: list):
             personas.append(name)
     if P.foundry is None:
         return None
+    from . import usage_hold                                     # v0.181.403: it waits
+    if personas and usage_hold.why(P, personas[0]):
+        raise model_calls.Pending
     sent, named = _judge_batch(arts, findings)
     head = (f"You are the judge for a disputed visual review of project {pid}, task {tid}, "
             f"revision {revision}. A vision reviewer raised the findings below and the sprint "

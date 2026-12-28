@@ -35,9 +35,10 @@ from .. import client_gap, walltime
 from .. import __version__
 from .. import client_compaction, context_guard, keepalive, request_context, telemetry
 from ..brain import prompts
-from ..brain.agent import RequestContext
+from ..brain.agent import RequestContext, takes_pictures
 from ..brain.fallback import guess_category, pick_fallback_model
 from ..brain.user_intent import parse_confirmation
+from ..connections import why_held
 from ..guardrails import RequestGuardState
 from ..pool.base import AllBackendsFailed
 from ..pool.protocols import ChatResult
@@ -96,7 +97,10 @@ def _last_user_text(messages: list[dict]) -> str:
     return ""
 
 
-def _model_not_found(name: str) -> JSONResponse:
+def _model_not_found(name: str, svc) -> JSONResponse:
+    if why := why_held(svc.pool, name):           # there is one, at a paid connection that stays out
+        return JSONResponse({"error": f"model '{name}' is not served now{why}",
+                             "code": "route_unavailable", "category": "route"}, status_code=503)
     return JSONResponse({"error": f"model '{name}' not found"}, status_code=404)
 
 
@@ -314,7 +318,7 @@ async def _do_embed(svc, body: dict, inputs: list[str]):
     from ..usage import RequestLogger
     model = _resolve_embed_model(svc, body.get("model") or "")
     if svc.pool.backend_info(model) is None:
-        return None, _model_not_found(model)
+        return None, _model_not_found(model, svc)
     from ..client_auth import persona_allowed
     from ..request_context import data_scope
     if data_scope() == "?nokey" and not persona_allowed(model):
@@ -403,7 +407,9 @@ def _persona_context_length(svc, persona: dict):
 
     # 2) Max context across routable candidates.
     category = persona.get("benchmark_category") or "general_chat"
-    available = list(svc.pool.available_models().keys())
+    from .. import persona_list
+    # (of the persona's own models, when it has a list)
+    available = persona_list.keep(persona, svc.pool.available_models().keys())
     ranked = svc.registry.ranked_for_category(category, available, limit=50, per_tier=50)
     lengths = [int(r["context_length"]) for r in ranked if r.get("context_length")]
     return max(lengths) if lengths else None
@@ -432,15 +438,14 @@ def _persona_capabilities(svc, persona: dict) -> list[str]:
             return []
 
     caps = {"completion", "chat", "tools"}
-    allow = set(_jl(persona.get("model_allowlist")))
-    allow_bases = {str(a).split(":")[0] for a in allow}
-    for mid in svc.pool.available_models():
-        if allow and not (mid in allow or str(mid).split(":")[0] in allow_bases):
-            continue
+    from .. import persona_list
+    # what the persona's own models can do (its allow-list, or its pinned route; every
+    # reachable model for a persona with neither)
+    for mid in persona_list.keep(persona, svc.pool.available_models()):
         meta = svc.registry.get(mid) or {}
         mcaps = _jl(meta.get("capabilities"))
         caps.update(c for c in _EXTRA_CAPS if c in mcaps)
-        if "vision" in _jl(meta.get("tags")):        # legacy / manual tag
+        if takes_pictures(meta):                      # the probe's word, or the tag
             caps.add("vision")
         if _model_thinks(svc, mid, meta):
             caps.add("thinking")
@@ -536,7 +541,7 @@ def persona_meta(svc, persona: dict) -> dict:
     caps = _persona_capabilities(svc, persona)
     if strict:
         mcaps = set(_jl_list(model_meta.get("capabilities"))) | (
-            {"vision"} if "vision" in _jl_list(model_meta.get("tags")) else set())
+            {"vision"} if takes_pictures(model_meta) else set())
         caps = ["completion", "chat"]
         if "tools" in declared or not declared:
             caps.append("tools")
@@ -556,6 +561,23 @@ def persona_meta(svc, persona: dict) -> dict:
             "strict": strict, "served_model": served,
             "backend": (persona.get("backend") or None),
             "validation": validation.get("status"), "limit_sources": sources}
+
+
+def _failover_event(svc, asked: str, failed: str, why: str, nxt: str) -> None:
+    """One line in the event log when a model did not answer and the next one is asked
+    (v0.181.389). A model that REFUSED the request (HTTP 400, 413, 422: something in
+    what was sent) is said as that, since the same request will be refused again; before, the
+    next model answered and only the request's own record showed it."""
+    try:
+        from ..pool.internal import refused_request
+        refused = refused_request(why)
+        svc.db.log_event(
+            "warning", "routing",
+            f"{asked}: {failed} " + ("refused the request" if refused else "did not answer")
+            + f"; {nxt} is asked instead",
+            detail=str(why or "")[:600])
+    except Exception:                                             # noqa: BLE001 (never the request)
+        pass
 
 
 def strict_chain(persona) -> list[str]:
@@ -632,7 +654,7 @@ async def show(request: Request) -> JSONResponse:
     persona = svc.personas.resolve(name)
     if persona is None:
         raw = await _raw_show(svc, name)
-        return JSONResponse(raw) if raw is not None else _model_not_found(name)
+        return JSONResponse(raw) if raw is not None else _model_not_found(name, svc)
     meta = persona_meta(svc, persona)
     think = None
     if "thinking" in (meta.get("capabilities") or []):
@@ -721,7 +743,7 @@ async def _chat_dispatch(svc, body: dict):
                                                   if summary_req else client_think),
                                            fmt=client_format,
                                            keep_alive=body.get("keep_alive"))
-        return _model_not_found(model_name)
+        return _model_not_found(model_name, svc)
 
     # AGENT-BACKED persona: an external agent (Hermes) answers the whole turn.
     agent_name = (persona.get("agent_backend") or "").strip()
@@ -751,6 +773,10 @@ async def _chat_dispatch(svc, body: dict):
             next((_hdrs[k] for k in request_context.SESSION_HEADERS if _hdrs.get(k)), "")))
     except Exception:                                             # noqa: BLE001
         log.exception("working out the conversation key failed")
+    why = svc.usage_guard.refusal(persona)      # v0.181.403: before a route is chosen
+    if why:
+        return _usage_held(why, RequestLogger(svc.db, persona["virtual_name"], model_name,
+                                              "direct", user_text))
     exec_mode = persona.get("execution_mode") or "agent"
     # v0.181.118: this request's queue class (purpose, persona, client, default), read by
     # the pool's slot gate and the ledger's stream wait
@@ -1096,7 +1122,9 @@ def _recovering_backends(svc, persona) -> list[str]:
             continue
         if pinned and name != pinned:
             continue
-        if allow & (set(s.models) | set(s.config.models or [])):
+        held = getattr(svc.pool, "blocked", None)
+        if any(not callable(held) or not held(s.config, m)      # one that stays out is not waited for
+               for m in allow & (set(s.models) | set(s.config.models or []))):
             out.append(name)
     return out
 
@@ -1170,7 +1198,9 @@ def strict_candidates(svc, persona, ignore_closed: bool = False) -> list[str]:
         if s is None or not getattr(s.config, "enabled", True) or \
                 (s.ever_checked and not usable(s)):
             return []
-        avail = set(s.models) | set(s.config.models or [])
+        held = getattr(svc.pool, "blocked", None)    # it is paid per use and stays out (connections.py)
+        avail = {m for m in [*s.models, *(s.config.models or [])]
+                 if not callable(held) or not held(s.config, m)}
     else:
         # a persona may name a lane's model (lanes.py); ranking never picks one
         from ..lanes import all_models as _all_models
@@ -1216,6 +1246,44 @@ def strict_refusal(svc, persona, logger, code: str, detail: str, denials=None,
     return JSONResponse(body, status_code=status, headers=headers)
 
 
+async def _own_next(svc, persona, denied: str, user_text: str, eff) -> "str | None":
+    """Another of a listed persona's own models that may take the request now (a local one,
+    or a paid one the guardrail allows), after `denied` was refused. None: there is none."""
+    try:
+        rest = (await _failover_list(svc, persona, denied, user_text, eff, limit=6))[1:]
+    except Exception as e:                                        # noqa: BLE001
+        log.warning("the next own model of %s could not be looked for: %s: %s",
+                    (persona or {}).get("virtual_name"), type(e).__name__, e)
+        rest = []
+    if not rest:
+        return None
+    try:
+        # it was only looked at (no reservation): count it as a call in flight, as the
+        # ordinary failover does for the model it goes on with
+        cu = getattr(svc, "cliproxy_usage", None)
+        if cu is not None:
+            cu.count_call(rest[0], svc.pool.backend_info(rest[0]) or {})
+    except Exception:                                             # noqa: BLE001
+        pass
+    return rest[0]
+
+
+def _list_refusal(svc, persona, logger, messages=None, denials=None, why: str = ""):
+    """A persona with a fixed model list (persona_list.py) whose own models cannot answer:
+    one clear refusal that names it and says why, and a line in the event log. Never a
+    substitute model."""
+    from .. import persona_list
+    from ..errors import denial_category
+    msg = persona_list.message(persona, why or persona_list.why_none(
+        svc.pool, svc.registry, persona, messages, denials))
+    logger.record_guardrail("no model of the persona's own list could answer")
+    logger.finish("error", msg)
+    persona_list.record(svc.db, persona, msg, denials)
+    return JSONResponse({"error": msg, "code": persona_list.CODE, "persona": persona["virtual_name"],
+                         "denials": list(denials or []), "category": denial_category(persona_list.CODE)},
+                        status_code=503)
+
+
 async def _failover_list(svc, persona, first: str, user_text: str, eff,
                          limit: int = 3) -> list[str]:
     """`first` plus the next models this persona's policy allows, for
@@ -1223,7 +1291,8 @@ async def _failover_list(svc, persona, first: str, user_text: str, eff,
     are free; a paid alternative is included only if the usage/cost guardrail
     clears it right now."""
     from ..brain.fallback import fallback_candidates
-    out = [first]
+    from ..budget import context_from_info
+    guard, out = getattr(svc, "usage_guard", None), [first]
     if is_strict(persona):
         # Strict: fail over only within the persona's own allowlist chain.
         cands = strict_candidates(svc, persona)
@@ -1232,10 +1301,14 @@ async def _failover_list(svc, persona, first: str, user_text: str, eff,
             cands = fallback_candidates(svc.pool, svc.registry, persona, user_text, limit=6)
         except Exception:
             cands = []
+        from .. import persona_list
+        cands = persona_list.keep(persona, cands)     # a fixed list: its own models only
     for mid in cands:
         if mid in out:
             continue
         info = svc.pool.backend_info(mid) or {}
+        if info and guard is not None and guard.holds_call(context_from_info(mid, info)):
+            break                        # v0.181.403: a stopped provider is not stepped over
         if _is_paid_backend(info):
             v = await svc.guardrails.check_paid_call(mid, info, svc.registry.get(mid),
                                                      RequestGuardState(), eff, reserve=False)
@@ -1279,10 +1352,8 @@ async def _vision_route(svc, persona, current: str, user_text: str, eff) -> tupl
             cands = fallback_candidates(svc.pool, svc.registry, persona, user_text, limit=50)
         except Exception:                                         # noqa: BLE001
             cands = []
-        allow = {str(a) for a in _jl_list(persona.get("model_allowlist"))}
-        if allow:                # same matching as _persona_capabilities
-            bases = {a.split(":")[0] for a in allow}
-            cands = [m for m in cands if m in allow or str(m).split(":")[0] in bases]
+        from .. import persona_list
+        cands = persona_list.keep(persona, cands)     # its allow-list, or its pinned route
     checked = []
     for mid in cands:
         meta = svc.registry.get(mid) or {}
@@ -1293,6 +1364,9 @@ async def _vision_route(svc, persona, current: str, user_text: str, eff) -> tupl
                                                  svc.registry.get(mid), RequestGuardState(), eff)
         if v.allowed:
             return mid, checked
+        if v.code == "usage_hold":       # v0.181.403: it waits, and goes to no other model
+            from ..budget import USAGE_HOLD_S, BudgetDenied
+            raise BudgetDenied(v.reason, "usage_hold", "usage_hold", USAGE_HOLD_S)
         checked.append(f"{mid} (denied: {v.reason})")
     return None, checked
 
@@ -1601,6 +1675,13 @@ async def _fallback_chunks(svc, ctx: RequestContext, model_name: str):
     from ..brain.fallback import fallback_candidates
     cands = fallback_candidates(svc.pool, svc.registry, ctx.persona,
                                 _last_user_text(ctx.messages))
+    from .. import persona_list
+    if not cands and persona_list.has_list(ctx.persona):
+        msg = persona_list.message(ctx.persona, persona_list.why_none(
+            svc.pool, svc.registry, ctx.persona, ctx.messages))
+        persona_list.record(svc.db, ctx.persona, msg)
+        yield tr.chat_chunk(model_name, "[foundry-router] " + msg)
+        return
     if not cands:
         yield tr.chat_chunk(model_name, "",
                             thinking="Routing brain unreachable and no backend is "
@@ -1612,6 +1693,17 @@ async def _fallback_chunks(svc, ctx: RequestContext, model_name: str):
     options = sampling.resolve_options(brain_cfg.sampling_defaults, ctx.persona, None)
     errors: list[str] = []
     for i, fb_model in enumerate(cands):
+        if persona_list.has_list(ctx.persona) and _is_paid_backend(svc.pool.backend_info(fb_model) or {}):
+            # a persona's own paid model on this path is asked for at the guardrail first
+            v = await svc.guardrails.check_paid_call(
+                fb_model, svc.pool.backend_info(fb_model), svc.registry.get(fb_model),
+                RequestGuardState(), svc.guardrails.effective(ctx.persona))
+            if not v.allowed and getattr(v, "code", "") == "usage_hold":
+                yield tr.chat_chunk(model_name, "[foundry-router] " + v.reason)
+                return                           # it waits; no other model is taken instead
+            if not v.allowed:
+                errors.append(f"{fb_model}: {v.reason}")
+                continue
         yield tr.chat_chunk(model_name, "",
                             thinking=(f"Routing brain unavailable — static policy selected "
                                       f"{fb_model} (no brain call needed).\n" if i == 0 else
@@ -1650,10 +1742,18 @@ async def _fallback_chunks(svc, ctx: RequestContext, model_name: str):
                     yield tr.chat_chunk(model_name, c, thinking=th or None)
             return
         except AllBackendsFailed as e:
+            if getattr(e, "code", "") == "usage_hold":
+                yield tr.chat_chunk(model_name, f"[foundry-router] {e}")
+                return
             errors.append(f"{fb_model}: {e}")
             if produced:
                 yield tr.chat_chunk(model_name, f"\n[foundry-router] fallback stream broke: {e}")
                 return
+    if persona_list.has_list(ctx.persona):
+        msg = persona_list.message(ctx.persona, "none of them answered (" + " | ".join(errors)[:400] + ")")
+        persona_list.record(svc.db, ctx.persona, msg)
+        yield tr.chat_chunk(model_name, "\n[foundry-router] " + msg)
+        return
     yield tr.chat_chunk(model_name, "\n[foundry-router] every fallback model failed: "
                                     + " | ".join(errors)[:600])
 
@@ -1754,13 +1854,10 @@ def _think_level(svc, model_id: str, persona=None, client_think=None) -> str:
 
 
 def _available_paid(svc, persona) -> list:
-    """Reachable non-local (paid) chat models, honoring the persona allowlist."""
-    import json as _json
-    try:
-        allow = _json.loads((persona or {}).get("model_allowlist") or "[]")
-    except (_json.JSONDecodeError, TypeError):
-        allow = []
-    allowset = set(allow) | {str(a).split(":")[0] for a in allow}
+    """Reachable non-local (paid) chat models of the persona's own list (every reachable one
+    for a persona with no list). v0.181.387: a pinned route with no allow-list is a list
+    too, so "escalate when local busy" no longer reaches a paid model that is not pinned."""
+    from .. import persona_list as _own
     out = []
     for m in svc.pool.available_models():
         if (svc.pool.backend_info(m) or {}).get("type") == "ollama":
@@ -1768,7 +1865,7 @@ def _available_paid(svc, persona) -> list:
         meta = svc.registry.get(m)
         if meta and meta.get("embedding"):
             continue
-        if allowset and not (m in allowset or str(m).split(":")[0] in allowset):
+        if not _own.on_list(persona, m):          # its allow-list, or its pinned route
             continue
         out.append(m)
     return out
@@ -1865,10 +1962,10 @@ def _direct_num_ctx(svc, persona, model_id) -> "int | None":
 
 
 def _local_fallback(svc, persona) -> "str | None":
-    """Best reachable LOCAL model for the persona: allowlisted locals ranked by the
-    persona's category, else any local. The guardrail-denied / usage-exhaustion
-    landing spot for direct dispatch — a Cline PLAN degrades to its chosen local
-    coder (e.g. qwen3.8:27b), else any local, else None if nothing local is up."""
+    """Best reachable LOCAL model for the persona, ranked by its category. For a persona
+    with a fixed model list (persona_list.py): among its own local models, or None. For one
+    without: any local model, or None if nothing local is up. The landing spot of direct
+    dispatch when a paid model is denied."""
     allow = set(_jl_list((persona or {}).get("model_allowlist")))
     allow_bases = {str(a).split(":")[0] for a in allow}
     # Local = Ollama or a llama.cpp / vLLM / Unsloth server (the same test as
@@ -1876,10 +1973,10 @@ def _local_fallback(svc, persona) -> "str | None":
     # Cline local and must be the landing spot when paid models are denied.
     local = [m for m in svc.pool.available_models()
              if not _is_paid_backend(svc.pool.backend_info(m) or {})]
-    if allow:
-        scoped = [m for m in local
-                  if m in allow or str(m).split(":")[0] in allow_bases]
-        local = scoped or local          # degrade to any local if none listed
+    from .. import persona_list
+    # a persona with a fixed list: its own local models or none (v0.181.387; it used to
+    # degrade to any local model)
+    local = persona_list.keep(persona, local)
     ranked = svc.registry.ranked_for_category(
         (persona or {}).get("benchmark_category") or "general_chat", local, limit=1)
     return ranked[0]["id"] if ranked else (local[0] if local else None)
@@ -2151,7 +2248,7 @@ def _prompt_accounting(svc, model_id, res, convo, tools, stats: dict,
             if res.prompt_tokens and res.prompt_tokens < est * 0.6:
                 stats["prompt_evaluated"] = res.prompt_tokens
                 stats["prompt_tokens"] = est
-        elif res.prompt_tokens:
+        elif res.prompt_tokens and not getattr(res, "context_tokens", 0):
             context_guard.learn(model_id, convo, tools, res.prompt_tokens)
         if client_convo is not None and client_convo is not convo:
             full = context_guard.estimate(client_convo, tools, model_id)
@@ -2256,6 +2353,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
     # the older single-pick policy (no fit to the model's window or its routing
     # cap, no return to the local model once it is idle) and it had no helpers.
     main_mode = (persona.get("execution_mode") == "main") and not strict and not summary_req
+    from .. import persona_list as _plist
+    _by_setting = False           # the model was changed by a setting the owner switched on
     main_ladder: list = []
     main_ctx = None
     if main_mode:
@@ -2267,6 +2366,9 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
         except Exception:                                         # noqa: BLE001
             log.exception("main-model ladder failed; using the direct pick")
             main_ladder, _notes = [], []
+            if _plist.has_list(persona):
+                return _list_refusal(svc, persona, logger, messages,
+                                     why="its route could not be worked out (the router's log says why)")
         for n in _notes:
             route_notes.append(n[0].upper() + n[1:])
             logger.record_guardrail("main: " + n)
@@ -2280,8 +2382,13 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                 model_id = cand
                 _main_route.home_set(_main_route.conv_key(persona, messages), cand)
                 break
+            if v.code == "usage_hold":           # it waits; no later model is taken instead
+                return _usage_held(v.reason, logger)
             logger.record_guardrail(f"main: {cand} denied ({v.reason})")
             denials.append(f"{cand}: {v.reason}")
+        if model_id is None and _plist.has_list(persona):
+            # its own models or none: nothing of the direct pick below is tried
+            return _list_refusal(svc, persona, logger, messages, denials)
         if model_id is None:
             main_mode, main_ladder = False, []        # nothing on the route: the direct pick decides
     if strict:
@@ -2316,7 +2423,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             allow = _jl_list(persona.get("model_allowlist"))
             return strict_refusal(svc, persona, logger, "route_unavailable",
                                   ("no model in its allowlist is reachable "
-                                   f"({', '.join(map(str, allow)) or 'allowlist is empty'})"))
+                                   f"({', '.join(map(str, allow)) or 'allowlist is empty'})"
+                                   + why_held(svc.pool, *allow)))
         cands, _lane_notes = _lanes.order_chain(svc, persona, cands, _facts)
         route_notes.extend(_lane_notes)
         resets, paused = [], []
@@ -2341,6 +2449,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                         route_notes.append(f"{cand} via {info.get('name')} "
                                            f"({infos[0].get('name')}: {first_why})")
                     break
+                if v.code == "usage_hold":
+                    return _usage_held(v.reason, logger)
                 first_why = first_why or str(v.reason)
                 logger.record_guardrail(f"denied {cand}"
                                         + (f" on {info.get('name')}" if info and len(infos) > 1
@@ -2360,7 +2470,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                                       + "; ".join(denials)[:500] + ")", denials, status=429)
             return strict_refusal(svc, persona, logger, "budget_denied",
                                   "every model in its route was denied by the usage "
-                                  "budget (" + "; ".join(denials)[:500] + ")",
+                                  "budget (" + "; ".join(denials)[:500] + ")"
+                                  + why_held(svc.pool, *_jl_list(persona.get("model_allowlist"))),
                                   denials, status=429,
                                   retry_after=min(resets) if resets else None)
         if denials:
@@ -2382,12 +2493,22 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             if v.allowed:
                 model_id = cand
                 break
+            if v.code == "usage_hold":           # it waits; no other model is taken instead
+                return _usage_held(v.reason, logger)
             logger.record_guardrail(f"denied pinned {cand}: {v.reason}")
             denials.append(f"{cand}: {v.reason}")
         if model_id is None and refuse_local:
             return _refuse_fallback(svc, persona, logger, messages, denials)
         if model_id is None:
             model_id = _local_fallback(svc, persona)
+            if model_id is None and _plist.has_list(persona):
+                # another model of its own list that is not pinned, before it fails
+                model_id = await _own_next(svc, persona, "", user_text, eff)
+                if model_id is not None:
+                    route_notes.append(f"every pinned paid model is denied → {model_id}, another "
+                                       f"model of this persona's own list")
+            if model_id is None and _plist.has_list(persona):
+                return _list_refusal(svc, persona, logger, messages, denials)
             if model_id is None:
                 logger.finish("error", "all pinned paid models denied and no "
                                        "local model is reachable")
@@ -2401,15 +2522,21 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
         # start in the paid tier; the guardrail below still enforces conservation.
         model_id = pick_fallback_model(svc.pool, svc.registry, persona, user_text,
                                        allow_paid_first=True)
+        if model_id is None and _plist.has_list(persona):
+            return _list_refusal(svc, persona, logger, messages)
         if model_id is None:
             logger.finish("error", "no backends reachable")
-            return _model_not_found(model_name)
+            if why := why_held(svc.pool, ""):    # nothing but what a paid connection keeps back
+                return JSONResponse({"error": f"no model can answer now{why}", "code": "route_unavailable",
+                                     "category": "route"}, status_code=503)
+            return _model_not_found(model_name, svc)
         # Load-aware: if the chosen local model is busy, try paid (guardrail gates it).
         _picked = model_id
         # a free local model or lane first (free of charge), then a paid model
         model_id, _divert_note = _lanes.divert(svc, persona, model_id, _facts)
         if _divert_note:
             route_notes.append(_divert_note)
+            _by_setting = bool(persona.get("divert_when_busy"))
         else:
             model_id = _escalate_if_local_busy(svc, persona, model_id, user_text)
             if model_id != _picked:
@@ -2423,11 +2550,22 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             # Denied (window exhausted / conserved / spend cap): fall back to a
             # LOCAL model, preferring the persona's allowlisted locals. Only error
             # if literally nothing local is reachable.
+            if verdict.code == "usage_hold":     # it waits; no other model is taken instead
+                return _usage_held(verdict.reason, logger)
             logger.record_guardrail(f"denied {model_id}: {verdict.reason}")
             if refuse_local:
                 return _refuse_fallback(svc, persona, logger, messages,
                                         [f"{model_id}: {verdict.reason}"])
+            _denied, _was = f"{model_id}: {verdict.reason}", model_id
             model_id = _local_fallback(svc, persona)
+            if model_id is None and _plist.has_list(persona):
+                # another model of its own list, before it fails
+                model_id = await _own_next(svc, persona, _was, user_text, eff)
+                if model_id is not None:
+                    route_notes.append(f"{_was} is denied right now → {model_id}, another model "
+                                       f"of this persona's own list")
+            if model_id is None and _plist.has_list(persona):
+                return _list_refusal(svc, persona, logger, messages, [_denied])
             if model_id is None:
                 logger.finish("error", verdict.reason)
                 return JSONResponse({"error": f"guardrail denied paid call and no "
@@ -2439,9 +2577,18 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
     # gets a clear answer instead of a blind (or failing) model call. Any image
     # in the request counts, not just the newest turn, so a conversation stays
     # on one model after a screenshot instead of bouncing (prompt cache).
+    if not _by_setting and not _plist.on_list(persona, model_id):
+        # the last look before a model is asked: whatever picked it, a persona with a fixed
+        # list is not answered from outside it
+        return _list_refusal(svc, persona, logger, messages,
+                             why=f"the route came to {model_id}, which is not one of them")
     need_vision = _request_has_images(messages)
     if need_vision and _known_blind(svc, model_id):
-        swap, checked = await _vision_route(svc, persona, model_id, user_text, eff)
+        from ..budget import BudgetDenied
+        try:
+            swap, checked = await _vision_route(svc, persona, model_id, user_text, eff)
+        except BudgetDenied as e:
+            return _usage_held(str(e), logger)
         if swap is None:
             text = (f"{persona['virtual_name']} can't read the attached image: no model on "
                     f"its route can see images ({model_id} can't"
@@ -2449,6 +2596,9 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                     + "). Remove the image, or use a vision persona.")
             logger.record_guardrail("image attached but no vision model on the route: "
                                     + model_id)
+            if _plist.has_list(persona):
+                # its own models or none: said in the reply, and written to the event log
+                _plist.record(svc.db, persona, text)
             logger.finish("error", text)
             return _plain_reply(model_name, text, stream)
         route_notes.append(f"image attached: {model_id} can't see images → {swap}")
@@ -2523,6 +2673,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                     continue
                 v = await svc.guardrails.check_paid_call(m, info, svc.registry.get(m),
                                                          RequestGuardState(), eff, reserve=False)
+                if getattr(v, "code", "") == "usage_hold":
+                    break
                 if v.allowed:
                     lst.append(m)
             return lst
@@ -3132,6 +3284,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             if i:
                 logger.record_guardrail(f"failover: {prev} failed ({str(last)[:120]}) "
                                         f"-> {mid}")
+                _failover_event(svc, model_name, prev, str(last), mid)
                 if narrate:
                     why = str(last).split(": ", 1)[-1][:160] if last else ""
                     narrate(f"⚠️ {prev} failed" + (f" ({why})" if why else "")
@@ -3143,6 +3296,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             try:
                 return await _run(narrate)
             except AllBackendsFailed as e:
+                if getattr(e, "code", "") == "usage_hold":
+                    raise                # it waits; no later model is taken instead
                 last = e
                 _on_error(e, finish=False)
         raise last if last else AllBackendsFailed("no candidate model")
@@ -3212,6 +3367,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                     break
                 if attempt:
                     logger.record_guardrail(f"failover: {model_id} failed ({fail_reason}) -> {mid}")
+                    _failover_event(svc, model_name, model_id, fail_reason, mid)
                     yield tr.chat_chunk(model_name, "", done=False,
                                         thinking=f"⚠️ {model_id} failed"
                                                  + (f" ({fail_reason})" if fail_reason else "")
@@ -3493,7 +3649,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                     logger.finish("error", msg)
                     err = RuntimeError(msg)
                 except AllBackendsFailed as e:
-                    if not produced and await failover.get(attempt + 1):
+                    if not produced and getattr(e, "code", "") != "usage_hold" \
+                            and await failover.get(attempt + 1):
                         _on_error(e, finish=False)
                         fail_reason = str(e).split(": ", 1)[-1][:160]
                         continue
@@ -3628,6 +3785,14 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                              media_type="application/x-ndjson")
 
 
+def _usage_held(why: str, logger) -> JSONResponse:
+    """A usage alarm stopped the sprints' Claude work (usage_guard.py): a 429 with its own code,
+    so the coordinator keeps the session and goes on with it later."""
+    from ..budget import USAGE_HOLD_S, BudgetDenied
+    logger.finish("error", why)
+    return _budget_denied_response(BudgetDenied(why, "usage_hold", "usage_hold", USAGE_HOLD_S))
+
+
 def _budget_denied_response(e) -> "JSONResponse | None":
     """A budget ledger denial (or a pause) as a 429 with its code and reset
     time, so clients see a quota refusal rather than a backend failure."""
@@ -3639,7 +3804,9 @@ def _budget_denied_response(e) -> "JSONResponse | None":
             "category": denial_category(e.code)}
     headers = {}
     if e.reset_s:
-        body["reset_seconds"] = int(e.reset_s)
+        # a coordinator before v0.181.403 goes by the body and would prompt the session again
+        # after this long; the client that asks again by itself goes by the header
+        body["reset_seconds"] = 1800 if e.code == "usage_hold" else int(e.reset_s)
         headers["Retry-After"] = str(max(1, int(e.reset_s)))
     return JSONResponse(body, status_code=429, headers=headers)
 
@@ -3700,7 +3867,8 @@ async def _passthrough_chat(svc, model_name, messages, client_tools, options,
             logger.finish("error", v.reason)
             return _budget_denied_response(BudgetDenied(
                 v.reason, "usage_guardrail",
-                "paused" if v.code == "paused" else "budget_denied", v.retry_after))
+                v.code if v.code in ("paused", "usage_hold") else "budget_denied",
+                v.retry_after))
     max_tokens = svc.config_store.config.agent_brain.worker_max_tokens
     t0 = time.monotonic_ns()
     client_messages = messages
@@ -3846,7 +4014,7 @@ async def generate(request: Request):
     prompt = body.get("prompt") or ""
     persona = svc.personas.resolve(model_name)      # a retired name -> its stand-in, as in chat
     if persona is None and svc.pool.backend_info(model_name) is None:
-        return _model_not_found(model_name)
+        return _model_not_found(model_name, svc)
     denied = _client_model_denied(model_name, persona)
     if denied is not None:
         return denied

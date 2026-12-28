@@ -13,6 +13,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Control center · Foundry</title>
+<script src="/ui/look.js"></script>
 <link rel="stylesheet" href="/ui/forge.css?v=126">
 <style>
 :root {
@@ -161,6 +162,7 @@ body.chrome-hidden header, body.chrome-hidden #banner, body.chrome-hidden #compo
 .pour .ph.now.waiting { background:var(--warn); color:var(--on-accent); }
 .pour .ph.now.paused { background:var(--warn-bg); color:var(--warn); }
 .pour .ph.now.stopped { background:var(--bad); color:#fff; }
+:root[data-look] :is(#bell .count, .pill.lead-needs_victor, .pour .ph.now.stopped) { color:var(--on-heat); }
 .pour .ph.todo { opacity:.8; }
 #sprint .sp-line { display:flex; align-items:center; gap:10px; margin:2px 0; min-width:0; flex-wrap:wrap; }
 .sp-bar { flex:0 1 260px; min-width:120px; height:8px; border-radius:4px; background:var(--panel-2);
@@ -605,6 +607,7 @@ dialog.sheet { width:min(520px, 100vw); margin:auto auto 0; border-radius:var(--
 }
 </style>
 <link rel="stylesheet" href="/ui/kit.css?v=126">
+<link rel="stylesheet" href="/ui/styles.css?v=410">
 </head>
 <body class="anim">
 <div id="login" role="dialog" aria-modal="true" aria-labelledby="login-h">
@@ -746,6 +749,7 @@ dialog.sheet { width:min(520px, 100vw); margin:auto auto 0; border-radius:var(--
 <div id="toasts" aria-live="polite"></div>
 
 <script src="/ui/kit.js?v=126"></script>
+<script src="/ui/update.js?v=404"></script>
 <script>
 "use strict";
 // v0.181.319: a signed-in user (users on) gets a My account link
@@ -1117,6 +1121,7 @@ function toast(html, cls = "", ms = 6000) {
 function applyDisplay() {
   const root = document.documentElement;
   root.dataset.theme = P.theme === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : P.theme;
+  if (window.Look) { Look.leave(P.theme === "hc"); Look.paint(); }        // a style of the dashboard on this page (look.js); high contrast stays as it is
   root.style.setProperty("--fs", P.fontSize + "px");
   root.style.setProperty("--lh", P.lineHeight);
   root.style.setProperty("--long-lines", P.longLines);
@@ -1769,7 +1774,16 @@ function notReported(v, field, what) {
 }
 // checks first (coordinator checks_first.py): only what the coordinator recorded
 const CHECKS_STAGE = {writing: ["being written", "info"], revising: ["being changed after a remark", "info"],
-  agreed: ["agreed", "ok"], not_agreed: ["not agreed", "warn"], skipped: ["not for this sprint", ""]};
+  agreed: ["agreed", "ok"], not_agreed: ["not agreed", "warn"], skipped: ["not for this sprint", ""],
+  changing: ["one check is being changed as agreed", "info"]};
+// one request of a building session to change an agreed check (checks_lock.py); all escaped
+function checkChangeHtml(r) {
+  const ans = r.answer === "yes" ? sprintPill("yes", "ok") : r.answer === "no" ? sprintPill("no", "warn") : sprintPill("waiting", "info");
+  return `<li>${ans} <b>${esc(r.n)}.</b> <code>${esc(r.file)}</code>${r.check ? " · " + esc(r.check) : ""}
+    <div class="dim">Wrong: ${esc(r.wrong)}</div><div class="dim">Should say: ${esc(r.should)}</div>
+    ${r.answer ? `<div>${esc(r.who || "?")}: ${esc(r.why)}</div>` : ""}
+    ${r.answer === "yes" ? `<div class="dim">${r.changed ? "The check was changed and recorded again." : esc(r.change_note || (r.changed === false ? "The change was not made." : "The change is being made."))}</div>` : ""}</li>`;
+}
 function checksFirstHtml(c) {
   if (!c || !c.stage) return `<p class="dim">Nothing recorded. "Checks first" is off for this game, the sprint started before it was switched on, or the coordinator is older than the setting.</p>`;
   const [word, cls] = CHECKS_STAGE[c.stage] || [c.stage, ""];
@@ -1781,11 +1795,14 @@ function checksFirstHtml(c) {
   if (c.answered) rows.push(["Read by", esc(c.reader || "?") + (c.note ? ` <span class="dim">· ${esc(c.note)}</span>` : "")]);
   else if (c.reader || c.note) rows.push(["Not read", esc(c.note || "no answer") + (c.reader ? ` <span class="dim">· asked: ${esc(c.reader)}</span>` : "")]);
   if (c.sent_back) rows.push(["Sent back by the coordinator", esc(c.sent_back) + " time(s)"]);
+  if (c.retried) rows.push(["Checks session", "started a second time (the first ended without costing an attempt)"]);
   if (c.red_first) rows.push(["Run before the build", esc(c.red_first)]);
   if (c.group) rows.push(["Trial group", esc(c.group === "with" ? "with the step" : "without the step")]);
   return `<div>${sprintPill(word, cls)}</div>${kv(rows)}`
     + ((c.remarks || []).length ? `<div class="sub dim">The reader's remarks</div><ul class="list">${c.remarks.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : "")
-    + (c.stage === "agreed" ? `<div class="src">This version records the checks. It does not yet stop a building session from changing them.</div>` : "");
+    + ((c.requests || []).length ? `<div class="sub dim">Requests to change an agreed check</div><ul class="list">${c.requests.map(checkChangeHtml).join("")}</ul>` : "")
+    + (c.stage !== "agreed" && c.stage !== "changing" ? "" : c.locked ? `<div class="src">The building session cannot edit these files with its edit tools (the test index stays editable), and the coordinator compares them with the agreed text when a session's work is verified. Adding checks is allowed.</div>`
+      : `<div class="src">This coordinator is an older version: it records the checks and does not stop a building session from changing them.</div>`);
 }
 function sprintPill(text, cls) { return `<span class="pill ${esc(cls || "")}">${esc(text)}</span>`; }
 // provenance (session / tool call / blob / artifact): collapsed by default
@@ -3924,7 +3941,7 @@ async function qFetch(proj) {
   const [q, tr] = await Promise.all([api("queue?project=" + encodeURIComponent(proj)),
                                      api("tracks?project=" + encodeURIComponent(proj)).catch(() => null)]);
   const st = ((tr || {}).tracks || {})[proj] || null;
-  return {rows: q.tasks || [], tracks: st ? (st.tracks || []) : null};
+  return {rows: q.tasks || [], tracks: st ? (st.tracks || []) : null, usage_hold: q.usage_hold || null};
 }
 function qMergeLive(rows, proj) {
   return (rows || []).map(x => {
@@ -3949,6 +3966,7 @@ async function loadQueueBoard(force) {
     const f = await qFetch(proj);
     if (proj !== S.project) return;
     Object.assign(S.qb, {raw: f.rows, project: proj, err: "", at: nowS()});
+    S.qb.hold = f.usage_hold || null;
     if (f.tracks) S.qb.tracks = f.tracks; else if (!S.qb.tracks) S.qb.tracks = [];
     qSettleAll(f.rows);
     qRebuild();
@@ -4026,6 +4044,10 @@ function qLaneHtml(L, i) {
     ${L.next.length ? `<ol class="lane-list q-next" data-lane="${esc(L.name)}">${L.next.map((x, k) => qNextCard(x, k, L)).join("")}</ol>` : `<p class="lane-empty">No sprint waiting.</p>`}
     ${L.done ? `<div class="lane-foot">${L.done} finished or cancelled</div>` : ""}</section>`;
 }
+// v0.181.403: Claude is stopped for what runs by itself; only the owner, on the dashboard, lets it go on
+function usageHoldHtml(h) {
+  return h && h.hold ? `<div class="errbox" role="status"><b>${esc(h.reason)}.</b> The sprints keep their work and their sessions and wait. It does not end by itself. <a href="/ui#Alerts%20%26%20digest" target="_blank" rel="noopener">See why, and let it go on</a></div>` : "";
+}
 function renderQueueBoard() {
   if (QD) return;                                     // never redraw under a drag
   const projects = [...new Set([...knownProjects(), S.project].filter(Boolean))].sort();
@@ -4042,7 +4064,7 @@ function renderQueueBoard() {
   $("#qb-sum").textContent = `${started} started, ${waiting} waiting, ${lanes.length} lane${lanes.length === 1 ? "" : "s"}`;
   const focusTid = document.activeElement && document.activeElement.closest ? (document.activeElement.closest("[data-task]") || {}).dataset : null;
   const focusSel = focusTid && focusTid.task ? (document.activeElement.dataset.qmove ? `[data-qmove="${document.activeElement.dataset.qmove}"]` : document.activeElement.dataset.qgrip ? "[data-qgrip]" : document.activeElement.dataset.qopen ? ".qc-id" : "") : "";
-  body.innerHTML = (S.qb.err ? `<div class="errbox" role="alert">${esc(S.qb.err)}</div>` : "")
+  body.innerHTML = (S.qb.err ? `<div class="errbox" role="alert">${esc(S.qb.err)}</div>` : "") + usageHoldHtml(S.qb.hold)
     + (!S.project ? `<div class="ib-empty"><h2>No project reported yet.</h2><p>The lanes show here once a coordinator reports a project to Foundry.</p></div>`
       : started + waiting ? `<div class="qb-board">${lanes.map(qLaneHtml).join("")}</div>`
       : `<div class="ib-empty"><h2>The queue is empty.</h2><p>Approve sprints onto the queue in Automation; they show here in the order they will start.</p><a class="btnlink" href="/ui/automation#queue">Open the queue editor</a></div>`);
@@ -5165,7 +5187,7 @@ addEventListener("resize", () => { clearTimeout(S.rz); S.rz = setTimeout(() => {
 /* ======================================================================== settings */
 const SETTINGS = [
   ["Display", [
-    ["theme", "Theme", "select", [["system", "Match the system (light or dark)"], ["dark", "Dark"], ["light", "Light"], ["hc", "High contrast"]]],
+    ["theme", "Theme", "select", [["system", "Match the system (light or dark)"], ["dark", "Dark"], ["light", "Light"], ["hc", "High contrast"]], "Where the dashboard's style is shown on the other pages too, that style is shown here. High contrast stays."],
     ["fontSize", "Font size (px)", "number", [10, 22]], ["lineHeight", "Line spacing", "number", [1.1, 2.2, 0.05]],
     ["density", "Density", "select", [["comfortable", "Comfortable"], ["compact", "Compact"]]],
     ["codeWrap", "Wrap long code lines", "check", "Off: long lines scroll inside their card, never the page."],
@@ -5488,7 +5510,7 @@ async function renderAllQueues() {
   }
   const got = await Promise.all(games.map(pid => qFetch(pid).then(f => ({pid, f}), e => ({pid, err: e.message}))));
   if (seq !== _aqSeq || !S.allGames || S.view !== "queue") return;      // a newer read, or left
-  const html = filter + `<div class="ag-grid">${got.map(({pid, f, err}) => {
+  const html = filter + usageHoldHtml((got.map(x => (x.f || {}).usage_hold).find(Boolean))) + `<div class="ag-grid">${got.map(({pid, f, err}) => {
     if (err) return `<section class="ag-game"><h2>${gameChip(pid)}${ownerChip(pid)}</h2><div class="errbox" role="alert">${esc(err)}</div></section>`;
     const lanes = qLanes(qMergeLive(f.rows, pid), f.tracks || []);
     return `<section class="ag-game" aria-label="Game ${esc(pid)} queue"><h2>${gameChip(pid)}${ownerChip(pid)}
@@ -5649,6 +5671,7 @@ async function boot() {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderConn(); refreshGraph(); } });
 electAudioOwner();
 applyDisplay();
+if (window.Look) Look.hear(applyDisplay);
 boot();
 </script>
 </body>

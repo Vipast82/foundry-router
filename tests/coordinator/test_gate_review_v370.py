@@ -153,6 +153,9 @@ def _g(repo, live, head=None):
                            f"\nMISMATCH src/a.lua live={live} head={head}")
 
 
+REAL_ROJO_ANSWERS = G.rojo_answers          # read before any test replaces it
+
+
 @pytest.fixture(autouse=True)
 def rojo_up(monkeypatch):
     monkeypatch.setattr(G, "rojo_answers", lambda repo: True)
@@ -194,7 +197,7 @@ def test_a_sync_that_is_behind_is_never_called_an_edit(game, monkeypatch):
 
 
 def test_rojo_is_asked_on_the_games_own_port(tmp_path, monkeypatch):
-    monkeypatch.undo()
+    monkeypatch.setattr(G, "rojo_answers", REAL_ROJO_ANSWERS)   # the real one, and only that
     import http.server
     import threading
     srv = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)

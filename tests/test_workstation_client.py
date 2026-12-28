@@ -121,14 +121,14 @@ def test_kilo_jsonc_has_the_provider_model_and_media_adapter():
 
 def test_rewriter_handles_every_separator_and_keeps_neighbours():
     rw = move.Rewriter({r"C:\Roblox\AnimalUprising": "/srv/foundry/game/animaluprising",
-                        r"C:\Users\shock/.foundry-coordinator": "/srv/foundry/state"})
+                        r"C:\Users\owner/.foundry-coordinator": "/srv/foundry/state"})
     assert rw(r"C:\Roblox\AnimalUprising\.foundry-tracks\ux") == \
         "/srv/foundry/game/animaluprising/.foundry-tracks/ux"
     assert rw("c:/roblox/animaluprising/src/x.luau") == "/srv/foundry/game/animaluprising/src/x.luau"
     assert rw('{"p": "C:\\\\Roblox\\\\AnimalUprising\\\\docs"}') == \
         '{"p": "/srv/foundry/game/animaluprising/docs"}'
     assert rw(r"C:\Roblox\AnimalUprising-precode\x") == r"C:\Roblox\AnimalUprising-precode\x"
-    assert rw(r"C:\Users\shock\.foundry-coordinator\config\animaluprising.json") == \
+    assert rw(r"C:\Users\owner\.foundry-coordinator\config\animaluprising.json") == \
         "/srv/foundry/state/config/animaluprising.json"
     assert rw("no paths here") == "no paths here"
 

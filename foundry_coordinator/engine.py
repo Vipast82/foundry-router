@@ -30,7 +30,8 @@ from . import handoff
 from . import selfheal
 from . import studio_reserve  # noqa: F401  (registers the studio_reserve hold owner)
 from . import crashguard
-from . import build_journal, checks_first, pictures, quality, skills_install, slot_clean
+from . import build_journal, checks_first, checks_lock, packet_tokens, pictures, quality
+from . import skills_install, slot_clean
 from .adapters import Project
 from .adapters.clientset import worker_client_of
 from .adapters.base import (FAIL, PASS, UNKNOWN, SessionState, VerificationResult,
@@ -498,6 +499,8 @@ class Coordinator:
             __import__(f"{__package__}.slotkeep", fromlist=["tick"]).tick(self, P)
             # a machine with the whole history has it checked once a week (full_copy.py)
             __import__(f"{__package__}.full_copy", fromlist=["tick"]).tick(self, P)
+            # the folders of finished sprints that stayed (tracks/folders.py; looks in a thread)
+            __import__(f"{__package__}.tracks.folders", fromlist=["tick"]).tick(self, P)
             # a slot moved here: reseed it for this game (slot_pool.py; work runs in threads)
             __import__(f"{__package__}.slot_pool", fromlist=["tick"]).tick(self, P)
             try:
@@ -1022,6 +1025,11 @@ class Coordinator:
             if give:
                 self.store.release(P.id, t["task_id"], give)
             return self._note(P, t, why)
+        from . import usage_hold                   # v0.181.403: a usage alarm, before any lock
+        why = usage_hold.why(P, P.profile.persona("implementer", tid))
+        if why:
+            self._give_back(P, t)
+            return self._note(P, t, why)
         from . import agent_lease                  # v0.181.310: the router's agent, before any lock
         try:
             agent_lease.ask(self, P, tid, f"a{attempt}", "implementer",
@@ -1204,8 +1212,15 @@ class Coordinator:
         except Exception as e:                                    # noqa: BLE001
             # the step never stops a sprint: it builds as today, and its record says why
             self.store.event(pid, tid, "warning", detail={checks_first.KEY: f"{type(e).__name__}: {e}"[:300]})
-            cf_prompt, cf_state = "", {"stage": "skipped", "why": (
-                f"the step could not be prepared ({type(e).__name__})")}
+            _was = checks_first.state(t)
+            if _was.get("stage") in ("agreed", checks_first.CHANGING):
+                # checks that were agreed stay agreed: a start that could not be prepared never
+                # takes the lock away
+                cf_prompt, cf_state = "", checks_lock.not_made(_was, "the change could not be prepared")
+            else:
+                cf_prompt, cf_state = "", {"stage": "skipped", "why": (
+                    f"the step could not be prepared ({type(e).__name__})")}
+        cf_event = cf_state.pop("change_event", None) if isinstance(cf_state, dict) else None
         prompt = (P.adapter.repair_prompt(spec, findings, ctx) if findings
                   else P.adapter.implement_prompt(spec, ctx))
         prompt += self._skills_block(P, tid, spec)
@@ -1220,7 +1235,18 @@ class Coordinator:
         prompt += self._models3d_brief(P, spec)
         prompt += pictures.prompt_section(self, P, t, spec, first=not findings)
         if not cf_prompt:
-            prompt += checks_first.prompt_section(self, P, t, spec)
+            # the record as this start decided it (a change session that ended early is "agreed"
+            # again here, before anything is stored)
+            _t = t if cf_state is None else {**t, "data": {**(t.get("data") or {}), checks_first.KEY: cf_state}}
+            prompt += checks_first.prompt_section(self, P, _t, spec)
+            # what the owner queued went into a checks session: told to the build once. Read
+            # against the stored record: a start that is tried again tells it again (the record
+            # of a start that did not happen has marked nothing).
+            _notes, _ids = checks_first.owner_notes(self, P, t)
+            if _notes:
+                prompt += _notes
+                cf_state = {**checks_first.state(_t),
+                            "notes_told": [*(checks_first.state(t).get("notes_told") or []), *_ids][-50:]}
         from . import progress_limits
         prompt += progress_limits.other_way(self, P, tid)
         if inter:
@@ -1246,8 +1272,9 @@ class Coordinator:
         data = dict(t["data"])
         data.pop("pending_start", None)
         data.pop(self.LC_PENDING, None)          # a continuation belongs to its own session
-        if data.get("lead_assignment"):
+        if data.get("lead_assignment") and not cf_prompt:
             # [lead_manager] a lead assignment rides in exactly one session start
+            # (a building one: a checks session leaves it for the build)
             data["lead_assignment_used"] = {**data.pop("lead_assignment"), "run_id": run_id}
         if before_task is None:
             data["task_baseline_dirty"] = sorted(p for _, p in dirty if p not in adopted)
@@ -1262,7 +1289,7 @@ class Coordinator:
         # persona; the first start after it claims it (by run id, restart-safe)
         from .decision_policy import FRONTIER_KEY
         srf = dict(data.get(FRONTIER_KEY) or {})
-        if srf.get("persona") and srf.get("run_id") in (None, "", run_id):
+        if not cf_prompt and srf.get("persona") and srf.get("run_id") in (None, "", run_id):
             srf["run_id"] = run_id
             data[FRONTIER_KEY] = srf
         else:
@@ -1298,20 +1325,136 @@ class Coordinator:
                 # this session, no other; and from where it was prompted (a start that was
                 # resumed may be later than the commit it was first decided at)
                 _at = ((self.store.session(sid) or {}).get("data") or {}).get("prompt_head")
-                data[checks_first.KEY] = {**cf_state, "sid": sid, "base": str(_at or cf_state.get("base") or base)}
+                # (a change session counts from this start, never from the first checks session)
+                _from = base if cf_state.get("stage") == checks_first.CHANGING else cf_state.get("base") or base
+                data[checks_first.KEY] = checks_first.started(cf_state, sid, str(_at or _from))
             self.store.transition(pid, tid, S.IMPLEMENTING, {
                 "session_id": sid, "base_sha": base, "run_id": run_id, "attempt": attempt,
                 "repair": bool(findings)},
                 attempt=attempt, sessions=t["sessions"] + 1, run_id=run_id, session_id=sid,
                 base_sha=base, phase="implement", started_ts=t["started_ts"] or self.clock(),
-                next_action="writing the sprint's checks" if cf_prompt else "session working",
+                next_action=("session working" if not cf_prompt else "changing one agreed check"
+                             if (cf_state or {}).get("stage") == checks_first.CHANGING
+                             else "writing the sprint's checks"),
                 data=data)
         if cf_prompt:
             self.store.event(pid, tid, "checks_session_started", session_id=sid,
-                             detail={"group": (cf_state or {}).get("group") or ""})
+                             detail={"group": (cf_state or {}).get("group") or "",
+                                     **({"retry": True} if (cf_state or {}).get("retried") else {}),
+                                     **({"change": (cf_state.get("change") or {}).get("n")}
+                                        if (cf_state or {}).get("stage") == checks_first.CHANGING else {})})
         elif (cf_state or {}).get("ended_early"):
             self.store.event(pid, tid, "checks_not_agreed", session_id=sid,
                              detail={"why": str(cf_state.get("why") or "")[:900]})
+        if cf_event:
+            self.store.event(pid, tid, "check_changed", session_id=sid, detail=cf_event)
+
+    def _limits_follow_router(self, P: Project, tid: str, persona: str) -> None:
+        """Before a session starts: the persona's context limit in the project's coding-client
+        config is set to what the router serves (context_window.follow_router). The client
+        reads its config when it opens a folder, so its instance for this checkout is dropped
+        once: at once when no other session works in the folder, else before the first later
+        session that finds it free (a reload would end the sessions that run there). A track's
+        file is made from the main checkout's, so the main file is set too (its reload waits
+        for a session there). A lane on another machine is left alone: its file is not here.
+        A failure is an event and never blocks the start. v0.181.388."""
+        row = getattr(P.profile, "__dict__", {}).get("_track_row") or {}
+        if str((row.get("data") or {}).get("host") or ""):
+            return
+        self._limits_one(P, tid, persona, reload=True)
+        if self.tracks.is_track(P):
+            main = self.projects.get(P.id)
+            if main is not None and main is not P:
+                self._limits_one(main, tid, persona, reload=False)
+
+    def _limits_one(self, P: Project, tid: str, persona: str, reload: bool) -> None:
+        from . import context_window
+        try:
+            done = context_window.follow_router(P, persona)
+        except Exception as e:                                    # noqa: BLE001
+            self.store.event(P.id, tid, "warning", detail={
+                "context_limit": f"{type(e).__name__}: {e}"[:300], "persona": persona})
+            return
+        owed_key = "limits_reload:" + P.id + ":" + os.path.normcase(
+            os.path.realpath(P.profile.workspace))
+        try:
+            owed = bool(done) or self.store.meta(owed_key) == "1"
+        except Exception:                                         # noqa: BLE001
+            owed = bool(done)
+        if not owed:
+            return
+        dispose = getattr(P.client, "dispose", None)
+        here = self._sessions_in_folder(P) if reload else 0
+        reloaded, why = False, ""
+        if dispose is None:
+            why = "this client has no reload"
+        elif not reload:
+            why = "the next session in this folder"
+        elif here:
+            why = f"{here} session(s) work in this folder"
+        else:
+            try:
+                reloaded = dispose(P.profile.workspace) is not False
+                if not reloaded:
+                    why = "the client did not take the reload"
+            except Exception as e:                                # noqa: BLE001
+                why = f"{type(e).__name__}: {e}"[:300]
+        try:
+            self.store.set_meta(owed_key, "" if (reloaded or dispose is None) else "1")
+        except Exception:                                         # noqa: BLE001
+            pass
+        if done:
+            self.store.event(P.id, tid, "context_limit_updated", detail={
+                "persona": persona, "context": done["context"], "output": done["output"],
+                "file": os.path.basename(done["path"]), "reloaded": reloaded,
+                "reload_waits": why})
+        elif reloaded:
+            self.store.event(P.id, tid, "context_limit_reloaded", detail={"persona": persona})
+
+    def _sessions_in_folder(self, P: Project) -> int:
+        """Sessions of this project that are at work in this checkout's folder now. A session
+        whose folder was not recorded counts as here. A Lead's or a helper's session stays
+        "created" in the store for as long as it works, so those count, unless the row can
+        no longer be a session at work: a helper that never ran in the coding client (client
+        `foundry-direct`), a subagent of the coding client whose parent session has ended
+        (nothing ends a subagent's own row; a helper unit's row is ended by the helpers), or
+        a row made more than a day ago."""
+        want = os.path.normcase(os.path.realpath(P.profile.workspace))
+        n = 0
+        try:
+            rows = self.store.q(
+                "SELECT session_id, role, status, client, created_ts, data FROM sessions "
+                "WHERE project_id=? AND ended_ts IS NULL AND status NOT IN ('ended','aborted') "
+                "AND (status != 'created' OR role IN ('lead','helper'))", (P.id,))
+        except Exception:                                         # noqa: BLE001
+            return 1                                # it cannot be told: no reload now
+        from .config_pull import LIVE_SESSION_MAX_AGE_S
+        horizon = time.time() - LIVE_SESSION_MAX_AGE_S      # (created_ts is wall-clock time)
+        for r in rows:
+            try:
+                d = json.loads(r.get("data") or "{}") or {}
+            except (TypeError, ValueError):
+                d = {}
+            d = d if isinstance(d, dict) else {}
+            if r.get("status") == "created":
+                if str(r.get("client") or "") == "foundry-direct":
+                    continue
+                if float(r.get("created_ts") or 0) < horizon:
+                    continue
+                parent = str(d.get("parent") or "")
+                # (a helper unit also names a parent, and goes on working after its parent's
+                # session has ended: it counts until its own row is ended)
+                if parent and r.get("role") == "helper" and not d.get("unit"):
+                    try:
+                        up = self.store.session(parent) or {}
+                    except Exception:                             # noqa: BLE001
+                        up = {}
+                    if up and (up.get("status") in ("ended", "aborted") or up.get("ended_ts")):
+                        continue
+            folder = str(d.get("directory") or "")
+            if not folder or os.path.normcase(os.path.realpath(folder)) == want:
+                n += 1
+        return n
 
     def _kilo_reload_if_flagged(self, P: Project, tid: str) -> None:
         """A track whose kilo.jsonc changed (set-needs / set-slot: `kilo_reload` in its data):
@@ -1360,6 +1503,7 @@ class Coordinator:
         res = (existing or {}).get("result") or {}
         sid = res.get("session_id")
         if not sid:
+            self._limits_follow_router(P, tid, persona)
             self._kilo_reload_if_flagged(P, tid)
             sid = P.client.start_session(
                 directory=directory, title=f"{P.id} {tid} {phase} #{attempt}", persona=persona,
@@ -1405,11 +1549,13 @@ class Coordinator:
                 self.frontier.on_new_session(P, tid)
             prompt, notes = self._with_operator_notes(P.id, tid, prompt, "",
                                                       memory_for=sid)
+            # (not into a checks session: what a helper proposed is for the build)
             units = (self.helpers.proposals_for(P.id, tid, sid, run_id=run_id)
-                     if role == "implementer" and self.helpers.enabled(P) else [])
+                     if role == "implementer" and phase != checks_first.PHASE
+                     and self.helpers.enabled(P) else [])
             if units:
                 prompt += "\n\n" + self.helpers.integration_prompt(units)
-            if role == "implementer" and self.helpers.enabled(P):
+            if role == "implementer" and phase != checks_first.PHASE and self.helpers.enabled(P):
                 prompt += "\n" + self.helpers.request_guidance(P)
                 note, hu = self.helpers.lanes.handoff_note(P, tid)
                 if note:
@@ -1461,11 +1607,17 @@ class Coordinator:
                 except Exception as e:                            # noqa: BLE001
                     self.log(f"{P.id}/{spec.task_id}: session tool trims skipped: {e}")
             rules += [dict(r) for r in self.IMPLEMENTER_DENIES]
+            if phase != checks_first.PHASE and spec is not None:
+                # the lock (checks_lock.py): the agreed check files, after the scope's allows.
+                # The record as this start decided it, when it decided one.
+                _row = self.store.task(P.id, spec.task_id) or {}
+                _pend = ((_row.get("data") or {}).get("pending_start") or {}).get(checks_first.KEY)
+                rules += checks_lock.rules(P, {"data": {checks_first.KEY: _pend}} if _pend else _row)
         if phase == checks_first.PHASE and spec is not None:
             # last: only the check files (the list this start recorded)
             pend = ((self.store.task(P.id, spec.task_id) or {}).get("data") or {}).get("pending_start") or {}
             rules = checks_first.rules(self, P, spec, rules,
-                                       checks_first.patterns(pend.get(checks_first.KEY) or {}))
+                                       checks_first.session_patterns(pend.get(checks_first.KEY) or {}))
         return rules
 
     def _images_allowed(self, P: Project, spec, role: str) -> bool:
@@ -1547,7 +1699,10 @@ class Coordinator:
             return
         if self._held(P, t, "the idle session's next step"):
             # the turn finished; its handoff (helper delivery, frontier turn,
-            # continuation, verification -> review) runs when the project resumes
+            # continuation, verification -> review) runs when the project resumes.
+            # A Studio run the session asked for is still read: its slot is given back
+            # and its result waits for the session (studio_calls.while_paused)
+            self.studio_calls.while_paused(P, t, s)
             return
         pid, tid = P.id, t["task_id"]
         if self.studio_calls.active(P, tid):
@@ -1627,6 +1782,16 @@ class Coordinator:
             self.helpers.measure_git(P, tid)
         if self.helpers.enabled(P) and rep.get("helper_feedback"):
             self.helpers.record_feedback(P, self.store.task(pid, tid), rep)
+        try:
+            # the lock: a request to change an agreed check is answered before anything else
+            asked = checks_lock.on_idle(self, P, self.store.task(pid, tid), s, rep)
+        except Exception as e:                                    # noqa: BLE001 (the report stands)
+            self.store.event(pid, tid, "warning", detail={checks_lock.CHECK: f"{type(e).__name__}: {e}"[:300]})
+            asked = None
+        if asked:
+            if studio_req:
+                self._memory_notes(P, t, s)
+            return
         if self._scope_requests(P, tid, s, rep):
             if studio_req:
                 self._memory_notes(P, t, s)
@@ -1896,6 +2061,13 @@ class Coordinator:
         "next session picks up. A fresh session continues from your commit (no attempt is "
         "used).")
     TIMEOUT_WRAPUP_LEAD_S = 15 * 60
+    # v0.181.415: the same request, sent while the session works: nothing is cut off
+    _FINISH = "Do NOT start" + WRAPUP_PROMPT.split("Do NOT start", 1)[1]
+    WRAPUP_ASK = (" its context is at {ctx:,} tokens of {usable:,} usable, and a large tool result "
+                  "could overflow it (Kilo cannot compact a context this full; the work would be "
+                  "lost). " + _FINISH)
+    TIMEOUT_WRAPUP_ASK = (" it has run {minutes} of its {timeout} minutes and is stopped at the "
+                          "limit. " + _FINISH + " No attempt is used.")
 
     def _session_progressed(self, P: Project, t: dict, sid: str) -> Optional[str]:
         """What the session did since it started ('' = nothing): HEAD moved past the
@@ -1927,9 +2099,9 @@ class Coordinator:
     def _timeout_wrapup(self, P: Project, t: dict, sid: str, prompt_ts: float,
                         timeout: int) -> bool:
         """TIMEOUT_WRAPUP_LEAD_S before session_timeout_minutes: a session that made
-        progress (_session_progressed) is stopped the context guard's way (abort,
-        one wrap-up prompt, free handoff) instead of a charged abort at the limit.
-        True = stopped this poll."""
+        progress (_session_progressed) is asked to finish the context guard's way
+        (_finish_or_stop, free handoff) instead of a charged abort at the limit.
+        True = handled this poll."""
         now = self.clock()
         if now - prompt_ts < timeout * 60 - self.TIMEOUT_WRAPUP_LEAD_S:
             return False
@@ -1942,22 +2114,108 @@ class Coordinator:
         did = self._session_progressed(P, t, sid)
         if not did:
             return False
-        P.client.abort(sid, directory=P.profile.workspace)
         minutes = int((now - prompt_ts) / 60)
-        self.store.merge_data(P.id, t["task_id"], context_wrapup={
-            "session_id": sid, "stage": "aborted", "reason": "timeout", "minutes": minutes,
-            "timeout": timeout, "progress": did, "ts": now})
+        w = {"session_id": sid, "reason": "timeout", "minutes": minutes,
+             "timeout": timeout, "progress": did, "ts": now}
+        how = self._finish_or_stop(P, t, sid, w)
         self.store.event(P.id, t["task_id"], "timeout_wrapup", session_id=sid,
-                         detail={"minutes": minutes, "timeout": timeout, "progress": did})
-        self._note(P, t, f"session at {minutes} of {timeout} min with progress ({did}): its "
-                         f"turn was stopped so it can commit and report before a free handoff")
+                         detail={"minutes": minutes, "timeout": timeout, "progress": did,
+                                 "asked": how == "asked"})
+        self._note(P, t, f"session at {minutes} of {timeout} min with progress ({did}): "
+                         + ("it was asked to commit and report" if how == "asked" else
+                            "its turn was stopped so it can commit and report")
+                         + " before a free handoff")
+        return True
+
+    def _finish_or_stop(self, P: Project, t: dict, sid: str, w: dict) -> str:
+        """A working session has to commit and report. Asked while it works, its running call
+        ends by itself and the next one reads what the model still has cached (v0.181.415; a
+        call that is cut off leaves nothing to read). Stopped, and asked when it stands still
+        (_context_wrapup_prompt), only where a message cannot join the turn. "asked" |
+        "aborted", also kept as the stage of data.context_wrapup."""
+        def keep(stage):
+            self.store.merge_data(P.id, t["task_id"], context_wrapup={**w, "stage": stage})
+            return stage
+        stage = "aborted"
+        if not (checks_first.writing(t) or pictures.looking(t)):     # these turns end on their own terms
+            keep("asked")                # first: a restart in between waits, then asks again
+            try:
+                if self._prompt_primary(P, t, self._wrapup_text(w, True),
+                                        self._wrapup_key(w), running=True):
+                    stage = "asked"
+            except Exception as e:                                # noqa: BLE001
+                self.log(f"{P.id}/{t['task_id']}: asking the session to finish failed: {e}")
+        if stage == "aborted":
+            P.client.abort(sid, directory=P.profile.workspace)
+        return keep(stage)
+
+    def _wrapup_text(self, w: dict, ask: bool) -> str:
+        from . import context_window as CW
+        if w.get("reason") == "timeout":
+            f = {"minutes": int(w.get("minutes") or 0), "timeout": int(w.get("timeout") or 0)}
+            return CW.ASK + self.TIMEOUT_WRAPUP_ASK.format(**f) if ask \
+                else self.TIMEOUT_WRAPUP_PROMPT.format(**f)
+        f = {"ctx": int(w.get("context") or 0), "usable": int(w.get("usable") or 0)}
+        return CW.ASK + self.WRAPUP_ASK.format(**f) if ask else self.WRAPUP_PROMPT.format(**f)
+
+    @staticmethod
+    def _wrapup_key(w: dict) -> str:
+        """The journal key of the request: one for each time the session reached a line (it may
+        go on after a report and reach it again), and one for asking again after a late stop."""
+        return ("timeout_wrapup" if w.get("reason") == "timeout" else "context_wrapup") \
+            + f":{int(float(w.get('ts') or 0))}" + ("/again" if w.get("again") else "")
+
+    def _asked_since(self, sid: str, w: dict) -> float:
+        """When the session was asked to finish; when it was sent on after a pause since, that."""
+        return max(float(w.get("ts") or 0),
+                   float((self.store.session(sid) or {}).get("prompt_ts") or 0))
+
+    def _finish_asked(self, P: Project, t: dict, sid: str, w: dict) -> bool:
+        """The session was asked to finish and is still in the step it was in. True = handled
+        this poll: it read the message (its last part gets the full time, from when it was
+        asked: only replies after prompt_ts count, and it may just have given one), or the
+        step did not end in STEP_S / the context reached the hard stop, and it was stopped."""
+        from . import context_window as CW
+        now, directory = self.clock(), P.profile.workspace
+        last = self.__dict__.setdefault("_finish_asked_ts", {})
+        if now - last.get(sid, -1e18) < 10:
+            return False
+        last[sid] = now
+        full = False
+        try:
+            if CW.taken(P.client, sid, directory):
+                self.store.merge_data(P.id, t["task_id"], context_wrapup={**w, "stage": "prompted"})
+                self.store.update_session(sid, prompt_ts=self._asked_since(sid, w))
+                self._note(P, t, "the session is committing its work and reporting; a fresh "
+                                 "session continues after it")
+                return True
+            recent = getattr(P.client, "recent", None)
+            msgs = recent(sid, directory=directory, n=6) if callable(recent) \
+                else P.client.transcript(sid, directory=directory)
+            hard = CW.hard_stop(P, str((self.store.session(sid) or {}).get("persona") or ""))
+            full = bool(hard) and (CW.context_of(msgs, guard_notes=False) or 0) >= hard
+        except Exception:                                         # noqa: BLE001
+            pass                         # no answer this time; the time below still counts
+        waited = now - self._asked_since(sid, w)
+        if waited < CW.STEP_S and not full:
+            self._note(P, t, f"the session was asked to finish {int(waited / 60)} min ago; its "
+                             f"running step ends first")
+            return False
+        P.client.abort(sid, directory=directory)
+        self.store.merge_data(P.id, t["task_id"],
+                              context_wrapup={**w, "stage": "aborted", "again": True})
+        why = "the context reached the hard stop line" if full else \
+            f"its step did not end in {int(waited / 60)} min"
+        self.store.event(P.id, t["task_id"], "wrapup_step_stopped", session_id=sid,
+                         detail={"why": why, "waited_s": int(waited)})
+        self._note(P, t, f"the session was asked to finish, but {why}: its turn was stopped")
         return True
 
     def _context_guard(self, P: Project, t: dict, sid: str) -> bool:
-        """A BUSY implement session near its window: stop the turn (Kilo abort) so it can
-        commit and report before Kilo overflows; the idle path then prompts it
-        (_context_wrapup_prompt) and hands off (_context_wrapup_handoff). Measured from
-        the transcript every `context_guard_seconds` (30). True = handled this poll."""
+        """A BUSY implement session near its window: ask it to commit and report before
+        Kilo overflows (_finish_or_stop); the idle path then hands off
+        (_context_wrapup_handoff). Measured from the transcript every
+        `context_guard_seconds` (30). True = handled this poll."""
         from . import context_window as CW
         every = float(P.profile.limit("context_guard_seconds", 30) or 0)
         if not every:
@@ -1985,6 +2243,8 @@ class Coordinator:
         except Exception:                                         # noqa: BLE001
             return False
         w = (t["data"] or {}).get("context_wrapup") or {}
+        if w.get("session_id") == sid and w.get("stage") == "asked":
+            return False                 # it has not read the message yet (_finish_asked)
         if w.get("session_id") == sid:
             # asked to wrap up and still running: stop it outright before Kilo overflows
             if reported is not None and reported >= CW.hard_stop(P, persona):
@@ -2000,14 +2260,16 @@ class Coordinator:
             return False
         if ctx is None or ctx < wrap:
             return False
-        P.client.abort(sid, directory=P.profile.workspace)
-        self.store.merge_data(P.id, t["task_id"], context_wrapup={
-            "session_id": sid, "stage": "aborted", "context": ctx, "threshold": wrap,
+        if CW.sudden(msgs, lambda: P.client.transcript(sid, directory=P.profile.workspace)):
+            return False                 # one odd figure: the next turn's decides
+        how = self._finish_or_stop(P, t, sid, {
+            "session_id": sid, "context": ctx, "threshold": wrap,
             "usable": CW.usable(P, persona), "ts": self.clock()})
         self.store.event(P.id, t["task_id"], "context_wrapup", session_id=sid,
-                         detail={"context": ctx, "threshold": wrap})
-        self._note(P, t, f"context at {ctx:,} tokens (stop line {wrap:,}): the session's "
-                         f"turn was stopped so it can commit and report before handing off")
+                         detail={"context": ctx, "threshold": wrap, "asked": how == "asked"})
+        self._note(P, t, f"context at {ctx:,} tokens (stop line {wrap:,}): the session "
+                         + ("was asked to commit and report" if how == "asked" else
+                            "was stopped so it can commit and report") + " before handing off")
         return True
 
     def _context_wrapup_prompt(self, P: Project, t: dict) -> bool:
@@ -2016,16 +2278,9 @@ class Coordinator:
         w = (t["data"] or {}).get("context_wrapup") or {}
         if w.get("session_id") != t["session_id"] or w.get("stage") != "aborted":
             return False
-        timed = w.get("reason") == "timeout"
-        text = (self.TIMEOUT_WRAPUP_PROMPT.format(minutes=int(w.get("minutes") or 0),
-                                                  timeout=int(w.get("timeout") or 0))
-                if timed else
-                self.WRAPUP_PROMPT.format(ctx=int(w.get("context") or 0),
-                                          usable=int(w.get("usable") or 0)))
         sent = False
         try:
-            sent = self._prompt_primary(P, t, text,
-                                        "timeout_wrapup" if timed else "context_wrapup")
+            sent = self._prompt_primary(P, t, self._wrapup_text(w, False), self._wrapup_key(w))
         except Exception as e:                                    # noqa: BLE001
             self.log(f"{P.id}/{t['task_id']}: context wrap-up prompt failed: {e}")
         self.store.merge_data(P.id, t["task_id"], context_wrapup={**w, "stage": "prompted"})
@@ -2045,12 +2300,12 @@ class Coordinator:
             return None
         summary = str((rep or {}).get("summary") or (rep or {}).get("next") or "").strip()[:600]
         if w.get("reason") == "timeout":
-            return (f"timeout wrap-up: the previous session was stopped {w.get('minutes')} min "
+            return (f"timeout wrap-up: the previous session had to finish {w.get('minutes')} min "
                     f"into its {w.get('timeout')} min limit after making progress "
                     f"({w.get('progress')}) and committed its work; continue from the committed "
                     f"state and the plan's checklist/NEXT line"
                     + (f". Its last report: {summary}" if summary else ""))
-        return (f"context wrap-up: the previous session was stopped at {w.get('context')} "
+        return (f"context wrap-up: the previous session had to finish at {w.get('context')} "
                 f"tokens (stop line {w.get('threshold')}) and committed its work; continue "
                 f"from the committed state and the plan's checklist/NEXT line"
                 + (f". Its last report: {summary}" if summary else ""))
@@ -2123,9 +2378,27 @@ class Coordinator:
                 build_journal.observe(self, P, t, sid)
             except Exception as e:                                # noqa: BLE001
                 self.log(f"{pid}/{tid}: build journal failed: {type(e).__name__}: {e}")
+            from . import usage_hold
+            s.denial = s.denial or usage_hold.child_refused(self, P, sid, directory)
             if s.denial:
                 P.client.abort(sid, directory=directory)
                 return self._on_denial(P, t, s.denial, s.error, resume=t["state"], session=sid)
+            cw = (t["data"] or {}).get("context_wrapup") or {}
+            cw = cw if phase == "implement" and cw.get("session_id") == sid else {}
+            if cw.get("stage") == "asked" and s.unanswered:
+                # its turn ended in the moment it was asked: the message starts a turn of its
+                # own any moment now, or is asked once more
+                if self.clock() - self._asked_since(sid, cw) >= 30:
+                    self.store.merge_data(pid, tid, context_wrapup={
+                        **cw, "stage": "aborted", "again": True})
+                return None
+            if cw.get("stage") == "aborted" and (s.unanswered or s.stalled) and not (
+                    checks_first.writing(t) or pictures.looking(t)):
+                # stopped while the request to finish waited to be read: the server runs
+                # nothing and says no more about it. Asked once more
+                if not self._held(P, t, "the session's request to finish"):
+                    self._context_wrapup_prompt(P, t)
+                return None
             if s.unanswered and self.clock() - prompt_ts > float(
                     P.profile.client.get("prompt_admission_timeout_seconds") or 180):
                 # Kilo reports this session idle, with no assistant turn for the
@@ -2150,11 +2423,13 @@ class Coordinator:
             from . import infra
             if infra.kilo_retry(self, P, t, sid, s, phase):
                 return None              # 5 min of Kilo "retry": stopped as a free infra wait
-            cw = (t["data"] or {}).get("context_wrapup") or {}
-            if timeout and self.clock() - prompt_ts > timeout * 60:
+            asked = cw.get("stage") == "asked"
+            if asked and self._finish_asked(P, t, sid, cw):
+                return None
+            if timeout and not asked and self.clock() - prompt_ts > timeout * 60:
                 P.client.abort(sid, directory=directory)
                 self._end_session(P, sid, "timeout")
-                if phase == "implement" and cw.get("session_id") == sid:
+                if cw:
                     # it was already wrapping up (context or timeout): its committed
                     # work is the handoff, never a charged attempt
                     self.store.merge_data(P.id, t["task_id"], context_wrapup=None)
@@ -2172,7 +2447,8 @@ class Coordinator:
                 return None
             if phase != "closeout":
                 self._live_checkpoint(P, t, sid)
-            self._note(P, t, f"{phase} session working")
+            if not asked:                # (_finish_asked says what it waits for)
+                self._note(P, t, f"{phase} session working")
             return None
         if s.status == "attention":
             q = s.question or {}
@@ -2196,6 +2472,25 @@ class Coordinator:
                                               "a fresh session resumes from the recorded state",
                                         phase, free=True)
         cw = (t["data"] or {}).get("context_wrapup") or {}
+        if s.status == "idle" and phase == "implement" and cw.get("session_id") == sid and \
+                cw.get("stage") == "asked":
+            # its turn ended in the moment it was asked: is the message still to be read?
+            from . import context_window as CW
+            waited = self.clock() - self._asked_since(sid, cw)
+            try:
+                taken = CW.taken(P.client, sid, directory)
+            except AgentServerError:
+                if waited < CW.STEP_S:
+                    return None          # no answer this time
+                taken = False
+            if not taken:
+                if waited >= 30:
+                    self.store.merge_data(pid, tid, context_wrapup={
+                        **cw, "stage": "aborted", "again": True})        # ask once more
+                return None
+        if s.status == "idle" and phase == "implement" and cw.get("session_id") == sid and \
+                cw.get("stage") == "aborted" and not (checks_first.writing(t) or pictures.looking(t)):
+            return s                     # it is asked to finish next: nothing sends it on before
         if s.status == "error" and phase == "implement" and cw.get("session_id") == sid and \
                 cw.get("stage") == "aborted" and re.search(r"abort", s.error or "", re.I):
             s.status = "idle"            # the coordinator's own context stop: not an error
@@ -2448,8 +2743,19 @@ class Coordinator:
         pid, tid = P.id, t["task_id"]
         cat = denial.get("category")
         retry = denial.get("retry_after")
-        self.frontier.on_refusal(P, tid, str(cat))
         self._release_session(P, t)
+        from . import usage_hold
+        if usage_hold.refused(denial):
+            # v0.181.403: between two calls. The session keeps its work and goes on (_paused)
+            persona = denial.get("persona") or (self.store.session(session) or {}).get(
+                "persona") or P.profile.persona("implementer", tid)
+            self.store.transition(pid, tid, S.PAUSED, {
+                "reason": usage_hold.STOPPED, "resume_state": resume, "category": cat,
+                "session_id": session}, pause_until=self.clock() + usage_hold.again(P, persona),
+                data={**self.store.task(pid, tid)["data"], "resume_action": "continue",
+                      "resume_session": session, "usage_hold": persona})
+            return None
+        self.frontier.on_refusal(P, tid, str(cat))
         code = str(denial.get("code") or "")
         if cat == "config" and code == "persona_disabled":
             # v0.181.336 (gap audit): only the owner can enable the persona; a paid Lead
@@ -2496,6 +2802,8 @@ class Coordinator:
         if self._auto_commit_task_files(P, t):
             return                       # HEAD moved: verify the new commit next tick
         head = P.ws.head()
+        if self._grant_first(P, t, spec, head):
+            return                       # HEAD moved, as above
         if not self.fast_lane.on(P, tid) and self.studio_calls.verify_hold(P, t, spec, head):
             # [studio_calls] auto_verify: the gate was missing or stale at HEAD; the scripted
             # Studio half runs first (PASS commits its outputs, FAIL -> CHANGES_REQUIRED)
@@ -2829,20 +3137,20 @@ class Coordinator:
             st = got.get(p) or {}
             stats.append((p, st["size"], st["mtime_ns"]) if st.get("exists")
                          else (p, None, None))
+        running = self.tracks.merger.batch_files(P, spec.task_id,
+                                                 {str(p) for _, p in status} | set(names))
         body = _json.dumps([head, phase, bool(intermediate), t.get("base_sha"),
                             data.get("task_base"), sorted(map(list, status)), stats,
                             sorted(spec.scope), bool(data.get("findings")),
                             data.get("task_baseline_dirty"), data.get("scope_grants"),
                             sorted(BK.cleared(self.store, P, t)),
-                            self.fast_lane.on(P, spec.task_id)], default=str)
+                            self.fast_lane.on(P, spec.task_id),
+                            *([checks_lock.cache_key(t)] if checks_lock.cache_key(t) else []),
+                            *([sorted(running)] if running else [])], default=str)
         return hashlib.sha256(body.encode()).hexdigest()
 
-    def _generic_checks_uncached(self, P: Project, t: dict, spec, head: str, phase: str,
-                                 intermediate: bool = False) -> list:
-        """Scope / history / commits / clean / unrelated-dirty checks. With
-        intermediate=True (ONLY the committed partial-BUILD continuation),
-        task-owned unfinished files are carried into the next BUILD session.
-        Final verification and closeout never pass this flag."""
+    def _check_base(self, P: Project, t: dict, head: str) -> str:
+        """The commit a sprint's own changes are measured from."""
         base = t["data"].get("task_base") or t["base_sha"]
         if base != t["base_sha"] and t["base_sha"] and not P.ws.is_ancestor(base, head) \
                 and P.ws.is_ancestor(t["base_sha"], head):
@@ -2850,12 +3158,74 @@ class Coordinator:
             # restarted on main (base_sha) and every verification failed "history rewritten"
             base = t["base_sha"]
         # 0.145.1: a track that merged the main branch is measured from that merge
-        base = self.tracks.effective_base(P, base, head)
+        return self.tracks.effective_base(P, base, head)
+
+    def _check_exempt(self, P: Project, t: dict, spec) -> list:
         # 0.145.1: docs/memory is the coordinator's (notes reach it through the
-        # report); a session edit there is reported below, never a scope FAIL
+        # report); a session edit there is reported by the checks, never a scope FAIL
         from .memory.layout import MEMORY_DIR
-        exempt = list(P.adapter.exempt_paths(spec)) + [MEMORY_DIR]
-        exempt += checks_first.own_files(P, t, spec)      # the checks its first session wrote
+        return list(P.adapter.exempt_paths(spec)) + [MEMORY_DIR] \
+            + checks_first.own_files(P, t, spec)          # the checks its first session wrote
+
+    def _outside_scope(self, P: Project, t: dict, spec, base: str, head: str, changed: list,
+                       own_lines: list, exempt: list) -> list:
+        """The changed files that are not the sprint's. B1 (2026-10-21): scope blames the agent
+        only for files it changed. Runner outputs (in `exempt`) and files only the coordinator's
+        own commits touched are never "outside scope". v0.181.372: a line a session added to its
+        own file list (`own_lines`) approves nothing."""
+        # (revamp B10: the task-source file a coordinator scope grant edited is not
+        # the session's change)
+        granted_src = [g.get("file") for g in (t.get("data") or {}).get("scope_grants") or []
+                       if g.get("file")]
+        allowed = [s for s in spec.scope if s not in own_lines] + \
+            [g.get("path") for g in scope_rules.grants(t) if g.get("path")]
+        outside = [f for f in changed if not matches_any(f, allowed + exempt + granted_src)]
+        if outside:
+            from . import bookkeeping as BK
+            from . import prep_queue as PQ
+            mine = set(BK.only_coordinator(P, t, base, head, outside,
+                                           PQ.messages(self.store, P.id), store=self.store))
+            outside = [f for f in outside if f not in mine]
+        return outside
+
+    def _grant_first(self, P: Project, t: dict, spec, head: str) -> bool:
+        """v0.181.415: the allow-list's lines for files the session changed without asking are
+        written before anything is bound to this head. Written by the scope check (which still
+        does it for what this did not see), the commit moved the head after the submission gate,
+        and a sprint in review went back to be verified (2026-12-28). Looked at once per
+        head. True = HEAD moved."""
+        seen, key = self.__dict__.setdefault("_grant_first_at", {}), (P.id, t["task_id"])
+        if seen.get(key) == head:
+            return False
+        seen[key] = head
+        try:
+            base = self._check_base(P, t, head)
+            if not P.ws.is_ancestor(base, head):
+                return False                     # the history check says so
+            exempt = self._check_exempt(P, t, spec)
+            if self.fast_lane.on(P, spec.task_id):
+                from .fast_lane import runner_patterns
+                exempt += [x for part in runner_patterns(P, spec.task_id) for x in part]
+            outside = self._outside_scope(
+                P, t, spec, base, head, P.ws.changed_files(base, head),
+                scope_rules.widened(self.store, P, t, spec, base, head), exempt)
+        except GitError as e:
+            self.log(f"{P.id}/{t['task_id']}: scope grants before the checks: {e}")
+            return False
+        for f in outside:
+            if scope_rules.rule_for(P, spec.task_id, f) is not None:
+                scope_rules.auto_grant_changed(self, P, t, spec, f)
+        return P.ws.head() != head
+
+    def _generic_checks_uncached(self, P: Project, t: dict, spec, head: str, phase: str,
+                                 intermediate: bool = False) -> list:
+        """Scope / history / commits / clean / unrelated-dirty checks. With
+        intermediate=True (ONLY the committed partial-BUILD continuation),
+        task-owned unfinished files are carried into the next BUILD session.
+        Final verification and closeout never pass this flag."""
+        from .memory.layout import MEMORY_DIR
+        base = self._check_base(P, t, head)
+        exempt = self._check_exempt(P, t, spec)
         out = []
 
         def add(name, ok, detail, required=True):
@@ -2867,6 +3237,12 @@ class Coordinator:
                                  f"(history rewritten)")
             return out
         add("history", PASS, f"{base[:12]} is an ancestor of {head[:12]}")
+        try:
+            lock = checks_lock.findings(P, t, spec, head)        # None: nothing is held
+        except Exception as e:                                    # noqa: BLE001
+            lock = [f"{checks_lock.NOT_COMPARED} ({type(e).__name__})"]
+        if lock is not None:
+            add(checks_lock.CHECK, FAIL if lock else PASS, checks_lock.say(t, lock))
         commits = P.ws.commits(base, head)
         # [fast_lane]: the studio gate re-verifies every revision itself, and a repair whose
         # findings were coordinator-side (UI-D1 attempt 5, build.gate) has nothing to commit
@@ -2910,18 +3286,9 @@ class Coordinator:
         if self.fast_lane.on(P, spec.task_id):
             from .fast_lane import runner_patterns
             runner_out, runner_caps = runner_patterns(P, spec.task_id)
-        # (revamp B10: the task-source file a coordinator scope grant edited is not
-        # the session's change)
-        granted_src = [g.get("file") for g in (t.get("data") or {}).get("scope_grants") or []
-                       if g.get("file")]
-        # B1 (2026-10-21): scope blames the agent only for files it changed. Runner outputs
-        # and files only the coordinator's own commits touched are never "outside scope".
-        # v0.181.372: a line a session added to its own file list approves nothing
         own_lines = scope_rules.widened(self.store, P, t, spec, base, head)
-        allowed = [s for s in spec.scope if s not in own_lines] + \
-            [g.get("path") for g in scope_rules.grants(t) if g.get("path")]
-        outside = [f for f in changed if not matches_any(f, allowed + exempt + runner_out
-                                                         + runner_caps + granted_src)]
+        outside = self._outside_scope(P, t, spec, base, head, changed, own_lines,
+                                      exempt + runner_out + runner_caps)
         mem = [f for f in changed if matches_any(f, [MEMORY_DIR])]
         if mem:
             from . import bookkeeping as BK
@@ -2931,12 +3298,6 @@ class Coordinator:
                 add("memory_direct_edit", FAIL,
                     "the session edited project memory directly (advisory; notes belong in "
                     "the report's memory_notes): " + ", ".join(by_session[:8]), required=False)
-        if outside:
-            from . import bookkeeping as BK
-            from . import prep_queue as PQ
-            mine = set(BK.only_coordinator(P, t, base, head, outside,
-                                           PQ.messages(self.store, P.id), store=self.store))
-            outside = [f for f in outside if f not in mine]
         from . import scope as _scope           # revamp B10: granted files keep to their rule
         auto = []
         if outside and phase == "verify":
@@ -2950,6 +3311,9 @@ class Coordinator:
             if auto:
                 outside = [f for f in outside if f not in auto]
                 t = self.store.task(P.id, spec.task_id) or t
+        auto += [g["path"] for g in scope_rules.grants(t)       # (most: _grant_first)
+                 if g.get("actor") == "policy:scope_auto_approve" and g.get("path") in changed
+                 and g["path"] not in auto]
         claimed = self._claimed_commits(P, t, base, head, outside) if outside else ""
         add("scope", FAIL if outside else PASS,
             ("changed outside the task's files: " + ", ".join(outside[:12])
@@ -3027,13 +3391,21 @@ class Coordinator:
             inbox = []
         if inbox:
             new_dirty = [p for p in new_dirty if not matches_any(p, inbox)]
+        # 2026-12-28: a track's merge batch ran its Studio gate in this checkout while the
+        # sprint was verified; the files that run is writing are the coordinator's
+        running = self.tracks.merger.batch_files(P, spec.task_id, touched + new_dirty)
+        if running:
+            touched = [p for p in touched if p not in running]
+            new_dirty = [p for p in new_dirty if p not in running]
         add("unrelated_preserved", FAIL if touched or new_dirty else PASS,
             "; ".join(x for x in (
                 ("pre-existing uncommitted changes were modified: " + ", ".join(touched[:8]))
                 if touched else "",
                 ("new uncommitted files outside the task: " + ", ".join(new_dirty[:8]))
                 if new_dirty else "") if x)
-            or f"{len(baseline)} pre-existing uncommitted change(s) untouched")
+            or f"{len(baseline)} pre-existing uncommitted change(s) untouched"
+            + (f"; being written by a merge Studio run: {', '.join(sorted(running)[:8])}"
+               if running else ""))
         return out
 
     # -- REVIEWING -------------------------------------------------------------------
@@ -3188,6 +3560,12 @@ class Coordinator:
             key = f"blind-{key}:{blind}"
         if (self.store.op(key) or {}).get("status") == "done":
             return None
+        from . import usage_hold                     # v0.181.403, before anything is charged
+        why = usage_hold.why(P, persona)
+        if why:
+            if not early:
+                usage_hold.pause(self, P, t, persona)
+            return None
         if lc_calls and not self._lc_charged(P, tid, "review_calls", key):
             # [lifecycle] the budget ledger's limit (base + authorized extensions);
             # a call already charged under this key (a retried error) is not refused
@@ -3211,7 +3589,10 @@ class Coordinator:
         base = t["data"].get("task_base") or t["base_sha"]
         ver = self.store.verification(t["verification_id"], pid, tid)
         limits, limits_from = self._reviewer_limits(P, persona)
-        budget = R.packet_budget(P.profile.review, limits, persona, limits_from)
+        per, per_from = packet_tokens.chars_per_token(
+            self.store, persona, str((limits or {}).get("model") or ""))
+        budget = R.packet_budget(P.profile.review, {
+            **(limits or {}), "chars_per_token": per, "chars_from": per_from}, persona, limits_from)
         contract = R.normalize_contract(self._adapter_call(
             P, "review_contract", lambda *_: {"phase": "full", "reviewed": [], "deferred": []},
             spec))
@@ -3288,6 +3669,11 @@ class Coordinator:
         mem_note = "" if blind == "replay" else self._memory_review_note(P, spec)
         if mem_note:
             dnotes.append(mem_note)
+        # a replay case is an old commit: a message delivered after it could give its fault away
+        op_msgs, op_note = ([], "") if blind == "replay" else \
+            self._review_operator_messages(P, tid, blind)
+        if op_note:
+            dnotes.append(op_note)
         if self.tracks.studio_less(P):
             # 0.145.3: a track has no Studio; its gate log and Studio checks belong to
             # the merge gate, so the reviewer is told and never asks for them
@@ -3307,7 +3693,17 @@ class Coordinator:
             dnotes.append(f"{len(rv_left)} file(s) changed only by other sprints' commits in "
                           f"this range are not this sprint's work and are left out: "
                           + ", ".join(rv_left[:20]) + (" ..." if len(rv_left) > 20 else ""))
-        packet, info = R.build_packet(
+
+        def build(**kw) -> tuple:
+            """The packet; the operator messages give way first when it does not fit, before
+            the review is split or the sprint is blocked for it."""
+            got = R.build_packet(operator_messages=op_msgs, **kw)
+            for chars in (1500, 0) if op_msgs else ():
+                if not got[1]["insufficient"]:
+                    break
+                got = R.build_packet(operator_messages=op_msgs, operator_chars=chars, **kw)
+            return got
+        packet, info = build(
             project_id=pid, task_id=tid, title=spec.title, spec=spec.spec, scope=spec.scope,
             base=dbase, head=head, commits=rv_commits, verification=ver,
             files=rv_files, patch=lambda rel: self._review_patch(P, rv_mixed, dbase, head, rel),
@@ -3329,7 +3725,7 @@ class Coordinator:
                          "only when every part is. Judge the files shown; a concern that "
                          "depends on a file you cannot see goes in residual_risks, not in a "
                          "CHANGES_REQUIRED finding.")
-                packet, info = R.build_packet(
+                packet, info = build(
                     project_id=pid, task_id=tid, title=spec.title, spec=spec.spec,
                     scope=spec.scope, base=dbase, head=head, commits=rv_commits,
                     verification=ver, files=part_files,
@@ -3365,12 +3761,13 @@ class Coordinator:
                        "code_bytes": cov["code_bytes"], "partial": cov["partial"][:50],
                        "omitted": cov["omitted"][:50], "evidence": cov["evidence"][:30],
                        "incremental_from": dbase if dbase != base else None,
-                       "early": bool(early)}
+                       "early": bool(early), "operator_messages": info["operator_ids"]}
         if split:
             meta_packet["split"] = {"part": split[1] + 1, "of": split[2], "files": len(split[3])}
         rsid = f"review-{t['run_id']}-{'b-' + blind[-12:] if blind else n}"
         prep = {"key": key, "rsid": rsid, "role": role, "persona": persona, "packet": packet,
-                "words": review_rule.words(P), "rule": review_rule.on(P),
+                "words": R.with_operator_ids(review_rule.words(P), info["operator_ids"]),
+                "rule": review_rule.on(P),
                 "max_tokens": budget["max_tokens"], "meta_packet": meta_packet, "head": head,
                 "scope": spec.scope}
         try:
@@ -3421,7 +3818,8 @@ class Coordinator:
             self.store.x("DELETE FROM ops WHERE key=?", (key,))
             if early:
                 return None
-            self._on_denial(P, t, {"category": err.category, "retry_after": err.retry_after},
+            self._on_denial(P, t, {"category": err.category, "code": err.code,
+                                   "retry_after": err.retry_after},
                             err.message, resume=S.REVIEWING, session=rsid)
             return None
         if err is not None:
@@ -3447,6 +3845,7 @@ class Coordinator:
             self._note(P, t, f"review call failed ({n}/{max_err}): {err}")
             return None
         self._end_review_binding(P, rsid, "done")
+        packet_tokens.note_call(self.store, prep, meta)
         try:
             quality.note_review_call(self, P, t, prep, meta)
         except Exception as e:                                    # noqa: BLE001 (a record only)
@@ -3594,6 +3993,31 @@ class Coordinator:
             self.store.event(pid, tid, "early_review_discarded", detail={
                 "head": head, "in_flight": dropped, "reviews": marked, "why": why[:300]})
         return bool(dropped or marked)
+
+    def _review_operator_messages(self, P: Project, tid: str, blind: str = "") -> tuple[list, str]:
+        """(the operator messages delivered for this task, a packet note when they could not
+        be read). Left out: the notes the coordinator writes itself ("internal:", when a
+        sprint is unblocked or allowed to go on), and for a blind second look what was sent
+        after the review it checks, which may speak of it. The texts leave for the reviewer's
+        provider, so known secrets and token shapes are taken out first (lead.redacted); when
+        that fails, no text is sent."""
+        from .lead import redacted
+        pid = P.id
+        try:
+            rows = [m for m in self.store.operator_messages()
+                    if m["project_id"] == pid and m["task_id"] == tid
+                    and m["status"] == "delivered"
+                    and not str(m["action_id"] or "").startswith("internal:")]
+            if blind and rows:
+                first = [r for r in self.store.reviews(pid, tid) if r["review_id"] == blind]
+                until = float(first[0]["ts"] or 0) if first else 0.0
+                rows = [m for m in rows if float(m["created_ts"] or 0) < until]
+            return [{**m, "text": redacted(P, m["text"])} for m in rows], ""
+        except Exception as e:                                    # noqa: BLE001 (context only)
+            self.log(f"{pid}/{tid}: operator messages not read for the review: "
+                     f"{type(e).__name__}: {e}")
+            return [], ("the coordinator's delivered operator instructions could not be read for "
+                        "this packet; whether any were given is unknown here")
 
     def _review_own_changes(self, P: Project, tid: str, base: str, head: str) -> tuple:
         """(commits, diff files, left-out paths) for the review packet: base..head without
@@ -3754,11 +4178,14 @@ class Coordinator:
         fn = getattr(P.foundry, "persona_limits", None)
         if callable(fn):
             try:
-                lim = fn(persona) or {}
+                # (v0.181.388: the Foundry client has this now; asked at most every ten minutes)
+                from . import context_window
+                lim = context_window.router_limits(P, persona) or {}
                 ctx = lim.get("context") or lim.get("context_window")
                 if ctx:
                     return ({"context": ctx, "output": lim.get("output")
-                             or lim.get("max_output_tokens")}, "Foundry persona catalog")
+                             or lim.get("max_output_tokens"), "model": lim.get("model")},
+                            "Foundry persona catalog")
             except Exception:                                     # noqa: BLE001
                 pass
         cfg_fn = getattr(P.client, "effective_config", None)
@@ -4042,6 +4469,10 @@ class Coordinator:
                                             f"drain)")
                 locks = self._workspace_locks(P) + self._session_locks(P, t)
                 close_persona = self._closeout_frontier(P, t, locks)
+                from . import usage_hold
+                who = close_persona or P.profile.persona("implementer", tid)
+                if usage_hold.why(P, who):
+                    return usage_hold.pause(self, P, t, who)
                 if close_persona:
                     locks = [r for r in locks if r.split("#", 1)[0] != "gpu"]
                 # 2026-11-01 AS-D08 / AS-F30: CLOSE writes docs only. It took a Blender unit
@@ -4546,7 +4977,40 @@ class Coordinator:
         if t["pause_until"] and self.clock() >= t["pause_until"]:
             if self._held(P, t, "budget/route retry"):
                 return                   # the resume sends a continue prompt: not while paused
+            from . import usage_hold     # v0.181.403: nor while a usage alarm stops its model
+            d = t["data"]
+            who = str(d.get("usage_hold") or (P.profile.persona("implementer", t["task_id"])
+                                              if d.get("resume_action") == "continue" else ""))
+            why = usage_hold.why(P, who)
+            if why:
+                if d.get("usage_hold"):  # taken to go on, and stopped again before it could
+                    self._release_session(P, t)
+                return self._note(P, t, why)
+            if d.get("usage_hold"):
+                if self._acquire(P, t, self._held_locks(P, t), writer=self._own_session(t)):
+                    return               # it goes on in its own session once they are free
+                self.helpers.waited(P.id, t["task_id"])
+                return self.resume(P.id, t["task_id"], actor="engine",
+                                   note="the usage stop is over")
             self.resume(P.id, t["task_id"], actor="engine", note="budget/route retry time reached")
+
+    def _own_session(self, t: dict) -> bool:
+        """Does this stopped sprint go on in a coding session? (A review starts anew.)"""
+        return bool(t["data"].get("resume_session")) and t["resume_state"] in (S.IMPLEMENTING,
+                                                                               S.CLOSING)
+
+    def _held_locks(self, P: Project, t: dict) -> list[str]:
+        """What a sprint that a usage alarm stopped needs to go on: its checkout, and for a
+        session the resources that session runs with."""
+        d = t["data"]
+        if not self._own_session(t):
+            return []                    # a review or close-out takes its own when it starts
+        locks = self._session_locks(P, t)
+        if d.get("usage_hold") != P.profile.persona("implementer", t["task_id"]):
+            locks = [r for r in locks if r.split("#", 1)[0] != "gpu"]    # not its own model
+        if t["resume_state"] == S.CLOSING:
+            locks = self._close_locks(P, t, locks)
+        return self._workspace_locks(P) + locks
 
     # ======================================================================= operator
 
@@ -4561,6 +5025,9 @@ class Coordinator:
         data.pop("pause_forgotten_noticed", None)
         sid = data.pop("resume_session", None)
         action = data.pop("resume_action", None)
+        held = kept = data.pop("usage_hold", None)
+        if actor != "engine" and target != S.CLOSING:
+            held = None                  # a person's resume goes by the persona chosen now
         if target in (S.IMPLEMENTING, S.CLOSING) and action == "continue" and sid:
             # Continue the same session (its context holds the work so far),
             # unless it is gone: then a fresh session starts from the recorded state.
@@ -4571,10 +5038,18 @@ class Coordinator:
                 gone = P.client.state(sid, directory=P.profile.workspace,
                                       since_ts=0).status == "missing"
             except AgentServerError as e:
+                if kept and actor == "engine":       # it only waited: its session is still there
+                    raise ValueError(f"the agent server does not answer ({str(e)[:200]}); "
+                                     f"{task_id} goes on in its session once it does") from e
                 self.store.event(project_id, task_id, "resume_session_unreachable",
                                  session_id=sid, detail={"error": str(e)[:300]})
                 gone = True
-            if gone or self._acquire(P, t, self._session_locks(P, t), writer=True):
+            busy = None if gone else self._acquire(
+                P, t, self._held_locks(P, t) if kept else self._session_locks(P, t), writer=True)
+            if busy and kept:            # its session is kept: it goes on when they are free
+                raise ValueError(f"{busy['resource']} is in use; {task_id} goes on in its session "
+                                 "by itself once it is free")
+            if gone or busy:
                 target = S.CHANGES_REQUIRED if target == S.IMPLEMENTING else S.CLOSING
                 self._notes_undeliverable(project_id, task_id, sid)
                 data["findings"] = data.get("findings") or ["continue the interrupted work"]
@@ -4598,11 +5073,14 @@ class Coordinator:
                         project_id, task_id,
                         P.adapter.continue_prompt(spec, t["pause_reason"] or "paused"), sid)
                     try:
-                        persona = P.profile.persona("implementer", task_id)
+                        # a usage alarm moves no session to another model
+                        persona = held or P.profile.persona("implementer", task_id)
+                        purpose = self.frontier.purpose(P, t) if held else ""
                         # The resumed turn may use a newly authorized task override.
                         # Bind before inference, and retain every previous author.
                         if P.foundry is not None:
-                            self._bind(P, sid, task_id, t["run_id"], "implementer", persona)
+                            self._bind(P, sid, task_id, t["run_id"], "implementer", persona,
+                                       purpose=purpose)
                         session = self.store.session(sid)
                         if session and session["persona"] != persona:
                             history = set(session["data"].get("persona_history", []))
@@ -5034,10 +5512,13 @@ class Coordinator:
                 return True
         return False
 
-    def _prompt_primary(self, P: Project, t: dict, text: str, key: str) -> bool:
+    def _prompt_primary(self, P: Project, t: dict, text: str, key: str,
+                        running: bool = False) -> bool:
         """One coordinator prompt to the idle primary session, at most once per
         key (journaled before sending). After a restart between journal and
-        prompt it isn't repeated: False (treated as sent, logged uncertain)."""
+        prompt it isn't repeated: False (treated as sent, logged uncertain).
+        `running`: the session works; the message joins its turn, which keeps its
+        model, its binding and its clock."""
         sid = t["session_id"]
         if self._held(P, None, "prompt"):
             # every caller checks the pause first; this only keeps a new
@@ -5054,13 +5535,17 @@ class Coordinator:
             return False
         ts = self.clock()
         persona = self.frontier.persona(P, t)
+        if running:
+            from . import context_window as CW
+            persona = CW.running_model(P.client, sid, P.profile.workspace) or persona
         # queued operator notes ride along (task-scoped, and session-scoped ones
         # for exactly this session): this is a prompt the engine sends anyway
         text, notes = self._with_operator_notes(P.id, t["task_id"], text, sid)
         # bind BEFORE the prompt: a frontier turn is gated as optional work
         try:
-            self._bind(P, sid, t["task_id"], t["run_id"], "implementer", persona,
-                       purpose=self.frontier.purpose(P, t))
+            if not running:
+                self._bind(P, sid, t["task_id"], t["run_id"], "implementer", persona,
+                           purpose=self.frontier.purpose(P, t))
             P.client.prompt(sid, text, directory=P.profile.workspace, persona=persona,
                             agent=P.profile.client.get("agent") or "code")
         except Exception:
@@ -5072,7 +5557,8 @@ class Coordinator:
             raise
         self._notes_delivered(notes, sid)
         self.store.op_update(okey, "done", {"prompt_ts": ts, "persona": persona})
-        self.store.update_session(sid, status="prompted", prompt_ts=ts, ended_ts=None)
+        if not running:
+            self.store.update_session(sid, status="prompted", prompt_ts=ts, ended_ts=None)
         return True
 
     def _deliver_proposals(self, P: Project, t: dict) -> bool:
@@ -7083,6 +7569,15 @@ class Coordinator:
             else:
                 typed = {"strategy": text, "option": option} if text else {"option": option}
         value = typed if typed is not None else (text or option)
+        if checks_lock.is_mine(d):
+            # the choice counts, whatever was typed beside it; and one of the two is chosen
+            # (a typed "yes" would be read as "keep" and spend the owner's one decision)
+            _one = re.compile(rf"\s*({checks_lock.ALLOW}|{checks_lock.KEEP})\b", re.I)
+            picked = option if _one.match(option or "") else text if _one.match(text) else ""
+            if not picked:
+                raise ValueError(f"choose \"{checks_lock.ALLOW}\" or \"{checks_lock.KEEP}\"; what you "
+                                 "want to add can stand beside it")
+            value = {"option": picked, **({"note": text} if text and text != picked else {})}
         if value in ("", None, {}):
             raise ValueError("an answer or an option is required")
         import inspect
@@ -8428,6 +8923,8 @@ class Coordinator:
         2026-10-30: GF-LOOP1 waited 4 s on its visual check and AS-E09 took the checkout for
         1.5 h; AS-P7's stale-sync block let AS-J08 in the same way."""
         st = o.get("state")
+        if st == S.PAUSED:               # v0.181.403: its session goes on where it stopped
+            return bool((o.get("data") or {}).get("usage_hold"))
         if st == S.AWAITING_HUMAN:
             aw = str(o.get("awaiting") or "")
             if not aw.startswith("approval:"):
@@ -8857,10 +9354,13 @@ class Coordinator:
                 self._note(P, t, f"waiting for a writer slot: a track needs max_agents 2 or "
                                  f"more (now {cap}; the main checkout counts first)")
             else:
+                lent = self.tracks.waiting_in_a_gate()
                 self._note(P, t, "waiting for a writer slot (held by "
                                  + (", ".join(f"{l['project_id']}/{l['task_id']}" for l in busy)
                                     or "no one")
-                                 + f"; max_agents {cap})")
+                                 + f"; max_agents {cap}"
+                                 + (f"; not counted: {lent} waiting in a gate" if lent else "")
+                                 + ")")
             return {"resource": "writer"}
         self._journal_locks(P, t, [r for r in resources if r not in before], "acquire")
         return None
@@ -8946,7 +9446,7 @@ class Coordinator:
         if not str(res).startswith("slot:"):
             return False
         try:
-            return not self.studio_calls.active(P, tid)
+            return not self.studio_calls.running(P, tid)
         except Exception:                                         # noqa: BLE001
             return False
 
@@ -8967,6 +9467,13 @@ class Coordinator:
             return False
         limit = int(P.profile.limit("infra_retry_abort_seconds", 300) or 0)
         return bool(limit) and now - float(mark.get("ts") or now) >= limit
+
+    def _give_back(self, P: Project, t: dict) -> None:
+        """The checkout and session locks this waiting sprint still holds go to others."""
+        held = set(self.store.holds(P.id, t["task_id"]))
+        give = [r for r in self._workspace_locks(P) + self._session_locks(P, t) if r in held]
+        if give:
+            self.store.release(P.id, t["task_id"], give)
 
     def _release_session(self, P: Project, t: dict) -> None:
         pid, tid = P.id, t["task_id"]

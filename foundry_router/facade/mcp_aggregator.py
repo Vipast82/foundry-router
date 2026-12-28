@@ -111,6 +111,8 @@ class MCPAggregator:
                 scopes -= set(client_auth.USERS_KEY_DROPS)     # a user's key is never admin
         except Exception:                                        # noqa: BLE001
             scopes -= set(client_auth.USERS_KEY_DROPS)
+        if "owner" in (c.get("scopes") or []):      # v0.181.399: its tools are at {base}/owner
+            return None, "an Owner key opens the Owner tools only (this address with /owner)"
         if not scopes & {"inference", "admin"}:
             return None, "this key has neither the inference nor the admin scope"
         try:
@@ -833,7 +835,7 @@ class MCPAggregator:
         return server
 
     def _owner_guard(self, manager):
-        """ASGI: an admin's own client key from the home network, or nothing. The switch, the
+        """ASGI: an Owner key from the home network, or nothing. The switch, the
         key and its owner are read at every request, so switching the door off, or revoking
         the key, holds at once."""
         from .. import owner_door as OD
@@ -846,21 +848,7 @@ class MCPAggregator:
             headers = {k.decode("latin-1").lower(): v.decode("latin-1")
                        for k, v in scope.get("headers") or []}
             from ..users import known_peer
-            # a proxy's headers on a request that no trusted proxy brought: the address is the
-            # proxy's own (the headers as they came, before a trusted proxy's were taken out)
-            came = proxy_trust._headers(scope)
-            if proxy_trust.via_proxy(scope):
-                # ... and behind a trusted one: the caller's own address is the only entry it
-                # adds. A second one that is no trusted proxy is another proxy in front of it
-                # (a tunnel on the home network), and the address is that one's.
-                nets = proxy_trust.networks(self.svc.config_store.config)
-                hops = [proxy_trust._entry(e)
-                        for e in proxy_trust._values(came, b"x-forwarded-for")]
-                through = sum(1 for ip in hops
-                              if ip is None or not any(ip in n for n in nets)) > 1
-            else:
-                through = any(proxy_trust.is_forwarding(k.decode("latin-1").lower())
-                              for k, _ in came)
+            through = proxy_trust.other_proxy(scope, self.svc.config_store.config)
             peer = known_peer(scope)
             who, status, why = OD.caller(self.svc, headers, peer, through)
             if who is None:

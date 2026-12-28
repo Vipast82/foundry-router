@@ -362,7 +362,7 @@ async def test_anthropic_stream_sends_stream_flag():
     await _drain(proto.chat_stream("claude-opus-5", [{"role": "user", "content": "hi"}],
                                    think="high"))
     assert _SEEN[-1]["stream"] is True
-    assert _SEEN[-1]["thinking"]["type"] == "enabled"    # thinking still carried in stream
+    assert _SEEN[-1]["thinking"]["type"] == "adaptive"   # thinking still carried in stream
 
 
 # =============================================================================

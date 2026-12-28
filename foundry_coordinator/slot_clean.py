@@ -861,7 +861,21 @@ def _run(slot: dict, job: dict, box: dict, give_way: threading.Event, work: str,
 
     step("evidence")
     ids = [str(sp["id"]) for sp in job["open"]]
-    ask(slot, "box", "sparse", all=everything, open=ids)
+    # v0.181.389: only a project that says so ([automation] slot_cleanup_evidence) has finished
+    # sprints' evidence left out of the slot's checkouts; for every other one they stay whole
+    if job.get("evidence"):
+        ask(slot, "box", "sparse", all=everything, open=ids, timeout=1800)
+        box["evidence"] = "left out"
+    else:
+        try:
+            got = ask(slot, "box", "sparse", all=everything, open=ids, whole=True, timeout=1800)
+            box["evidence"] = "whole again" if got.get("done") else "kept"
+        except Stop as e:
+            if e.busy or e.broken:
+                raise
+            # a checkout that could not get its files back (a full disk) must not keep the
+            # steps that free disk from running: said, and tried again at the next clean-up
+            box["evidence"] = f"not made whole: {e}"[:300]
 
     step("scratch")
     cut, back = cut_date(ws, job["open"], job["days"], job["now"])
@@ -971,6 +985,7 @@ def job_for(c, P, sid: str, slot: dict) -> dict:
             "state_dir": c.state_dir, "owner": SK.owner_id(P.id), "now": now,
             "stamp": time.strftime("%Y%m%d-%H%M%S", time.localtime(now)),
             "days": max(1, int(auto_get(P, "slot_history_days"))),
+            "evidence": bool(auto_get(P, "slot_cleanup_evidence")),
             "open": opened(c, P),
             "finished": sorted(t["task_id"] for t in rows if t["state"] in S.TERMINAL),
             "blender": sorted({run_name(w) for w in [P.profile.workspace] + [t.get("worktree") or "" for t in live] if w}),
@@ -991,6 +1006,11 @@ def refusal(c, P, sid: str, slot: dict, by_hand: bool = False) -> str:
         return why
     if SK.upgrading(c, P, sid):
         return "its upgrade runs"
+    if not by_hand:
+        # v0.181.389: a paused project starts no work of its own, the daily clean-up included
+        proj = c.store.project(P.id)
+        if proj and proj.get("paused"):
+            return "the project is paused"
     if not SK.idle(c, P, sid):
         return "busy (a track or a lock holds it)"
     for other in SL.configured(P.profile):
@@ -1120,7 +1140,8 @@ def freed(box: dict) -> float:
 def collect(c, P, sid: str, box: dict, now: float) -> list:
     """The event, the notice and the record of a clean-up that ended."""
     rec = {k: box[k] for k in ("ok", "step", "why", "busy", "seconds", "cut", "held_back", "cut_done", "cut_skipped", "files",
-                               "commits", "branches", "scratch", "damaged", "gaps", "lost") if k in box}
+                               "commits", "branches", "scratch", "damaged", "gaps", "lost", "evidence")
+           if k in box}
     rec["at"] = now
     if box.get("ok"):
         rec["freed_gb"] = freed(box)
@@ -1170,6 +1191,8 @@ def words(rec: dict, now: float) -> str:
             text += f" (open sprint {rec['held_back']})" if rec.get("held_back") else ""
         elif rec.get("cut_skipped"):
             text += f"; its history was not shortened: {rec['cut_skipped']}"
+        if str(rec.get("evidence") or "").startswith("not made whole"):
+            text += f"; its evidence files are {rec['evidence']}"
         if rec.get("damaged"):
             text += f"; {rec['damaged']} commit(s) nothing led to were already damaged there and are not saved"
         if rec.get("gaps"):

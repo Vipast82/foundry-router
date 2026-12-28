@@ -454,7 +454,7 @@ def _step(c, P, run: dict) -> None:
 
 def _review_work(P, run: dict, case: dict, who: dict, sid: str):
     from . import review_rule
-    prep = {"persona": who["persona"], "rsid": sid, "words": review_rule.words(P), "max_tokens": _tokens(P),
+    prep = {"persona": who["persona"], "rsid": sid, "words": R.with_operator_ids(review_rule.words(P), []), "max_tokens": _tokens(P),
             "packet": zlib.decompress(case["packet"]).decode("utf-8")}
     from .engine import Coordinator
 
@@ -512,7 +512,7 @@ def _build_work(c, P, run: dict, case: dict, who: dict, sid: str, kept: dict):
     with plan_reading.as_today():                                 # what a sprint is told today, for both sides
         spec, _from, _notes = c._reviewed_spec(P, case["task_id"], case["sha"])
     rules, base, ws = P.adapter.rule_texts(who["rules"]), case["base"], P.ws
-    words, tokens, grader, foundry = review_rule.words(P), _tokens(P), run["grader"], P.foundry
+    words, tokens, grader, foundry = R.with_operator_ids(review_rule.words(P), []), _tokens(P), run["grader"], P.foundry
     plan = "# The sprint\n\n" + spec.spec + "\n\nFiles it may change: " + ", ".join(spec.scope)
     faults = json.loads(case["faults"] or "[]") if case["kind"] == "fault" else []
     listed, source = _plan_before(ws, spec, case) if who.get("checks") else ("", "")
