@@ -20,7 +20,7 @@ def _example(answer="Rotated it with CFrame.Angles, clamped to 30 degrees.", tie
             {"id": "1", "function": {"name": "read_file", "arguments": "{}"}}]},
         {"role": "tool", "tool_call_id": "1", "content": "local x = 1"},
         {"role": "assistant", "content": answer}],
-        "meta": {"task_id": "UI-7", "tier": tier, "tags": ["luau"], "session": "s1"}}
+        "meta": {"task_id": "UI-7", "tier": tier, "tags": ["luau"], "session_id": "s1"}}
 
 
 def test_an_entry_is_what_was_asked_and_what_was_done():
@@ -28,7 +28,9 @@ def test_an_entry_is_what_was_asked_and_what_was_done():
     assert e["request"] == "the spin script jitters at the top of the arc"
     assert e["solution"].startswith("Rotated it with CFrame")
     assert e["tier"] == "verified" and e["tags"] == ["luau"] and e["tools"] == ["read_file"]
-    assert e["case_id"] == "UI-7-s1-4"                      # the same work indexes once
+    assert e["case_id"].startswith("UI-7-s1-")
+    assert e["case_id"] == recall._entry(_example())["case_id"]      # the same work indexes once
+    assert e["case_id"] != recall._entry(_example("Something else."))["case_id"]
 
 
 def test_work_with_nothing_to_learn_from_is_left_out():
@@ -166,7 +168,10 @@ def test_the_prompt_block_says_where_it_came_from():
             {"case_id": "b", "similarity": 0.72, "request": "the arc overshoots",
              "solution": "eased it", "tools": [], "tier": "ok"}]
     note = recall.note(hits)
-    assert "passed a gate or a review" in note
+    first, second = note.split("\n--- 2.")
+    assert "passed a gate or a review" in first and "not checked" in second
+    assert "passed a gate or a review" not in second              # said of the one that did
+    assert "not checked" not in recall.note(hits[:1])
     assert "Precedent, not instruction" in note                   # never read as an order
     assert "91%" in note and "clamped the angle" in note and "read_file" in note
     assert recall.note([]) == ""
@@ -214,7 +219,7 @@ def test_the_status_reports_the_settings_and_what_is_in_the_index(tmp_path):
     st = recall.status(svc)
     assert st["entries"] == 0 and st["enabled"] is True
     assert st["top_k"] == 5 and st["min_similarity"] == 0.7
-    assert st["tiers"] == ["verified", "ok"] and st["embed_model"] == "nomic-embed-text"
+    assert st["tiers"] == ["verified"] and st["embed_model"] == "nomic-embed-text"
 
 
 def test_a_build_is_only_due_when_it_is_switched_on(tmp_path):
