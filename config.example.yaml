@@ -6,8 +6,8 @@
 # ${VAR} values are expanded from the container environment / .env at load time.
 # Secrets belong in .env, never in this file.
 #
-# INTERNAL-USE-ONLY: this service has no authentication. Run it on a private
-# network. See README.
+# INTERNAL-USE-ONLY: run it on a private network. The web UI is open to everyone
+# there until you set an admin key and protect it. See README.
 #
 # Active values below are the reference deployment from the design doc §5:
 # TrueNAS Ollama (4060 Ti pair) + RTX 3050 mini-PC Ollama + Meridian, with the
