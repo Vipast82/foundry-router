@@ -1,3 +1,33 @@
+## v0.181.417 - Five helpers for a running game, built in (all switched off)
+
+On 2026-11-27/28 five operator-side scripts kept the AnimalUprising sprints moving: sprint-hours spent BLOCKED fell
+from 52 in a day to about 4, and all three slots stayed busy. They only worked while an operator session was open.
+Each is now a coordinator feature behind its own `[automation]` switch, **off by default**, so this release changes
+nothing until a switch is turned on. Design, rollout order and rollback: `docs/NATIVE_OPERATOR_HELPERS.md`.
+
+- **Merge window (`merge_window`), replacing `merge_window.py`.** The landing drain lets a lane's merge go first after
+  30 minutes, without a limit on how long the main line then waits. With this switch a merge that waits for its turn
+  has a clock of its own: the main line yields at its next session boundary after 10 minutes, for at most 25, then goes
+  on with one notice, and that lane does not hold it again for an hour. A gate or a Studio batch that waits is the
+  landing drain's, as before. Off: the landing drain exactly as it was.
+- **Standing budget orders (`standing_budget_orders`), replacing `budget_keeper.py`.** `orders add PROJECT
+  standing_budget --sprints ...`: a named sprint out of sessions or attempts gets its budget back, and one over its
+  minutes gets 360 more, only when it ticked a plan step or passed a scripted Studio gate since the last grant. It acts
+  before the stop (no Lead recovery calls). Caps: 4 a day, 20 min apart, 12 per sprint. Every grant is in the digest.
+- **Lane plans (`planned_lanes`), replacing `lane_conductor.py` and `start_tour1b.py`.** `tracks plan PROJECT LANE
+  SPRINT --after A,B [--then-approve RDY-1:FIN-6s]`: the lane starts by itself on a free slot once what it waits for is
+  COMPLETE and merged.
+- **Repair on a slot (`merge_red_repair_slot`).** A red merge Studio batch's Lead repair runs on a repair lane on a
+  free slot instead of waiting behind the main sprint.
+- **Lane drift (`lane_drift_check`).** A trial `git merge-tree` per running lane; real conflicts (not memory files,
+  union files or count pins) queue one next-session note telling the lane to merge master now.
+
+With the newer switches: a merge that is tested before main has its code (`merge_test_first`) keeps its repair on its own lane, and `merge_red_repair_slot` does nothing for it. The limits that end only when nothing moves (`progress_limits`) and their ceiling come before a standing order.
+
+Tests: 38 written with it, and two more for its place beside the landing drain of today. Not run: any of the five on a real project. v0.181.417
+Independent review: none by a second reader. The session that merged it did not write the five features and read the whole change; it found one point, the merge window's clock ending the landing drain's own, which is fixed with a test. v0.181.417
+Gate: the whole suite on GitHub's Linux runners (Ubuntu 24.04, Python 3.12), on 3702361: 15550 passed, 359 skipped, 1 failed. That one keeps a list of the commands that only read, and `tracks plans` was not on it; it is now, and the test's file ran again: none failed. After the run only that list and the release notes changed. The whole suite was not run on Windows. v0.181.417
+
 ## v0.181.416 - Recall says which past work was checked, keeps every chat apart and drops what was rated down
 
 - **How a chat ended and how it was rated now reach its grade.** The nightly preparation read the calls without either, so every chat that no gate or review had passed was graded "unknown", also one that failed or had a thumbs-down. It now joins the request's outcome, its thumbs and its labels, for calls prepared before this release too. The training dataset's `tier` follows; `meta.rated_down` is new in it.
