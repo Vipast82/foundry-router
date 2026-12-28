@@ -262,6 +262,14 @@ _GUARD_UP = {"daily_share_pct", "cache_share_pct", "cache_fresh_tokens", "cache_
              "runout_from_pct", "again_after_pct", "trial_calls", "watch_pct", "watch_tokens",
              "reading_gap_minutes", "local_fresh_tokens"}
 _GUARD_DOWN = {"enabled", "pace_alarm", "cache_window_minutes", "watch_minutes"}
+# ChatGPT's own limits, and Claude's, which holds for ChatGPT too while its own is not set. Always
+# compared by what holds for ChatGPT, never by what is written down
+GPT_LIMITS = {"gpt_daily_share_pct": "daily_share_pct", "gpt_runout_from_pct": "runout_from_pct"}
+
+
+def gpt_limit(guard: dict, key: str) -> Any:
+    own = guard.get(key)
+    return guard.get(GPT_LIMITS[key]) if own is None else own
 
 
 def _reads(cfg, b) -> tuple:
@@ -277,6 +285,10 @@ def loosens(old, new, kept: Optional[dict] = None) -> str:
     for k in type(b).model_fields:
         x, y = getattr(a, k), getattr(b, k)
         if (k in _GUARD_UP and y > x) or (k in _GUARD_DOWN and y < x):
+            return f"usage_guard.{k}"
+    a, b = a.model_dump(), b.model_dump()
+    for k in GPT_LIMITS:
+        if gpt_limit(b, k) > gpt_limit(a, k):
             return f"usage_guard.{k}"
     before, after = plan_cutoffs(old), plan_cutoffs(new)
     kept = kept or {}
@@ -1122,6 +1134,14 @@ def stricter(a: dict, b: dict) -> dict:
                 out[k] = min(x, out[k])
             elif k in _GUARD_DOWN:
                 out[k] = max(x, out[k])
+    for k, claude in GPT_LIMITS.items():
+        x, y = gpt_limit(a, k), gpt_limit(b, k)
+        if x is None or y is None:
+            continue
+        # as it is written in one of the two when that says the same, or else as a number
+        same = [g.get(k) for g in (b, a) if (out.get(claude) if g.get(k) is None else g[k]) == min(x, y)]
+        if k in out or k in a:
+            out[k] = same[0] if same else min(x, y)
     return out
 
 
@@ -1163,13 +1183,15 @@ def keep_limits(config_store, db, data: Any) -> list:
 
     def mutate(raw):
         if tight:
-            raw["usage_guard"] = {**(raw.get("usage_guard") or {}), **tight}
+            raw["usage_guard"] = {k: v for k, v in {**(raw.get("usage_guard") or {}), **tight}.items()
+                                  if v is not None}              # (not set: the same as Claude's)
         for b in (((raw.get("backend_pool") or {}).get("internal") or {}).get("backends") or []):
             if b.get("name") in cuts:
                 b["usage_limit_pct"] = cuts[b["name"]]
     if tight or cuts:
         config_store.save(mutate)
-        done += [f"usage_guard.{k}: {v} and not {now[k]}" for k, v in tight.items()]
+        say = lambda v: "the same as Claude's" if v is None else v      # noqa: E731
+        done += [f"usage_guard.{k}: {say(v)} and not {say(now[k])}" for k, v in tight.items()]
         done += [f"the cutoff of {n}: {v:g}%" for n, v in cuts.items()]
     (Path(data) / "update" / LIMITS).unlink(missing_ok=True)
     return done

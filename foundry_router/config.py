@@ -1941,6 +1941,9 @@ class UsageGuardConfig(BaseModel):
     daily_share_pct: float = Field(default=20.0, ge=1, le=100)
     # "used up before the week starts over" counts from this much of the week on
     runout_from_pct: float = Field(default=30.0, ge=0, le=100)
+    # the same two for ChatGPT (v0.181.412). None = the same as Claude's
+    gpt_daily_share_pct: Optional[float] = Field(default=None, ge=1, le=100)
+    gpt_runout_from_pct: Optional[float] = Field(default=None, ge=0, le=100)
     # Claude was let go on without a check: stop again once this much more of the week is used
     again_after_pct: float = Field(default=5.0, ge=0.5, le=100)
     # a new or changed Claude backend is judged after so many follow-up calls
@@ -1951,6 +1954,12 @@ class UsageGuardConfig(BaseModel):
     watch_tokens: int = Field(default=100_000, ge=0, le=1_000_000_000)
     # how long the last usage figure of a Claude backend counts while none can be read
     reading_gap_minutes: int = Field(default=60, ge=10, le=1440)
+
+    def pace_limits(self, provider: str) -> tuple[float, float]:
+        """(the limit for a day, "used up too early" counts from) for an account of this provider."""
+        own = (self.gpt_daily_share_pct, self.gpt_runout_from_pct) if provider == "gpt" else (None, None)
+        return (self.daily_share_pct if own[0] is None else own[0],
+                self.runout_from_pct if own[1] is None else own[1])
 
 
 class QueueClassConfig(BaseModel):

@@ -1,3 +1,17 @@
+## v0.181.412 - ChatGPT can use more of its week in a day than Claude
+
+The two limits for "The week used up too fast" (Alerts & digest, Usage safeguards) now have a line for Claude and a line for ChatGPT (docs/USAGE_GUARD.md). **After the update nothing is different: an empty ChatGPT field means the same as Claude.** You type your values there, with the admin key.
+
+- **To let ChatGPT use up to 50% of its week in one day,** set both of its fields, for example 50 and 80. With only the first one, a fast day still stops ChatGPT from 30% used on, because at that pace the week would not last.
+- **Claude's limits stay exactly as they are,** and each of the two is still stopped alone.
+- **Every ChatGPT account** is held to ChatGPT's limits.
+- **An alarm ends when you raise its limit** and the day's use is within the new one, within a minute. The stop stays until you let it go on, as always.
+- **Only you can loosen it.** A higher limit for ChatGPT needs your admin key, also when it goes up only because Claude's does. An update and a going back with its copy keep the stricter of the two; restoring a backup needs you.
+
+Tests: the same as Claude while the fields are empty, one field or both set, Claude's own limits untouched, each of the two stopped alone, two ChatGPT accounts. An alarm that ends when its limit goes up, and a stop that stays. Who may loosen it: someone who is not the owner is refused. An update with and without a copy, and going back to a version with one limit and to one with both. A zero and a number below zero are refused. In the browser also letters in a number field. In a real browser with made-up data: the page wide and as on a phone, light and dark. Not tested: real usage figures of a real ChatGPT account. v0.181.412
+Independent review: one reviewer read the whole change and found five points. All are fixed, four of them with a test or a look at the page; one is a sentence in the docs. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.412
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on e41e3c0: 15156 passed, 340 skipped, none failed, in 1 h 22 min. On Windows, on the same commit, the 280 test files that name a changed file or use a helper that does: 6998 passed, 111 skipped, 3 not passed. These three start the PowerShell of the Microsoft Store: two could not open it (WinError 1920), one hung for ten minutes and was ended by hand. Why it could not be started then is not known; this release touches neither those tests nor what they test. Their two files ran again alone: 89 passed, 1 skipped, none failed. The whole suite was not run on Windows for this release. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.412
+
 ## v0.181.411 - Every machine's disk on one page
 
 A new tab, **Logs, Storage** (docs/STORAGE.md): for the router, the workstation, each slot and the training archive it says how much is free, what takes the room, how fast it grows and when it is full. **It looks and warns. It deletes nothing.**

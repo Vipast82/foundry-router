@@ -161,10 +161,12 @@ def cache_reason(v: dict, backend: Any) -> str:
 
 # --------------------------------------------------------------------------- the pace
 
-def judge_pace(readings: list[dict], now: float, cfg) -> dict:
+def judge_pace(readings: list[dict], now: float, cfg, provider: str = "") -> dict:
     """What one account's weekly readings ({ts, used, resets_at}, oldest first) say:
     {used, day, day_known_s, runs_out_at, resets_at, daily, runout}. `day` = percentage points
-    of THIS week used in the last 24 hours. `daily` and `runout` = that limit is passed."""
+    of THIS week used in the last 24 hours. `daily` and `runout` = that limit is passed, the one
+    for this provider."""
+    limit, runout_from = cfg.pace_limits(provider)
     out = {"used": None, "day": None, "day_known_s": 0, "runs_out_at": None, "resets_at": None,
            "daily": False, "runout": False}
     if not readings:
@@ -212,13 +214,13 @@ def judge_pace(readings: list[dict], now: float, cfg) -> dict:
             step *= (b["ts"] - from_ts) / (b["ts"] - a["ts"])
         day += step
     out.update(day=round(day, 1), day_known_s=int(now - known_from))
-    out["daily"] = day > cfg.daily_share_pct
+    out["daily"] = day > limit
     if cur.get("resets_at"):
         # (over the whole day, also when less is known: a working day has a night)
         rate = day / 86400 if out["day_known_s"] >= MIN_KNOWN_S else 0.0
         if rate > 0:
             out["runs_out_at"] = now + max(0.0, 100.0 - cur["used"]) / rate
-            out["runout"] = (cur["used"] >= cfg.runout_from_pct
+            out["runout"] = (cur["used"] >= runout_from
                              and out["runs_out_at"] < cur["resets_at"] - RUNOUT_MARGIN_S)
     return out
 
@@ -555,13 +557,14 @@ class UsageGuard(StopRules):
                         "VALUES (?,?,?,?)", (account, now, round(used, 2), resets_at))
         return 1
 
-    def pace(self) -> dict:
+    def pace(self, cfg: Any = None) -> dict:
         """{account: judge_pace} of every account with a reading from the last day."""
+        cfg = cfg or self.cfg
         now, by = self.clock(), {}
         for r in self.db.query("SELECT account, ts, used, resets_at FROM ug_weekly WHERE ts >= ? "
                                "ORDER BY ts", (now - 2 * 86400,)):
             by.setdefault(r["account"], []).append(r)
-        return {a: judge_pace(rs, now, self.cfg) for a, rs in by.items()
+        return {a: judge_pace(rs, now, cfg, account_provider(a)) for a, rs in by.items()
                 if rs[-1]["ts"] >= now - 86400}
 
     def facts(self, p: str, aid: str) -> dict:
@@ -599,8 +602,8 @@ class UsageGuard(StopRules):
         return self._outside[1]
 
     def check_pace(self) -> dict:
-        on = self.cfg.enabled and self.cfg.pace_alarm
-        out = self.pace() if on else {}
+        cfg = self.cfg                   # one for the whole look, also when it is saved meanwhile
+        out = self.pace(cfg) if cfg.enabled and cfg.pace_alarm else {}
         for a in self.alarms():
             kind, _, account = a["id"].partition(":")
             if kind in ("daily", "runout") and account not in out:
@@ -612,28 +615,38 @@ class UsageGuard(StopRules):
             prov = account_provider(account)
             who = f"{PROVIDERS.get(prov) or kind_of.partition('#')[0]} ({backend})"
             left = max(0.0, (p["resets_at"] or 0) - self.clock())
+            limit, runout_from = cfg.pace_limits(prov)
             for kind, title, over in (
                     ("daily", f"{who}: {p['day'] or 0:g}% of the week used within a day",
-                     (p["day"] or 0) <= self.cfg.daily_share_pct * 0.8),
+                     (p["day"] or 0) <= limit * 0.8),
                     ("runout", f"{who}: at this pace the week is used up too early",
                      not p["runs_out_at"] or p["runs_out_at"] >= (p["resets_at"] or 0)
-                     or (p["used"] or 0) < self.cfg.runout_from_pct)):
+                     or (p["used"] or 0) < runout_from)):
                 aid = f"{kind}:{account}"
-                was = bool(self._get(f"alarm:{aid}").get("on"))
+                alarm = self._get(f"alarm:{aid}")
+                was = bool(alarm.get("on"))
+                # the owner raised the limit, and this day is within the new one: over at once,
+                # and not only well below it
+                raised = kind == "daily" and was and not p[kind] and limit > (
+                    alarm.get("limit") or limit)
                 if p[kind] and not was:
                     empty = p["runs_out_at"]
                     self._start(aid, title, (
                         f"{p['used']:g}% of the weekly window is used, {p['day']:g}% of it in the "
                         f"last {max(1, round(p['day_known_s'] / 3600))} hours"
-                        + (f" (your limit for a day is {self.cfg.daily_share_pct:g}%)"
+                        + (f" (your limit for a day is {limit:g}%)"
                            if kind == "daily" else "")
                         + (f". At this pace it is used up in {_span(empty - self.clock())}; it "
                            f"starts over in {_span(left)}" if empty and left else "") + ". "
                         + self.through(backend, prov)), prov)
-                elif was and over:
-                    self._end(aid, f"{who}: the pace is normal again",
+                elif was and (over or raised):
+                    self._end(aid, f"{who}: within your new limit for a day ({limit:g}%)"
+                              if raised and not over else f"{who}: the pace is normal again",
                               f"{p['used'] or 0:g}% of the weekly window is used, "
                               f"{p['day'] or 0:g}% in the last day.")
+                alarm = self._get(f"alarm:{aid}") if kind == "daily" else {}
+                if alarm.get("on") and alarm.get("limit") != limit:
+                    self._put(f"alarm:{aid}", {**alarm, "limit": limit})
         return out
 
     def through(self, backend: str, p: str) -> str:

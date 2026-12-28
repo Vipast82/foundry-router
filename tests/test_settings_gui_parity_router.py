@@ -428,6 +428,7 @@ def _values(ctx: dict) -> dict:
         "users_auth.host_names": ["testserver", "router.home.lan"],
         "users_auth.keyless_personas": ["Foundry-Chat"],            # v0.181.371: one that exists
         "updates.auto_at": "05:30",                                 # v0.181.404: a time of day
+        "usage_guard.gpt_daily_share_pct": 50.0,                    # v0.181.412: not set, and at least 1
         "agent_brain.routing_mode": "brain",
         "agent_brain.provider": "openrouter",
         "agent_brain.endpoint": "http://127.0.0.1:8",

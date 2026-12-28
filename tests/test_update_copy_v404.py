@@ -264,7 +264,7 @@ def test_links_are_neither_read_nor_written_through(w):
     assert not (d / "update").is_symlink() and not (k / "limits.json").exists()
 
 
-@pytest.mark.parametrize("args", [[], ["save", "a", "b"], ["restore", "x", "y"], ["limits", "x"], ["rm"], ["check", "x"]])
+@pytest.mark.parametrize("args", [[], ["save", "a", "b"], ["restore", "x", "y"], ["limits", "x", "y"], ["rm"], ["check", "x"]])
 def test_other_words_do_nothing(w, args, capsys):
     assert run(w, *args) == 2 and not list((w / "keep").iterdir())
 

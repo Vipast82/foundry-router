@@ -427,7 +427,7 @@ update() {
         printf '%s' "$(tail -n 1 <<< "$out")" > "$ST/copy.json"
         COPIED=1
     else                                        # the stops and limits of Claude and ChatGPT go along all the same
-        out=$(tool "$NEW_IMG" limits 2>"$ST/build.log") || die "the usage limits could not be noted: $(error_in "$out")"
+        out=$(tool "$NEW_IMG" limits "$FROM" 2>"$ST/build.log") || die "the usage limits could not be noted: $(error_in "$out")"
     fi
 
     step switch "making the container of v$V"

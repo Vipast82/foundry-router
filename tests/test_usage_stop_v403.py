@@ -397,10 +397,10 @@ def _b(name="m", **kw):
 
 
 def test_every_setting_of_the_guard_has_a_loose_side():
-    assert us._GUARD_UP | us._GUARD_DOWN == set(UsageGuardConfig.model_fields)
+    assert us._GUARD_UP | us._GUARD_DOWN | set(us.GPT_LIMITS) == set(UsageGuardConfig.model_fields)
     for k, f in UsageGuardConfig.model_fields.items():
         v = f.default
-        loose = False if v is True else v * 2 if k in us._GUARD_UP and k != "cache_share_pct" \
+        loose = 99 if k in us.GPT_LIMITS else False if v is True else v * 2 if k in us._GUARD_UP and k != "cache_share_pct" \
             else 90 if k == "cache_share_pct" else 10
         assert us.loosens(_conf(), _conf({k: loose})) == f"usage_guard.{k}", k
         assert us.loosens(_conf({k: loose}), _conf()) == "", k
@@ -467,7 +467,7 @@ def test_the_page_saves_every_setting_for_an_admin_and_has_its_control(app, clie
     monkeypatch.setattr(us, "the_owner", lambda: "victor")
     new = {"enabled": True, "local_fresh_tokens": 700000, "cache_window_minutes": 45, "cache_min_calls": 8,
            "cache_share_pct": 60, "cache_fresh_tokens": 900000, "pace_alarm": True,
-           "daily_share_pct": 25, "runout_from_pct": 40, "again_after_pct": 2.5, "trial_calls": 5,
+           "daily_share_pct": 25, "runout_from_pct": 40, "gpt_daily_share_pct": 50, "gpt_runout_from_pct": 80, "again_after_pct": 2.5, "trial_calls": 5,
            "watch_minutes": 90, "watch_pct": 1.5, "watch_tokens": 50000, "reading_gap_minutes": 30}
     assert set(new) == set(UsageGuardConfig.model_fields)     # every setting can be saved
     r = client.put("/admin/api/usage-guard", json=new)

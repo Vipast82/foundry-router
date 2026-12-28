@@ -3,7 +3,7 @@
     python -m foundry_router.update_copy check     does this image hold everything the router needs?
     python -m foundry_router.update_copy plan      is there room for a copy? (the router may run)
     python -m foundry_router.update_copy save      /data and /config -> /keep
-    python -m foundry_router.update_copy limits    without a copy: only note the usage stops and limits
+    python -m foundry_router.update_copy limits [VERSION]    without a copy: only note the usage stops and limits
     python -m foundry_router.update_copy restore [VERSION]   /keep -> /data and /config
 
 The update helper (install/router-update.sh) runs these in a container of their own while the
@@ -255,7 +255,7 @@ def save(data: Path, config: Path, keep: Path, version: str = "") -> dict:
         (keep / "config" / rel).parent.mkdir(parents=True, exist_ok=True)
         _bytes(p, keep / "config" / rel)
         conf.append({"name": rel.as_posix(), "mode": stat.S_IMODE(p.stat().st_mode)})
-    write_limits(data, limits_of(data, config))
+    write_limits(data, limits_of(data, config, version))
     out = {"version": version, "files": files, "config": conf, "left_out": todo["left_out"]}
     _drop(home)
     for name in ("data", "config"):
@@ -315,8 +315,8 @@ def restore(data: Path, config: Path, keep: Path, version: str = "") -> dict:
     if version and m["version"] != version:
         raise CopyError(f"the copy is of v{m['version']} and not of v{version}", "no_copy")
     # what the version that failed had stopped or limited stays (read before its files go)
-    now, had = limits_of(data, config), limits_of(keep / "data", keep / "config")
-    write_limits(data, merge(merge(had, now), read_limits(data)))
+    now, had = limits_of(data, config), limits_of(keep / "data", keep / "config", m["version"])
+    write_limits(data, _one_limit(merge(merge(had, now), read_limits(data)), m["version"]))
     for f in m["files"]:
         _put_back(keep / "data" / f["name"], data / f["name"], f)
     for f in m["config"]:
@@ -340,8 +340,30 @@ def _short(m: dict) -> dict:
 
 # ------------------------------------------------------------------ the usage stops and limits
 
-def limits_of(data: Path, config: Path) -> dict:
-    """The usage stops, the owner's cutoffs and the limits as these files have them."""
+GPT_SINCE = (0, 181, 412)              # a version before it has one pace limit for Claude and ChatGPT
+
+
+def _knows_gpt(version: str) -> bool:
+    return tuple(int(n) for n in re.findall(r"\d+", str(version))[:3]) >= GPT_SINCE
+
+
+def _one_limit(limits: dict, version: str) -> dict:
+    """For a version that knows only one limit for both: the stricter of the two, so that ChatGPT
+    gets no more there than it had here."""
+    from .usage_stop import GPT_LIMITS, gpt_limit
+    g = limits.get("usage_guard")
+    if not g or _knows_gpt(version):
+        return limits
+    out = {k: v for k, v in g.items() if k not in GPT_LIMITS}
+    for k, claude in GPT_LIMITS.items():
+        if out.get(claude) is not None:
+            out[claude] = min(out[claude], gpt_limit(g, k))
+    return {**limits, "usage_guard": out}
+
+
+def limits_of(data: Path, config: Path, version: str = "") -> dict:
+    """The usage stops, the owner's cutoffs and the limits as these files have them. `version` = the
+    one that ran with them: what it did not know was not in force."""
     from .usage_stop import read_kept
     out: dict = {"rows": [list(r) for r in read_kept(data / MAIN)] if _regular(data / MAIN) else []}
     try:
@@ -351,6 +373,10 @@ def limits_of(data: Path, config: Path) -> dict:
         raw = yaml.safe_load((config / "config.yaml").read_text(encoding="utf-8")) or {}
         cfg = AppConfig.model_validate(_expand_env(migrate_raw(raw)[0]))
         out["usage_guard"] = cfg.usage_guard.model_dump()
+        if version and not _knows_gpt(version):
+            from .usage_stop import GPT_LIMITS
+            for k in GPT_LIMITS:
+                out["usage_guard"].pop(k)
         out["cutoffs"] = plan_cutoffs(cfg)
         out["paid"] = cfg.backend_pool.paid_may_take_over        # (connections.py)
     except Exception:                                            # noqa: BLE001
@@ -446,13 +472,14 @@ def main(argv: Optional[list] = None, data: str = "/data", config: str = "/confi
             _room(k, out["need"] - _kept_bytes(k))
         elif args[:1] == ["save"] and len(args) <= 2:
             out = _short(save(d, c, k, args[1] if len(args) == 2 else __version__))
-        elif args == ["limits"]:
-            write_limits(d, limits_of(d, c))
+        elif args[:1] == ["limits"] and len(args) <= 2:
+            # (the helper of a version before GPT_SINCE names none)
+            write_limits(d, limits_of(d, c, args[1] if len(args) == 2 else "0"))
             out = {}
         elif args[:1] == ["restore"] and len(args) <= 2:
             out = _short(restore(d, c, k, *args[1:]))
         else:
-            print("usage: update_copy check | plan | save [VERSION] | limits | restore [VERSION]", file=sys.stderr)
+            print("usage: update_copy check | plan | save [VERSION] | limits [VERSION] | restore [VERSION]", file=sys.stderr)
             return 2
     except CopyError as e:
         print(json.dumps({"ok": False, "error": str(e), "code": e.code, **e.facts}))

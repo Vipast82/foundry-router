@@ -40,6 +40,10 @@ Whatever the reason. The weekly window of every subscription is read every 10 mi
 - more than `daily_share_pct` (20) of the week is used within 24 hours, or
 - the pace of the last 24 hours uses the week up at least 6 hours before it starts over; from `runout_from_pct` (30) used on, and with readings over at least 12 hours, and counted over the whole 24 hours, so the first reading after an update raises none of this second kind. The first one does count for the daily share when the week began less than a day ago. A single odd low figure between two others is ignored. `pace_alarm` switches this watch.
 
+**ChatGPT can have limits of its own** (since v0.181.412): `gpt_daily_share_pct` in place of `daily_share_pct`, `gpt_runout_from_pct` in place of `runout_from_pct`. Not set (an empty field on the page), each is the same as Claude's, also when Claude's changes. For more ChatGPT in one day set both: with only the day's limit at 50, a fast day still raises the second alarm from 30% used on. With 50 and 80, ChatGPT is stopped above 50% of the week within a day, or from 80% used on at a pace that does not reach the end of the week. Every ChatGPT account is judged by them. The limits after you let it go on (below) are the same for both.
+
+An alarm is over when the day's use falls to 80% of the limit. When you raise the limit and the day's use is within the new one, it is over at the next look, within a minute. The stop stays until you end it.
+
 A week that started over begins at nothing: the alarm is then over, a stop is not.
 
 An account is known by a hash of its name. Two backends for one Meridian address are one subscription.
@@ -58,7 +62,7 @@ An alarm about Claude stops Claude, an alarm about ChatGPT stops ChatGPT. An ala
 - No attempt of a sprint is used, and no minute.
 - **Your own chats go on**, so that you can look into it. They are named in the alert when they are among the largest users. A question to the launch assistant is yours too. A program that uses a person's key without being bound to a project (a Kilo or OpenCode you started yourself) counts as yours.
 
-The stop is a row in the router's database. No better numbers, no new week and no restart end it, and a restored backup does not either. An update of the router does not, nor going back from one: the stops and the stricter of the limits before and after are kept (ROUTER_UPDATE.md).
+The stop is a row in the router's database. No better numbers, no new week and no restart end it, and a restored backup does not either. An update of the router does not, nor going back from one: the stops and the stricter of the limits before and after are kept (ROUTER_UPDATE.md). A version before v0.181.412 knows one pace limit for both: going back to one with the copy the update made, it gets the stricter of the two, and after the next update ChatGPT's own limits may have to be set again.
 
 ### On trial
 
@@ -97,7 +101,7 @@ After a normal resume a pace that is still too high does not stop it again at on
 
 ### Who may change the limits
 
-A looser setting of the guard, a higher or removed cutoff of a subscription, another kind for a subscription's backend that takes it out of the guard, a later start of Meridian's saving steps and purchased credits need the same proof, on every way a configuration can be saved, also when only the value of a provider key that it names is changed. A backend that is taken out and added again has the cutoff it had. A stricter one does not. When a project's saving mode ends, the cutoff goes back to what you had set last, whoever ends it, and not above. Starting an update of the router from its page, letting it install releases by itself, switching users off, another pool mode and, on a protected page or a router with subscriptions, restoring a backup need the owner too. While something is stopped, so do adding, changing and deleting an admin's account; an alert says when the page was protected during a stop. At other times an alert says when a key made or changed an admin's account.
+A looser setting of the guard (for ChatGPT's own limits: by what holds for it, so a higher limit of Claude counts for ChatGPT too while its field is empty), a higher or removed cutoff of a subscription, another kind for a subscription's backend that takes it out of the guard, a later start of Meridian's saving steps and purchased credits need the same proof, on every way a configuration can be saved, also when only the value of a provider key that it names is changed. A backend that is taken out and added again has the cutoff it had. A stricter one does not. When a project's saving mode ends, the cutoff goes back to what you had set last, whoever ends it, and not above. Starting an update of the router from its page, letting it install releases by itself, switching users off, another pool mode and, on a protected page or a router with subscriptions, restoring a backup need the owner too. While something is stopped, so do adding, changing and deleting an admin's account; an alert says when the page was protected during a stop. At other times an alert says when a key made or changed an admin's account.
 
 ## The cutoff for every Claude backend
 
