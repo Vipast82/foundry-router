@@ -163,7 +163,8 @@ const kept = migratePrefs({v: 4, sidebar: {order: ["builds", "identity"], hidden
 console.log(JSON.stringify({order: m.sidebar.order, kept: kept.sidebar.order.slice(0, 2),
   fresh: migratePrefs(null).sidebar.order}));
 """)
-    assert out["order"][:5] == ["identity", "readiness", "findings", "lead", "builds"]
+    # v0.181.384: "Checks agreed before the build" follows the sprint sections, before Lead recovery
+    assert out["order"][:6] == ["identity", "readiness", "findings", "checks", "lead", "builds"]
     assert out["kept"] == ["builds", "identity"]           # an operator's own place is kept
     fresh = out["fresh"]
     assert fresh.index("builds") == fresh.index("lead") + 1

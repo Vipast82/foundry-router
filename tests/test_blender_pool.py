@@ -47,7 +47,7 @@ def test_a_track_bound_to_a_slot_gets_its_slot_first():
 def test_capacity_and_kilo_rules_follow_the_pool():
     pooled = _Prof("w", _raw(["slot-1:2", "slot-2:2", "local:1"]))
     assert SB.blender_capacity(pooled) == 5 and SB.pooled(pooled)
-    assert {r["pattern"] for r in SB.deny_rules(pooled)} == set(SB.LOCAL_BLENDER)
+    assert {r["pattern"] for r in SB.deny_rules(pooled)} == set(SB.local_patterns())
     plain = _Prof("w", {"blender": {}})
     assert SB.blender_capacity(plain) == 1 and not SB.pooled(plain) and SB.deny_rules(plain) == []
 

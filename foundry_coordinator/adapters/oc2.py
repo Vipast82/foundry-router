@@ -1,7 +1,10 @@
-"""OpenCode 2.x server API client (`opencode serve`, 2.3.x; the `/api/*` routes).
+"""OpenCode 2.x server API client (`opencode serve`, 2.x; the `/api/*` routes).
 
 Checked against the OpenAPI document of anomalyco/opencode tag v2.3.2
-(packages/protocol/openapi.json) and opencode.ai/docs (2026-11-22):
+(packages/protocol/openapi.json) and opencode.ai/docs (2026-11-22), and run live on 2.3.2.
+v0.181.303 pins 2.5.1 (install/pins.env) with no separate pilot: the 2.5.1 OpenAPI document
+was read for the differences noted below (location query, Form.StringField `title`); the
+adapter has not been run live on 2.5.1 yet.
 
   POST /api/session                      {title, agent, model{id,providerID}, location{directory},
                                           metadata, permissions[{action,resource,effect}]} -> {data}
@@ -20,7 +23,11 @@ Checked against the OpenAPI document of anomalyco/opencode tag v2.3.2
   POST /api/location/reload              re-read config for the folder
   GET  /api/info                         {version, pid, ...}
 
-The folder (project instance) of a request is chosen with the `x-opencode-directory` header.
+The folder (project instance) of a request is chosen with the `x-opencode-directory` header
+(piloted on 2.3.2) and, v0.181.298, also the `location[directory]` query parameter, which is
+what the 2.3.2 and 2.5.1 OpenAPI documents define (deepObject `location`; the header is not in
+either document). Both go on every call that names a folder, except POST /api/location/reload,
+which defines no parameters (header only).
 
 Everything the coordinator reads comes back in the opencode 1.x shapes the rest of the code
 already parses (`[{info, parts}]` messages, Kilo-style question / permission dicts), so the
@@ -38,9 +45,19 @@ import urllib.parse
 import urllib.request
 from typing import Optional
 
-from foundry_automation.agent_backends import OPENCODE, OPENCODE_GUARD, oc2_rules
+from foundry_automation.agent_backends import (OPENCODE, OPENCODE_BUILTIN_DENY, OPENCODE_GUARD,
+                                               automations_default_on, oc2_rules,
+                                               tested_version_check)
 
-from .base import CodingClient, SessionState, parse_report
+# v0.181.298: routes whose OpenAPI entry has no `location` parameter (sent the header only)
+NO_LOCATION_QUERY = ("/api/location/reload",)
+
+
+def location_query(directory: str) -> dict:
+    """The `location[directory]` query parameter (OpenAPI deepObject) for a folder."""
+    return {"location[directory]": directory} if directory else {}
+
+from .base import CodingClient, SessionState, parse_report, sum_tokens
 from .denial import foundry_denial
 from .oc1 import AgentServerError, Oc1Client, _is_compaction
 
@@ -309,8 +326,11 @@ def _form_question(f: dict) -> dict:
     text = [str(f.get("title") or "")]
     options = []
     for x in fields:
-        text.append(str(x.get("label") or x.get("description") or x.get("key") or ""))
-        options.append([str(o.get("label") or o.get("value") or "") for o in x.get("options") or []])
+        # 2.5.1 Form.StringField names its label `title` (2.3.2: `label`); either is read
+        text.append(str(x.get("title") or x.get("label") or x.get("description")
+                        or x.get("key") or ""))
+        options.append([str(o.get("label") or o.get("title") or o.get("value") or "")
+                        for o in x.get("options") or []])
     return {"request_id": f.get("id"), "kind": "question",
             "text": "\n".join(t for t in text if t)[:2000], "options": options}
 
@@ -322,8 +342,8 @@ def _form_answer(f: dict, answers: list) -> dict:
     for i, x in enumerate(fields):
         got = answers[i] if i < len(answers) else []
         got = got if isinstance(got, list) else [got]
-        labels = {str(o.get("label")): o.get("value") for o in x.get("options") or []
-                  if isinstance(o, dict)}
+        labels = {str(o.get("label") or o.get("title")): o.get("value")
+                  for o in x.get("options") or [] if isinstance(o, dict)}
         vals = [labels.get(str(g), g) for g in got]
         typ = x.get("type")
         key = x.get("key")
@@ -366,7 +386,10 @@ class Oc2Client(CodingClient):
 
     def _req(self, method: str, path: str, body=None, query: Optional[dict] = None,
              directory: str = "", ok404: bool = False):
-        url = self.url + path + ("?" + urllib.parse.urlencode(query) if query else "")
+        q = dict(query or {})
+        if directory and path not in NO_LOCATION_QUERY:
+            q.update(location_query(directory))
+        url = self.url + path + ("?" + urllib.parse.urlencode(q) if q else "")
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(url, data=data, method=method)
         req.add_header("content-type", "application/json")
@@ -390,7 +413,9 @@ class Oc2Client(CodingClient):
         """v0.181.256: the folder's 2.x events (GET /api/event, text/event-stream), as 1.x
         events (to_oc1_events). Events of another folder are skipped. Raises
         urllib.error.HTTPError as the server answers (404: no event stream)."""
-        req = urllib.request.Request(self.url + "/api/event", method="GET")
+        q = urllib.parse.urlencode(location_query(directory))
+        req = urllib.request.Request(self.url + "/api/event" + ("?" + q if q else ""),
+                                     method="GET")
         req.add_header("accept", "text/event-stream")
         if directory:
             req.add_header("x-opencode-directory", directory)
@@ -427,7 +452,11 @@ class Oc2Client(CodingClient):
                 "model": {"providerID": self.provider, "id": persona},
                 "location": {"directory": directory},
                 "metadata": {"coordinator": metadata},
-                "permissions": oc2_rules(list(permissions or []) + OPENCODE_GUARD)}
+                # v0.181.298: OpenCode 2.4+ built-ins first (denied), then the role's rules
+                # (an `extra` allow for one of them in a role's rules wins: last match), then
+                # the guard
+                "permissions": oc2_rules(list(OPENCODE_BUILTIN_DENY) + list(permissions or [])
+                                         + OPENCODE_GUARD)}
         s = self._data(self._req("POST", "/api/session", body, directory=directory))
         if not s or not s.get("id"):
             raise AgentServerError(f"{self.label} did not return a session id")
@@ -521,11 +550,7 @@ class Oc2Client(CodingClient):
         hit = self._totals.get(key)
         if hit is not None and info.get("id"):
             return dict(hit)
-        tokens = {"input": 0, "output": 0}
-        for m in self.messages(session_id, directory):
-            t = ((m.get("info") or {}).get("tokens") or {})
-            tokens["input"] += int(t.get("input") or 0)
-            tokens["output"] += int(t.get("output") or 0)
+        tokens = sum_tokens(self.messages(session_id, directory))
         if len(self._totals) > 256:
             self._totals.clear()
         self._totals[key] = dict(tokens)
@@ -692,6 +717,7 @@ class Oc2Client(CodingClient):
         try:
             h = self.health()
             out.append(("PASS", "opencode serve", f"reachable, version {h.get('version')}"))
+            out.append(tested_version_check("opencode", h.get("version")))
         except AgentServerError as e:
             return [("FAIL", "opencode serve", str(e))]
         try:
@@ -717,6 +743,17 @@ class Oc2Client(CodingClient):
         depth = cfg.get("subagent_depth")
         out.append(("PASS" if depth in (0, 1) else "WARN", "subagent_depth",
                     f"{depth!r} (1 = helpers can't start their own helpers)"))
+        # v0.181.298: OpenCode 2.4.0 runs automations (timer, cron, MCP event) unless the
+        # config says "automations": false; they would run sessions outside the coordinator
+        auto = cfg.get("automations")
+        if auto is not False and not automations_default_on(h.get("version")):
+            out.append(("PASS", "automations", f"OpenCode {h.get('version')}: automations are "
+                        f"opt-in before 2.4.0 (2.4+ needs \"automations\": false)"))
+        else:
+            out.append(("PASS" if auto is False else "WARN", "automations",
+                        f"{auto!r} (must be false: OpenCode 2.4+ automations start sessions "
+                        f"the coordinator never sees; add \"automations\": false to "
+                        f"opencode.jsonc)"))
         return out
 
 

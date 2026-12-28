@@ -6,7 +6,6 @@ import foundry_platform as _plat
 
 import os
 import subprocess
-import sys
 import threading
 import webbrowser
 
@@ -89,6 +88,13 @@ def run_tray(mgr, settings_url: str, stop: threading.Event) -> bool:
         pystray.MenuItem("Quit (stops the stack)", lambda icon: icon.stop()),
     )
     icon = pystray.Icon("foundry-client", icon_image("busy"), APP_NAME, menu)
+
+    def notify(heading: str, text: str) -> bool:                 # v0.181.407 (router_watch.py)
+        if not getattr(icon, "HAS_NOTIFICATION", False):
+            return False
+        icon.notify(text, heading)
+        return True
+    mgr.notify = notify
 
     def refresh():
         last = None

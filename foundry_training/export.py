@@ -270,7 +270,7 @@ def export(store, projects: list, kind: str, target: str, cfgs: dict, purpose: s
         bool(cfgs[p].export.get("include_reasoning", False)) for p in projects)
     label_strengths: set = set()
     if kind == "preference":
-        lines = _preference_lines(store, projects, target)
+        lines = _preference_lines(store, projects, target, cfgs, eval_guard, skipped)
         for ln in lines:
             members[ln["_episode"]] += 1
     elif kind == "calls":
@@ -342,6 +342,7 @@ def export(store, projects: list, kind: str, target: str, cfgs: dict, purpose: s
                                         reasoning=rsn), True
                 ex["meta"] = {"episode_id": r["episode_id"], "project_id": pid,
                               "task_id": r["task_id"], "kind": r["kind"], "segmented": seg,
+                              "outcome": r["outcome"],
                               "tokens": n, "token_count": token_method,
                               "authors": ep["flags"].get("authors"),
                               "context_source": ep["context_source"],
@@ -513,7 +514,7 @@ def call_lines(store, pid: str, cfg, target: str, purpose: str, tok, guard: set,
             continue
         seen.add(key)
         tools = neutral_tools(f.get("tools"))
-        strength = "router_verified" if st["positive"] else "router_ok"
+        strength = label_strength(st)
         if target == "canonical":
             rec = {"schema_version": SCHEMA_VERSION, "call_id": e["event_id"],
                    "project_id": pid, "task_id": e["task_id"], "session_id": e["session_id"],
@@ -544,14 +545,36 @@ def call_lines(store, pid: str, cfg, target: str, purpose: str, tok, guard: set,
     return out
 
 
-def _episode_pair_line(store, p, target) -> Optional[dict]:
+def _held_out(split: str, group: str, content_hash: str, guard: set) -> bool:
+    return split == "eval" or group in guard or bool(content_hash) and content_hash in guard
+
+
+def label_strength(st: dict) -> str:
+    """v0.181.372: a call the review rejected or that failed was "router_ok" (and one with a
+    positive and a negative label "router_verified"), so a filter on the strength trained on
+    rejected work. Kept in the export (exclude nothing), named for what it is."""
+    bad = bool(st.get("negative")) or bool(st.get("known") and not st.get("ok"))
+    if bad:
+        return "mixed" if st.get("positive") else "router_rejected"
+    return "router_verified" if st.get("positive") else "router_ok"
+
+
+def _episode_pair_line(store, p, target, guard=frozenset(), skipped=None) -> Optional[dict]:
     """A same-task-prompt pair (curate P2): shared prompt (system + first
-    user turn), the two attempts' remaining turns as chosen / rejected."""
+    user turn), the two attempts' remaining turns as chosen / rejected. Left out when
+    either attempt is held out for evaluation (v0.181.372)."""
     ids = (p["chosen_event"][3:], p["rejected_event"][3:])
-    rows = {r["episode_id"]: json.loads(r["data"]) for r in store.cur.q(
-        "SELECT episode_id, data FROM episodes WHERE episode_id IN (?,?) AND deleted=0", ids)}
-    if len(rows) != 2:
+    found = store.cur.q("SELECT episode_id, data, group_id, content_hash, split, status "
+                        "FROM episodes WHERE episode_id IN (?,?) AND deleted=0", ids)
+    if len({r["episode_id"] for r in found}) != 2:
         return None
+    if any(_held_out("eval" if r["status"] == "eval" else r["split"], r["group_id"],
+                     r["content_hash"], guard) for r in found):
+        if skipped is not None:
+            skipped["pair_held_out"] += 1
+        return None
+    rows = {r["episode_id"]: json.loads(r["data"]) for r in found}
+    groups = sorted({r["group_id"] for r in found})
     c, r = rows[ids[0]], rows[ids[1]]
     from .curate import prompt_prefix
     k = len(prompt_prefix(c["messages"]))
@@ -563,16 +586,23 @@ def _episode_pair_line(store, p, target) -> Optional[dict]:
     return {"prompt": to_chatml(prompt, tools)["messages"] if target == "dpo" else prompt,
             "tools": to_chatml([], tools).get("tools", []),
             "chosen": rest(c), "rejected": rest(r), "basis": p["basis"], "judge": p["judge"],
-            "project_id": p["project_id"], "_episode": f"pref:{p['id']}"}
+            "project_id": p["project_id"], "episode_ids": list(ids), "group_ids": groups,
+            "_episode": f"pref:{p['id']}"}
 
 
-def _preference_lines(store, projects, target) -> list[dict]:
+def _preference_lines(store, projects, target, cfgs=None, guard=frozenset(),
+                      skipped=None) -> list[dict]:
+    """Preference pairs. v0.181.372: a pair whose either side is held out for evaluation is
+    left out (counted as pair_held_out), as the SFT and calls exports do, and each line names
+    its episodes or calls and their groups, so the validator checks it too."""
+    from .curate import split_of
     from .messages import neutral, neutral_tools
     out = []
     for pid in projects:
+        cfg = (cfgs or {}).get(pid)
         for p in store.cur.q("SELECT * FROM preferences WHERE project_id=?", (pid,)):
             if str(p["chosen_event"]).startswith("ep:"):
-                ln = _episode_pair_line(store, p, target)
+                ln = _episode_pair_line(store, p, target, guard, skipped)
                 if ln:
                     out.append(ln)
                 continue
@@ -581,6 +611,15 @@ def _preference_lines(store, projects, target) -> list[dict]:
             if len(ev) != 2:
                 continue
             c, r = ev[p["chosen_event"]], ev[p["rejected_event"]]
+            groups = sorted({f"{pid}:{e['task_id'] or ('session:' + (e['session_id'] or e['event_id']))}"
+                             for e in (c, r)})
+            if cfg is None or any(_held_out(split_of(g, pid, e["timestamp"], cfg), g, "", guard)
+                                  for g, e in zip(groups, (c, r))) \
+                    or any(_held_out(split_of(g, pid, min(c["timestamp"], r["timestamp"]), cfg),
+                                     g, "", guard) for g in groups):
+                if skipped is not None:
+                    skipped["pair_held_out"] += 1
+                continue
             ctx = [neutral(m) for m in c["facts"].get("messages") or []]
 
             def answer(e):
@@ -592,6 +631,7 @@ def _preference_lines(store, projects, target) -> list[dict]:
                   "tools": to_chatml([], tools).get("tools", []),
                   "chosen": answer(c), "rejected": answer(r),
                   "basis": p["basis"], "judge": p["judge"], "project_id": pid,
+                  "event_ids": [p["chosen_event"], p["rejected_event"]], "group_ids": groups,
                   "_episode": f"pref:{p['id']}"}
             out.append(ex)
     return out

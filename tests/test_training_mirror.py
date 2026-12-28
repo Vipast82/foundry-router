@@ -204,7 +204,9 @@ def test_the_prepared_store_is_archived_too(tmp_path):
     out = ta.run(svc)
     assert out["ok"], out["errors"]
     assert out["prepared"]["files"] >= 2 and out["prepared"]["bytes"] > 0
-    copied = tmp_path / "arc" / "prepared" / "normalized.sqlite"
+    # v0.181.297: a dated snapshot, prepared/<yyyy-mm-dd>/, never replacing an older one
+    copied = tmp_path / "arc" / out["prepared"]["folder"] / "normalized.sqlite"
+    assert out["prepared"]["folder"] == "prepared/" + time.strftime("%Y-%m-%d", time.gmtime())
     assert copied.is_file()
     import sqlite3
     con = sqlite3.connect(f"file:{copied.as_posix()}?mode=ro", uri=True)

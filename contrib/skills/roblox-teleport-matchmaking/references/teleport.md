@@ -91,7 +91,7 @@ Deprecated: `Teleport`, `TeleportToPlaceInstance`, `TeleportToPrivateServer`, `T
 ## Lobby → match flow
 
 1. Players queue in the lobby (party leader invites; party members stored server-side).
-2. Queue in a **MemoryStoreQueue** / sorted map by mode and rating (see `roblox-data-stores`), or use
+2. Queue in a **MemoryStoreQueue** / sorted map by mode and rating (see `roblox-data`), or use
    Roblox matchmaking to fill public servers.
 3. When a match forms: write match config to MemoryStore keyed by a new id, `TeleportAsync` all players
    with `ShouldReserveServer = true`, store the returned `PrivateServerId` ↔ match id mapping.
@@ -114,9 +114,9 @@ Use it for skill-based public servers; use reserved servers when you need exact 
 - `game:BindToClose` for shutdown saves; `game.JobId` identifies the server; soft shutdowns after updates
   (Open Cloud `:restartServers` or "Restart servers for updates") teleport players to fresh servers.
 - Server browsers: each server heartbeats `{ jobId, players, mode }` into a MemoryStore sorted map
-  (TTL) — see `roblox-data-stores`.
+  (TTL) — see `roblox-data`.
 
 ## Related skills
 
-`roblox-data-stores` (session locking, MemoryStore queues), `roblox-security` (access control),
+`roblox-data` (session locking, MemoryStore queues), `roblox-security` (access control),
 `roblox-game-systems` (round loops), `roblox-open-cloud` (server restarts).

@@ -20,7 +20,9 @@ Give every client its own Foundry key so requests, budgets and the logs know
 - **Edit** scopes, personas, projects, note or enabled; **New key** rotates (the old key
   stops working at once); **Delete**. The name is the client's identifier in
   logs, budget rules (`match: {client: …}`) and the Work view, so it isn't
-  renamed.
+  renamed. A deleted key's name is never given out again on this page or on
+  My account (v0.181.339): its usage and records stay with that name. Rotate a
+  key (**New key**) to keep its name.
 - **Access** settings:
   - requests without a key: allowed or refused (`mode`);
   - keys that match no client: refuse or let through (`unknown_keys`);
@@ -79,6 +81,7 @@ client_auth:
 | `inference` | Ollama `/api/*` and OpenAI `/v1/*` chat, completions, responses, embeddings, model lists |
 | `media` | `/v1/images/*`, `/v1/audio/*`, `/media/*`, `/mcp/media` (image jobs, artifacts, speech; see docs/MEDIA.md, docs/CLIENT_COMPAT.md §6) |
 | `admin` | `/admin/*` (the web UI's API; the `/ui` page shell itself is static) |
+| `owner` | the Owner tools (`/mcp/owner`, docs/OWNER.md) and nothing else: it reads and asks, an admin confirms on the Automation page. A key with it has at most `inference` and `media` beside it, and opens no other `/mcp` address (v0.181.399) |
 | `orchestration` | `/v1/foundry/work/*`: a development coordinator's session bindings, task state and events (docs/COORDINATOR.md) |
 
 - **Sending the key:** `Authorization: Bearer <key>` (OpenAI clients: Kilo,
@@ -87,14 +90,59 @@ client_auth:
 - **`mode: optional`** (default): keyless requests still work as client
   `anonymous`, so existing clients keep running while you hand out keys. A key
   that matches no client (a typo, a disabled client) is always refused.
+- **While users are on** (Access → Users), a call without a key is a caller of
+  its own with only the rights set there (v0.181.371): the personas in "Without a
+  key" (none by default: it is refused), never a backend in an agent assignment
+  group while assignments are enforced, and pictures, speech and video only when
+  "and media" is ticked. Its session headers name no other session. The page lists
+  the programs that called without a key in the last week: give each one its own
+  key before you turn users on.
 - **`mode: required`**: inference and media need a valid key. Switch once every
-  client has one. The liveness endpoints (`/`, `/api/version`) stay open.
+  client has one. The liveness endpoints (`/`, `/api/version`, `/health`) and
+  `GET /v1/foundry/release-source` (which source Foundry-Router's code comes
+  from, v0.181.357) stay open. The last one gives the LAN copy's read-only account
+  only to a caller with an enabled key that may do more than use models (not
+  `inference` and `media` alone), over the router's own https
+  (v0.181.363, [INSTALL_GIT_SERVER.md](INSTALL_GIT_SERVER.md) 7b).
 - **`personas:`** limits a client to those personas: `/v1/models` and
   `/api/tags` list only them, and any other persona or raw backend model name
   is refused with `model_not_allowed`.
 - **`protect_admin: true`**: the web UI asks once for an admin key and keeps it
   in the browser.
 - Hermes agent caller tokens keep working (client `agent:<name>`).
+
+### Keys given to users (Access → Users, v0.181.338)
+
+While users are on, a key an admin gives to a user who is not an admin has extra limits:
+
+- **Personas.** The Users card has a personas field per user (empty = every persona). The
+  user's keys reach only those personas; a key's own persona list still applies inside it
+  (a key and user list with nothing in common reach nothing).
+- **Foundry-MCP (`/mcp`).** The key is accepted there, but sees only tools its allowed
+  personas grant (every persona's when not limited) and never the servers listed under
+  "hidden from users" on the aggregator card (default SQLite and memory).
+- **Agent numbers.** With agent assignments enforced, the calls the user's keys make with no
+  bound coordinator session count against the user's own row, like their projects'
+  implementer sessions: each of the user's sessions (its session header, else one per key and
+  persona) counts as one agent while a call of it is in flight.
+- **Training records.** `capture/records?include_users=1` (the users' left-out rows too)
+  needs a key with the admin scope.
+
+Two more settings on the Users card, both for while users are on:
+
+- **Host name check** (off by default): the router answers only requests that name it by an
+  address, `localhost`, its own names (the machine's names and the HTTPS certificate's) or the
+  extra names listed (a leading `*.` matches any sub-name, e.g. `*.ts.net`). Other names get
+  421. This stops a web page from trying passwords through DNS rebinding. Saving it is refused
+  when it would refuse the page doing the save, and the card lists the names clients used in
+  the last day that it would refuse: add them first (a router in Docker knows itself only by
+  its container id, so add its LAN name). A wildcard needs two labels after `*.`. The name in the
+  router's public address (Access → Secrets → Transport) is answered while a trusted proxy is set.
+- **Foundry-MCP token:** users cannot be turned on while the aggregator is on with no token.
+
+Behind a reverse proxy the address allow-list and the sign-in limits use the client's own address, once
+the proxy is named as trusted: [INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6. Clients and machines
+can use the DNS name with no fingerprint when its certificate is one they trust by themselves.
 
 ## Correlation ids
 
@@ -132,7 +180,7 @@ bodies, `error.foundry_category` in OpenAI-style ones.
 |---|---|---|
 | `budget` | `budget_denied` | wait for `reset_seconds` / `Retry-After` |
 | `pause` | `paused` | wait for an operator to resume the pause switch |
-| `route` | `route_unavailable`, `queue_timeout` | retry later, or report a blocker |
+| `route` | `route_unavailable`, `queue_timeout`, `list_unavailable` (none of the persona's own models can answer) | retry later, or report a blocker |
 | `config` | `persona_disabled`, `image_persona`, `model_not_allowed` | needs a person |
 | `auth` | `invalid_api_key`, `missing_api_key`, `insufficient_scope` | fix the key |
 
@@ -148,4 +196,4 @@ A strict persona whose only route is paused now answers `paused`, not
 Refusals use standard error objects with a machine-readable `code`:
 `invalid_api_key`, `missing_api_key`, `insufficient_scope`,
 `admin_key_required`, `model_not_allowed`, `route_unavailable`,
-`budget_denied` (HTTP 429).
+`list_unavailable`, `budget_denied` (HTTP 429).

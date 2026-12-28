@@ -395,3 +395,89 @@ def test_a_latest_tag_does_not_become_the_whole_identity():
     matched every other one and none of them could be caught judging itself."""
     assert jp._norm_model("ollama/anything:latest") != "latest"
     assert not jp._same_model("ollama/alpha:latest", "ollama/beta:latest")
+
+
+def test_a_model_cannot_judge_itself_through_a_persona():
+    """v0.181.372 (05/E1)."""
+    import json
+
+    class Personas:
+        def get(self, name):
+            return {"Foundry-Chat": {"pinned_models": json.dumps(["qwen3.6-27b"])},
+                    "Foundry-Max": {"model_allowlist": ["claude-opus-5-5"]}}.get(name)
+    svc = type("S", (), {"personas": Personas()})()
+    assert jp.judge_refusal("qwen3.6-27b", "Foundry-Chat", "Foundry-Max") == ""   # no svc: names
+    why = jp.judge_refusal("qwen3.6-27b", "Foundry-Chat", "Foundry-Max", svc=svc)
+    assert "own answer" in why and "Foundry-Chat" in why
+    assert jp.judge_refusal("Foundry-Max", "x", "claude-opus-5-5", svc=svc)          # judge persona
+    assert jp.judge_refusal("gpt-5", "Foundry-Chat", "Foundry-Max", svc=svc) == ""
+    # the model that wrote the answer is on record: it decides, not what the persona may use
+    assert jp.judge_refusal("claude-opus-5-5", "Foundry-Max", "", svc=svc,
+                            served=("qwen3.6-27b", "")) == ""
+    assert "own answer" in jp.judge_refusal("claude-opus-5-5", "Auto", "", svc=svc,
+                                            served=("claude-opus-5-5", ""))
+
+
+def test_an_eval_keeps_the_model_that_answered_and_does_not_let_it_judge(tmp_path, monkeypatch):
+    """v0.181.372: a persona without pins or a list (routed by the router) judged itself."""
+    import asyncio
+
+    from fastapi.responses import JSONResponse
+
+    from foundry_router import request_context
+    from foundry_router.evalharness import EvalHarness
+    from foundry_router.facade import ollama_api
+
+    async def dispatch(svc, body):
+        mine = body["model"] == "Auto"
+        request_context.note_route(served_model="claude-sonnet-5-5" if mine else "gpt-5")
+        await asyncio.sleep(0.01)
+        if mine:                                  # a check by another model comes last
+            request_context.note_route(served_model="claude-haiku-5-5")
+            request_context.note_route(served_model="claude-sonnet-5-5")
+        return JSONResponse({"message": {"content": "42"}, "prompt_eval_count": 1, "eval_count": 1})
+    monkeypatch.setattr(ollama_api, "_chat_dispatch", dispatch)
+    h = EvalHarness.__new__(EvalHarness)
+    h.svc = type("S", (), {"personas": None})()
+    h._answer_fn = None
+
+    async def go():
+        seen, other = {}, {}
+        got, _ = await asyncio.wait_for(asyncio.gather(
+            h._answer_for({"virtual_name": "Auto"}, "q", seen),
+            h._answer_for({"virtual_name": "B"}, "q", other)), 5)      # runs overlap
+        served = ", ".join(seen["route"]["all"])
+        assert other["route"]["all"] == ["gpt-5"]
+        return got, served, await h._judge("claude-sonnet-5-5", "q", "42", "Auto", served)
+    got, served, (score, why) = asyncio.run(go())
+    assert got[0] == "42" and served == "claude-sonnet-5-5, claude-haiku-5-5"
+    assert score is None and "own answer" in why
+
+
+def test_an_always_a_judge_gives_no_winner_whatever_the_names():
+    """v0.181.372 (05/E2): two runs of one model share its name."""
+    import asyncio
+
+    async def always_a(*a, **k):
+        return "A", ""
+    for left, right in (("m", "m"), ("m", "n")):
+        pw = jp.Pairwise(None)
+        pw._judge_once = always_a
+        rows = [asyncio.run(pw.compare("judge", "task", {"model": left, "text": "one"},
+                                       {"model": right, "text": "two"})) for _ in range(6)]
+        assert all(r["winner"] == "tie" and r["flip"] for r in rows), (left, right)
+        t = jp.tally(rows, left)
+        assert t["wins"] == 0 and t["win_rate"] is None
+
+
+def test_a_real_winner_by_side_counts_for_that_side_when_both_share_a_name():
+    import asyncio
+
+    async def picks_two(judge, prompt, a, b, criteria=()):
+        return ("A" if a == "two" else "B"), ""
+    pw = jp.Pairwise(None)
+    pw._judge_once = picks_two
+    r = asyncio.run(pw.compare("judge", "t", {"model": "m", "text": "one"},
+                               {"model": "m", "text": "two"}))
+    assert r["winner_side"] == "right" and not r["flip"]
+    assert jp.tally([r], "m")["losses"] == 1          # the subject is the left side

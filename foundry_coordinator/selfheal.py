@@ -59,6 +59,7 @@ check only expires.
 
 from __future__ import annotations
 
+import json as _json
 import os
 import re
 import time
@@ -304,7 +305,6 @@ def pending_aborts(c, P) -> list[dict]:
     """v0.181.115: retry each Kilo abort a pause / cancel could not get confirmed (a CLI
     has no Kilo password). Done once Kilo confirms or no longer has the session; given up
     after ABORT_TRIES sweeps."""
-    import json as _json
     out = []
     rows = c.store.q("SELECT key, value FROM meta WHERE key LIKE 'abort_pending:%'")
     for r in rows:
@@ -356,20 +356,25 @@ def _orphan_session(c, P, t: dict, sess: dict, now: float) -> Optional[dict]:
     if quiet < max(ORPHAN_QUIET_S, grace) or not _allowed(c, P, tid):
         return None
     Pt = c.tracks.project_for(P, t)
-    aborted = []
+    aborted = False
     for d in dict.fromkeys([Pt.profile.workspace, P.profile.workspace]):
         try:
-            P.client.abort(sid, directory=d)
-            aborted.append(d)
-            break
+            if P.client.abort(sid, directory=d):
+                aborted = True
+                break
         except Exception:                                        # noqa: BLE001
             continue
+    if not aborted:                              # pending_aborts() goes on trying
+        c.store.set_meta(f"abort_pending:{sid}", _json.dumps(
+            {"project": P.id, "task": tid, "directory": Pt.profile.workspace,
+             "why": "self_heal_orphan", "ts": now, "tries": 0}))
     c._end_session(Pt, sid, "self_heal_orphan")
     return _record(c, P, tid, "orphan_session",
-                   "ended an implementer session the task no longer follows (aborted in Kilo)",
+                   "ended an implementer session the task no longer follows ("
+                   + ("aborted in Kilo)" if aborted else "not aborted yet: the stop is tried again)"),
                    {"session_id": sid, "task_state": t["state"],
                     "task_session": t.get("session_id") or "", "store_status": sess["status"],
-                    "quiet_min": int(quiet // 60), "aborted": bool(aborted)})
+                    "quiet_min": int(quiet // 60), "aborted": aborted})
 
 
 # ------------------------------------------------------------------ 2 stuck Lead cases
@@ -561,6 +566,12 @@ def _backfill_reset(c, P, t: dict, hist: list, before: float) -> list[str]:
     return done
 
 
+def _owners_stop(c, P, tid: str) -> bool:
+    """The owner said stop, or is asked whether it goes on (progress_limits.py)."""
+    from . import progress_limits
+    return bool(progress_limits.waits(c, P.id, tid))
+
+
 def fixed_releases(c, P) -> list[dict]:
     if not _setting(P, "self_heal_reverify_fixed"):
         return []
@@ -569,8 +580,8 @@ def fixed_releases(c, P) -> list[dict]:
         if t["state"] != S.BLOCKED:
             continue
         d = t.get("data") or {}
-        if d.get("auto_heal"):
-            continue                 # a scheduled auto-heal retry owns it
+        if d.get("auto_heal") or _owners_stop(c, P, t["task_id"]):
+            continue                 # a scheduled auto-heal retry owns it, or the owner's word holds
         hist = c.store.history(P.id, t["task_id"])
         block_ts, episode = _episode(hist)
         if not episode:
@@ -637,7 +648,7 @@ def _reverify(c, P, t: dict, sig: str, hist: list, block_ts: float) -> Optional[
     if target == S.VERIFYING:
         ev["decision_id"] = f"self_heal:{sig}"
     c.store.transition(pid, tid, target, ev, actor="self_heal", data=data,
-                       next_action=res[:500])
+                       data_was=t.get("data"), next_action=res[:500])
     return _record(c, P, tid, "fixed_release", f"re-verify ({target})",
                    {"signature": sig, "fixed_in": fixed_in, "running": _running_version(),
                     "blocked_ts": block_ts, "blocker": str(t.get("blocker") or "")[:300],
@@ -758,12 +769,17 @@ def _rerun(c, P, t: dict, why: str, mark: dict, ref: str,
     if target == S.VERIFYING:
         ev["decision_id"] = f"self_heal:{ref}"
     c.store.transition(pid, tid, target, ev, actor="self_heal", data=data,
-                       next_action=res[:500])
+                       data_was=t.get("data"), next_action=res[:500])
     return target, str(case_id or "")
 
 
 def upgrade_reruns(c, P) -> list[dict]:
     if not _setting(P, "self_heal_rerun_after_upgrade"):
+        return []
+    proj = c.store.project(P.id)
+    if proj and proj.get("paused"):
+        # v0.181.389: a paused project moves no sprint. Nothing is marked as done, so the
+        # reruns come with the first look after it goes on
         return []
     reg = note_version(c)
     v = _running_version()
@@ -776,7 +792,7 @@ def upgrade_reruns(c, P) -> list[dict]:
         if t["state"] != S.BLOCKED:
             continue
         d = t.get("data") or {}
-        if d.get("auto_heal") or d.get("hold"):
+        if d.get("auto_heal") or d.get("hold") or _owners_stop(c, P, t["task_id"]):
             continue
         done = dict(d.get("self_heal_upgrade") or {})
         if v in done or (done and now - max(float(x) for x in done.values())
@@ -970,6 +986,8 @@ def stale_locks(c, P) -> list[dict]:
         t = c.store.task(P.id, tid)
         if t is None or (t["state"] not in LOCKLESS_STATES and not _paused_idle(c, P, t)):
             continue                 # a track lease / a live state: not ours to judge
+        if t["state"] == S.PAUSED and (t.get("data") or {}).get("usage_hold"):
+            continue                 # v0.181.403: its session goes on in this checkout
         if _task_busy(c, P, t) or not _allowed(c, P, tid):
             continue
         if t["state"] == S.BLOCKED and all(str(r).split("#", 1)[0] == "gpu" for r in res):
@@ -1038,7 +1056,7 @@ def studio_owner(c, P) -> str:
                 continue                 # its Studio is its slot's, never the workstation's
         except Exception:                                         # noqa: BLE001
             pass
-        if c.studio_calls.active(P, tid):
+        if c.studio_calls.running(P, tid):
             return f"{tid} has a scripted Studio run queued or running"
         if (t.get("data") or {}).get("recovery_case") and c._lead_writer_open(P, tid):
             return f"{tid}'s Lead has a write-access call in flight"
@@ -1264,6 +1282,52 @@ def _paused_ts(c, P, tid: str) -> float:
     return float((r[0]["ts"] if r else 0) or 0)
 
 
+HOLD_KEPT = {"off": "retry_after_upgrade is off, so it waits until you resume it",
+             "paused": "the project is paused, so it goes on when the project does"}
+
+
+def _same_hold(c, P, tid: str, hold: dict) -> bool:
+    """The task is still PAUSED under this very hold (a pass reads every task once, and a
+    resume before this one can take seconds)."""
+    cur = c.store.task(P.id, tid) or {}
+    h = (cur.get("data") or {}).get("hold")
+    return cur.get("state") == S.PAUSED and isinstance(h, dict) and \
+        (h.get("owner"), h.get("set_ts")) == (hold.get("owner"), hold.get("set_ts"))
+
+
+def _hold_not_kept(c, P, tid: str, hold: dict) -> dict:
+    """The reason a hold was kept for is gone: the mark goes, whatever happens next."""
+    if "kept" not in hold:
+        return hold
+    plain = {k: v for k, v in hold.items() if k != "kept"}
+    if _same_hold(c, P, tid, hold):
+        c.store.merge_data(P.id, tid, hold=plain)
+    return plain
+
+
+def _hold_kept(c, P, t: dict, hold: dict, why: str) -> list[dict]:
+    """A crash guard's hold that another release would end, kept (v0.181.391). The sprint
+    says why (next_action, and `kept` in the hold for the board). With the switch off
+    nothing ends it by itself, so the owner is told, once per hold."""
+    if why not in HOLD_KEPT or hold.get("kept") == why:
+        return []
+    tid = t["task_id"]
+    if not _same_hold(c, P, tid, hold):
+        return []                    # resumed or held anew since this pass read it
+    release = str(hold.get("owner") or "").partition(":")[2] or "an older release"
+    text = (f"The crash guard held {tid} under {release}. Another release runs now, but "
+            + HOLD_KEPT[why] + ".")
+    c.store.merge_data(P.id, tid, hold={**hold, "kept": why})
+    c.store.update_task(P.id, tid, next_action=text[:500])
+    if why != "off":
+        return []
+    c.store.event(P.id, tid, "operator_notice", detail={
+        "text": text, "kind": "hold_kept", "alert_class": "watch", "task_id": tid,
+        "title": f"{tid} stays held: retry_after_upgrade is off"})
+    return [_record(c, P, tid, "hold", "operator notice: hold_kept",
+                    {"hold": {**hold, "kept": why}, "alert_class": "watch"})]
+
+
 def holds(c, P) -> list[dict]:
     out = []
     now = c.clock()
@@ -1279,7 +1343,17 @@ def holds(c, P) -> list[dict]:
             expired = bool(exp) and now >= float(exp)
             alive = owner_alive(c, hold["owner"])
             if not expired and alive is not False:
+                _hold_not_kept(c, P, tid, hold)      # (its release runs again)
                 continue
+            if not expired and str(hold["owner"]).startswith("crash_guard:"):
+                # v0.181.391: its owner is the release that hung, so a new release ends the
+                # hold: only with retry_after_upgrade on and the project not paused
+                from .lead import upgrade_held_back
+                back = upgrade_held_back(c, P)
+                if back:
+                    out += _hold_kept(c, P, t, hold, back)
+                    continue
+            hold = _hold_not_kept(c, P, tid, hold)
             if not _allowed(c, P, tid):
                 continue
             why = (f"the hold expired ({hold.get('reason') or 'no reason'})" if expired else

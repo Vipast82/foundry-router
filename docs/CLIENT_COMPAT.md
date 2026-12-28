@@ -14,8 +14,10 @@ then paste the key into the client's API-key field:
 | Open WebUI (OpenAI connection) | Admin → Connections → OpenAI API: Key | `http://<router>:11435/v1` |
 | Open WebUI (Ollama connection) | Admin → Connections → Ollama: API key (bearer) | `http://<router>:11435` |
 
-Without a key a client still works (while Access → "requests without a key" is
-*allowed*), but it shows as **untracked · its IP** in Monitor → Active Use and
+Without a key a client still works while Access → "requests without a key" is
+*allowed* and users are off. Once users are on (Access → Users), a call without a key is
+refused, except for the personas, embedding models and media an admin allows there. A client
+without a key shows as **untracked · its IP** in Monitor → Active Use and
 on the route map instead of by name.
 
 ## 2. See which model and backend answered
@@ -49,7 +51,8 @@ path and, with *active only*, what is running right now.
 ## 4. Long research turns
 
 In direct mode Foundry runs the persona's own MCP tools (web search, crawl…)
-for at most `agent_brain.worker_tool_max_steps` rounds (default 6). At the
+for at most `agent_brain.worker_tool_max_steps` rounds (default 25; config migration v5
+raised the old shipped 6). At the
 limit the model is asked for its final answer from what it gathered (v0.139.2),
 so a client always gets an answer. Raise the limit for research-heavy use
 (operator chat: "raise the tool round limit to 12").
@@ -80,6 +83,21 @@ rest short and visible:
 Time between steps that AnythingLLM spends running its own tool (Monitor →
 Performance shows it as the client gap) has no request open, so Foundry can't
 show anything there.
+
+- **Buffered requests (v0.181.278):** a request that asks for the whole reply at once
+  (`stream: false`, which @agent mode uses) and is still working after 20 s gets its status
+  line and then a space every 20 s until the JSON is ready, so a client or proxy timeout does
+  not cut off a long tool turn. Agent brain → "keep buffered replies alive every (s)"; 0 = off.
+- **Voice input (v0.181.279):** Open WebUI's and AnythingLLM's "OpenAI" speech-to-text engine
+  can point at Foundry: `/v1/audio/transcriptions` uploads the recording to Media_Gen and
+  runs `transcribe_media` (faster-whisper on its CPU, beside GPU jobs). Media page →
+  "speech-to-text server". A client key needs the `media` scope, as for speech.
+- **AnythingLLM's own limits (v1.20):** with the **Generic OpenAI** provider, set "Token
+  context window" and "Max Tokens" in AnythingLLM: the defaults (4096 / 1024) cut answers at
+  1024 tokens, and Foundry obeys the client's cap. With the **Ollama** provider AnythingLLM
+  reads the context window from Foundry's `/api/show` but uses at most 16384 unless its
+  `OLLAMA_MODEL_TOKEN_LIMIT` is set. Its reasoning-level menu comes from `/api/show`'s
+  `thinking` object, which Foundry now sends for personas that think.
 
 ## 6. Voice, embeddings, Think toggle, pasted images
 

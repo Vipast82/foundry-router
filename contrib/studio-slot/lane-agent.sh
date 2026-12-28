@@ -19,6 +19,10 @@ CONF_DIR="$HOME/.config/foundry-client"
 LOG="$HOME/lane-agent.log"
 PY=/opt/foundry-venv/bin/python
 [ -x "$PY" ] || PY=python3
+# an https router's certificate is checked with the slot host's CA list too (a private CA of yours;
+# proxmox/docker-compose.yml mounts it): the client, and Kilo and OpenCode, which it starts
+HOST_CA=/run/host-certs/ca-certificates.crt
+if [ -s "$HOST_CA" ]; then export SSL_CERT_FILE="$HOST_CA" NODE_EXTRA_CA_CERTS="$HOST_CA"; fi
 mkdir -p "$CONF_DIR" "$HOME/.foundry-coordinator"
 (umask 077; mkdir -p "$LANE_DIR")
 

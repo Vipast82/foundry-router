@@ -267,5 +267,5 @@ Build in this order:
 ### Deliberate scope boundaries (see SKILL.md)
 
 - Core loop, FTUE/tutorial structure, level design, economy sources/sinks, retention phases, juice, Bartle types → `roblox-game-design`.
-- Dashboard diagnosis, discovery/packaging, algorithm mechanics, experiments, LiveOps cadence → `roblox-growth-design`.
+- Dashboard diagnosis, discovery/packaging, algorithm mechanics, experiments, LiveOps cadence → `growth.md`.
 - Purchase implementation, PolicyService code, regional pricing, price optimization → `roblox-monetization`.

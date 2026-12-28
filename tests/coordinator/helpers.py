@@ -9,7 +9,7 @@ import subprocess
 import textwrap
 
 from foundry_coordinator.adapters import build_project
-from foundry_coordinator.adapters.foundry import FoundryDenied
+from foundry_coordinator.adapters.foundry import FoundryDenied, FoundryError
 from foundry_coordinator.adapters.scripted import ScriptedClient
 from foundry_coordinator.engine import Coordinator
 from foundry_coordinator.profile import load
@@ -138,6 +138,9 @@ class FakeFoundry:
 
     def bind(self, session_id, project_id, task_id, run_id, role, persona, parent="", meta=None,
              purpose="", worker_client="", assignment=None):
+        from foundry_router.orchestration import PURPOSES, ROLES       # as the router refuses it
+        if (role and role not in ROLES) or (purpose and purpose not in PURPOSES):
+            raise FoundryError(f"400: role {role!r} or purpose {purpose!r} is not one Foundry knows")
         self.binds.append(dict(session_id=session_id, project_id=project_id, task_id=task_id,
                                run_id=run_id, role=role, persona=persona, parent=parent,
                                purpose=purpose, meta=meta or {}))

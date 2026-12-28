@@ -267,7 +267,7 @@ def test_test_change_approval_is_a_recorded_decision(tmp_path):
     c._lead_operate(e["P"], task(e), case, act)
     d = [x for x in decisions(e, "lead_test_change")][0]
     assert d["status"] == "answered" and d["authority"] == "lead_policy"
-    assert "tests/test_gallery.py" in c.lead.case(cid)["validation"]["approved_test_changes"]
+    assert "tests/test_gallery.py" in c.lead.case(cid)["validation"]["lead_test_changes"]
 
 
 # ------------------------------------------------------------------ bounds and decisions

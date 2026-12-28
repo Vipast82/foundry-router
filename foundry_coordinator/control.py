@@ -28,6 +28,7 @@ import socket
 import time
 from typing import Callable, Optional
 
+from . import slot_pool as SP
 from . import states as S
 from .adapters.foundry import FoundryClient, FoundryError
 
@@ -63,7 +64,9 @@ MAX_LEAD_NOTE = 2000
 #                                              there (Distributed Foundry)
 #   track_stop     {name, reason}
 #   track_merge    {name, option?}             merge now (quiet point), or answer a
-#                                              conflict decision with `option`
+#                                              conflict decision with `option`; of a failed or
+#                                              stopped track also "its work is already on main"
+#                                              ("its work is not on main" takes that back)
 #   track_status   {}                          -> the Tracks tab's data
 #   set_max_agents {max_agents}                live cap on running sprints
 #   track_bring_home {name, force_local?}      a lane on a slot becomes a local track
@@ -88,7 +91,8 @@ TRACK_LANES_FEATURE = "track_lanes"
 QUEUE_KINDS = ("queue_approve", "queue_reorder", "queue_deps", "queue_requeue")
 # Repo changes (self-driving part 3, prep_queue.py): project-scoped edits of the prep
 # queue. Payloads: prep_add {kind, message, source?, patch_text?, body?, after_task?,
-# after_state?, after_actions?, hold_tasks?, hold_minutes?, paths?, command?, position?};
+# after_state?, after_actions?, hold_tasks?, hold_minutes?, paths?, command?, position?,
+# limited? (the router's own word: a user who is not an admin sent it)};
 # prep_remove {id}; prep_reorder {id, position}; prep_run_now {}. The queue itself
 # reaches the router as the heartbeat's `prep_queue` block.
 PREP_KINDS = ("prep_add", "prep_remove", "prep_reorder", "prep_run_now")
@@ -101,6 +105,20 @@ PREP_KINDS = ("prep_add", "prep_remove", "prep_reorder", "prep_run_now")
 # The orders reach the router as the heartbeat's `orders` block, the log's last lines as
 # `watch_log`.
 ORDER_KINDS = ("order_add", "order_cancel", "extend_time")
+# v0.181.327: the owner's answer on Studio hand edits (studio_edits.py)
+EDITS_KINDS = ("studio_edits_answer",)
+# v0.181.342 (gap audit item 32, plan 7.2): the New game page's Kit card. kit_status {}
+# reports what `kit status` reports; kit_upgrade {} runs `kit upgrade` and queues its branch
+# as a Repo change (it lands at a safe point through the game's hooks; nothing is pushed)
+KIT_KINDS = ("kit_status", "kit_upgrade")
+# v0.181.374 (replayset.py): the Quality tab's replay set, an admin's. replay {op: collect |
+# start | stop | case | label, ...}: start {mode review|build|checks, now {persona, rules?}, new {...}}
+# (checks: new {judge?}); case {case_id, state on|off}; label {run_id, case_id, n, label yes|no}
+REPLAY_KINDS = ("replay",)
+REPLAY_FEATURE = "replay_set"
+KIT_FEATURE = "kit"
+# v0.181.368: checks a repo change of a user who is not an admin (prep_queue.limited_problem)
+PREP_LIMITED_FEATURE = "prep_limited"
 
 
 class ControlChannel:
@@ -111,6 +129,13 @@ class ControlChannel:
         self.store = coordinator.store
         self.foundry = foundry or next((P.foundry for P in coordinator.projects.values()
                                         if P.foundry is not None), None)
+        # v0.181.354 (C-9): the router takes a Windows slot's Studio password stage and its
+        # confirms only from the key the coordinator heart-beats with: the slot pool posts them
+        # with this client (slot_pool.tick)
+        try:
+            coordinator.control_foundry = self.foundry
+        except Exception:                                         # noqa: BLE001
+            pass
         self.source_id = source_id or f"coordinator:{socket.gethostname()}"
         self.log = log
         self.clock = clock
@@ -124,6 +149,7 @@ class ControlChannel:
         # first poll, when this process runs a different build than the pause
         # recorded (see _resume_after_upgrade)
         self._startup_checked = False
+        self._asks: list = []            # v0.181.371: slot_ask orders being answered [(a, box)]
 
     # ------------------------------------------------------------------ loop
 
@@ -157,8 +183,13 @@ class ControlChannel:
             except Exception as e:                               # noqa: BLE001
                 self.log(f"control: {a.get('action_id')}: {type(e).__name__}: {e}")
                 self._report(a, "failed", f"coordinator error: {type(e).__name__}: {e}"[:500])
+        self._report_asks()
         self.report_messages()
         self._publish_memory()
+        try:
+            SP.retry_queued(self.c, self._report)        # v0.181.336: queued slot releases
+        except Exception as e:                           # noqa: BLE001
+            self.log(f"control: queued slot releases: {type(e).__name__}: {e}")
 
     def _memory_on(self) -> bool:
         mem = getattr(self.c, "memory", None)
@@ -282,7 +313,7 @@ class ControlChannel:
                                            "decision_answer", "build_rerun",
                                            *PROJECT_KINDS, *ASSISTANT_KINDS,
                                            *TRACK_KINDS, *QUEUE_KINDS, *PREP_KINDS,
-                                           *ORDER_KINDS,
+                                           *ORDER_KINDS, *SP.KINDS, *EDITS_KINDS, *KIT_KINDS, *REPLAY_KINDS,
                                            *(LEAD_KINDS if lead_on else ()),
                                            *(MEMORY_KINDS if mem_on else ()),
                                            *(PLAYBOOK_KINDS if pb_on else ())]}},
@@ -295,7 +326,11 @@ class ControlChannel:
                 "features": (["decision_answer", "lifecycle"] if self._lifecycle_on() else
                              ["decision_answer"] if lead_on else [])
                 + ["project_pause", "tracks", TRACK_LANES_FEATURE, "queue", "prep_queue",
-                   "build_rerun", "orders"]
+                   "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE, SP.ASK_FEATURE,
+                   "studio_edits", KIT_FEATURE, REPLAY_FEATURE, PREP_LIMITED_FEATURE, SP.STUDIO_RESET_FEATURE,
+                   # v0.181.354 (D62): a Windows slot's change of user resets both profiles
+                   # (the router moves a Windows slot to another user only with it)
+                   SP.PROFILE_RESET_FEATURE]
                 + (["lead_manager"] if lead_on else [])
                 + (["project_memory"] if mem_on else [])
                 + (["playbook"] if pb_on else []),
@@ -308,8 +343,20 @@ class ControlChannel:
                 # (Automation -> Orders)
                 "orders": self._orders_status(),
                 "watch_log": self._watch_log(),
+                # v0.181.308: slots moved here and their reseed (Access → Machines)
+                "slot_pool": SP.status(self.store, self.c.projects),
+                # v0.181.337: slots a gate holds or a track is bound to (Access → Machines)
+                "slot_use": SP.use(self.c),
+                # v0.181.327: Studio hand edits waiting for the owner's answer (the Inbox)
+                "studio_edits": self._studio_edits_status(),
+                # v0.181.371: when each project was last pushed (the LAN copy syncs then)
+                "pushes": self._pushes(),
+                # v0.181.367: what the settings page says about a game's place ids
+                "games": self._games_status(),
                 # the status board per project (Automation -> Status)
                 "board": self._board_status(),
+                # the Quality page's measures per project (quality.py; {on: false} while off)
+                "quality": self._quality_status(),
                 # 2026-10-27: the project checks running in the background (verify /
                 # closeout), per check, for the control center's activity view
                 "checks": self._checks_running(),
@@ -348,7 +395,8 @@ class ControlChannel:
         self.log(f"control: the router answers again after {back['down_s']} s; checking every "
                  f"live session")
 
-    def _report(self, a: dict, status: str, detail: str, result: Optional[dict] = None) -> None:
+    def _report(self, a: dict, status: str, detail: str, result: Optional[dict] = None) -> bool:
+        """Record and send the outcome; False when Foundry could not be told (v0.181.336)."""
         key = f"control:{a['action_id']}"
         if status in ("applied", "rejected", "failed"):
             self.store.op_update(key, "done", {"status": status, "detail": detail,
@@ -362,6 +410,8 @@ class ControlChannel:
             # Foundry offers the claimed action again after a minute; the op key
             # makes the second pass report the stored outcome, not redo it.
             self.log(f"control: could not report {a['action_id']} {status}: {e}")
+            return False
+        return True
 
     # ------------------------------------------------------------------ actions
 
@@ -402,6 +452,14 @@ class ControlChannel:
             return self._prep_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in ORDER_KINDS:
             return self._order_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in SP.KINDS:
+            return self._slot_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in EDITS_KINDS:
+            return self._edits_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in KIT_KINDS:
+            return self._kit_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in REPLAY_KINDS:
+            return self._replay_action(a, f"{a.get('actor') or 'operator'} (control center)")
         t = self.store.task(pid, tid)
         if not t:
             return self._report(a, "rejected", f"{pid}/{tid} is not on this coordinator's queue")
@@ -486,7 +544,27 @@ class ControlChannel:
         st["slots"] = {
             sid: {"lanes": s.get("lanes") is True, "os": str(s.get("os") or "linux"),
                   "studio": str(s.get("studio") or "container"),
-                  **{k: (kept.get(sid) or {})[k] for k in ("disk_pct", "foundry", "behind")
+                  **{k: (kept.get(sid) or {})[k] for k in ("disk_pct", "free_gb", "total_gb",
+                                                           "disk_at", "foundry", "behind",
+                                                           "image", "image_created",
+                                                           "image_pending", "specs",
+                                                           "account",
+                                                           # v0.181.349 (D49 W4): a Windows slot's
+                                                           "studio_version", "scripts",
+                                                           "scripts_behind", "status_at",
+                                                           "status_stale",
+                                                           # v0.181.352 (D64)
+                                                           "relay_tools",
+                                                           # v0.181.355 (slot upgrade): its
+                                                           # upgrade {state, at, rc, to, last}
+                                                           "upgrade",
+                                                           # v0.181.351: its lanes account's
+                                                           # check, and why it takes no work
+                                                           "lanes_check", "lanes_account",
+                                                           "lanes_refused",
+                                                           # v0.181.354 (D64): studio_sync
+                                                           # manual on a Windows slot
+                                                           "sync_refused")
                      if (kept.get(sid) or {}).get(k) is not None}}
             for sid, s in sorted(conf.items())}
         try:
@@ -494,6 +572,13 @@ class ControlChannel:
             st["remote_lanes"] = auto_get(P, "remote_lanes") is True
         except Exception:                                         # noqa: BLE001
             st["remote_lanes"] = False
+        try:
+            from .tracks import folders              # v0.181.414: the router's Storage page
+            v = folders.view(self.store, tm.main_of(P))
+            if v:
+                st["cleanup"] = [v]
+        except Exception:                                         # noqa: BLE001
+            pass
         raw = getattr(P.profile, "raw", None) or {}
         st["client_kind"] = str(((raw.get("client") or {}) if isinstance(raw, dict) else {})
                                 .get("kind") or "kilo")
@@ -501,9 +586,15 @@ class ControlChannel:
             import shutil
             du = shutil.disk_usage(str(P.profile.workspace))
             st["junction"] = {"disk_pct": round(du.used * 100 / du.total) if du.total else None,
-                              "free_gb": round(du.free / 2 ** 30, 1)}
+                              "free_gb": round(du.free / 2 ** 30, 1),
+                              "total_gb": round(du.total / 2 ** 30, 1)}
         except Exception:                                         # noqa: BLE001
             st["junction"] = {}
+        try:
+            from . import full_copy                  # v0.181.379: Fleet names the full copy
+            st["junction"]["copy"] = full_copy.view(self.store, P)
+        except Exception:                                         # noqa: BLE001
+            pass
         return st
 
     def _start_plan_on_slots(self, tm, P, plan_id: str, names, slots: dict, actor: str) -> list:
@@ -576,6 +667,9 @@ class ControlChannel:
                     {"tracks": [{k: r[k] for k in ("name", "state", "branch", "worktree",
                                                    "sprints", "needs")} for r in rows]})
             if kind == "track_stop":
+                if p.get("via") == "chat":
+                    from . import progress_limits
+                    progress_limits.track_waits(self.c, P.id, str(p.get("name") or ""))
                 r = tm.stop(P, str(p.get("name") or ""), actor, str(p.get("reason") or ""))
                 return self._report(a, "applied", f"track {r['name']} stopped",
                                     {"name": r["name"], "state": r["state"]})
@@ -635,12 +729,250 @@ class ControlChannel:
                 out[pid] = {"errors": {"board": f"{type(e).__name__}: {e}"[:200]}}
         return out
 
+    def _quality_status(self) -> dict:
+        from . import quality
+        return quality.status(self.c)
+
     def _watch_log(self) -> list:
         try:
             from . import watchlog
             return watchlog.tail(self.c, 60)
         except Exception:                                        # noqa: BLE001
             return []
+
+    def _pushes(self) -> dict:
+        """Never raises: a heartbeat without it only makes the LAN copy wait for its interval."""
+        try:
+            from .adapters.git import PUSHES
+            seen = dict(PUSHES)
+            return {pid: dict(seen[w]) for pid, w in
+                    ((pid, str(P.profile.workspace)) for pid, P in sorted(self.c.projects.items()))
+                    if w in seen}
+        except Exception as e:                                   # noqa: BLE001
+            self.log(f"control: the pushes could not be read: {type(e).__name__}: {e}")
+            return {}
+
+    def _games_status(self) -> dict:
+        """Per Roblox project: what its settings and its checkout's game.toml say about its
+        TEST and LIVE place ids (place_rule.notes). It also keeps the ids beside the checkout
+        for the runner (place_rule.keep). One project failing never blanks the others."""
+        from foundry_automation.roblox_settings import has_table
+        out: dict = {}
+        for pid, P in sorted(self.c.projects.items()):
+            try:
+                if not has_table(P.profile):
+                    continue
+                from .projects.roblox import place_rule as PR
+                PR.keep(P.profile)
+                out[pid] = {"place_notes": [x[:500] for x in (PR.notes(P.profile) or [])[:8]]}
+            except Exception as e:                                # noqa: BLE001
+                out[pid] = {"place_notes": [], "error": type(e).__name__}
+            if pid in out:                       # v0.181.371: the game card's kit version
+                try:
+                    from .kit_upgrade import version_on_disk
+                    out[pid]["kit"] = version_on_disk(P.profile.workspace)
+                except Exception:                                # noqa: BLE001 (not known)
+                    pass
+        return out
+
+    def _studio_edits_status(self) -> dict:
+        """Per project, on its own: one project's record failing never blanks the others."""
+        from . import studio_edits as SE
+        out: dict = {}
+        for pid, P in sorted(self.c.projects.items()):
+            try:
+                SE.settle(self.c, P)            # a landed (or failed) answer closes (or reopens)
+                SE.notice(self.c, P, SE.items_for(P))
+                SE.refused_notice(self.c, P)    # v0.181.336: refused hand-backs
+                out.update(SE.status({pid: P}))
+            except Exception as e:                                # noqa: BLE001
+                out[pid] = {"items": [], "error": f"the record cannot be read ({e})"[:200]}
+        return out
+
+    def _kit_action(self, a, actor):
+        """kit_status / kit_upgrade {} on the project's checkout (kit_upgrade.py). The
+        report's lines go back in the result; an upgrade's branch is queued as a Repo change
+        by this actor. A game made without the kit (no kit lock) is rejected with the reason."""
+        import types
+        from . import kit_upgrade
+        from . import prep_queue
+        P = self.c.projects.get(a.get("project_id") or "")
+        if P is None:
+            return self._report(a, "rejected", "unknown project")
+        lines: list = []
+        got: dict = {}
+        if a["kind"] == "kit_upgrade":
+            # one kit upgrade at a time: a second branch would fail once the first lands and
+            # hold back the Repo changes after it
+            try:
+                open_ = [e for e in prep_queue.entries(self.store, P.id)
+                         if e.get("kind") == "branch" and e.get("status") in ("pending", "failed")
+                         and str(e.get("source") or "").startswith("kit/upgrade-")]
+            except Exception as e:                               # noqa: BLE001
+                return self._report(a, "failed", f"kit upgrade: the Repo changes cannot be "
+                                                 f"read ({type(e).__name__})")
+            if open_:
+                e = open_[0]
+                return self._report(a, "rejected", (
+                    f"kit upgrade: Repo change {e['id']} ({e.get('source')}) is still "
+                    f"{e.get('status')}; let it land, or remove it (Automation -> Repo "
+                    "changes), then upgrade again")[:500])
+            # the branch is cut from HEAD: only while the checkout is quiet and HEAD holds
+            # nothing the remote lacks (a sprint's unlanded commits would ride along)
+            try:
+                ok, why = prep_queue.safe_point(self.c, P)
+            except Exception as e:                               # noqa: BLE001
+                ok, why = False, f"the checkout cannot be checked ({type(e).__name__})"
+            if not ok:
+                return self._report(a, "rejected", f"kit upgrade: not now: {why}; try again "
+                                                   "once that clears"[:500])
+            r = prep_queue._git(P.profile.workspace, "rev-list", "--count", "@{u}..HEAD",
+                                timeout=60, env={"LC_ALL": "C", "LANGUAGE": "C"})
+            ahead = r.stdout.strip() if r.returncode == 0 else ""
+            if r.returncode != 0 and "no upstream configured" not in (r.stderr or ""):
+                # only a branch with no upstream skips this check, never a git error
+                return self._report(a, "rejected", (
+                    "kit upgrade: not now: cannot tell whether HEAD holds commits the remote "
+                    f"lacks: {(r.stderr or '').strip()[:300] or 'git rev-list failed'}")[:500])
+            if ahead.isdigit() and int(ahead) > 0:
+                return self._report(a, "rejected", (
+                    f"kit upgrade: not now: HEAD has {ahead} commit(s) the remote does not "
+                    "have yet; upgrade once they are pushed")[:500])
+
+        def queue(branch, msg, body):
+            x = prep_queue.add(self.c, P.id, "branch", msg, source=branch, body=body,
+                               actor=actor)
+            got["id"] = x["id"]
+            return x["id"]
+        try:
+            rc = kit_upgrade.run(types.SimpleNamespace(
+                repo=P.profile.workspace, kitcmd="status" if a["kind"] == "kit_status"
+                else "upgrade", kit_dir=""), out=lines.append, queue=queue)
+        except Exception as e:                                   # noqa: BLE001
+            return self._report(a, "failed", f"kit {a['kind'][4:]}: {type(e).__name__}: "
+                                             f"{e}"[:500])
+        lines = [str(x)[:300] for x in lines][-60:]
+        self.store.event(P.id, "", a["kind"], detail={
+            "actor": actor, "rc": rc, "queued": got.get("id") or "", "lines": lines[-12:]})
+        # the status's first line sums it up; an upgrade's last KIT line says what happened
+        last = next((x for x in reversed(lines) if x.startswith("KIT ")), "") if \
+            a["kind"] == "kit_upgrade" or rc != 0 else ""
+        last = last or (lines[0] if lines else "")
+        res = {"lines": lines, "queued": got.get("id") or ""}
+        if rc != 0:
+            return self._report(a, "rejected", last[:500] or "kit: not done", res)
+        return self._report(a, "applied", (last or "kit: done")[:500], res)
+
+    def _replay_action(self, a, actor):
+        """replay {op, ...} (replayset.py)."""
+        from . import quality, replayset
+        P, p = self.c.projects.get(a.get("project_id") or ""), a.get("payload") or {}
+        if P is None:
+            return self._report(a, "rejected", "unknown project")
+        side = lambda k: p.get(k) if isinstance(p.get(k), dict) else {}      # noqa: E731
+        try:
+            if not replayset.on(P):
+                raise ValueError(f"the replay set is off for this project (Settings, {replayset.SETTING})")
+            op = str(p.get("op") or "")
+            if op == "collect":
+                said = replayset.collect(self.c, P)
+            elif op == "start":
+                said = replayset.start(self.c, P, str(p.get("mode") or "review"), side("now"), side("new"), actor)
+            elif op == "stop":
+                said = replayset.stop(self.c, P, f"stopped by {actor}")
+            elif op == "case":
+                said = replayset.set_case(self.c, P, str(p.get("case_id") or ""), str(p.get("state") or ""))
+            elif op == "label":
+                said = replayset.set_label(self.c, P, str(p.get("run_id") or ""), str(p.get("case_id") or ""),
+                                           p.get("n"), str(p.get("label") or ""))
+            else:
+                raise ValueError(f"unknown op {op!r}")
+        except ValueError as e:
+            return self._report(a, "rejected", str(e)[:500])
+        quality._mem(self.c).pop(("replay", P.id), None)         # the page shows it with the next heartbeat
+        return self._report(a, "applied", said[:500])
+
+    def _edits_action(self, a, actor):
+        """studio_edits_answer {id, choice accept|merge|discard, confirm: [paths]}
+        (studio_edits.py; plan 11 R2, D25)."""
+        from . import studio_edits as SE
+        from . import prep_queue
+        P = self.c.projects.get(a.get("project_id") or "")
+        if P is None:
+            return self._report(a, "rejected", "unknown project")
+        p = a.get("payload") or {}
+        try:
+            done = SE.answer(self.c, P, str(p.get("id") or ""), str(p.get("choice") or ""),
+                             confirm=p.get("confirm"), actor=actor)
+        except (SE.EditsError, prep_queue.PrepError, OSError, ValueError, TimeoutError) as e:
+            return self._report(a, "rejected", str(e)[:500])
+        return self._report(a, "applied", done[:500], {"id": p.get("id"), "choice": p.get("choice")})
+
+    def _report_asks(self) -> None:
+        """v0.181.371: the slot hosts' answers (the ssh ran in a thread, never in the tick)."""
+        for x in list(self._asks):
+            a, box, th = x
+            if th.is_alive():
+                continue
+            r = box.get("r") or {"state": "unknown", "why": box.get("error") or "no answer"}
+            told = self._report(a, "applied", f"{r['state']}: {r['why']}"[:500], r)
+            box["told"] = int(box.get("told") or 0) + 1
+            if told or box["told"] >= 5:     # an answer Foundry did not get is sent again
+                self._asks.remove(x)
+
+    def _slot_ask(self, a, p) -> None:
+        """slot_ask {slot: {id, host, container, os, foundry_host_dir}}: is this slot (another
+        project's, whose coordinator is offline) in use? Only asks its host; for the router's
+        Force move (slot_pool.ask_host)."""
+        import threading
+        slot, box = p.get("slot"), {}
+        if not isinstance(slot, dict):
+            return self._report(a, "rejected", "no slot was named")
+
+        def ask():
+            try:
+                box["r"] = SP.ask_host(slot)
+            except Exception as e:                               # noqa: BLE001
+                box["error"] = f"{type(e).__name__}: {e}"[:300]
+        th = threading.Thread(target=ask, name="slot-ask", daemon=True)
+        self._asks.append((a, box, th))
+        th.start()
+        self._report(a, "queued", "asking the slot's host")
+
+    def _slot_action(self, a, actor):
+        """slot_release {slot, to?}: the router's slot pool moves the slot to another project
+        once this coordinator lets it go; slot_assigned {slot, from?}: it arrived here
+        (slot_pool.py; plan 8.2)."""
+        P = self.c.projects.get(a.get("project_id") or "")
+        p = a.get("payload") or {}
+        if a["kind"] == "slot_ask":
+            return self._slot_ask(a, p)
+        try:
+            if a["kind"] == "slot_assigned":
+                r = SP.assigned(self.c, P, str(p.get("slot") or ""), actor,
+                                from_project=str(p.get("from") or ""),
+                                reseed=bool(p.get("reseed")), retry=bool(p.get("retry")),
+                                accept=bool(p.get("accept")),
+                                signin=p if p.get("signin_id") else None)
+                return self._report(a, "applied", r["detail"][:500],
+                                    {"slot": str(p.get("slot") or "")})
+            r = SP.release(self.c, P, str(p.get("slot") or ""), actor,
+                           to_project=str(p.get("to") or ""))
+        except SP.SlotPoolError as e:
+            if a["kind"] == "slot_release" and SP.queueable(str(e)):
+                # v0.181.336 (gap audit): a lock, a running gate or a reseed holds the slot:
+                # the release waits for it (poll tries again); unfinished track work and
+                # main_slot (the owner's to change) go back at once
+                SP.queue_release(self.c.store, P.id, str(p.get("slot") or ""), a, actor, str(e))
+                return self._report(a, "queued", (
+                    f"waiting: {e}. Released as soon as that clears (refused after "
+                    f"{int(SP.RELEASE_QUEUE_MAX_S // 3600)} h)")[:500])
+            return self._report(a, "rejected", str(e)[:500])
+        except Exception as e:                                   # noqa: BLE001
+            return self._report(a, "failed", f"{type(e).__name__}: {e}"[:500])
+        return self._report(a, "applied", r["detail"][:500],
+                            {"slot": str(p.get("slot") or ""), "unbound": r["unbound"],
+                             "already": r["already"]})
 
     def _order_action(self, a, actor):
         """order_add / order_cancel (orders.py) and extend_time (engine.extend_time)."""
@@ -663,16 +995,17 @@ class ControlChannel:
                                     f"{O.describe(o)}", {"order_id": o["order_id"],
                                                          "order": O.describe(o)})
             if kind == "order_cancel":
+                old = O.get(self.store, str(p.get("order_id") or ""))
+                if old and old["project_id"] != pid:       # before it is cancelled, not after
+                    return self._report(a, "rejected", "that order belongs to another project")
                 o = O.cancel(self.c, str(p.get("order_id") or ""), by=actor,
                              why=str(p.get("why") or ""))
-                if o["project_id"] != pid:
-                    return self._report(a, "rejected", "that order belongs to another project")
                 return self._report(a, "applied", f"{o['order_id']} {o['status']}: {o['result']}",
                                     {"order_id": o["order_id"], "status": o["status"]})
             if kind == "extend_time":
                 out = self.c.extend_time(pid, str(p.get("task") or a.get("task_id") or ""),
                                          int(p.get("minutes") or 0), actor=actor,
-                                         note=str(p.get("note") or ""))
+                                         note=str(p.get("note") or ""), channel="control")
                 return self._report(a, "applied", f"{out['minutes']} more minutes; its own limit "
                                     f"is now {out['limit']} active minutes", out)
         except (O.OrderError, ValueError, KeyError) as e:
@@ -706,7 +1039,8 @@ class ControlChannel:
                            hold_minutes=int(p.get("hold_minutes") or 0),
                            paths=list(p.get("paths") or []), command=str(p.get("command") or ""),
                            patch_text=str(p.get("patch_text") or ""),
-                           position=int(p.get("position") or 0), actor=actor)
+                           position=int(p.get("position") or 0), actor=actor,
+                           limited=p.get("limited") is True)
                 return self._report(a, "applied", f"queued {e['id']} at position {e['ord']}",
                                     {"id": e["id"], "order": e["ord"]})
             if kind == "prep_remove":
@@ -1065,6 +1399,11 @@ class ControlChannel:
     def _do_cancel(self, a, t, actor):
         if t["state"] in S.TERMINAL:
             return self._report(a, "rejected", f"{a['task_id']} is {t['state']}")
+        from . import progress_limits
+        if (a.get("payload") or {}).get("via") == "chat" and \
+                progress_limits.waits(self.c, a["project_id"], a["task_id"]):
+            return self._report(a, "rejected", f"{a['task_id']}: " + progress_limits.ONLY_YOU.format(
+                progress_limits.waits(self.c, a["project_id"], a["task_id"])))
         after = self.c.cancel(a["project_id"], a["task_id"],
                               (a.get("payload") or {}).get("reason") or "operator", actor=actor)
         return self._report(a, "applied", "cancelled; locks released", {"task_state": after["state"]})
@@ -1073,6 +1412,11 @@ class ControlChannel:
         if t["state"] not in (S.BLOCKED, S.FAILED):
             return self._report(a, "rejected", f"{a['task_id']} is {t['state']}")
         p = a.get("payload") or {}
+        from . import progress_limits
+        if p.get("via") == "chat" and progress_limits.waits(self.c, a["project_id"], a["task_id"]):
+            return self._report(a, "rejected", f"{a['task_id']}: " + progress_limits.ONLY_YOU.format(
+                progress_limits.waits(self.c, a["project_id"], a["task_id"])))
+        progress_limits.owner_unblocked(self.c, a["project_id"], a["task_id"], actor, "control")
         after = self.c.unblock(a["project_id"], a["task_id"], p.get("resolution") or "",
                                reset_attempts=bool(p.get("reset_attempts")), actor=actor)
         return self._report(a, "applied", "back to READY", {"task_state": after["state"]})
@@ -1090,6 +1434,15 @@ class ControlChannel:
         did = str(p.get("decision_id") or "")
         if not did:
             return self._report(a, "rejected", "no decision_id given")
+        from . import progress_limits
+        if p.get("via") == "chat" and (self.c.obligations.decision(did) or {}).get("kind") == progress_limits.KIND:
+            return self._report(a, "rejected", f"{a['task_id']}: " + progress_limits.ONLY_YOU.format(did),
+                                {"decision_id": did})
+        from . import checks_lock
+        if p.get("via") == "chat" and checks_lock.is_mine(self.c.obligations.decision(did) or {}):
+            # its question holds a session's own words: never answered by a chat for the owner
+            return self._report(a, "rejected", f"{a['task_id']}: " + checks_lock.ONLY_YOU.format(did),
+                                {"decision_id": did})
         try:
             res = self.c.decision_answer(a["project_id"], a["task_id"], did,
                                          p.get("answer"), option=p.get("option") or "",

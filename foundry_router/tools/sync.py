@@ -18,9 +18,11 @@ tool (web UI); persisted in tool_overrides so it survives future syncs.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
-from dataclasses import dataclass, field
+from types import SimpleNamespace
+from dataclasses import dataclass
 from typing import Optional
 
 from ..db import Database
@@ -28,6 +30,7 @@ from ..registry.models_db import ModelRegistry
 from .mcp_client import MCPManager
 
 log = logging.getLogger(__name__)
+TAKEN_KV = "tools.taken_names"          # ToolRegistry._taken_names()
 
 
 @dataclass
@@ -256,6 +259,8 @@ class ToolRegistry:
         # by refresh_notes(); main.py sets it. The server's own text is kept so a
         # changed or removed note is applied without a sync.
         self.notes_source = None
+        # mcp_tool_mode "core": () -> media.core_tools (main.py sets it; None = the default list)
+        self.core_source = None
         self._mcp_base: dict[str, str] = {}
 
     # -- tool notes (v0.181.269) --------------------------------------------------
@@ -299,6 +304,11 @@ class ToolRegistry:
         if t is None and name == _status_tool_name():
             from ..tool_media import status_tooldef     # Foundry-owned, never synced
             return status_tooldef()
+        if t is None:
+            from .. import media_job_tool               # Foundry-owned, never synced
+            if name == media_job_tool.TOOL:
+                return media_job_tool.tooldef(media_job_tool.conversation_jobs(
+                    SimpleNamespace(db=self.db)) or [{"job_id": "", "tool": ""}])
         if t is None:
             from ..tool_finder import tooldef as finder_tooldef   # Foundry-owned, never synced
             f = finder_tooldef(name)
@@ -360,6 +370,17 @@ class ToolRegistry:
         if out and self._has_long_running(out):
             from ..tool_media import status_tooldef
             out.append(status_tooldef())
+        # mcp_tool_mode "core": a Media_Gen server's tools are cut to media.core_tools (a
+        # small model picks worse from a long list); other servers' tools are as granted
+        from .. import tool_finder
+        if tool_finder.mode(persona) == "core":
+            core = self.core_source() if callable(self.core_source) else None
+            out = tool_finder.core_filter(out, core)
+        # persona switch media_job_tool: Media_Gen's job tools become check_media_job, which
+        # takes only the job ids this conversation got (media_job_tool.py)
+        from .. import media_job_tool
+        if media_job_tool.enabled(persona):
+            out = media_job_tool.apply(SimpleNamespace(db=self.db), persona, out)
         return out
 
     def _report_missing_scoped(self, persona: Optional[dict],
@@ -462,6 +483,18 @@ class ToolRegistry:
         return {r["tool_name"] for r in
                 self.db.query("SELECT tool_name FROM tool_overrides WHERE disabled=1")}
 
+    def _taken_names(self) -> dict[str, dict[str, str]]:
+        """{server: {tool: the server that has the plain name}}, from earlier syncs, without
+        those whose other server is no longer configured."""
+        try:
+            known = json.loads(self.db.kv_get(TAKEN_KV) or "{}")
+        except ValueError:
+            known = {}
+        there = getattr(self.mcp, "servers", None)
+        return {s: kept for s, names in known.items()
+                if (kept := {n: o for n, o in names.items()
+                             if there is None or not o or o in there})}
+
     # -- the sync itself ---------------------------------------------------------------
 
     async def sync(self, pool) -> dict:
@@ -503,10 +536,18 @@ class ToolRegistry:
             manifests = await self.mcp.list_all()
             notes = self._notes()
             new_base: dict[str, str] = {}
+            taken = self._taken_names()
+            before = {s: dict(v) for s, v in taken.items()}
             for server, tools in manifests.items():
                 for t in tools:
                     name = t["name"]
                     if name in new_tools:
+                        # remembered: this tool keeps its longer name while the other server is
+                        # silent, or its override and its grants would be read under another name
+                        if new_tools[name].server != server:
+                            taken.setdefault(server, {})[name] = new_tools[name].server or ""
+                        name = f"{server}_{name}"
+                    elif name in taken.get(server, {}):
                         name = f"{server}_{name}"
                     base = f"[MCP:{server}] {t['description']}"
                     new_base[name] = base
@@ -519,6 +560,9 @@ class ToolRegistry:
                         read_only=t.get("read_only"),
                         destructive=t.get("destructive"),
                         annotations=t.get("annotations"))
+
+            if taken != before:
+                self.db.kv_set(TAKEN_KV, json.dumps(taken))
 
             # 4: diff for the log, then swap atomically
             added = sorted(set(new_tools) - set(self.tools))

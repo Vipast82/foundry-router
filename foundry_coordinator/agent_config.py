@@ -20,6 +20,11 @@ What the file always holds, and doctor / preflight check:
                             server's environment ({env:FOUNDRY_KEY_OPENCODE}), never written
   subagent_depth 1          (2.x: experimental.subagent_depth) helpers start no helpers
   snapshot false            no snapshot question to a person
+  automations false         (2.x, v0.181.298) OpenCode 2.4.0 runs automations (timer, cron,
+                            MCP event) unless this is false; they would start sessions the
+                            coordinator never sees. Left out for a server known to be older
+                            than 2.4.0, where the key does not exist (opt-in flag) and the
+                            config allows no unknown top-level key
   agent stubs               every agent the role rules name, so regenerate can fill their
                             permission blocks (it never creates agents)
   mcp                       the remote servers the coordinator switches per sprint
@@ -87,7 +92,8 @@ def _agent_names(role_rules: Optional[dict]) -> list[str]:
 
 def opencode_config(*, provider: dict, implementer: str, dialect: str = "oc2",
                     role_rules: Optional[dict] = None, default_agent: str = "build",
-                    subagents: tuple = (), instructions: tuple = ()) -> dict:
+                    subagents: tuple = (), instructions: tuple = (),
+                    opencode_version: str = "") -> dict:
     """The config object (see the module docstring for why each key is there)."""
     if dialect not in AB.DIALECTS:
         raise AgentConfigError(f"dialect must be one of {AB.DIALECTS}")
@@ -101,6 +107,8 @@ def opencode_config(*, provider: dict, implementer: str, dialect: str = "oc2",
         cfg["small_model"] = model
     cfg["default_agent"] = default_agent
     cfg["snapshot"] = False
+    if dialect == "oc2" and AB.automations_default_on(opencode_version):
+        cfg["automations"] = False
     if dialect == "oc2":
         cfg["experimental"] = {"subagent_depth": 1}
     else:
@@ -179,10 +187,28 @@ def target_path(profile) -> str:
     return kilo_path(profile)
 
 
+def installed_version() -> str:
+    """`opencode --version` on this machine ('' when it is not installed or does not answer)."""
+    import shutil
+    import subprocess
+    exe = next((shutil.which(b) for b in AB.OPENCODE.binaries if shutil.which(b)), None)
+    if not exe:
+        return ""
+    try:
+        r = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=15,
+                           encoding="utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (r.stdout or "").strip() if r.returncode == 0 else ""
+
+
 def write(profile, *, provider_from: str = "", dialect: str = "", apply: bool = False,
-          role_rules: Optional[dict] = None, mcp_from: Optional[str] = None) -> dict:
+          role_rules: Optional[dict] = None, mcp_from: Optional[str] = None,
+          opencode_version: Optional[str] = None) -> dict:
     """Build (and with apply, write) the project's opencode.jsonc. Refuses to overwrite an
-    existing file: after the first write the coordinator edits it in place."""
+    existing file: after the first write the coordinator edits it in place.
+    `opencode_version` (None = ask `opencode --version` here; '' = unknown) decides whether
+    "automations": false is written (2.4.0 and later, or unknown)."""
     client = getattr(profile, "client", None) or {}
     if client.get("kind") != "opencode":
         raise AgentConfigError(f"project {profile.id}: [client] kind is not opencode")
@@ -206,9 +232,11 @@ def write(profile, *, provider_from: str = "", dialect: str = "", apply: bool = 
     from . import skills_install
     helpers = (getattr(profile, "raw", None) or {}).get("helpers") or {}
     subs = tuple(x for x in (helpers.get("agent"),) if x)
+    if opencode_version is None:
+        opencode_version = installed_version()
     cfg = opencode_config(provider=prov, implementer=impl, dialect=dialect, role_rules=rules,
                           default_agent=str(client.get("agent") or AB.OPENCODE.default_agent),
-                          subagents=subs)
+                          subagents=subs, opencode_version=opencode_version or "")
     cfg["mcp"] = remote_mcp_blocks(mcp_from)
     # v0.181.256: Blender, Roblox Studio and foundry-media, listed switched off unless the
     # project's [automation] opencode_mcp_* switch is on
@@ -240,4 +268,5 @@ def write(profile, *, provider_from: str = "", dialect: str = "", apply: bool = 
 
 
 __all__ = ["AgentConfigError", "provider_block", "opencode_config", "write", "target_path",
+           "installed_version",
            "remote_mcp_blocks", "local_mcp_blocks", "local_mcp_allowed"]

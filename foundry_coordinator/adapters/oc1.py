@@ -39,9 +39,9 @@ import urllib.parse
 import urllib.request
 from typing import Optional
 
-from foundry_automation.agent_backends import KILO
+from foundry_automation.agent_backends import KILO, TESTED_VERSIONS, tested_version_check
 
-from .base import CodingClient, SessionState, parse_report
+from .base import CodingClient, SessionState, parse_report, sum_tokens
 from .denial import foundry_denial
 
 
@@ -157,11 +157,7 @@ class Oc1Client(CodingClient):
         hit = self._totals.get(key)
         if hit is not None and info.get("id"):
             return dict(hit)
-        tokens = {"input": 0, "output": 0}
-        for m in self.messages(session_id, directory):
-            t = ((m.get("info") or {}).get("tokens") or {})
-            tokens["input"] += int(t.get("input") or 0)
-            tokens["output"] += int(t.get("output") or 0)
+        tokens = sum_tokens(self.messages(session_id, directory))
         if len(self._totals) > 256:
             self._totals.clear()
         self._totals[key] = dict(tokens)
@@ -331,6 +327,10 @@ class Oc1Client(CodingClient):
         try:
             h = self.health()
             out.append(("PASS", self.serve_check, f"reachable, version {h.get('version')}"))
+            # v0.181.298: WARN when the server is not the version Foundry was piloted on
+            kind = getattr(self.spec, "kind", "")
+            if kind in TESTED_VERSIONS:
+                out.append(tested_version_check(kind, h.get("version")))
         except AgentServerError as e:
             return [("FAIL", self.serve_check, str(e))]
         try:

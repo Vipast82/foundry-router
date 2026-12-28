@@ -256,6 +256,11 @@ adding up across records, the same finding as the recall suite's ledgers.
 The suite is 39 cases: 24 look-ups and a 15-case tally ladder, with four
 cases at level 12 and two each at 13 and 14 so no tier rests on one case.
 
+Since v0.181.284 these are two suites: grounded (the 24 look-ups, one tier)
+and tally (the ladder). Together, with each tier weighted the same, the
+ladder was three quarters of grounded's score, and two missed tallies put
+qwen4-35b at 23.6 after 25 of 27 look-ups right.
+
 Found while calibrating, both first seen as Sonnet and Opus scoring exactly
 the same partial mark: a tally whose records shared ids, and a tally whose key
 counted more records than there were client names to write. A tally too big

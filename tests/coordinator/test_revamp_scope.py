@@ -125,18 +125,24 @@ def test_a_grant_is_judged_on_the_sprints_own_commits_when_others_changed_the_fi
     d["tree"]["Pt"] = {"$path": "tests/PT_1_check.lua"}               # another sprint's mount
     (root / "default.project.json").write_text(json.dumps(d, indent=2) + "\n")
     git(root, "commit", "-qam", "PT-1: mount the PT_1 check")
-    P = SimpleNamespace(ws=ws)
+    P = SimpleNamespace(ws=ws, id="g", profile=SimpleNamespace())
+    # PT-1's merge is on the coordinator's list (the rule: test_commit_owner_v368.py)
+    store = SimpleNamespace(sessions=lambda *a: [], q=lambda *a: [], task=lambda *a: None,
+                            tasks=lambda *a: [{"task_id": "PT-1",
+                                               "data": {"coord_commits": [ws.head()]}}])
+    pt1 = store.tasks()
+    store.tasks = lambda *a: pt1
     t = {"task_id": "T1", "data": {"scope_grants": [
         {"path": "default.project.json", "rule": "rojo_mapping_for_plan_files",
          "constraints": {"json_paths_in_plan": True}}]}}
     spec = SimpleNamespace(scope=["src/client/Hud.lua", "default.project.json"])
-    (res,) = SC.grant_checks(P, t, spec, base, ws.head())
+    (res,) = SC.grant_checks(P, t, spec, base, ws.head(), store)
     assert res.result == "PASS", res.detail
     # the sprint's own out-of-plan mapping still fails
     d["tree"]["Other"] = {"$path": "src/other.lua"}
     (root / "default.project.json").write_text(json.dumps(d, indent=2) + "\n")
     git(root, "commit", "-qam", "T1: map other")
-    (res,) = SC.grant_checks(P, t, spec, base, ws.head())
+    (res,) = SC.grant_checks(P, t, spec, base, ws.head(), store)
     assert res.result == "FAIL" and "src/other.lua" in res.detail
     assert "PT_1_check" not in res.detail
 

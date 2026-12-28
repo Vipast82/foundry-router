@@ -46,17 +46,21 @@ import os
 import re
 import secrets
 import shutil
-import signal
 import subprocess
 import sys
 import time
 from typing import Callable, Optional
 
+from . import gate_faults as GF
+from . import gate_results as GR
 from . import states as S
 from .adapters.base import evidence_dir
+from .adapters.git import GitError
 from .autoheal import pid_alive
 
 KEY = "studio_calls"
+UNDELIVERED = "studio_calls_undelivered"     # task data: a result that waits out a pause
+UNDELIVERED_MAX_S = 7 * 86400                # a result that cannot be sent is dropped after this
 GATE_DIR = ".plan/tmp/gate"
 PIPELINE_FILE = "calls_pipeline.json"
 ROUTER_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -78,6 +82,16 @@ MAX_GATE_FILES = 200
 PREFLIGHT_EVERY_S = 30.0
 PREFLIGHT_MAX_WAIT_S = 600.0
 PROJECT_MARKERS = ("PROJECT: not mapped in default.project.json", "PROJECT: Rojo cannot serve")
+# v0.181.336 (gap audit): the sprint's own files keep the gate from running: the session fixes
+# them (no Lead case). A broken tests/place_instances.json, or model files under test in
+# mcp_push. Instances missing from the place are the owner's (autoheal OWNER_SIGS), never these.
+OWN_FILE_MARKERS = PROJECT_MARKERS + (
+    "place_instances.json is not JSON", "place_instances.json needs an \"instances\" list",
+    "is not an instance path", "instances; at most", "UNCOMMITTED: the working tree has changes",
+    "cannot write model files, and these are under test",
+    # v0.181.370: the host half hit its time limit, most often a loop in a changed module or
+    # spec: the session is told which run hung (its last lines go along)
+    "It was stopped at its time limit: often a loop that never ends")
 
 
 def _task_scope(P, task_id: str) -> list:
@@ -99,6 +113,70 @@ def _in_scope(path: str, scope: list) -> bool:
                for e in scope)
 
 
+UNCOMMITTED_MARK = "UNCOMMITTED: the working tree has changes"
+FOREIGN_UNCOMMITTED = "UNCOMMITTED, not this sprint's: "
+CAN_RUN = "then the gate can run: "         # an owner's stop: the files stand after these words
+
+
+def uncommitted_paths(text: str) -> list:
+    """The paths an UNCOMMITTED stop names. A text cut short loses its last one: half a path
+    is no path."""
+    from .adapters.git import unquote
+    s = str(text or "")
+    i = s.find(UNCOMMITTED_MARK)
+    if i < 0:
+        return []
+    body, end, _ = s[i:].split("Studio shows them: ", 1)[-1].partition(". Commit the ones")
+    entries = body.split("; ")
+    paths = []
+    for ent in entries if end else entries[:-1]:
+        bits = ent.strip().split(None, 1)
+        if len(bits) == 2:
+            paths.append(unquote(bits[1].split(" -> ")[-1].strip()))
+    return [p for p in paths if p]
+
+
+def _allowed_by_rule(P, task_id: str, path: str) -> bool:
+    """The project's allow-list gives this path to the sprint (tests/GateRunner.lua's rows)."""
+    try:
+        from .scope import rule_for
+        return rule_for(P, task_id, path) is not None
+    except Exception:                                             # noqa: BLE001
+        return False
+
+
+def foreign_uncommitted(P, task_id: str, text: str) -> list:
+    """The paths of an UNCOMMITTED stop outside the task's own scope: the session is told to
+    leave those alone, so they are the owner's (v0.181.370). [] when there are none, or when the
+    scope is not known (the session is told, as before)."""
+    paths = uncommitted_paths(text)
+    scope = _task_scope(P, task_id) if paths else []
+    return [p for p in paths if scope and not _in_scope(p, scope)
+            and not _allowed_by_rule(P, task_id, p)]
+
+
+# said to a session whose Studio slot was given back when its run ended (_free_idle_slot)
+SLOT_FREED = ("\n\nThe Studio slot this run used is free for other lanes now, so it may be at "
+              "another sprint's commit when you next look. Do not take in-Studio steps on it by "
+              "hand: ask for the gate again (the same block), which takes the slot and puts it at "
+              "your HEAD.\n")
+
+
+def own_files_stop(P, task_id: str, text: str) -> bool:
+    """A stop over the sprint's own files, which its session fixes (no Lead case)."""
+    return any(m in str(text or "") for m in OWN_FILE_MARKERS) \
+        and not foreign_uncommitted(P, task_id, text)
+
+
+def owner_uncommitted(paths: list) -> str:
+    """The owner's stop for changes outside the sprint's files (autoheal OWNER_SIGS). What to do
+    stands before the paths: a long list may be cut on its way to the Inbox."""
+    return (FOREIGN_UNCOMMITTED + "the working tree has changes HEAD does not, outside the "
+            "sprint's files, and Studio shows them. The session leaves them alone. The owner "
+            "commits them or puts them back, " + CAN_RUN + ", ".join(paths[:8])
+            + (f" (+{len(paths) - 8} more)" if len(paths) > 8 else ""))
+
+
 def _studio_rank(path: str) -> int:
     """Order for the gate's -Files cap: Luau sources (what PRE-PLAY verifies in Studio)
     first, then the rest of src/ and tests/ and the project file, then everything else
@@ -112,7 +190,7 @@ def _studio_rank(path: str) -> int:
 # 2026-10-29 AS-P5: the frames a PASS run commits (v0.157.50) are its own outputs too;
 # without them each outputs commit made the gate look stale -> ~60 PASS runs in 35 min
 EXEMPT = ("docs/progress/{task}_*", "docs/memory/**", "docs/evidence/{task}/*.png",
-          "docs/evidence/{task}/*.jpg", "docs/evidence/{task}/*.jpeg")
+          "docs/evidence/{task}/*.jpg", "docs/evidence/{task}/*.jpeg", "docs/evidence/{task}/*.webp")
 _NO_WINDOW = _plat.NO_WINDOW
 
 
@@ -130,7 +208,8 @@ def settings(P) -> dict:
 
 
 def shared_lune_env(profile, state_dir: str) -> dict:
-    """{AU_LUNE_CACHE_DIR: <dir>} when BOTH [studio_calls] shared_lune_cache and
+    """{AU_LUNE_CACHE_DIR: <dir>} (a kit game: its <PREFIX>_LUNE_CACHE_DIR names, v0.181.304)
+    when BOTH [studio_calls] shared_lune_cache and
     shared_lune_cache_workstation are on, else {}. 2026-11-14 item 24b: run.luau keeps ONE entry
     per spec name, so one folder shared by the main checkout and every lane makes them overwrite
     each other; each worktree's own warm cache is better, so this is opt-in (default off).
@@ -145,7 +224,8 @@ def shared_lune_env(profile, state_dir: str) -> dict:
         os.makedirs(d, exist_ok=True)
     except OSError:
         return {}
-    return {"AU_LUNE_CACHE_DIR": d}
+    from foundry_automation.roblox_settings import env_names
+    return {n: d for n in env_names(profile, "LUNE_CACHE_DIR")}
 
 
 def split_ids(v) -> list:
@@ -276,19 +356,118 @@ def _module_cmd(mod: str) -> list:
 
 
 def _kill_tree(pid: int) -> None:
-    if _plat.is_windows():
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(pid))], capture_output=True,
-                       timeout=20, creationflags=_NO_WINDOW)
-    else:
-        try:
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
-        except OSError:
-            os.kill(pid, signal.SIGTERM)
+    _plat.term_tree(pid)
 
 
 def _sg():
     from .projects.animaluprising import studio_gate
     return studio_gate
+
+
+def _lock_file(P) -> str:
+    """The project's studio.lock (its adapter's lock folder: [roblox] lock_dir, AU_LOCK_DIR /
+    C:/Roblox/_scratch for AnimalUprising, <scratch>/<id> for a kit game); "" = the runner
+    module's own (v0.181.304: the coordinator no longer reads AU's lock for another game)."""
+    fn = getattr(getattr(P, "adapter", None), "_lock_dir", None)
+    if not callable(fn):
+        return ""
+    try:
+        return os.path.join(str(fn()), "studio.lock")
+    except Exception:                                             # noqa: BLE001
+        return ""
+
+
+def game_flags(P) -> list:
+    """The runner flags of the project's [roblox] game values (roblox_settings.runner_flags);
+    [] when none are set, so AU's commands are unchanged."""
+    try:
+        from foundry_automation.roblox_settings import runner_flags
+        return runner_flags(getattr(P, "profile", None))
+    except Exception:                                             # noqa: BLE001
+        return []
+
+
+ACCOUNT_STOP = "wrong Roblox account in Studio"     # projects/roblox/place_rule.ACCOUNT_START
+
+
+def slot_place_env(P, slot) -> dict:
+    """v0.181.367: the places a slot's gate may (never) use, for the runner inside the slot
+    (place_rule.ENV; `slots run` hands it on): the slot's own place, the project's LIVE and
+    never-publish ids. An environment value, because a runner older than this release refuses
+    a flag it does not know. {} when nothing is set, and for AnimalUprising until its own
+    settings hold an id (its gates stay as they were)."""
+    from foundry_automation import roblox_settings as RS
+    prof = getattr(P, "profile", None)
+    if not RS.is_kit(prof) and not RS.place_ids(prof):
+        return {}
+    text = RS.format_place_ids(RS.place_ids(prof, slot))
+    return {"FOUNDRY_GATE_PLACE_IDS": text} if text else {}
+
+
+def slot_account_env(P, slot) -> dict:
+    """v0.181.371 (plan 8.2 step 7): the Roblox user id the slot's settings record (written by
+    the router: a sign-in, or an admin's "Record account"), for the runner inside the slot.
+    {} when none is recorded: nothing is checked."""
+    from . import slot_pool as SP
+    rid = SP._rid((slot or {}).get("roblox_user"))
+    return {"FOUNDRY_GATE_ROBLOX_USER": str(rid)} if rid else {}
+
+
+def slot_history_env(c, P, slot) -> dict:
+    """v0.181.379: how far back the first push to a new slot goes, for the gate's own process, which
+    has no store. An environment value as above."""
+    from .slotkeep import history_from
+    return {"FOUNDRY_SLOT_HISTORY_FROM": str(int(history_from(c, P)))} if str((slot or {}).get("host") or "").strip() else {}
+
+
+def slot_tools_env(P, slot) -> dict:
+    """v0.181.388: the tool sources the owner allows on the slots, for the gate's own process
+    (slots.TOOLS_ENV). Nothing when the project names none."""
+    from . import slots as SL
+    from .automation import get as auto_get
+    try:
+        words = SL.tool_sources(auto_get(P, "slot_tool_sources"))
+    except Exception:                                             # noqa: BLE001
+        words = ""
+    return {SL.TOOLS_ENV: words} if words and slot is not None else {}
+
+
+def slot_evidence_env(P, slot) -> dict:
+    """v0.181.389: "out" for a project whose slot clean-up leaves old evidence out of the slot's
+    checkout ([automation] slot_cleanup_evidence), for the gate's own process. Without it the
+    gate makes a thinned checkout whole before it runs."""
+    from . import slots as SL
+    from .automation import get as auto_get
+    try:
+        out = bool(auto_get(P, "slot_cleanup_evidence"))
+    except Exception:                                             # noqa: BLE001
+        out = False
+    return {SL.EVIDENCE_ENV: "out"} if out and slot is not None else {}
+
+
+def _flags_of(a) -> list:
+    """The pipeline's --game-flags (a JSON list) as runner arguments."""
+    raw = str(getattr(a, "game_flags", "") or "")
+    if not raw:
+        return []
+    try:
+        v = json.loads(raw)
+    except ValueError:
+        return []
+    return [str(x) for x in v] if isinstance(v, list) else []
+
+
+def _apply_flags(repo: str, flags: list) -> None:
+    """Give this pipeline process's own runner module the same game values as the runner it
+    starts (its lock helpers run in-process). Nothing to do without flags."""
+    if not flags:
+        return
+    ap = argparse.ArgumentParser(add_help=False)
+    for f in ("--env-prefix", "--devices", "--run-last", "--evidence-folder", "--lock-dir",
+              "--place-ids"):
+        ap.add_argument(f, default=None)
+    ns, _ = ap.parse_known_args(flags)
+    _sg().configure_from(repo, ns)
 
 
 # 2026-11-13 BOT-1 / TT-1: a bot match plays on in Studio after the session that started it
@@ -348,6 +527,22 @@ def playtest_keeps_lock(c, P, tid: str, line: str) -> bool:
 # Runs detached (its own process group): host half -> calls -> -Finish. It writes
 # .plan/tmp/gate/<ID>/calls_pipeline.json (phase per step; `done` with the result).
 
+_STEP: dict = {}           # the step run_step is waiting on (its pid), for _end_with_step
+
+
+def _end_with_step(signum, frame) -> None:
+    """SIGTERM to the pipeline (POSIX: the coordinator's stop of a cancelled or timed-out gate)
+    ends the running step's group too. Each step runs in a session of its own, which the
+    pipeline's stop does not reach (Windows' taskkill /T follows the tree; v0.181.364)."""
+    pid = _STEP.get("pid")
+    if pid:
+        try:
+            _kill_tree(pid)
+        except OSError:
+            pass
+    raise SystemExit(128 + int(signum))
+
+
 def run_step(cmd: list, cwd: str, timeout: float, env: Optional[dict] = None) -> tuple:
     """(rc, output) of one step; on timeout the whole process tree is killed (rc 124)."""
     kw = {"creationflags": _NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)} \
@@ -358,6 +553,7 @@ def run_step(cmd: list, cwd: str, timeout: float, env: Optional[dict] = None) ->
                              errors="replace", env=env, **kw)
     except OSError as e:
         return 127, f"cannot run {cmd[0]}: {e}"
+    _STEP["pid"] = p.pid
     try:
         out, _ = p.communicate(timeout=timeout)
         return p.returncode, (out or "").rstrip()
@@ -368,6 +564,9 @@ def run_step(cmd: list, cwd: str, timeout: float, env: Optional[dict] = None) ->
             p.kill()
         out, _ = p.communicate()
         return 124, ((out or "") + f"\ntimed out after {timeout:.0f}s").strip()
+    finally:
+        if _STEP.get("pid") == p.pid:
+            _STEP.pop("pid", None)
 
 
 def _absent_at_head(repo: str, files: list) -> list:
@@ -421,7 +620,9 @@ def run_pipeline(a, run: Callable = run_step, log: Callable = print) -> dict:
     repo, sprint = os.path.abspath(a.repo), a.sprint
     gd = os.path.join(repo, *GATE_DIR.split("/"), sprint)
     pj = os.path.join(gd, PIPELINE_FILE)
-    st = {"run_id": a.run_id, "sprint": sprint, "pid": os.getpid(), "phase": "host",
+    # ppid: on Windows a venv's python.exe is a launcher, and the pid the coordinator recorded
+    # is the launcher's, this process's parent (v0.181.364)
+    st = {"run_id": a.run_id, "sprint": sprint, "pid": os.getpid(), "ppid": os.getppid(), "phase": "host",
           "started": time.time(), "updated": time.time()}
 
     def save(**kw):
@@ -440,22 +641,35 @@ def run_pipeline(a, run: Callable = run_step, log: Callable = print) -> dict:
     rc, out = run(host_cmd, repo, float(a.host_timeout_min) * 60)
     log(out[-20000:])
     problem, _ = _sg().calls_preconditions(repo, sprint, head)
+    if rc != 0 and not problem:
+        # v0.181.370: a host half that was stopped or crashed is never good enough, whatever
+        # its file says (gate.ps1 ends with 0 also when a step failed)
+        problem = _sg().HOST_UNFINISHED
     if problem:
         fails = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("FAIL:")][:20]
-        if rc == 124 or (rc not in (0, 1) and not fails):
+        if rc == 124 or (rc != 0 and not fails) or problem.startswith(_sg().HOST_UNFINISHED):
+            tail = " | ".join(ln.strip()[:160] for ln in out.splitlines()[-6:] if ln.strip())
+            late = (" It was stopped at its time limit: often a loop that never ends, in a "
+                    "changed module or spec." if rc == 124 else "")
             save(phase="done", result="ERROR", stage="host", host_rc=rc,
-                 error=f"the host half did not finish (rc {rc}): {problem}"[:800])
+                 error=f"the host half did not finish (rc {rc}): {problem}.{late} Its last "
+                       f"lines: {tail}"[:1200])
         else:
             save(phase="done", result="FAIL", stage="host", host_rc=rc, host_problem=problem,
                  host_fail_lines=fails)
         return st
     save(phase="calls", host_rc=rc)
-    calls_cmd = (_module_cmd(a.runner) + ["--repo", repo, "--run-id", a.run_id, "--timeout",
+    calls_cmd = (_module_cmd(a.runner) + ["--repo", repo] + _flags_of(a) + ["--run-id", a.run_id, "--timeout",
                                           str(a.call_timeout), "calls", "--sprint", sprint,
                                           "--regression", a.regression or "none", "--rerun",
                                           a.rerun, "--tier", a.tier, "--budget-min",
                                           str(a.budget_min), "--group-min", str(a.group_min)])
-    if float(getattr(a, "sync_wait_s", 0) or 0) > 0:
+    sync = str(getattr(a, "sync", "") or "rojo")
+    if sync != "rojo":
+        # v0.181.299 (Rojo optional): the runner pushes HEAD (mcp_push) before PRE-PLAY verify,
+        # or checks the implementer's copy (manual); no Rojo wait either way
+        calls_cmd[calls_cmd.index("calls"):calls_cmd.index("calls")] = ["--sync", sync]
+    elif float(getattr(a, "sync_wait_s", 0) or 0) > 0:
         calls_cmd += ["--sync-wait-s", str(a.sync_wait_s)]
     if split_ids(a.suites):
         calls_cmd += ["--suites", ",".join(split_ids(a.suites))]
@@ -473,6 +687,8 @@ def run_pipeline(a, run: Callable = run_step, log: Callable = print) -> dict:
     cv = _read_json(os.path.join(gd, f"{head[:12]}.calls.json"))
     if cv is not None and (cv.get("run_id") != a.run_id or cv.get("head") != head):
         cv = None
+    # v0.181.370: the file as the runner printed it, not one written over it since
+    says = GR.printed(out2, a.run_id)
     if cv is None:
         # 2026-11-09 VR-MAP2: an operator `plans:` commit (docs/progress only) landed between
         # the host half and the Studio half; the Studio half ran (and passed) at the new HEAD
@@ -486,7 +702,12 @@ def run_pipeline(a, run: Callable = run_step, log: Callable = print) -> dict:
                     f"{now[:12]}; the Studio half's verdict at {now[:12]} is used")
                 head, cv = now, cn
                 save(head=head, head_moved_docs_only=True)
-    save(calls_rc=rc2, calls_json=f"{GATE_DIR}/{sprint}/{head[:12]}.calls.json" if cv else "")
+    if cv is not None and says and GR.digest(cv) != says:
+        save(phase="done", result="ERROR", stage="calls",
+             error="the Studio half's result file is not the one the runner wrote")
+        return st
+    save(calls_rc=rc2, calls_json=f"{GATE_DIR}/{sprint}/{head[:12]}.calls.json" if cv else "",
+         calls_digest=GR.digest(cv) if cv else "")
     if rc2 not in (0, 1) or cv is None or cv.get("result") == "ERROR":
         why = (cv or {}).get("error") or next(
             (ln for ln in reversed(out2.splitlines()) if ln.strip()), f"calls exited {rc2}")
@@ -517,7 +738,7 @@ def run_bot_block(a, run: Callable = run_step, log: Callable = print) -> dict:
     argv runs inside a Studio slot (slots.run), where --repo is the slot's checkout."""
     repo, sprint = os.path.abspath(a.repo), a.sprint
     gd = os.path.join(repo, *GATE_DIR.split("/"), sprint)
-    st = {"run_id": a.run_id, "sprint": sprint, "pid": os.getpid(), "phase": "bots",
+    st = {"run_id": a.run_id, "sprint": sprint, "pid": os.getpid(), "ppid": os.getppid(), "phase": "bots",
           "kind": "bots", "started": time.time(), "updated": time.time()}
 
     def save(**kw):
@@ -525,11 +746,13 @@ def run_bot_block(a, run: Callable = run_step, log: Callable = print) -> dict:
         _write_json(os.path.join(gd, PIPELINE_FILE), st)
 
     save()
-    cmd = _module_cmd(a.runner) + ["--repo", repo, "--run-id", a.run_id, "--timeout",
-                                   str(a.call_timeout)]
+    cmd = _module_cmd(a.runner) + ["--repo", repo] + _flags_of(a) + [
+        "--run-id", a.run_id, "--timeout", str(a.call_timeout)]
     place = gate_place()
     if place:
         cmd += ["--place", place]                 # the TEST Studio by name, as the gate does
+    if str(getattr(a, "sync", "") or "rojo") != "rojo":
+        cmd += ["--sync", a.sync]                 # v0.181.299: mcp_push pushes before the block
     cmd += ["bots", "--sprint", sprint, "--runs", a.runs, "--files", a.files or "",
             "--run-min", str(a.run_min), "--block-min", str(a.block_min)]
     env = dict(os.environ)
@@ -544,8 +767,13 @@ def run_bot_block(a, run: Callable = run_step, log: Callable = print) -> dict:
         why = next((ln for ln in reversed(out.splitlines()) if ln.strip()), f"bots exited {rc}")
         save(phase="done", result="ERROR", stage="bots", bots_rc=rc, error=str(why)[:800])
         return st
+    says = GR.printed(out, a.run_id)
+    if says and GR.digest(v) != says:
+        save(phase="done", result="ERROR", stage="bots", bots_rc=rc,
+             error="the bot matches' result file is not the one the runner wrote")
+        return st
     save(phase="done", result=str(v.get("result") or "ERROR"), stage="bots", bots_rc=rc,
-         head=v.get("head") or "", error=str(v.get("error") or "")[:800])
+         head=v.get("head") or "", error=str(v.get("error") or "")[:800], bots_digest=GR.digest(v))
     return st
 
 
@@ -568,6 +796,10 @@ def _pipeline_parser() -> argparse.ArgumentParser:
     p.add_argument("--host-timeout-min", dest="host_timeout_min", type=float, default=30.0)
     # 2026-11-04 POL-3: a just-reopened place needs time for Rojo's first sync
     p.add_argument("--sync-wait-s", dest="sync_wait_s", type=float, default=90.0)
+    # v0.181.299: [animaluprising] studio_sync (rojo | mcp_push | manual)
+    p.add_argument("--sync", default="rojo", choices=["rojo", "mcp_push", "manual"])
+    # v0.181.304: the project's [roblox] game values for the runner (a JSON list of flags)
+    p.add_argument("--game-flags", dest="game_flags", default="")
     p = sub.add_parser("bots", help="a block of bot matches (the coordinator runs it)")
     p.add_argument("--repo", required=True)
     p.add_argument("--sprint", required=True)
@@ -578,22 +810,61 @@ def _pipeline_parser() -> argparse.ArgumentParser:
     p.add_argument("--call-timeout", dest="call_timeout", type=float, default=120.0)
     p.add_argument("--run-min", dest="run_min", type=float, default=75.0)
     p.add_argument("--block-min", dest="block_min", type=float, default=600.0)
+    p.add_argument("--sync", default="rojo", choices=["rojo", "mcp_push", "manual"])
+    p.add_argument("--game-flags", dest="game_flags", default="")
+    p = sub.add_parser("walk", help="the player walk's play session (walk.py runs it)")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--sprint", required=True)
+    p.add_argument("--run-id", dest="run_id", required=True)
+    p.add_argument("--reset", default="")
+    p.add_argument("--max-min", dest="max_min", type=float, default=90.0)
+    p.add_argument("--runner", default="foundry_coordinator.projects.animaluprising.studio_gate")
+    p.add_argument("--call-timeout", dest="call_timeout", type=float, default=120.0)
+    p.add_argument("--sync", default="rojo", choices=["rojo", "mcp_push", "manual"])
+    p.add_argument("--game-flags", dest="game_flags", default="")
     return ap
+
+
+def run_walk(a) -> int:
+    """The runner's `walk` with this process's own stdin and stdout: the coordinator (or, inside a
+    slot, `slots run`) speaks with it through them."""
+    cmd = _module_cmd(a.runner) + ["--repo", os.path.abspath(a.repo)] + _flags_of(a) + [
+        "--run-id", a.run_id, "--timeout", str(a.call_timeout)]
+    place = gate_place()
+    if place:
+        cmd += ["--place", place]
+    if a.sync != "rojo":
+        cmd += ["--sync", a.sync]
+    cmd += ["walk", "--sprint", a.sprint, "--reset", a.reset, "--max-min", str(a.max_min)]
+    env = dict(os.environ, FOUNDRY_GATE_RUN_ID=a.run_id, PYTHONIOENCODING="utf-8",
+               PYTHONPATH=ROUTER_ROOT + (os.pathsep + os.environ["PYTHONPATH"]
+                                         if os.environ.get("PYTHONPATH") else ""))
+    # named: with CREATE_NO_WINDOW Windows gives a child none of this process's own three
+    return subprocess.run(cmd, cwd=ROUTER_ROOT, env=env, stdin=sys.stdin, stdout=sys.stdout,
+                          stderr=subprocess.STDOUT, creationflags=_NO_WINDOW).returncode
 
 
 def main(argv=None) -> int:
     a = _pipeline_parser().parse_args(argv)
+    if not _plat.is_windows():
+        import signal
+        signal.signal(signal.SIGTERM, _end_with_step)
     if not ID_RE.fullmatch(a.sprint):
         print(f"bad sprint id {a.sprint!r}")
         return 2
+    _apply_flags(os.path.abspath(a.repo), _flags_of(a))
     if a.cmd == "bots":
         st = run_bot_block(a, log=lambda s: print(s, flush=True))
         print(f"PIPELINE {a.sprint} {st.get('result')} stage=bots {st.get('error') or ''}".rstrip(),
               flush=True)
+        print(GR.line(a.run_id, st), flush=True)
         return {"PASS": 0, "FAIL": 1}.get(str(st.get("result")), 2)
+    if a.cmd == "walk":
+        return run_walk(a)
     st = run_pipeline(a, log=lambda s: print(s, flush=True))
     print(f"PIPELINE {a.sprint} {st.get('result')} stage={st.get('stage')} "
           f"{st.get('finish_line') or st.get('error') or ''}".rstrip(), flush=True)
+    print(GR.line(a.run_id, st), flush=True)     # last: what the coordinator checks the record by
     return {"PASS": 0, "FAIL": 1}.get(str(st.get("result")), 2)
 
 
@@ -682,7 +953,39 @@ class StudioCalls:
 
     def active(self, P, tid: str) -> bool:
         d = self._d(P, tid)
+        return bool(d.get("run") or d.get("pending") or self._undelivered(P, tid))
+
+    def running(self, P, tid: str) -> bool:
+        """A run is under way or waits to start (Studio or a slot is in use, or about to be).
+        Not a result that waits out a pause: its run is over and its slot was given back."""
+        d = self._d(P, tid)
         return bool(d.get("run") or d.get("pending"))
+
+    # ---------------------------------------------------------------- a paused project
+    def _undelivered(self, P, tid: str) -> dict:
+        """A result that was read while the project was paused and waits for its session."""
+        t = self.store.task(P.id, tid) or {}
+        if t.get("state") != S.IMPLEMENTING:
+            return {}                    # nobody will fetch it: it holds nothing (abort drops it)
+        und = (t.get("data") or {}).get(UNDELIVERED)
+        return und if isinstance(und, dict) and und.get("text") else {}
+
+    def while_paused(self, P, t: dict, s=None) -> None:
+        """The project is paused and the session is idle: a run the session asked for, and
+        that is under way, is still read. When it is over its lines are committed, its slot is
+        given back as after any run, and the result waits for the session until the project
+        goes on (v0.181.389: a finished run kept its Studio slot for as long as the pause
+        lasted). Nothing is started and no prompt is sent. Never raises."""
+        try:
+            run = self._d(P, t["task_id"]).get("run")
+            if run and not (run.get("auto") or run.get("cli") or run.get("track")):
+                self._poll(P, t, s, run)
+        except Exception as e:                                    # noqa: BLE001
+            try:
+                self.c.log(f"{P.id}/{t.get('task_id')}: the run was not read while paused: "
+                           f"{type(e).__name__}: {e}")
+            except Exception:                                     # noqa: BLE001
+                pass
 
     # ---------------------------------------------------------------- session requests
     def on_request(self, P, t: dict, s, req: dict) -> bool:
@@ -728,20 +1031,63 @@ class StudioCalls:
         running one (consumed when done). Returns the outcome once consumed."""
         tid = t["task_id"]
         d = self._d(P, tid)
+        und = self._undelivered(P, tid)
+        if und and not d.get("run"):
+            # a result read while the project was paused: its session gets it now, once
+            if self.c._held(P, t, "scripted Studio gate result"):
+                return None
+            sid = t.get("session_id") or ""
+            if und.get("session") != sid:
+                self.store.merge_data(P.id, tid, **{UNDELIVERED: None})     # not this session's
+                return None
+            key = str(und.get("key") or "studio-calls:waited")
+            sent, why = False, ""
+            try:
+                # (the engine's own send, not _prompt: a pause that lands right now must not
+                # store the text a second time and then have it cleared here)
+                sent = bool(self.c._prompt_primary(P, t, str(und["text"]), key))
+            except Exception as e:                                # noqa: BLE001
+                why = f"{type(e).__name__}: {e}"[:300]
+            # a send that was journaled counts as made, also when this process could not see its
+            # end (a crash during the send, a store that was busy after it): the engine never
+            # sends a journaled prompt twice, and the session's turn is read as usual. A send
+            # that did not happen leaves no journal row and is tried again.
+            if sent or self.store.op(f"deliver:{P.id}:{tid}:{sid}:{key}"):
+                self.store.merge_data(P.id, tid, **{UNDELIVERED: None})
+            elif self.clock() - float(und.get("since") or self.clock()) > UNDELIVERED_MAX_S:
+                # it could not be sent for a week: dropped, and said
+                self.store.merge_data(P.id, tid, **{UNDELIVERED: None})
+                self.store.event(P.id, tid, "warning", session_id=sid, detail={
+                    "studio_calls": "a result that waited out a pause could not be sent for a "
+                                    "week and was dropped"})
+            elif why and not und.get("warned"):
+                # said once, then tried again at every look
+                self.store.merge_data(P.id, tid, **{UNDELIVERED: {**und, "warned": True}})
+                self.store.event(P.id, tid, "warning", session_id=sid, detail={
+                    "studio_calls": f"a result that waited out a pause could not be sent yet ({why}); "
+                                    "it is tried again"})
+            return None
         if d.get("run"):
             return self._poll(P, t, s, d["run"])
         if d.get("pending"):
+            if GF.sync_waits(self.c, P, d["pending"]):
+                self.c._note(P, t, "scripted Studio gate waits: Studio's scripts were not HEAD's; it "
+                                   "was repaired and the gate starts again soon")
+                return None
             self._start(P, t, d["pending"])
+            pend = self._d(P, tid).get("pending") or {}
+            if pend.get("again") and self.clock() - float(pend["again"].get("since") or 0) > GF.AGAIN_WAIT_S \
+                    and not self.c._held(P, t, "scripted Studio gate start"):
+                return self._first_counts(P, t, pend, "Studio was not free for it")
         return None
 
     # ---------------------------------------------------------------- start
     def _files(self, P, t: dict, head: str) -> list:
+        """The task's changed files. GitError when git gives no list (v0.181.372: an empty one
+        read as "nothing changed")."""
         base = (t.get("data") or {}).get("task_base") or t.get("base_sha") or ""
-        try:
-            files = [f for f in P.ws.changed_files(base, head)
-                     if not f.replace("\\", "/").startswith("docs/")] if base else []
-        except Exception:                                         # noqa: BLE001
-            files = []
+        files = [f for f in P.ws.changed_files(base, head)
+                 if not f.replace("\\", "/").startswith("docs/")] if base else []
         files = [f.replace("\\", "/") for f in files if PATH_RE.fullmatch(f.replace("\\", "/"))]
         # 2026-11-01 MV2-CL1: AS-P8 worked in the main checkout between MV2-CL1's sessions;
         # base..HEAD then held AS-P8's 150 assets/exports paths, the gate tested them and the
@@ -764,13 +1110,37 @@ class StudioCalls:
             files = files[:MAX_GATE_FILES]
         return files or list(DEFAULT_FILES)
 
+    def _asked(self, P, t: dict, head: str, files: list, tier: str, track: bool) -> tuple:
+        """(files, tier) of a run a session asked for. v0.181.370: its own list only adds to
+        the files the sprint changed, and its tier can only be the stricter one: a short list
+        left a changed module unchecked, and tier C (no code changed) needs no boot and no
+        suite. A track's merge batch brings its own list and tier."""
+        own = self._files(P, t, head)
+        if track:
+            return files or own, tier
+        if files:
+            files = sorted(dict.fromkeys(own + files), key=_studio_rank)[:MAX_GATE_FILES]
+        # from the whole change, not the list above (cut to the sprint's scope and a length);
+        # what git cannot say counts as code
+        base = (t.get("data") or {}).get("task_base") or t.get("base_sha") or ""
+        try:
+            code = not base or any(str(f).replace("\\", "/").startswith(("src/", "tests/"))
+                                   for f in P.ws.changed_files(base, head))
+        except Exception:                                         # noqa: BLE001
+            code = True
+        want = min(str(tier or "A").upper(), self._tier(P, t["task_id"]) or "A")
+        if want == "C" and code:
+            want = "A"
+        return files or own, want
+
     def _studio_lock_free(self, P, t: dict) -> bool:
         """AU's studio.lock: free, or this task's own idle session left it behind (the
         coordinator releases that); held by anyone else -> wait."""
         tid = t["task_id"]
         try:
             SG = _sg()
-            line = SG.studio_lock_read()
+            lf = _lock_file(P)
+            line = SG.studio_lock_read(lf)
         except Exception:                                         # noqa: BLE001
             return True
         if not line:
@@ -779,7 +1149,8 @@ class StudioCalls:
         if len(parts) > 2 and parts[2] == tid:
             if parts[0] == SG.STUDIO_LOCK_OWNER:
                 # an earlier scripted run's lock: stale unless its runner still lives
-                if SG.lock_holder(P.profile.workspace) is None and SG.studio_lock_release(tid):
+                if SG.lock_holder(P.profile.workspace) is None and SG.studio_lock_release(
+                        tid, path=lf):
                     return True
                 self.c._note(P, t, f"scripted Studio gate waits for a running studio_gate "
                                    f"({line[:120]})")
@@ -791,7 +1162,7 @@ class StudioCalls:
                                    f"is in flight in Studio ({line[:120]})")
                 return False
             try:
-                os.remove(SG.studio_lock_path())
+                os.remove(SG.studio_lock_path(lf))
             except OSError:
                 return False
             self.store.event(P.id, tid, "studio_calls_lock_released",
@@ -825,12 +1196,40 @@ class StudioCalls:
         s = settings(P)
         budget = int(s["full_run_budget_minutes"] if req.get("regression") == "full"
                       else s["run_budget_minutes"])
-        return (int(s["host_timeout_minutes"]) + budget + 15) * 60
+        # v0.181.345: a slot's checkout past the usual 10 minutes (a Windows slot's may wait
+        # out a Studio update: 35) counts on top of the 15 minutes' slack
+        slot = self._slot(P) if req.get("kind") != "bots" else None
+        extra = max(0, int((slot or {}).get("checkout_timeout_s") or 600) - 600) // 60
+        return (int(s["host_timeout_minutes"]) + budget + 15 + extra) * 60
 
     def _command(self, P, tid: str, req: dict, files: list, run_id: str, tier: str,
                  head: str = "") -> list:
-        args = (self._bots_args(P, tid, req, run_id) if req.get("kind") == "bots"
-                else self._pipeline_args(P, tid, req, files, run_id, tier))
+        return self._wrapped(P, tid, self._bots_args(P, tid, req, run_id)
+                             if req.get("kind") == "bots" else
+                             self._pipeline_args(P, tid, req, files, run_id, tier), head)
+
+    def walk_command(self, P, tid: str, run_id: str, reset: str, minutes: float,
+                     head: str) -> tuple:
+        """The player walk's runner (walk.py): (command, environment, folder, Popen keywords)."""
+        from . import walk
+        s, slot = settings(P), self._slot(P)
+        cmd = self._wrapped(P, tid, [
+            "walk", "--repo", P.profile.workspace, "--sprint", tid, "--run-id", run_id,
+            "--reset", reset, "--max-min", f"{minutes + walk.SPARE_MIN:g}", "--runner", s["runner_module"],
+            "--call-timeout", str(s["call_timeout_seconds"])], head)
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "FOUNDRY_GATE_RUN_ID": run_id,
+               "PYTHONPATH": ROUTER_ROOT + (os.pathsep + os.environ["PYTHONPATH"]
+                                            if os.environ.get("PYTHONPATH") else "")}
+        if slot is not None:
+            env.update({"FOUNDRY_SLOT_PROJECT": P.id, **slot_place_env(P, slot),
+                        **slot_account_env(P, slot), **slot_history_env(self.c, P, slot),
+                        **slot_tools_env(P, slot), **slot_evidence_env(P, slot)})
+        kw = ({"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _NO_WINDOW}
+              if _plat.is_windows() else {"start_new_session": True})
+        return cmd, env, ROUTER_ROOT, kw
+
+    def _wrapped(self, P, tid: str, args: list, head: str = "") -> list:
+        """studio_calls' arguments as the command that runs them: here, or inside the slot."""
         slot = self._slot(P)
         if slot is not None:
             # 2026-10-31: a slot-bound track's gate runs inside the slot (checkout -> pipeline
@@ -843,8 +1242,22 @@ class StudioCalls:
             lane_wt = str(getattr(P.profile, "__dict__", {}).get("remote_workspace") or "")
             if lane_wt:
                 kw["lane_worktree"] = lane_wt
+            # v0.181.329 (plan 11 R1): a slot pushes too when the project does (mcp_push);
+            # rojo and manual keep the slot's own Rojo (nothing is added: AU is unchanged)
+            from foundry_automation.studio_sync import mode_of
+            if mode_of(P.profile) == "mcp_push":
+                kw["sync"] = "mcp_push"
             return slots.wrap_pipeline(slot, args, P.profile.workspace, tid, head or P.ws.head(),
                                        **kw)
+        # v0.181.299: the workstation's Studio follows [animaluprising] studio_sync; rojo adds
+        # nothing, so the command is unchanged
+        from foundry_automation.studio_sync import mode_of
+        sync = mode_of(P.profile)
+        if sync != "rojo":
+            args = args + ["--sync", sync]
+        flags = game_flags(P)
+        if flags:                        # v0.181.304: none set (AU today) = no argument
+            args = args + ["--game-flags", json.dumps(flags)]
         return _module_cmd(settings(P)["pipeline_module"]) + args
 
     def _pipeline_args(self, P, tid: str, req: dict, files: list, run_id: str, tier: str) -> list:
@@ -860,21 +1273,24 @@ class StudioCalls:
                    "--budget-min", str(budget),
                    "--host-timeout-min", str(s["host_timeout_minutes"])])
 
-    def _spawn(self, cmd: list, log: str, run_id: str, extra_env: Optional[dict] = None):
+    def _spawn(self, cmd: list, log: str, run_id: str, extra_env: Optional[dict] = None,
+               results: str = "none"):
         env = dict(os.environ)
         env.update(extra_env or {})      # reaches gate.ps1 and the `lune` it starts (item 24)
+        env[GR.ENV] = results            # v0.181.370: the stored results it may use
         env["PYTHONPATH"] = ROUTER_ROOT + (os.pathsep + env["PYTHONPATH"]
                                            if env.get("PYTHONPATH") else "")
         env["FOUNDRY_GATE_RUN_ID"] = run_id
         env["PYTHONIOENCODING"] = "utf-8"
-        flags = 0
         if _plat.is_windows():
-            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _NO_WINDOW
+            kw = {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _NO_WINDOW}
+        else:
+            kw = {"start_new_session": True}    # its own group: _kill_tree ends it, never us
         with open(log, "w", encoding="utf-8") as lf:
             lf.write("$ " + " ".join(cmd) + "\n")
             lf.flush()
             return subprocess.Popen(cmd, cwd=ROUTER_ROOT, stdout=lf, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, env=env, creationflags=flags)
+                                    stdin=subprocess.DEVNULL, env=env, **kw)
 
     def _run_locks(self, P) -> list:
         locks = list(dict.fromkeys(self.c._workspace_locks(P) + self.c._session_locks(P)))
@@ -943,10 +1359,40 @@ class StudioCalls:
                            f"yet ({str(out.get('detail') or 'no lane row')[:200]})")
         return ""
 
+    def _refused(self, P, t: dict, pend: dict, why: str) -> bool:
+        """A run that cannot start: its request ends as an ERROR with the reason."""
+        tid = t["task_id"]
+        if pend.get("again"):
+            self._first_counts(P, t, pend, why)
+            return False
+        d = self._d(P, tid)
+        d.pop("pending", None)
+        why = f"the scripted Studio gate could not start: {why}"[:900]
+        # a run id of its own each time: the merge batch and `studio-calls run` tell a new
+        # result from the last by it (an empty one read as "never started": a loop)
+        run_id = f"{tid}-refused-{secrets.token_hex(6)}"
+        if pend.get("cli") or pend.get("track"):
+            d["last"] = {"result": "ERROR", "error": why, "stage": "start",
+                         "run_id": run_id, "head": ""}
+            self._save(P, tid, d)
+            return False
+        self._save(P, tid, d)
+        self._tooling(P, t, None, {"run_id": run_id}, why)
+        return False
+
     def _start(self, P, t: dict, pend: dict) -> bool:
         tid = t["task_id"]
         if self.c._held(P, t, "scripted Studio gate start"):
             return False
+        sl = self._slot(P)
+        from . import slots as _SL
+        why = _SL.studio_refusal(sl)
+        if why:
+            # v0.181.343 (D49 W1): a Windows slot has no Studio gate yet. Binding a track to one
+            # is refused; a lane on one, a slot made Windows later or [studio] main_slot gets
+            # here: the gate does not start, before any lock is taken, and says why (as a gate
+            # that could not start does: the task stops BLOCKED with the reason)
+            return self._refused(P, t, pend, why)
         # a track's merge Studio batch runs under the track's Studio lease (it holds the
         # same rows), so it takes no task locks of its own
         # 2026-10-28 UI-SKIN2: the run writes docs/progress/<ID>_* into the main checkout and
@@ -958,6 +1404,16 @@ class StudioCalls:
         if self._slot(P) is None:
             from . import studio_reserve
             why = studio_reserve.blocks(self.c, P)
+            if why:
+                self.c._note(P, t, f"scripted Studio gate waits: {why}")
+                return False
+        if sl is not None and (sl.get("signin_id") or sl.get("roblox_user")):
+            # v0.181.324: a slot that changed users runs no gate before the new owner's sign-in
+            # v0.181.371: nor one whose recorded account was not the one signed in
+            from . import slot_pool as SP
+            tm = getattr(self.c, "tracks", None)
+            main = tm.main_of(P) if tm is not None else P
+            why = SP.account_block(self.c.store, main.id, str(sl.get("id") or ""), sl)
             if why:
                 self.c._note(P, t, f"scripted Studio gate waits: {why}")
                 return False
@@ -977,7 +1433,12 @@ class StudioCalls:
         req = dict(pend.get("req") or {})
         tier = req.get("tier") or self._tier(P, tid)
         bots = req.get("kind") == "bots"
-        files = list(req.get("files") or []) or ([] if bots else self._files(P, t, head))
+        files = list(req.get("files") or [])
+        if not bots:
+            try:
+                files, tier = self._asked(P, t, head, files, tier, bool(pend.get("track")))
+            except GitError as e:
+                return self._refused(P, t, pend, f"git gave no list of the changed files: {e}")
         run_id = f"{tid}-{'bots' if bots else 'calls'}-{head[:12]}-{secrets.token_hex(6)}"
         log = os.path.join(evidence_dir(self.c.state_dir, P.id, tid, head), "studio_calls.log")
         cmd = self._command(P, tid, req, files, run_id, tier, head)
@@ -987,10 +1448,23 @@ class StudioCalls:
         except OSError:
             pass
         try:
-            proc = self._spawn(cmd, log, run_id,
-                               None if self._slot(P) is not None
-                               else shared_lune_env(P.profile, self.c.state_dir))
+            # a slot gate names its project: the slot refuses it when it serves another
+            # (v0.181.308, the router's Assign to)
+            env = ({"FOUNDRY_SLOT_PROJECT": P.id} if self._slot(P) is not None
+                   else shared_lune_env(P.profile, self.c.state_dir))
+            if self._slot(P) is not None:
+                env.update(slot_place_env(P, self._slot(P)))
+                env.update(slot_account_env(P, self._slot(P)))
+                env.update(slot_history_env(self.c, P, self._slot(P)))
+                env.update(slot_tools_env(P, self._slot(P)))
+                env.update(slot_evidence_env(P, self._slot(P)))
+            # v0.181.370: the stored results this run may use (gate_results.py)
+            proc = self._spawn(cmd, log, run_id, env,
+                               results=GR.allowed(self.store, P, tid, slot=self._slot(P) is not None))
         except OSError as e:
+            if pend.get("again"):
+                self._first_counts(P, t, pend, str(e))
+                return False
             d = self._d(P, tid)
             d.pop("pending", None)
             why = f"the scripted Studio gate could not start: {e}"
@@ -1010,7 +1484,11 @@ class StudioCalls:
                     "files": files[:60], "session_id": pend.get("session_id") or "",
                     "auto": bool(pend.get("auto")), "cli": bool(pend.get("cli")),
                     "track": str(pend.get("track") or ""),
-                    "limit_s": self._limit_s(P, req), "cmd": [str(x)[:200] for x in cmd[:24]]}
+                    "limit_s": self._limit_s(P, req), "cmd": [str(x)[:200] for x in cmd[:24]],
+                    "signed": self._slot(P) is not None or not settings(P)[
+                        "pipeline_module"].strip().endswith(".py"),
+                    "slot": self._slot(P) is not None,
+                    **{k: pend[k] for k in ("again", "sync_tries") if pend.get(k)}}
         d["runs"] = int(d.get("runs") or 0) + 1
         self._save(P, tid, d)
         self.store.event(P.id, tid, "studio_calls_started", session_id=pend.get("session_id") or "",
@@ -1024,8 +1502,18 @@ class StudioCalls:
 
     # ---------------------------------------------------------------- poll / kill
     def _pipeline(self, P, tid: str, run: dict) -> Optional[dict]:
+        """This run's record. One that says it is done counts when the pipeline printed it
+        (v0.181.370, gate_results.vouched): the folder is the sprint's too."""
         pj = _read_json(os.path.join(self._gate_dir(P, tid), PIPELINE_FILE))
-        return pj if pj and pj.get("run_id") == run.get("run_id") else None
+        if not pj or pj.get("run_id") != run.get("run_id"):
+            return None
+        if pj.get("phase") == "done" and run.get("signed"):
+            proc = self._procs.get((P.id, tid))
+            ended = proc.poll() is not None if proc is not None else not (
+                run.get("pid") and pid_alive(run["pid"]))
+            if not GR.vouched(run, pj, ended):
+                return None
+        return pj
 
     def _log_tail(self, run: dict, n: int = 600) -> str:
         try:
@@ -1057,7 +1545,7 @@ class StudioCalls:
             st = _read_json(os.path.join(self._gate_dir(P, tid), "status.json")) or {}
             if st.get("playing"):
                 self._stop_playtest(P, tid)
-            self._release_runner_lock(tid)
+            self._release_runner_lock(tid, P)
             return self._consume(P, t, s, run, {
                 "result": "ERROR", "stage": (pj or {}).get("phase") or "unknown",
                 "error": f"the pipeline (pid {run.get('pid')}) is gone without a result; log "
@@ -1094,9 +1582,9 @@ class StudioCalls:
                              f"{int(limit // 60)} min")
         return None
 
-    def _release_runner_lock(self, tid: str) -> None:
-        try:
-            _sg().studio_lock_release(tid)        # only a studio.lock naming studio_gate + tid
+    def _release_runner_lock(self, tid: str, P=None) -> None:
+        try:                                      # only a studio.lock naming studio_gate + tid
+            _sg().studio_lock_release(tid, path=_lock_file(P) if P is not None else "")
         except Exception:                                         # noqa: BLE001
             pass
 
@@ -1111,7 +1599,10 @@ class StudioCalls:
                 from . import slots
                 subprocess.Popen(
                     slots.exec_argv(slot, ["bash", "-lc",
-                                           f"cd {slot['repo']} && PYTHONPATH={slot['foundry']} python3 -m {mod} "
+                                           slots.guard_sh(P.id, slot)  # v0.181.337 (D44)
+                                           + slots.mcp_env(slot)       # v0.181.344 (D58)
+                                           + f"cd {slot['repo']} && PYTHONPATH={slot['foundry']} "
+                                           f"{slots.slot_python(slot)} -m {mod} "
                                            f"--repo {slot['repo']} stop-playtest"]),
                     cwd=ROUTER_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
@@ -1119,7 +1610,8 @@ class StudioCalls:
                 self.store.event(P.id, tid, "warning", detail={"studio_calls": f"slot stop-playtest: {e}"[:300]})
             return
         try:
-            subprocess.Popen(_module_cmd(mod) + ["--repo", P.profile.workspace, "stop-playtest"],
+            subprocess.Popen(_module_cmd(mod) + ["--repo", P.profile.workspace] + game_flags(P)
+                             + ["stop-playtest"],
                              cwd=ROUTER_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
         except OSError as e:
@@ -1138,17 +1630,25 @@ class StudioCalls:
                 except subprocess.TimeoutExpired:
                     proc.kill()
             elif proc is None and run.get("pid") and pid_alive(run["pid"]):
-                _kill_tree(int(run["pid"]))
+                # after a restart only the pipeline's own file can confirm the pid is still our
+                # pipeline (as fast_lane does with status.json; v0.181.364: a reused pid that
+                # leads its own group would have that group ended). The recorded pid is the
+                # pipeline's, or on Windows the venv launcher's, its parent
+                pj = _read_json(os.path.join(self._gate_dir(P, tid), PIPELINE_FILE)) or {}
+                rp = str(run["pid"])
+                if rp in (str(pj.get("pid")), str(pj.get("ppid"))) and pj.get("phase") != "done" \
+                        and rp != str(os.getpid()):
+                    _kill_tree(int(run["pid"]))
         except Exception as e:                                    # noqa: BLE001
             self.store.event(P.id, tid, "warning", detail={"studio_calls": f"kill: {e}"[:300]})
         slot = self._slot(P)
         if slot is not None:
             # killing the host wrapper leaves the in-container pipeline running: stop it too
             from . import slots
-            slots.stop(slot)
+            slots.stop(slot, P.id)
         if st.get("playing") or slot is not None:
             self._stop_playtest(P, tid)
-        self._release_runner_lock(tid)
+        self._release_runner_lock(tid, P)
         self.store.event(P.id, tid, "studio_calls_stopped", detail={
             "head": run.get("head"), "pid": run.get("pid"), "reason": why[:300],
             "playtest_stop": bool(st.get("playing"))})
@@ -1162,12 +1662,23 @@ class StudioCalls:
             d.pop("run", None)
             d.pop("pending", None)
             self._save(P, tid, d)
+        try:
+            if ((self.store.task(P.id, tid) or {}).get("data") or {}).get(UNDELIVERED):
+                self.store.merge_data(P.id, tid, **{UNDELIVERED: None})    # a result that waited
+        except Exception:                                         # noqa: BLE001
+            pass
 
     # ---------------------------------------------------------------- consume
-    def _calls_verdict(self, P, tid: str, run: dict) -> Optional[dict]:
-        v = _read_json(os.path.join(self._gate_dir(P, tid), f"{run['head'][:12]}.calls.json"))
-        if v and v.get("run_id") == run.get("run_id") and v.get("head") == run.get("head") \
-                and v.get("mode") == "calls":
+    def _calls_verdict(self, P, tid: str, run: dict, pj: Optional[dict] = None) -> Optional[dict]:
+        """The Studio half's result of this run. With the pipeline's record `pj`: at the commit it
+        ended on (a commit of notes only may have landed meanwhile) and with the content it saw."""
+        head = str((pj or {}).get("head") or run.get("calls_head") or run["head"])
+        if not re.fullmatch(r"[0-9a-f]{40}", head):
+            head = run["head"]
+        v = _read_json(os.path.join(self._gate_dir(P, tid), f"{head[:12]}.calls.json"))
+        want = str((pj or run).get("calls_digest") or "")
+        if v and v.get("run_id") == run.get("run_id") and v.get("head") == head \
+                and v.get("mode") == "calls" and (not want or GR.digest(v) == want):
             return v
         return None
 
@@ -1292,7 +1803,7 @@ class StudioCalls:
         text = str(((v.get("raw_results") or {}).get("captures")) or "")
         want = f"docs/evidence/{tid}/"
         out = []
-        for m in re.finditer(r"^PASS: CAPTURE (\S+\.(?:png|jpe?g))\b", text, re.M | re.I):
+        for m in re.finditer(r"^PASS: CAPTURE (\S+\.(?:png|jpe?g|webp))\b", text, re.M | re.I):
             pth = m.group(1).replace("\\", "/")
             if pth.startswith(want) and ".." not in pth.split("/"):
                 out.append(pth)
@@ -1330,7 +1841,8 @@ class StudioCalls:
         self._procs.pop((P.id, tid), None)
         gd = self._gate_dir(P, tid)
         v = _read_json(os.path.join(gd, BOTS_FILE)) or {}
-        if v.get("run_id") != run.get("run_id"):
+        want = str(pj.get("bots_digest") or "")
+        if v.get("run_id") != run.get("run_id") or (want and GR.digest(v) != want):
             v = {}
         result = str(pj.get("result") or "ERROR").upper()
         runs = [r for r in v.get("runs") or [] if isinstance(r, dict)]
@@ -1373,14 +1885,21 @@ class StudioCalls:
         self.store.event(P.id, tid, "bot_matches_error" if result == "ERROR" else "bot_matches_done",
                          detail={**outcome, "runs": [f"{r.get('label')} {r.get('result')}"
                                                      for r in outcome["runs"]]})
+        if result == "ERROR":
+            self._account_stop(P, outcome["error"])
         if run.get("cli"):
             self.c.store.release(P.id, tid, self._run_locks(P))
             return outcome
         if result == "ERROR":
+            if self._files_stop(P, self.store.task(P.id, tid) or t, outcome, run,
+                                "The scripted bot matches did not run: "):
+                self._free_idle_slot(P, t, run)   # the session goes on writing: the slot is free
+                return outcome
             # Studio gone, stale sources, a hung runner: BLOCKED with the reason (auto-heal /
             # the lead), as a gate's tooling error; finished runs keep their reports
             return self._tooling(P, t, outcome, run, f"scripted bot matches: "
                                  f"{outcome['error'] or 'ERROR'}") or outcome
+        freed = self._free_idle_slot(P, t, run, outcome)
         cur = self.store.task(P.id, tid) or t
         if cur.get("session_id"):
             head_txt = ""
@@ -1389,7 +1908,8 @@ class StudioCalls:
                     P.adapter.describe(tid), f"the scripted bot matches {result}") + "\n\n"
             except Exception:                                     # noqa: BLE001
                 pass
-            outcome["sent"] = self._prompt(P, cur, head_txt + bots_prompt_text(tid, outcome),
+            outcome["sent"] = self._prompt(P, cur, head_txt + bots_prompt_text(tid, outcome)
+                                           + (SLOT_FREED if freed else ""),
                                            f"studio-calls:{run['run_id']}")
         return outcome
 
@@ -1398,7 +1918,8 @@ class StudioCalls:
             return self._consume_bots(P, t, s, run, pj)
         tid = t["task_id"]
         self._procs.pop((P.id, tid), None)
-        v = self._calls_verdict(P, tid, run)
+        v = self._calls_verdict(P, tid, run, pj)
+        GR.record(self.store, P.id, tid, v)
         result = str(pj.get("result") or "ERROR").upper()
         outcome = {"run_id": run["run_id"], "head": run["head"], "result": result,
                    "stage": pj.get("stage"), "finish_line": pj.get("finish_line") or "",
@@ -1408,11 +1929,23 @@ class StudioCalls:
                    "manual": [m.get("row") for m in (v or {}).get("manual") or []],
                    "duration_s": round(max(0.0, time.time() - float(run.get("wall") or time.time())), 1),
                    "auto": bool(run.get("auto")), "cli": bool(run.get("cli")),
-                   "track": str(run.get("track") or "")}
+                   "track": str(run.get("track") or ""),
+                   "calls_head": str((v or {}).get("head") or run["head"]),
+                   "calls_digest": GR.digest(v) if v else ""}
         if s is not None:
             self.c._memory_notes(P, t, s)            # deferred while the run held HEAD
         d = self._d(P, tid)
         d.pop("run", None)
+        before, again = d.get("last"), run.get("again") or {}
+        if result == "ERROR":
+            pend = GF.sync_again(self.c, P, t, run, outcome["error"])
+            if pend is not None:
+                self._commit(P, t, run, "ERROR")
+                d["pending"] = pend
+                self._save(P, tid, d)
+                return None
+            if again:
+                return self._first_counts(P, t, run, outcome["error"])
         d["last"] = outcome
         self._save(P, tid, d)
         if result == "ERROR":
@@ -1421,38 +1954,95 @@ class StudioCalls:
             sha, cerr = self._commit(P, t, run, "ERROR")
             outcome["commit"], outcome["commit_error"] = sha, cerr
             self.store.event(P.id, tid, "studio_calls_error", detail=outcome)
+            self._account_stop(P, outcome["error"])
             if run.get("cli") or run.get("track"):
                 # no session to block: the CLI prints it, a track's merge batch retries
                 self.c.store.release(P.id, tid, self._run_locks(P))
                 return outcome
             cur = self.store.task(P.id, tid) or t
-            if any(m in str(outcome["error"]) for m in PROJECT_MARKERS) and \
-                    cur.get("session_id"):
-                # the sprint's own file is unmapped (UI-SKIN2 2026-10-28) or one Rojo cannot
-                # read (AS-H07 2026-11-02): the session fixes it
-                outcome["sent"] = self._prompt(
-                    P, cur, "The scripted Studio gate did not run: "
-                    + str(outcome["error"]).split("tooling: ", 1)[-1][:1200],
-                    f"studio-calls:{run['run_id']}")
-                if outcome["sent"]:
-                    return outcome
+            if self._files_stop(P, cur, outcome, run, "The scripted Studio gate did not run: "):
+                self._free_idle_slot(P, t, run)   # the session goes on writing: the slot is free
+                return outcome
             return self._tooling(P, t, outcome, run, f"scripted Studio gate: {outcome['error']}"
                                  or "scripted Studio gate ERROR") or outcome
+        flips = []
+        if GF.on(P):
+            d = self._d(P, tid)
+            flips, reds = GF.note(self.c, P, t, d.get("reds") or {}, outcome, v)
+            self._save(P, tid, {**d, "reds": reds})
+        if again and not GF.replayed(again, v):
+            return self._first_counts(P, t, run, "it did not play every red row again", result, flips)
         lines_sha = self._lines_sha(P, tid)
         outcome["records"] = self._record(P, t, run, pj, v, lines_sha)
         sha, cerr = self._commit(P, t, run, result)
         outcome["commit"], outcome["commit_error"] = sha, cerr
         text = prompt_text(tid, pj, v, run, sha, settings(P))
+        pend = GF.once_more(self.c, P, t, run, outcome, text, v, flips)
+        if pend is not None:
+            d = self._d(P, tid)              # this result is not the last word yet
+            d.update(last=before, pending=pend)
+            # a row that gave no verdict and gives one now flipped as well
+            d["reds"] = {**(d.get("reds") or {}), **{x: {"head": run["head"], "run_id": run["run_id"]}
+                                                     for x in GF.red(outcome)}}
+            self._save(P, tid, {k: x for k, x in d.items() if x is not None})
+            return None
+        if GF.on(P):
+            outcome["flips"] = list(again.get("flips") or []) + flips
+            text += GF.text(tid, outcome["flips"])
+            if again:
+                text += GF.other_code(self.c, P, tid, again, run["head"], v)
+        return self._hand_back(P, t, run, outcome, text, GF.merged(again, v) if again else v)
+
+    def _first_counts(self, P, t: dict, run: dict, error: str, result: str = "ERROR",
+                      flips: list = ()) -> dict:
+        """The unchanged second run of red rows did not start, broke off or did not play them
+        (`run` = it, or its request): the first result is the result."""
+        tid, first = t["task_id"], run["again"]
+        out = dict(first["outcome"])
+        if result == "PASS":
+            # the project's own checks take the last verdict in the evidence log
+            with open(os.path.join(P.profile.workspace, "docs", "progress", f"{tid}_EVIDENCE_RAW.log"),
+                      "a", encoding="utf-8", newline="\n") as f:
+                f.write(f"GATE {tid} {out['result']} (run {out.get('run_id')} counts: {error})\n")
+        if run.get("run_id"):
+            self._commit(P, t, run, result)
+        self._account_stop(P, error)
+        self.store.event(P.id, tid, "studio_calls_again_failed", detail={
+            "run_id": run.get("run_id") or "", "first": out.get("run_id"), "error": str(error)[:400]})
+        d = self._d(P, tid)
+        d.pop("run", None)
+        d.pop("pending", None)
+        self._save(P, tid, d)
+        text = first["text"] + (f"\nThe red rows were to run a second time, unchanged; that gave no answer "
+                                f"({str(error)[:300]}), so this result counts.")
+        if run.get("run_id") and out.get("commit"):
+            text += (f" Its lines are in commit {str(out['commit'])[:12]}: `git show {str(out['commit'])[:12]}:"
+                     f"docs/progress/{tid}_studio_lines.txt`.")
+        out["flips"] = list(first.get("flips") or []) + list(flips)
+        return self._hand_back(P, t, {**run, "run_id": out.get("run_id"), "head": out.get("head") or ""},
+                               out, text + "\n" + GF.text(tid, out["flips"]), first.get("v") or {})
+
+    def _hand_back(self, P, t: dict, run: dict, outcome: dict, text: str, v=None) -> dict:
+        """A gate's result, to whoever asked for it."""
+        tid, result = t["task_id"], outcome["result"]
         outcome["prompt"] = text
         d = self._d(P, tid)
         d["last"] = {k: x for k, x in outcome.items() if k != "prompt"}
         self._save(P, tid, d)
         self.store.event(P.id, tid, "studio_calls_done", detail={
             k: x for k, x in outcome.items() if k != "prompt"})
+        from . import progress_limits
+        if not run.get("track"):
+            progress_limits.note_gate(self.c, P, tid, run["head"], v)
+        try:
+            GF.streak(self.c, P, tid, outcome)
+        except Exception as e:                                    # noqa: BLE001 (a count only)
+            self.c.log(f"{P.id}/{tid}: the gate streak was not counted: {type(e).__name__}: {e}")
         if run.get("cli") or run.get("track"):
-            return self._after_cli(P, t, outcome)
+            return self._after_cli(P, t, outcome, v)
         if run.get("auto"):
-            return self._after_verify(P, t, outcome)
+            return self._after_verify(P, t, outcome, v)
+        freed = self._free_idle_slot(P, t, run, outcome)
         cur = self.store.task(P.id, tid) or t
         if cur.get("session_id"):
             spec = None
@@ -1464,19 +2054,72 @@ class StudioCalls:
             if spec is not None and callable(getattr(P.adapter, "continue_prompt", None)):
                 head_txt = P.adapter.continue_prompt(
                     spec, f"the scripted Studio gate {result} at {run['head'][:12]}") + "\n\n"
-            outcome["sent"] = self._prompt(P, cur, head_txt + text, f"studio-calls:{run['run_id']}")
+            outcome["sent"] = self._prompt(
+                P, cur, head_txt + text + (SLOT_FREED if freed else "")
+                + progress_limits.other_way(self.c, P, tid),
+                f"studio-calls:{run['run_id']}")
         return outcome
 
     def _prompt(self, P, t: dict, text: str, key: str) -> bool:
         tid = t["task_id"]
-        if not t.get("session_id") or self.c._held(P, t, "scripted Studio gate result"):
+        if not t.get("session_id"):
             return False
+        if self.c._held(P, t, "scripted Studio gate result"):
+            if (self.store.task(P.id, tid) or t).get("state") != S.IMPLEMENTING:
+                return False             # (a run during verification: as before, not sent)
+            # v0.181.389: kept for the session until the project goes on (tick sends it);
+            # True = handled, as for a prompt that was sent
+            self.store.merge_data(P.id, tid, **{UNDELIVERED: {
+                "key": key, "text": text, "session": t.get("session_id") or "",
+                "since": self.clock()}})
+            self.store.event(P.id, tid, "studio_calls_result_waits",
+                             session_id=t.get("session_id") or "", detail={"key": key})
+            return True
         try:
             return bool(self.c._prompt_primary(P, t, text, key))
         except Exception as e:                                    # noqa: BLE001
             self.store.event(P.id, tid, "warning", session_id=t.get("session_id") or "", detail={
                 "studio_calls": f"prompt failed ({key}): {type(e).__name__}: {e}"[:400]})
             return False
+
+    def _files_stop(self, P, cur: dict, outcome: dict, run: dict, head: str) -> bool:
+        """An ERROR over files. The sprint's own (not committed, unmapped (UI-SKIN2 2026-10-28),
+        one Rojo cannot read (AS-H07 2026-11-02)): its session is told, True. Changes that are not
+        the sprint's: the error becomes the owner's stop, False."""
+        tid = cur["task_id"]
+        foreign = foreign_uncommitted(P, tid, outcome["error"])
+        if foreign:
+            outcome["error"] = owner_uncommitted(foreign)
+        if not own_files_stop(P, tid, outcome["error"]) or not cur.get("session_id"):
+            return False
+        outcome["sent"] = self._prompt(
+            P, cur, head + str(outcome["error"]).split("tooling: ", 1)[-1][:1200],
+            f"studio-calls:{run['run_id']}")
+        return bool(outcome["sent"])
+
+    def _account_stop(self, P, error) -> None:
+        """v0.181.371: the gate found another Roblox account on the slot: the slot needs its
+        owner's sign-in (gates wait; the retry checks again), as the hourly check does it."""
+        slot = self._slot(P)
+        # the gate's own words come first; a game's text further on never signs a slot out
+        said = re.match(rf"(?:[\w -]{{1,40}}: ){{0,3}}{ACCOUNT_STOP}", str(error or ""))
+        if slot is None or not said or not slot.get("roblox_user"):
+            return
+        from . import slot_pool as SP
+        try:
+            tm = getattr(self.c, "tracks", None)
+            main = tm.main_of(P) if tm is not None else P
+            sid = str(slot.get("id") or "")
+            if (SP.reseeds(self.c.store, main.id).get(sid) or {}).get("state") in SP.NOT_READY:
+                return
+            text = str(error)
+            SP.account_failed(self.c, main, sid,
+                              ["account: " + text[text.index(ACCOUNT_STOP):][:300]],
+                              SP._rid(slot.get("roblox_user")),
+                              str(slot.get("signin_owner") or "")[:80])
+        except Exception as e:                                    # noqa: BLE001
+            self.c.log(f"{P.id}: the slot's account stop was not recorded: "
+                       f"{type(e).__name__}: {e}")
 
     def _tooling(self, P, t: dict, outcome: Optional[dict], run: dict, why: str):
         """A tooling ERROR: the task stops BLOCKED with the reason (auto-heal / lead)."""
@@ -1492,25 +2135,78 @@ class StudioCalls:
                      cls="studio_calls_error", blocker=why[:500])
         return outcome
 
+    def _free_idle_slot(self, P, t: dict, run: dict, outcome: Optional[dict] = None) -> bool:
+        """A run on a Studio slot that a session asked for is over: the slot is given back now
+        and not at the session's end (the session's next request takes it again in _start,
+        and waits there if another lane has it). v0.181.388. Three lanes shared one slot, and
+        only the lane that had run a gate could work: the other two waited an hour for the
+        slot while that lane's session wrote code.
+
+        A run that took frames keeps the slot as before: its session may still fetch files
+        from the slot that the next lane's checkout would remove. True = the slot was given
+        back. Never raises: a slot that could not be given back is given back at the
+        session's end, as before."""
+        try:
+            slot = self._slot(P)
+            if slot is None:
+                return False
+            tid = t["task_id"]
+            # the frames are in the verdict this run wrote: at the head its calls ran at (after
+            # a docs-only move that is not run["head"]); a second run of red rows holds only
+            # that run's frames, so it keeps the slot
+            at = str((outcome or {}).get("calls_head") or run.get("calls_head") or run.get("head") or "")
+            if run.get("again") or self._run_captures(P, tid, {**run, "head": at}):
+                return False
+            from . import slots
+            name = slots.lock_name(slot)
+            if name not in self.c.store.holds(P.id, tid):
+                return False                       # gone already: nothing to give back
+            self.c.store.release(P.id, tid, [name])
+            self.c._journal_locks(P, self.store.task(P.id, tid) or t, [name], "release")
+            self.store.event(P.id, tid, "slot_released_after_run", detail={
+                "slot": name, "run_id": run.get("run_id") or ""})
+            return True
+        except Exception as e:                                    # noqa: BLE001
+            try:
+                self.c.log(f"{P.id}/{t.get('task_id')}: the slot was not given back after the run: "
+                           f"{type(e).__name__}: {e}")
+            except Exception:                                     # noqa: BLE001
+                pass
+            return False
+
     # ---------------------------------------------------------------- no-session paths
-    def _after_cli(self, P, t: dict, outcome: dict) -> dict:
+    def _after_cli(self, P, t: dict, outcome: dict, v=None) -> dict:
         """`studio-calls run`: the failing rows become the task's findings (the next
         BUILD session gets only those); Studio is released."""
         tid = t["task_id"]
         self.c.store.release(P.id, tid, self._run_locks(P))
+        findings = []
         if outcome["result"] != "PASS":
-            findings = findings_lines(outcome, self._calls_verdict(P, tid, outcome) or {})
+            findings = findings_lines(outcome, v or self._calls_verdict(P, tid, outcome) or {})
+        elif not outcome.get("track"):
+            findings = GF.findings(tid, [f for f in outcome.get("flips") or [] if f["owner"] == tid])
+        if findings:
             self.store.merge_data(P.id, tid, findings=findings)
             self.store.event(P.id, tid, "studio_calls_findings", detail={"findings": findings[:20]})
         return outcome
 
-    def _after_verify(self, P, t: dict, outcome: dict) -> dict:
+    def _after_verify(self, P, t: dict, outcome: dict, v=None) -> dict:
         """auto_verify: PASS -> the outputs commit moved HEAD; VERIFYING re-runs at the new
-        head and finds the gate fresh. FAIL -> CHANGES_REQUIRED with the failing rows."""
+        head and finds the gate fresh. FAIL -> CHANGES_REQUIRED with the failing rows; so is a
+        PASS with a check of this sprint's own that flipped, once per check (gate_faults.py)."""
         tid = t["task_id"]
         self.c._release_session(P, t)
+        d = self._d(P, tid)
+        own = [f for f in outcome.get("flips") or [] if f["owner"] == tid
+               and f["row"] not in (d.get("flips_sent") or [])]
         if outcome["result"] != "PASS":
-            findings = findings_lines(outcome, self._calls_verdict(P, tid, outcome) or {})
+            findings = findings_lines(outcome, v or self._calls_verdict(P, tid, outcome) or {})
+        else:
+            findings = GF.findings(tid, own)
+        if own:
+            d["flips_sent"] = (list(d.get("flips_sent") or []) + [f["row"] for f in own])[-60:]
+            self._save(P, tid, d)
+        if findings:
             cur = self.store.task(P.id, tid) or t
             # 2026-10-28 AS-P5: VERIFYING -> CHANGES_REQUIRED needs a verification_id; without
             # it the transition was refused (swallowed), the task stayed VERIFYING, the run's
@@ -1786,7 +2482,7 @@ def findings_lines(outcome: dict, v: dict) -> list:
                                                                        f.get("fail_lines") or []][:5]))
     for m in (v or {}).get("manual") or []:
         out.append(f"row {m.get('row')} MANUAL: {m.get('why')}")
-    return out
+    return out + GF.findings(tid, outcome.get("flips") or [])
 
 
 def bots_prompt_text(tid: str, o: dict) -> str:

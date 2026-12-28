@@ -26,6 +26,12 @@ COPY foundry_router/ ./foundry_router/
 COPY foundry_training/ ./foundry_training/
 # The automation config store validates with the schema the coordinator uses.
 COPY foundry_automation/ ./foundry_automation/
+# v0.181.404: the releases page checks signatures with foundry_platform; the New game pages
+# draft a project with the coordinator's own functions and the kit's example settings.
+# (tests/test_image_v404.py runs the router with exactly the folders copied here.)
+COPY foundry_platform/ ./foundry_platform/
+COPY foundry_coordinator/ ./foundry_coordinator/
+COPY kits/ ./kits/
 COPY config.example.yaml .
 
 # /config holds config.yaml (copied from config.example.yaml on first start if

@@ -27,8 +27,8 @@ from typing import Iterable, Optional
 from ..adapters.git import GitError, Workspace
 from ..memory import slices
 from ..memory.index import MemoryIndex, tokens
-from ..memory.notes import (MAX_NOTES_PER_REPORT, append_to_section, parse_notes,
-                            replace_section, validate)
+from ..memory.notes import (MAX_NOTES_PER_REPORT, Written, append_to_section, parse_notes,
+                            read_file, replace_section, validate)
 from . import layout
 from .layout import NOTE_KEYWORD, PLAYBOOK_ID
 
@@ -303,7 +303,8 @@ class PlaybookManager:
         pending, results = [], []
         for n in notes[:MAX_NOTES_PER_REPORT]:
             h = _h(n.get("file", ""), n.get("heading", ""), n.get("text", ""))
-            if self.store.q("SELECT 1 FROM playbook_notes WHERE session_id=? AND hash=?", (sid, h)):
+            if self.store.q("SELECT 1 FROM playbook_notes WHERE session_id=? AND hash=? "
+                            "AND status!='failed'", (sid, h)):
                 continue
             why = "" if self.enabled(P) else \
                 ("no playbook is configured for this coordinator" if not self.configured()
@@ -400,8 +401,10 @@ class PlaybookManager:
             path = os.path.join(self.path, *rel.split("/"))
             if rel not in texts:
                 if os.path.isfile(path):
-                    with open(path, encoding="utf-8", errors="replace") as fh:
-                        texts[rel] = fh.read()
+                    try:
+                        texts[rel] = read_file(path)
+                    except (OSError, ValueError) as e:
+                        return "", str(e)[:400], []
                 else:
                     texts[rel] = layout.new_file_text(rel)
             if mode == "replace":
@@ -411,15 +414,15 @@ class PlaybookManager:
                 texts[rel] = new
             else:
                 texts[rel] = append_to_section(texts[rel], heading, body)
-        paths = []
+        paths, written = [], Written()
         for rel, content in texts.items():
             path = os.path.join(self.path, *rel.split("/"))
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8", newline="") as fh:
-                fh.write(content)
+            written.write(path, content)
             paths.append(rel)
         paths = sorted(set(paths) | set(created))
         sha, err = self.commit(paths, text, actor=actor, project_id=project_id, task_id=task_id)
+        if err:
+            written.undo()
         try:
             self.reindex()
         except Exception as e:                                    # noqa: BLE001

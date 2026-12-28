@@ -6,7 +6,7 @@ personas through an `opencode` client key, port 4097). Building in the order of 
 **Asked for (2026-11-22):** everything in Foundry-Router that talks to Kilo Code should also
 support the latest OpenCode, and Kilo should keep working as it does now and in future versions.
 Neither one replaces the other. Either agent CLI can be picked per project or per role.
-**Branch:** `feat/opencode-backend` (worktree `C:\Users\shock\foundry-revamp\opencode`).
+**Branch:** `feat/opencode-backend` (worktree `C:\Users\owner\foundry-revamp\opencode`).
 
 ## 1. What "the latest OpenCode" is (checked 2026-11-22)
 
@@ -21,7 +21,7 @@ command, and `opencode upgrade --major` removes V1.
 | Auth | Basic, `OPENCODE_SERVER_PASSWORD`, user `opencode` | always on, `OPENCODE_PASSWORD` (or the old name), user `opencode` |
 | Docs | removed from opencode.ai; the reference is the OpenAPI at tag v1.19.6 | opencode.ai/docs |
 
-Kilo is an opencode fork that is still on the V1 API (Kilo 7.8.27 is installed here). If Kilo
+Kilo is an opencode fork that is still on the V1 API (Kilo 7.8.40 is pinned here since v0.181.303, 7.8.32 before; it was 7.8.27 when this plan was written). If Kilo
 later rebases onto V2, the same V2 code will serve it. That is the main reason to build the
 interface around **API dialects** and not around product names.
 

@@ -93,14 +93,39 @@ def _right(svc, body, side_a):
     return side_a.strip() == _KEYS.get(task)
 
 
-def test_only_one_check_runs_at_a_time(svc):
+def test_only_one_check_runs_at_a_time(svc, monkeypatch):
     """Two at once would be two models on one GPU measuring the contention,
-    and the second would overwrite the first's state."""
-    first = jp.start_check(svc, "slow-model", "codereason", 2)
-    second = jp.start_check(svc, "another-model", "codereason", 2)
-    assert second.get("id") == first.get("id") or second["state"] != "running" \
-        or second.get("judge_model") == first.get("judge_model")
-    settle()
+    and the second would overwrite the first's state.
+
+    v0.181.359: the first check is held running until the second has been asked
+    for. Before, "slow-model" was not slow: this stand-in service has no pool, so
+    its calibration failed within milliseconds, and when the second call came
+    after that (a loaded gate) it rightly started a new check and the test
+    failed. Now the second call always meets a running check, and the test asks
+    for more than before: the same check back, still running, and one row."""
+    import threading
+    gate = threading.Event()
+    calls = []
+
+    async def held(svc_, judge_model, suite, limit):
+        import asyncio
+        calls.append(judge_model)
+        await asyncio.to_thread(gate.wait, 20)
+        return {"pairs": [], "verdict": "held", "by_kind": {}}
+
+    monkeypatch.setattr(jp, "calibrate", held)
+    try:
+        first = jp.start_check(svc, "slow-model", "codereason", 2)
+        assert first["state"] == "running" and first.get("judge_model") == "slow-model"
+        second = jp.start_check(svc, "another-model", "codereason", 2)
+        assert second["state"] == "running"
+        assert second.get("id") == first.get("id")
+        assert second.get("judge_model") == "slow-model"
+        assert len(jp.checks(svc.db)) == 1, "the second call wrote no row of its own"
+    finally:
+        gate.set()
+    done = settle()
+    assert done["state"] == "done" and calls == ["slow-model"]
 
 
 def test_a_fable_judge_is_refused_before_a_row_is_even_written(svc):

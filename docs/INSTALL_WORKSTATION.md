@@ -1,14 +1,145 @@
-# Installing a main workstation on Linux
+# Installing a workstation (Windows and Linux)
 
-The **main workstation** runs the coordinator, the Kilo server, the game checkout, Blender for asset
-sprints, and the Foundry Client that starts and watches them. Today that is a Windows PC. This
-guide puts it on Linux: a Linux PC, or a Proxmox LXC. It also covers moving the work over from
-the old workstation, and back. The design and the decisions are in
+The **workstation** runs the coordinator, the Kilo server (or OpenCode's), the game checkout,
+Blender for asset sprints, and the Foundry Client that starts and watches them. This guide puts
+one on a Windows PC, a Linux desktop, a Linux server or a Proxmox LXC, and covers moving the work
+over from the old workstation, and back. The Linux design and its decisions are in
 [plans/LINUX_WORKSTATION_PLAN.md](plans/LINUX_WORKSTATION_PLAN.md).
 
 Only one workstation runs a game's sprints at a time. A new one starts on **standby** while
 another one holds the game, so installing never takes the work away from your current PC.
 You move it with **Make active** (below) when you are ready.
+
+There are two ways in, and they do the same steps from the same list of tools
+(`install/components.toml`):
+
+| | Windows | Linux desktop | Linux server / LXC (no desktop) |
+|---|---|---|---|
+| **GUI** (Setup wizard) | `FoundryClientSetup-<ver>.exe` | `FoundryClient-<ver>-x86_64.AppImage` | - |
+| **Terminal** | `install/workstation.ps1` | `install/workstation.sh` | `install/workstation.sh` |
+
+## The GUI installer (Setup wizard, v0.181.300)
+
+1. Do **Before you start** below (the router side: clone settings, Add a workstation, the code).
+2. Get the package from the router's GitHub release (the same version as the router):
+   - **Windows:** run `FoundryClientSetup-<ver>.exe`. It installs per user (no administrator
+     rights) and its last page, **Start Foundry Client and open Setup**, is ticked.
+   - **Linux desktop:** `chmod +x FoundryClient-<ver>-x86_64.AppImage`, then run it. The first run
+     opens Setup by itself.
+
+   Later, Setup is the **Setup** tab of the client page (tray → Open settings), or
+   `FoundryClient run --setup`.
+3. **Step 1, Router:** the router address (e.g. `http://192.168.0.10:11435`), the one-time code,
+   and the folder for Foundry's files (Windows `C:\Foundry`; Linux `~/foundry` for a desktop
+   user). Write `http://` or `https://` with it; a DNS name alone counts as `https://`. Your DNS name with a trusted certificate (`https://foundry.example.com`) asks nothing
+   more. The router's own `https://<router>:11436` first shows its certificate's fingerprint: check
+   it against Access → Secrets → Transport on the router, then press Enrol again. If your DNS name
+   shows one, stop: something is wrong there. The keys go straight into
+   the client's secret store (Windows Credential Manager, the Linux keyring, or a mode-600 file);
+   the page never shows them.
+4. **Step 2, Components:** a list of every tool with what is installed on this PC and at which
+   version. What Foundry needs is ticked: **Kilo** or **OpenCode** as the project uses (both when
+   the router does not say), Rojo ticked but optional. Untick what you do not want. Items marked
+   **administrator** are installed for every user of the PC.
+5. **Step 3, Install:** live progress per step. Windows asks **once** for administrator rights
+   (a short elevated helper that does only the machine-wide steps: Node, PowerShell 7, Git and
+   Python if missing); a Linux desktop asks for your password through pkexec for its machine-wide
+   steps. Everything per-user (Kilo, OpenCode, the Studio MCP server and plugin, rokit and the
+   game's tools, Blender on Windows) runs as you. After the tools: Foundry at the router's version
+   in `<folder>/app`, its Python environment `<folder>/venv` (an installed client runs the
+   coordinator from it, so **Update now** moves it), the game clone, `project.toml` and
+   `kilo.jsonc`, then the stack starts. **Stop after this step** stops cleanly between steps;
+   running Setup again picks up where it stopped (what is in place is kept).
+6. **Step 4, Check:** this PC's platform checks and anything still missing, with a link where it
+   is something you install yourself (Roblox Studio).
+
+### The Components tab
+
+The same list any time, with **Install**, **Repair** (install again even if it looks fine) and
+**Remove** per tool, and the same live progress.
+
+Remove only takes away what Foundry itself installed. Every install or repair the provisioner
+makes is recorded, with the version that was there before it, in `installed.json`:
+
+- Windows: `%ProgramData%\Foundry\provision` (machine-wide tools) and
+  `%LOCALAPPDATA%\Foundry\provision` (per-user tools).
+- Linux: `/var/lib/foundry/provision` and `~/.local/state/foundry/provision`.
+
+A tool marked **by Foundry** has a Remove button. A tool that was on the PC before has
+**Remove anyway** instead: it asks first, and other programs may use it. A tool Foundry only
+updated stays too, unless you press Remove anyway. Some things are never removed, forced or not:
+
+- Git and Python on Windows;
+- system packages (apt);
+- any path a dpkg or rpm package owns (a repair never empties it either);
+- Roblox Studio;
+- the game's own tools (rokit.toml).
+
+Node.js 22 is an exact pin. With a newer Node on Windows (Node 24, say), Windows will not install
+22 over it: the Node.js row and Install say to uninstall the newer Node first. Kilo, OpenCode
+and the Studio MCP server wait for it. Linux puts Node 22 in /usr/local beside a system Node.
+
+### Components
+
+| Component | Windows | Linux | Pin |
+|---|---|---|---|
+| Git | winget `Git.Git` 2.56.1.2 (admin) | apt | `GIT_WINDOWS_VERSION` |
+| Python 3.12 | winget `Python.Python.3.12` 3.12.10 (admin) | apt python3 (3.11+) | `PYTHON_WINDOWS_VERSION` |
+| Node.js 22 | winget `OpenJS.NodeJS.22` 22.21.0 (admin) | nodejs.org tarball, SHA-256 (root) | `NODE_VERSION`, `NODE_SHA256` |
+| PowerShell 7 | winget `Microsoft.PowerShell` 7.6.9.0 (admin) | GitHub tarball, SHA-256 (root) | `PWSH_VERSION`, `PWSH_SHA256` |
+| Kilo CLI / OpenCode CLI | npm, registry integrity checked (per user) | npm (root) | `KILO_*`, `OPENCODE_*` |
+| Studio MCP server | npm `@chrrxs/robloxstudio-mcp` 3.6.0, integrity (every robloxstudio-mcp on one Studio must be this version: HTTP 426 otherwise) | same | `MCP_VERSION`, `MCP_INTEGRITY` |
+| Studio MCP plugin | copied from the server package into `%LOCALAPPDATA%\Roblox\Plugins` | into Vinegar's Studio prefix (after Studio ran once) | with the server |
+| luau-lsp | GitHub zip, SHA-256, `%LOCALAPPDATA%\Foundry\tools` | `/usr/local/bin` | `LUAU_LSP_*` |
+| Roblox Studio | detected only: install it from create.roblox.com | detected in Vinegar's prefix: vinegarhq.org | - |
+| rokit | GitHub zip, SHA-256, `rokit self-install` (per user) | `/usr/local/bin` | `ROKIT_*` |
+| Rojo, selene, StyLua | `rokit install` in the game (its `rokit.toml`) | same | the game's rokit.toml |
+| Rojo Studio plugin | `Rojo.rbxm` from the rojo release, SHA-256 | Vinegar prefix | `ROJO_VERSION`, `ROJO_PLUGIN_SHA256` |
+| Blender 4.5 LTS | download.blender.org zip, SHA-256, tools folder | tarball, SHA-256, `/opt/blender` | `BLENDER_*` |
+
+`install/pins.env` holds every pin; `foundry-client provision --check-pins` (and
+`tests/test_components_manifest.py`) checks the manifest against it. A value that cannot be
+verified is written `"unpinned"` and installs with a warning; none is today.
+
+### From a terminal: `foundry-client provision`
+
+```text
+foundry-client provision                          what is installed (detect only)
+foundry-client provision --plan --dry-run         what an install would do, nothing runs
+foundry-client provision --apply --components default,-blender,+rojo
+foundry-client provision --apply --repair --components kilo
+foundry-client provision --uninstall --components blender
+foundry-client provision --uninstall --components node --force-remove node   (one Foundry did not install)
+foundry-client provision --apply --json           one JSON progress event per line
+```
+
+`--enrollment FILE` takes Kilo / OpenCode from an enrolment answer; `--game DIR` lets the game's
+rokit.toml tools install. On Linux without a desktop the machine-wide steps print the exact
+`sudo foundry-client provision ...` line to run, or run the whole command as root.
+
+An uninstall runs the per-user steps first (Kilo and the other npm tools leave while Node is
+still there), then the machine-wide ones. The elevated helper's plan folder is yours (0700). Its
+events file (0600) is opened without following links. On Linux an AppImage helper unpacks itself
+into a fresh folder of root's, never a fixed /tmp path.
+
+### Removing Foundry from a PC
+
+- **Windows:** `powershell -ExecutionPolicy Bypass -File workstation.ps1 -Uninstall -State keep|delete -Game keep|delete`
+  (quit the client first), then Settings → Apps → Foundry Client → Uninstall for the app itself.
+- **Linux:** `bash workstation.sh --uninstall --keep-state|--delete-state --keep-game|--delete-game`.
+
+Both scripts:
+
+- need the two choices spelled out (nothing is assumed);
+- refuse a root that is empty, a drive or filesystem root, a system folder or a home folder;
+- refuse a root without `config\` or `app\.git` in it (not a Foundry root);
+- list every folder they will delete before the typed confirmation (`-Yes` / `--yes` skips the
+  confirmation).
+
+Then they stop the client and remove the tools Foundry installed. As above, Git, Python, anything
+that was there before and system packages stay. Next they remove the release and its venv, then
+the state and the game as chosen. The router is not told: revoke the workstation on Access →
+Machines.
 
 ## Before you start
 
@@ -45,7 +176,15 @@ bash create-workstation-lxc.sh
 ```
 
 It asks for the container id, IP, sizes, the router address and the code, then makes the LXC and
-runs the workstation installer inside it.
+runs the workstation installer inside it. From v0.181.356 on it checks the router's release
+number (a release number only) and the `workstation.sh` it downloads against the release's
+`SHA256SUMS` before it makes the container, by the rule below. It is in `SHA256SUMS` itself
+from v0.181.356 on: compare `sha256sum create-workstation-lxc.sh` with its line of
+`https://github.com/Vipast82/foundry-router/releases/download/v<router version>/SHA256SUMS`
+to check the copy you downloaded. A `workstation.sh` beside it is used, unchecked and with a
+warning, only when it is a root-owned file (not a link) in root-owned folders no other account
+can write (a sticky folder higher up is allowed); otherwise it is ignored and the release's copy is
+downloaded and checked.
 - **Sizes (D-L4):** 8 cores, 32 GB, 120 GB. With 16 GB, multiplayer playtests stay MANUAL.
 - **The iGPU:** it can pass the iGPU in. That helps Studio's view and Blender's viewport; Cycles
   stays on the CPU.
@@ -61,13 +200,53 @@ bash workstation.sh --router http://<router>:11435
 ```
 
 The router's own copy of the installer runs if this one differs from the router's release (it
-fetches `install/workstation.sh` and `install/pins.env` at the router's tag first).
+fetches `install/workstation.sh` at the router's tag first and checks it against the release's
+`SHA256SUMS`: a mismatch stops before anything changes). The `pins.env` that comes with it is
+checked against the same file before that installer reads it.
+
+From v0.181.300 on, every release publishes `SHA256SUMS`. If it cannot be read (network, rate
+limit, a release still being built), the installer stops. Two ways past it:
+
+- `FOUNDRY_SETUP_SHA256=<hex>` pins the installer's hash by hand (from v0.181.365 on, Foundry's own code
+  still needs the signed `SHA256SUMS` after that);
+- `FOUNDRY_ALLOW_UNVERIFIED=1` runs it unchecked, with a loud warning.
+
+From v0.181.365 on, `SHA256SUMS` must also be signed by the release key (docs/RELEASE_SIGNING.md). The
+check needs `ssh-keygen` from OpenSSH 8.1 or newer (`apt install openssh-client`; Windows 11 and Git for
+Windows have it). A signature that does not verify always stops. An installer of v0.181.365 or later stops
+at a router that runs an older release: upgrade the router first, or use that release's own installer
+(RELEASE_SIGNING.md, "Going back").
+
+An enrolment code works once, so the signature is checked before the code is used. After a stop there, run
+the same command again later with the same code.
+
+An installer before v0.181.365 at a router older than v0.181.300 finds no `SHA256SUMS`: a warning, and it
+runs (`setup-host.sh` follows the same rule).
+
+Foundry's own code comes from GitHub. From v0.181.363 on, when the router's release source is **Both**
+(Fleet → Setup → Releases, [INSTALL_GIT_SERVER.md](INSTALL_GIT_SERVER.md) 7c), it is read from GitHub and
+from the copy on the LAN git server, and the installer stops when the two differ. This needs the router's
+https address: `--router https://<router>:11436 --fingerprint <SHA-256>`, or your DNS name with a trusted
+certificate and no fingerprint ([INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6). A machine
+enrolled over http uses GitHub only, until it is repaired once with that address. A repair with no
+address uses the https address the machine knows, while that answers. When the client that runs here is
+older than v0.181.363, run the installer once more after it has updated (it says so).
+
+To move a workstation from a pinned address to your DNS name: `--repair --router https://foundry.example.com
+--fingerprint none` (Windows: `-Repair -Router ... -Fingerprint none`). It forgets the fingerprint and changes the
+address in the client's settings and in the projects' files.
+
+`--tools-only` (image builds) installs git, Python and the tools and stops; it takes the
+provisioner from `--source DIR`, the checkout the script is in, or `/opt/foundry-install/src`.
 
 ### What the installer does
 
-1. **Packages:** git, Python, Node 22, Kilo, OpenCode, PowerShell 7, rokit, Blender 4.5 LTS (the
-   slots' build), at the versions in `install/pins.env`; npm packages are checked against the
-   registry's integrity. A `foundry` user. Everything lives under `/srv/foundry`:
+1. **Packages:** git and Python (apt) and a `foundry` user; after enrolment and the clone, the
+   tools from the release's `install/components.toml` (`foundry-client provision`: Node 22, Kilo
+   and / or OpenCode, PowerShell 7, the Studio MCP server, luau-lsp, rokit and the game's tools,
+   Blender 4.5 LTS, the slots' build), every download checked against its pinned SHA-256 and
+   every npm package against the registry's integrity. `--components` picks them, as above.
+   Everything lives under `/srv/foundry`:
    - `app/`: the Foundry release, also the deploy checkout;
    - `venv/`: Python for the client and coordinator;
    - `game/<id>/`: the game checkout (one per project);
@@ -84,7 +263,9 @@ fetches `install/workstation.sh` and `install/pins.env` at the router's tag firs
 3. **Settings:** it clones the game and writes `client.toml`, the coordinator's `project.toml`
    (from the release's example with this machine's paths; a project with no example of its own
    starts from the generic template, `foundry_coordinator/projects/_template`), and a first
-   `kilo.jsonc`. That first file holds the router's provider block, the implementer model and the
+   `kilo.jsonc`. When another workstation holds the game's whole history, this clone takes all
+   commits and today's files only, and git fetches an old file when it is opened; `--full-copy`
+   (Windows: `-FullCopy`; in the setup wizard: "Copy the game's whole history") takes everything. Fleet names the machine with the full copy. That first `kilo.jsonc` holds the router's provider block, the implementer model and the
    media adapter. When the project's `[client] kind` is `opencode` (Automation → Settings →
    Client), it also writes `opencode.jsonc` (the coordinator's `agent-config`) and turns the
    OpenCode server on (`components.opencode`). Values the router holds still come from the router.
@@ -93,7 +274,41 @@ fetches `install/workstation.sh` and `install/pins.env` at the router's tag firs
    build takes 20-40 minutes the first time. It then prints the VNC address for the one-time
    Studio sign-in.
 6. **The service:** it installs the Foundry Client as a systemd service, which starts at boot with
-   no sign-in. It then writes Kilo's role rules into `kilo.jsonc` and runs `doctor`.
+   no sign-in. It then writes Kilo's role rules into `kilo.jsonc` and runs `doctor`. The unit
+   starts the client again when it fails or ends with code 75, which is how **Restart client** and
+   an update start the new client (v0.181.372). A machine on an older release gets these lines
+   from its second update on: the first update to v0.181.372 runs the old client's update code.
+   After that first one, check that the client runs (`systemctl --user status foundry-client` as
+   the `foundry` user) and start it if it does not.
+
+**What root runs** (v0.181.366). The checkout (`/srv/foundry/app`), its Python
+(`/srv/foundry/venv`) and the installer's work folder belong to the `foundry` user, and the coding
+agents run as that user. So the installer, as root, never runs a file from them, and writes in
+that user's folders only as that user (no link there is followed as root).
+- Root clones its own copy of the release into `/usr/local/lib/foundry-workstation/src` (root's
+  only) and checks that its commit is the one the release's signed `SHA256SUMS` names. The
+  machine-wide tools, their uninstall, the Studio slot installer and the `foundry-workstation`
+  command come from that copy, on the system `python3`. The game's own tools are still installed
+  as the `foundry` user.
+- On a new install that copy is made before the code is used: when it cannot be made or checked,
+  the installer stops and the code still works. On a repair or an update it is a warning, the
+  steps from it are skipped, and the run ends with a `NOT DONE` line: run the installer again with
+  `--repair` later (or `foundry-workstation repair`, once that is installed). The copy comes from
+  GitHub only, so with **Both** in effect and GitHub down those steps are skipped.
+- Root keeps its own record of the router this machine was enrolled with
+  (`/usr/local/lib/foundry-workstation/router.env`). A repair, an update and a code for another
+  project use it, not the address in the `foundry` user's `client.toml`. A machine installed
+  before v0.181.366 has no record yet: a repair still runs with the client's address, but sends
+  no code there and runs no Studio slot installer for it. Run the installer once with
+  `--router` (and `--fingerprint` for https) to make the record.
+- On a machine that has its `/srv/foundry` folder already, the installer does not hand over to
+  a release before v0.181.366, and it never takes root's copy from one (their scripts run that
+  user's files as root). A router that runs an older release stops it there: update the router
+  first. A new machine still takes the router's older release, as before.
+- `foundry-workstation status`, run as root, does not run the `foundry` user's Python when that
+  user is gone.
+- When the Studio slot installer did not run, the warning names its download line. Run that
+  copy as root, not the one in `/srv/foundry/app`.
 
 Useful afterwards (as root):
 
@@ -113,6 +328,34 @@ The client's settings page listens on 127.0.0.1:47811 of the workstation. Reach 
 `blender.local_exe` if set. The asset library is not copied by the installer. Copy your
 `C:\Roblox\AssetLibrary` to e.g. `/srv/foundry/AssetLibrary` (owned by `foundry`), then set
 `blender.library` to it when this workstation becomes active.
+
+## One command: `foundry-workstation` (v0.181.313)
+
+Once installed, one command does every step on either system (`install/foundry-workstation.ps1`
+on Windows, `install/foundry-workstation.sh` on Linux; the installer puts it on your PATH as
+`<Root>\bin\foundry-workstation.cmd` or `/usr/local/bin/foundry-workstation`):
+
+| Command | What it does |
+|---|---|
+| `foundry-workstation install` | a new workstation: the router address and a one-time code (Access → Machines → Add a workstation, with the system chosen there) |
+| `foundry-workstation update` | the router's release and settings, the tools left as they are (no code) |
+| `foundry-workstation repair` | everything checked again, tools included (no code) |
+| `foundry-workstation status` | the Foundry Client, its components, the router, this machine against the recommended specs, and the platform check |
+| `foundry-workstation uninstall` | the installer's uninstall, with its own questions (also `--uninstall`) |
+
+Other options pass through to the installer unchanged (`-Router`, `--root`, `--components`,
+`--install-anyway`, ...).
+
+### A Linux workstation has no Studio
+
+A Roblox game's main sprints run their Studio checks on a slot: the project's `[studio]
+main_slot` (Add a workstation with **Studio** makes `<name>-studio` beside it). On a Linux
+workstation the coordinator holds every main sprint with **needs a Studio** while `main_slot` is
+empty, or names a slot that is not enabled yet. When the main Studio is a slot, the coordinator
+also holds the workstation-only sprints (`[automation] workstation_only_sprints`: VFX timing,
+owner playtests) with **needs a Windows Studio**: slots run at about 36 fps and have no real
+screen. Each hold puts one item in the Inbox, and lifts by itself when its reason goes away.
+Tracks bound to their own slots and Windows workstations with their own Studio are not held.
 
 ## Running it again: repair and upgrade (no code)
 
@@ -158,27 +401,33 @@ the running client (`systemctl --user restart foundry-client`) so nothing keeps 
    An older `client.toml` without `[workspace.projects]` reads exactly as before.
 3. Each project still has one active workstation (Make active on Machines, per project).
 
-## A Windows workstation
+## A Windows workstation from a terminal
 
-As an administrator in PowerShell (Access → Machines shows this line with the router's address;
-choose OS: Windows when adding the workstation):
+The GUI installer above is the easy way. The same from PowerShell, **as yourself** (not "Run as
+administrator": the machine-wide steps ask once; per-user tools and the keys must land in your
+own profile). Access → Machines shows this line with the router's address (choose system: Windows
+when adding the workstation):
 
 ```powershell
 irm https://raw.githubusercontent.com/Vipast82/foundry-router/v<router version>/install/workstation.ps1 -OutFile workstation.ps1
 powershell -ExecutionPolicy Bypass -File workstation.ps1 -Router http://<router>:11435
 ```
 
-- An https router: `-Router https://<router>:11436 -Fingerprint <SHA-256 from Access → Secrets → Transport>`.
-- It installs Git, Node 22, Python 3.12 and PowerShell 7 with winget (at `install\pins.env`'s
-  versions where winget takes one), Kilo and OpenCode (npm, integrity checked), then the same
-  Python steps as on Linux (`workstation apply` / `profile`) under `C:\Foundry` (`-Root`). Keys go
-  to Windows Credential Manager (`-SecretStore`).
-- **rokit** is not downloaded (no Windows build is pinned yet): with a rokit on PATH it runs
-  `rokit install` in the game; without one it says where to get it.
+- An https router: `-Router https://<router>:11436 -Fingerprint <SHA-256 from Access → Secrets → Transport>`,
+  or `-Router https://foundry.example.com` alone when your DNS name has a trusted certificate.
+- It installs Git and Python 3.12 with winget when missing (at `install\pins.env`'s versions),
+  then the same Python steps as on Linux (`workstation apply` / `profile`) under `C:\Foundry`
+  (`-Root`), then the tools with `foundry-client provision` (`-Components`, as above). Keys go to
+  Windows Credential Manager (`-SecretStore`).
+- The router's own copy of the script runs when this one differs. It and its `pins.env` are
+  checked against the release's `SHA256SUMS` first, the same rule as on Linux: a mismatch stops.
+  From v0.181.300, an unreadable `SHA256SUMS` stops too, unless `FOUNDRY_SETUP_SHA256` or
+  `FOUNDRY_ALLOW_UNVERIFIED=1` is set. From v0.181.365 it must be signed, as on Linux.
+- Foundry's own code: from GitHub, or from both sources when the router says so, as on Linux.
 - `-Import FILE` brings over an export; `-AtBoot` starts the client at boot (Task Scheduler; Windows
   asks for the account's password itself) instead of at sign-in.
 - It ends with `apply-kilo-config` (once the client answers) and `doctor`. Run again without a
-  code to repair / upgrade, as on Linux (`-Repair`, `-Reenrol`, `-Project`).
+  code to repair / upgrade, as on Linux (`-Repair`, `-Reenrol`, `-Project`); `-Uninstall` above.
 
 ## Moving the work over (Export / Import)
 

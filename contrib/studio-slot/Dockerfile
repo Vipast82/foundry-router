@@ -1,8 +1,11 @@
 # Studio slot: Roblox Studio (through Vinegar + Wine) on a headless Linux desktop you
 # reach in a browser (noVNC). Proof of concept for Proxmox LXC slots on the mini PCs.
 #
-# Build:  docker build -t foundry/studio-slot:poc contrib/studio-slot
-# Run:    see README.md (docker compose up -d in this folder)
+# Build:  on a slot host, `foundry-slot update` (proxmox/foundry-slot.sh) builds
+#         foundry/studio-slot:v<release> from a checkout of that release, with
+#         --build-arg FOUNDRY_RELEASE=<release>. By hand:
+#         docker build -t foundry/studio-slot:v<release> --build-arg FOUNDRY_RELEASE=<release> contrib/studio-slot
+# Run:    proxmox/docker-compose.yml (setup-host.sh); README.md for the local proof of concept
 
 # ---- build Vinegar v1.9.4 from its release tarball (checksum verified) -------------
 FROM golang:1.26-trixie AS vinegar
@@ -82,7 +85,7 @@ RUN cd /tmp && curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NOD
     && tar -xJf "node-v${NODE_VERSION}-linux-x64.tar.xz" -C /usr/local --strip-components=1 \
     && rm -f /tmp/node-* /tmp/SHASUMS256.txt && node -v
 # the Studio MCP server (same one the Foundry gate uses) and its own Studio plugin
-ARG MCP_VERSION=3.4.2
+ARG MCP_VERSION=3.6.0
 RUN npm install -g "@chrrxs/robloxstudio-mcp@${MCP_VERSION}" \
     && mkdir -p /opt/studio-slot/plugins \
     && cp "$(npm root -g)/@chrrxs/robloxstudio-mcp/studio-plugin/MCPPlugin.rbxmx" /opt/studio-slot/plugins/
@@ -91,10 +94,10 @@ RUN npm install -g "@chrrxs/robloxstudio-mcp@${MCP_VERSION}" \
 # Nothing starts them yet. Pinned to the workstation's versions; the registry's integrity must
 # match the pinned value (npm then checks each tarball, the platform package included, against it).
 # Bump both lines together with the workstation's install.
-ARG KILO_VERSION=7.8.32
-ARG KILO_INTEGRITY=sha512-lbW+z4wMioOFejeJy0eSEdaYj9BdOt/QUbQMVLFmuaqJSluBSxlmJPSEaHCKrwU/7NVEH1wnA/K1o1Ol9nWz2A==
-ARG OPENCODE_VERSION=2.3.2
-ARG OPENCODE_INTEGRITY=sha512-U/DD6X8kgnEFM3VYT7+QN/UJotW++qOxTJtPEUiNzKwu9tNHtAC1jOtup1gpk773j0AFNmMBbLNou4YkdvlRKA==
+ARG KILO_VERSION=7.8.40
+ARG KILO_INTEGRITY=sha512-7Q2tfZfJoqrW2VcN7SdRTEO76z/n1qJYEtJKP5s4jH66YX5/ovp5e2v72JTgPBk0Hk0hyAVI8PAWrV+gMfgOVQ==
+ARG OPENCODE_VERSION=2.5.1
+ARG OPENCODE_INTEGRITY=sha512-vUWsKoDm+5NhctiJazpIweiMuGL0qRq/i5L7Q+/JZfYK0GOv1TFG63FlkSfbd2/gnM8F9CennMkUQ/aDo8XaMw==
 RUN test "$(npm view "@kilocode/cli@${KILO_VERSION}" dist.integrity)" = "${KILO_INTEGRITY}" \
     && test "$(npm view "@opencode/cli@${OPENCODE_VERSION}" dist.integrity)" = "${OPENCODE_INTEGRITY}" \
     && npm install -g "@kilocode/cli@${KILO_VERSION}" "@opencode/cli@${OPENCODE_VERSION}" \
@@ -147,4 +150,10 @@ WORKDIR /home/studio
 # noVNC (browser desktop). Publish it on localhost, or on the LAN with a VNC password
 # (proxmox/docker-compose.yml, SLOT_NOVNC_BIND).
 EXPOSE 6080
+# The Foundry release this image was built from (v0.181.300). The coordinator's slot upkeep reads
+# it from the running container (foundry_coordinator/slotkeep.py) and the router's Fleet tab shows
+# it as "image v<release>". Declared last, so a new release whose image files did not change
+# rebuilds only this layer.
+ARG FOUNDRY_RELEASE=dev
+LABEL org.foundry.release="${FOUNDRY_RELEASE}"
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

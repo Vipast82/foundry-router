@@ -225,8 +225,9 @@ def test_set_persona_fields_mcp_with_client_tools(chat, router, client):
 
 def test_set_client_tool_policy(chat, router, client):
     """v0.142.0: per client key, or 'keyless' for untracked clients."""
-    router.config_store.save(lambda raw: raw.update(clients=[{"name": "anythingllm",
-                                                             "key": "k-allm"}]))
+    # the other keys stay: the chat's own control-center session ends with its key (v0.181.319)
+    router.config_store.save(lambda raw: raw.update(clients=list(raw.get("clients") or []) + [
+        {"name": "anythingllm", "key": "k-allm"}]))
     t = chat("AnythingLLM gets media and search", reply("", [
         call("set_client_tool_policy", "c1", client="anythingllm",
              value="acestep-music, stable-audio, kokoro-tts, chatterbox-tts, searxng"),
@@ -313,6 +314,47 @@ def test_run_persona_evals_starts_a_run(chat, router, client, monkeypatch):
     assert started == ["Foundry-Chat"]
 
 
+def test_run_persona_evals_refuses_while_a_run_is_going(chat, router, client):
+    """v0.181.301 review L3: the chat tool takes the same one-run-per-persona lock as the
+    GUI, by behaviour: a second call while the first run is in flight is refused with
+    code "conflict" (ChatError status 409), and a GUI post for the same persona gets 409."""
+    import asyncio
+    import threading
+    import time
+    release = threading.Event()
+    started = []
+
+    async def slow_run(persona, judge="", categories=None, **kw):
+        started.append(persona)
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        return 0
+    router.evals.run = slow_run
+    try:
+        t = chat("run its evals", reply("", [call("run_persona_evals", name="Foundry-Chat")]),
+                 reply("card"))
+        assert _confirm(client, chat, t)["ok"]
+        for _ in range(100):
+            if started:
+                break
+            time.sleep(0.02)
+        assert started == ["Foundry-Chat"]
+        t2 = chat("again", reply("", [call("run_persona_evals", name="foundry-chat")]),
+                  reply("card"))
+        res = _confirm(client, chat, t2)
+        assert res["ok"] is False and res["code"] == "conflict"
+        assert "already running" in res["error"]
+        assert client.post("/admin/api/eval/run",
+                           json={"persona": "Foundry-Chat:latest"}).status_code == 409
+    finally:
+        release.set()
+    for _ in range(200):
+        if not router.evals.inflight:
+            break
+        time.sleep(0.01)
+    assert not router.evals.inflight and started == ["Foundry-Chat"]
+
+
 # ---------------------------------------------------------------------------- backends
 
 def test_backend_off_lists_orphaned_personas(chat, router, client):
@@ -351,12 +393,13 @@ def test_set_router_config_validates_versions_and_forecasts_restarts(chat, route
                                                  "backend_pool.internal.backends.strata.priority": 5}),
         call("set_router_config", "c2", changes={"backend_pool.internal.backends.meridian.api_key": "x"}),
         call("set_router_config", "c3", changes={"agent_brain.worker_tool_max_steps": "lots"}),
-        call("set_router_config", "c4", changes={"server.port": 9999})]), reply("cards"))
+        # v0.181.371: `server` is an admin's (the dashboard); logging still needs a restart
+        call("set_router_config", "c4", changes={"logging.level": "DEBUG"})]), reply("cards"))
     why = {x["id"]: x["reason"] for x in t["refused"]}
     assert "secret" in why["c2"]
     assert "would not validate" in why["c3"]
     calls = {c["id"]: c for c in t["confirm"]["calls"]}
-    assert calls["c4"]["preview"]["restart_needed"] == ["server"]
+    assert calls["c4"]["preview"]["restart_needed"] == ["logging"]
     assert set(calls["c1"]["preview"]["applies_live"]) == {"agent_brain", "backend_pool"}
     versions = router.db.query_one("SELECT COUNT(*) AS n FROM config_versions")["n"]
     res = _confirm(client, chat, t)
@@ -365,7 +408,7 @@ def test_set_router_config_validates_versions_and_forecasts_restarts(chat, route
     assert cfg.agent_brain.worker_tool_max_steps == 12
     assert next(b for b in cfg.backend_pool.internal.backends if b.name == "strata").priority == 5
     assert router.db.query_one("SELECT COUNT(*) AS n FROM config_versions")["n"] == versions + 1
-    assert cfg.server.port == 11435                                   # c4 was not picked
+    assert cfg.logging.level == "INFO"                                # c4 was not picked
 
 
 def test_admin_reads_and_writes_with_deny_list_and_irreversible_cards(chat, router, client):

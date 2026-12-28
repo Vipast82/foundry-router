@@ -10,28 +10,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Foundry Router setup</title>
+<script src="/ui/look.js"></script>
+<link rel="stylesheet" href="/ui/forge.css?v=126">
 <style>
-  :root {
-    color-scheme: dark;
-    --bg:#14110e; --panel:#1c1814; --panel-2:#26201a; --line:#352c23; --fg:#ebe5db; --dim:#a39684;
-    --accent:#ff8a1e; --on-accent:#1a1206; --info:#7db4d8;
-    --ok:#6cc47c; --bad:#ef5d50; --warn:#e8aa3c;
-    --ok-bg:#183020; --bad-bg:#3c1a17; --warn-bg:#382c14; --info-bg:#172a37;
-    --ui-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-    --num-font: Bahnschrift, "DIN Alternate", "Barlow Semi Condensed", "Arial Narrow", var(--ui-font);
-  }
-  :root[data-theme="light"] {
-    color-scheme: light;
-    --bg:#eef0ed; --panel:#ffffff; --panel-2:#e4e7e3; --line:#d3d7d1; --fg:#1d211e; --dim:#5a625b;
-    --accent:#b8560a; --on-accent:#ffffff; --info:#2b6890;
-    --ok:#25803d; --bad:#bf3328; --warn:#946200;
-    --ok-bg:#e1f1e4; --bad-bg:#fbe3e0; --warn-bg:#f8edd2; --info-bg:#e1edf5;
-  }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 var(--ui-font); }
-  header { display:flex; align-items:center; gap:14px; padding:10px clamp(12px,2vw,40px);
-           background:var(--panel); border-bottom:1px solid var(--line); }
-  header h1 { font:600 18px/1.1 var(--num-font); margin:0; color:var(--accent); }
+  /* v0.181.301: the shared palette (both themes), buttons, fields, pills, toast and focus
+     come from /ui/forge.css; this page keeps its own layout. */
+  header { display:flex; align-items:center; gap:14px; padding:12px clamp(12px,2vw,40px);
+           background:var(--panel); border-bottom:1px solid var(--line); box-shadow:inset 0 1px 0 var(--hi); }
+  header h1 { font:600 20px/1.1 var(--num-font); margin:0; color:var(--accent); }
   header .sub { color:var(--dim); font-size:12px; }
   header .tools { margin-left:auto; display:flex; gap:6px; }
   .wrap { display:grid; grid-template-columns:240px minmax(0,1fr); gap:18px;
@@ -41,7 +27,7 @@
                     background:none; border:1px solid transparent; border-radius:6px; color:var(--dim);
                     padding:8px 10px; cursor:pointer; font:500 14px/1.2 var(--num-font); }
   aside li button:hover { color:var(--fg); }
-  aside li button.cur { background:var(--panel); border-color:var(--line); color:var(--fg); }
+  aside li button.cur { background:var(--panel); border-color:var(--line); color:var(--fg); box-shadow:var(--elev-plate), inset 3px 0 0 var(--accent); }
   aside .dot { width:20px; height:20px; border-radius:50%; flex:none; display:grid; place-items:center;
                font-size:11px; border:1px solid var(--line); color:var(--dim); }
   aside .dot.done { background:var(--ok-bg); color:var(--ok); border-color:var(--ok); }
@@ -50,36 +36,23 @@
   h3 { font:600 15px/1.3 var(--num-font); margin:0 0 6px; }
   p { margin:6px 0; }
   .hint { color:var(--dim); font-size:12.5px; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:7px; padding:14px 16px; margin:12px 0; }
+  .card { padding:16px 18px; margin:12px 0; }                     /* the plate: forge.css */
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:7px 0; }
   .row > label { color:var(--dim); font-size:12.5px; min-width:150px; }
-  input, select { background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:5px;
-                  padding:6px 9px; font-size:13px; }
-  input[type=checkbox] { accent-color:var(--accent); }
-  button.act { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:5px;
-               padding:6px 12px; cursor:pointer; font-size:13px; white-space:nowrap; }
-  button.act:hover { border-color:var(--accent); }
-  button.act:disabled { opacity:.4; cursor:not-allowed; }
-  button.primary { background:var(--accent); border-color:var(--accent); color:var(--on-accent); font-weight:600; }
+  input, select { padding:6px 9px; }                               /* fields: forge.css */
   a { color:var(--info); }
-  a.act { display:inline-block; text-decoration:none; color:var(--fg); border:1px solid var(--line);
-          border-radius:5px; padding:6px 12px; font-size:13px; }
-  a.act:hover { border-color:var(--accent); }
-  .pill { display:inline-block; padding:1px 8px; border-radius:9px; font-size:11.5px; white-space:nowrap; }
   .ok { background:var(--ok-bg); color:var(--ok); } .bad { background:var(--bad-bg); color:var(--bad); }
   .warn { background:var(--warn-bg); color:var(--warn); } .info { background:var(--info-bg); color:var(--info); }
   table { border-collapse:collapse; width:100%; font-size:13px; }
   th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--dim); font-weight:500; }
-  code, .mono { font-family:ui-monospace, Consolas, monospace; font-size:12.5px; }
-  .keybox { font:600 16px/1.3 ui-monospace, Consolas, monospace; padding:10px 12px; border:1px dashed var(--accent);
+  code, .mono { font-size:12.5px; }
+  .keybox { font:600 16px/1.3 var(--code-font); padding:10px 12px; border:1px dashed var(--accent);
             border-radius:6px; overflow-wrap:anywhere; background:var(--bg); }
   .nav { display:flex; gap:8px; margin-top:18px; align-items:center; }
   .nav .sp { flex:1; }
   .choice { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-  #toast { position:fixed; bottom:16px; right:16px; background:var(--panel); border:1px solid var(--accent);
-           padding:9px 14px; border-radius:6px; display:none; max-width:460px; z-index:20; }
-  #toast.err { border-color:var(--bad); }
+  #toast { display:none; }                                         /* look: forge.css */
   @media (max-width: 760px) {
     .wrap { grid-template-columns:1fr; padding:12px 16px; }
     aside ol { display:flex; overflow-x:auto; gap:4px; }
@@ -88,6 +61,7 @@
     .row > label { min-width:0; width:100%; }
   }
 </style>
+<link rel="stylesheet" href="/ui/styles.css?v=410">
 </head>
 <body>
 <header>
@@ -98,7 +72,10 @@
   </div>
 </header>
 <div class="wrap"><aside><ol id="steps"></ol></aside><main id="main"><p class="hint">Loading…</p></main></div>
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<!-- the kit for FK.busyButton only: setup does not load kit.css, so its tables stay as they are -->
+<script src="/ui/kit.js?v=126" data-no-sort="1" data-no-tools="1" data-no-tables="1"></script>
+<script src="/ui/update.js?v=404"></script>
 <script>
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
@@ -106,18 +83,30 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "
 const adminKey = () => { try { return localStorage.getItem("foundryAdminKey") || ""; } catch (e) { return ""; } };
 function toast(msg, err = false) {
   const t = $("#toast"); t.textContent = msg; t.className = err ? "err" : ""; t.style.display = "block";
+  t.setAttribute("role", err ? "alert" : "status");
   clearTimeout(toast._t); toast._t = setTimeout(() => { t.style.display = "none"; }, err ? 7000 : 3500);
 }
 async function api(path, opts = {}) {
   const headers = {"Content-Type": "application/json", ...(opts.headers || {})};
   if (adminKey()) headers.Authorization = "Bearer " + adminKey();
+  const csrf = document.cookie.match(location.protocol === "https:" ? /(?:^|;\s*)__Host-fr_csrf=([^;]+)/ : /(?:^|;\s*)fr_csrf=([^;]+)/);     // v0.181.315: signed-in user
+  if (csrf) headers["X-Foundry-CSRF"] = decodeURIComponent(csrf[1]);
   const r = await fetch("/admin/api/" + path, {method: opts.method || "GET", headers,
     body: opts.raw !== undefined ? opts.raw : (opts.body !== undefined ? JSON.stringify(opts.body) : undefined)});
   const text = await r.text().catch(() => "");
   let data = {}; try { data = text ? JSON.parse(text) : {}; } catch (e) { data = {}; }
+  if (r.status === 401 && (data.error || {}).code === "login_required") {
+    location.href = "/ui/login?next=" + encodeURIComponent(location.pathname + location.search);
+    throw new Error("sign in first");
+  }
   if (r.status === 401 || (r.status === 403 && (data.error || {}).code === "admin_key_required")) {
     const k = prompt("This router's web UI needs an admin key:");
     if (k) { try { localStorage.setItem("foundryAdminKey", k.trim()); } catch (e) {} return api(path, opts); }
+  }
+  if (r.status === 403 && data.code === "admin_key_needed" && !(opts.headers || {})["X-Foundry-Admin-Proof"]) {
+    // usage_stop.the_owner: for this one step the admin key again. It is not kept.
+    const k = prompt("Only the owner can do this. Enter an admin key of this router, for this one step (it is not saved):");
+    if (k) return api(path, {...opts, headers: {...(opts.headers || {}), "X-Foundry-Admin-Proof": k.trim()}});
   }
   if (!r.ok) {
     const e = data.error;
@@ -125,22 +114,31 @@ async function api(path, opts = {}) {
   }
   return data;
 }
+// v0.181.301: the busy button moved into the shared kit (FK.busyButton, UIUX-09)
 const busy = async (btn, fn) => {
-  const label = btn.textContent; btn.disabled = true; btn.textContent = "Working…";
-  try { return await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = label; }
+  try { return await FK.busyButton(btn, fn); } catch (e) { toast(e.message, true); }
 };
 
 // ---------------------------------------------------------------- theme
+let forgeTheme = "dark";
 function applyTheme(t) {
+  const s = window.Look && Look.paint();              // a style of the dashboard on this page (look.js): light and dark are its own
+  forgeTheme = t;
+  t = s ? s.mode : t;
   document.documentElement.dataset.theme = t;
-  try { localStorage.setItem("fr-theme", t); } catch (e) {}
-  $("#theme-btn").textContent = t === "light" ? "Dark" : "Light";
+  $("#theme-btn").textContent = t === "light" ? "Dark" : "Light"; $("#theme-btn").title = "";
+  if (window.Look) Look.button($("#theme-btn"));
 }
 (() => {
-  let saved = ""; try { saved = localStorage.getItem("fr-theme") || ""; } catch (e) {}
+  const setTheme = t => { try { localStorage.setItem("fr-theme", t); } catch (e) {} applyTheme(t); };     // chosen here, or how the page starts: kept for all pages
+  // v0.181.405: "Same as the device" (chosen on the dashboard) holds on this page too, until somebody clicks here
+  let saved = "", device = false; try { saved = localStorage.getItem("fr-theme") || ""; device = !!saved && localStorage.getItem("fr-theme-device") === saved; } catch (e) {}
   const osLight = window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches;
-  applyTheme(saved || (osLight ? "light" : "dark"));
-  $("#theme-btn").onclick = () => applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+  const now = (!device && saved) || (osLight ? "light" : "dark");
+  setTheme(now); try { if (device) localStorage.setItem("fr-theme-device", now); else localStorage.removeItem("fr-theme-device"); } catch (e) {}
+  $("#theme-btn").onclick = () => { if (window.Look && Look.flip()) return; try { localStorage.removeItem("fr-theme-device"); } catch (e) {} setTheme(forgeTheme === "light" ? "dark" : "light"); };
+  // another tab or the device: shown here too, and never written back
+  if (window.Look) Look.hear(() => { let t = ""; try { t = localStorage.getItem("fr-theme"); } catch (e) {} applyTheme(t || forgeTheme); });
 })();
 
 // ---------------------------------------------------------------- steps
@@ -193,7 +191,7 @@ VIEWS.start = () => {
   const r = W.restored, st = W.staged_restore;
   const plainWarn = location.protocol === "http:" && !W.https.allow_http
     ? `<div class="card"><span class="pill bad">HTTPS only</span> This router takes passphrases and keys only over HTTPS: open
-        <code>https://${esc(location.hostname)}:${esc(W.https.port)}/ui/setup</code>.</div>` : "";
+        <code>${esc(!W.https.enabled && W.https.public || `https://${location.hostname}:${W.https.port}`)}/ui/setup</code>.</div>` : "";
   return `<h2>Welcome</h2>
     <p class="hint">This wizard sets up the router in order. Each step is also in the full UI, so you can skip any step and come back later.</p>
     ${plainWarn}
@@ -325,6 +323,9 @@ const TEMPLATES = {
   llamacpp: {label: "llama.cpp server (local model)", name: "llamacpp-1", type: "openai-compatible", port: 8080, path: "",
              extra: {flavor: "llamacpp"}, help: "llama-server (or llama-swap in front of it)."},
   ollama: {label: "Ollama", name: "ollama-1", type: "ollama", port: 11434, path: "", help: "An Ollama server."},
+  openrouter: {label: "OpenRouter (one key, hundreds of models)", name: "openrouter", type: "openai-compatible",
+                url: "https://openrouter.ai/api/v1", key: "OPENROUTER_API_KEY", extra: {flavor: "openrouter", models: []},
+                help: "OpenRouter with your API key. It serves only the models you pick later on Backends -> OpenRouter, where every free and paid model is listed with its price."},
   openai: {label: "Other OpenAI-compatible server", name: "openai-1", type: "openai-compatible", port: 8000, path: "/v1",
            key: "", help: "vLLM, OpenRouter, any /v1/chat/completions server. Give its key a name, e.g. OPENROUTER_API_KEY."},
 };
@@ -382,6 +383,8 @@ BIND.backends = m => {
   $("#bk-add", m).onclick = e => busy(e.target, async () => {
     const x = t(), name = $("#bk-name", m).value.trim(), url = $("#bk-url", m).value.trim().replace(/\/+$/, "");
     if (!name || !/^https?:\/\//.test(url)) throw new Error("give it a name and an address starting with http:// or https://");
+    if ((await backends()).some(o => o.name === name)
+        && !confirm(`A backend named ${name} exists already. Replace it? Its limits, lane and plan settings are lost.`)) return;
     const keyVal = $("#bk-key", m).value.trim();
     const keyName = x.key || $("#bk-keyvar", m).value.trim().toUpperCase();
     const b = {name, type: x.type, url, priority: 100, ...(x.extra || {})};
@@ -494,8 +497,8 @@ VIEWS.game = () => {
       A restored router already has its games.</p>
     <div class="card">${s.projects.length ? `Games: ${s.projects.map(p => `<span class="pill ok">${esc(p)}</span>`).join(" ")}` : '<span class="pill warn">no game yet</span>'}</div>
     <div class="card"><h3>Add a game</h3>
-      <div class="row"><label>id</label><input id="gm-id" placeholder="animaluprising" style="width:220px"><span class="hint">lower case, digits, . _ -</span></div>
-      <div class="row"><label>name</label><input id="gm-name" placeholder="Animal Uprising" style="width:260px"></div>
+      <div class="row"><label>id</label><input id="gm-id" placeholder="my-game" style="width:220px"><span class="hint">lower case, digits, . _ -</span></div>
+      <div class="row"><label>name</label><input id="gm-name" placeholder="My Game" style="width:260px"></div>
       <div class="row"><label>work branch</label><input id="gm-branch" value="main" style="width:160px"></div>
       <div class="row"><label>implementer persona</label><input id="gm-impl" list="gm-personas" value="Foundry-Kilo-Local" style="width:240px">
         <datalist id="gm-personas"></datalist><span class="hint">the persona that writes the code (install personas first)</span></div>

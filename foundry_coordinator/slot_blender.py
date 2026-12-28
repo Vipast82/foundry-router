@@ -49,6 +49,16 @@ CONFIG = os.path.join(".foundry", "blender.json")
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _NO_WINDOW = _plat.NO_WINDOW
 _DELETE_LIST = ".foundry-blender-delete"
+_END_MARK = ".foundry-blender-end"   # the last thing sent: without it the changes are not whole
+INCOMPLETE_EXIT = 71                 # the uncommitted changes, or the outputs, came over in part
+
+
+class OutputsCut(RuntimeError):
+    """The slot's outputs ended early; `files` = those that arrived whole."""
+
+    def __init__(self, files: list, why: str):
+        super().__init__(why)
+        self.files = files
 
 
 def log(msg: str) -> None:
@@ -61,15 +71,18 @@ def _git(repo: str, *args, timeout: float = 120, env=None) -> subprocess.Complet
                           creationflags=_NO_WINDOW, env=env)
 
 
-def _z(out: bytes) -> list:
-    return [p for p in out.decode("utf-8", "surrogateescape").split("\0") if p]
+def _z(r: subprocess.CompletedProcess) -> list:
+    if r.returncode != 0:                # never "nothing changed"
+        raise RuntimeError("git could not list the changes here: "
+                           + (r.stderr or b"").decode("utf-8", "replace").strip()[-300:])
+    return [p for p in r.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
 
 
 def local_changes(repo: str) -> tuple[list, list]:
     """(changed or new files, deleted files) of the worktree against HEAD, repo-relative."""
-    changed = _z(_git(repo, "diff", "--name-only", "--diff-filter=ACMRT", "-z", "HEAD").stdout)
-    new = _z(_git(repo, "ls-files", "-o", "--exclude-standard", "-z").stdout)
-    deleted = _z(_git(repo, "diff", "--name-only", "--diff-filter=D", "-z", "HEAD").stdout)
+    changed = _z(_git(repo, "diff", "--name-only", "--diff-filter=ACMRT", "-z", "HEAD"))
+    new = _z(_git(repo, "ls-files", "-o", "--exclude-standard", "-z"))
+    deleted = _z(_git(repo, "diff", "--name-only", "--diff-filter=D", "-z", "HEAD"))
     seen, files = set(), []
     for p in changed + new:
         if p not in seen and os.path.isfile(os.path.join(repo, p)):
@@ -99,6 +112,22 @@ SHARE_FN = r"""au_share() {
     echo "$objs" > "$alt"
     git -C "$co" repack -a -d -l -q && git -C "$co" prune-packed -q
     echo "foundry-blender: $co now shares $objs" >&2
+}
+"""
+# v0.181.378: a bare copy whose history was shortened (slot_clean.py). `git clone --shared` would
+# copy all of it, so au_new makes the borrowing checkout itself; au_edge tells a checkout where
+# the history ends, which git does not do for one that borrows. entrypoint.sh carries both.
+EDGE_FN = r"""au_new() {
+    objs="$(git -C "$2" rev-parse --path-format=absolute --git-common-dir)/objects" || return 1
+    mkdir -p "$1" && git init -q "$1" && git -C "$1" remote add origin "$2" \
+        && mkdir -p "$1/.git/objects/info" && echo "$objs" > "$1/.git/objects/info/alternates"
+}
+au_edge() {
+    [ -s "$2/shallow" ] && [ -d "$1/.git" ] || return 0
+    touch "$1/.git/shallow" && sort -u "$2/shallow" "$1/.git/shallow" > "$1/.git/shallow.new" || return 1
+    if cmp -s "$1/.git/shallow.new" "$1/.git/shallow"; then rm -f "$1/.git/shallow.new"; return 0; fi
+    mv -f "$1/.git/shallow.new" "$1/.git/shallow"
+    rm -rf "$1/.git/objects/info/commit-graph" "$1/.git/objects/info/commit-graphs"
 }
 """
 LIB_DIR = "$HOME/assetlib"                 # in the slot container's persistent home volume
@@ -209,8 +238,9 @@ fi
 
 def remote_script(run_id: str, wait: int, threads: int, blender_args: list,
                   library: bool = False, job: int = 1, jobs: int = 1,
-                  max_seconds: int = MAX_JOB_SECONDS) -> str:
+                  max_seconds: int = MAX_JOB_SECONDS, source: str = "/work/AnimalUprising") -> str:
     """The one script the slot runs (bash, in the container). `run_id` is [A-Za-z0-9._-].
+    `source` is the container's read-only game mirror (/work/<game folder>, v0.181.306).
     BLENDER_POOL_PLAN P1: job N of a slot's `jobs` has its own lock, checkout and marker, and
     Blender gets the slot's CPU divided by the jobs; every job holds the library lock shared
     (lib_sync takes it exclusive while it writes the library)."""
@@ -247,15 +277,22 @@ if ! flock -s -w {int(wait)} 8; then
 fi
 SFX=""; [ "$J" = 1 ] || SFX="-$J"
 W="$HOME/work/blender$SFX"
-{SHARE_FN}if [ ! -d "$W/.git" ]; then git clone -q --shared /work/AnimalUprising "$W" >&2 || exit 70; fi
+{SHARE_FN}{EDGE_FN}if [ ! -d "$W/.git" ] && [ -s {shlex.quote(source)}/shallow ]; then au_new "$W" {shlex.quote(source)} >&2 || exit 70; fi
+if [ ! -d "$W/.git" ]; then git clone -q --shared {shlex.quote(source)} "$W" >&2 || exit 70; fi
 # a run cut off mid checkout (slot-3, 2026-11-11: the disk went read-only) left its lock; this
 # job holds the copy's flock, so no other git runs in it
 rm -f "$W/.git/index.lock"
-au_share "$W" /work/AnimalUprising || true
+au_share "$W" {shlex.quote(source)} || true
+au_edge "$W" {shlex.quote(source)} >&2 || exit 70
 git -C "$W" fetch -q origin "refs/heads/blender/{run_id}" >&2 || exit 70
 git -C "$W" -c advice.detachedHead=false checkout -q --force --detach FETCH_HEAD >&2 || exit 70
 git -C "$W" clean -q -fd >&2
 tar -xf - -C "$W" || exit 70
+if [ ! -f "$W/{_END_MARK}" ]; then
+    echo "foundry-blender: the uncommitted changes did not arrive whole; Blender was not started" >&2
+    exit {INCOMPLETE_EXIT}
+fi
+rm -f "$W/{_END_MARK}"
 if [ -f "$W/{_DELETE_LIST}" ]; then
     (cd "$W" && xargs -0 -r rm -f -- < "{_DELETE_LIST}"); rm -f "$W/{_DELETE_LIST}"
 fi
@@ -291,8 +328,11 @@ def _lib_shim_script() -> str:
     return "\n".join(lines) + "\n"
 
 
-def _send_tar(stream, repo: str, files: list, deleted: list) -> None:
-    """Write the uncommitted changes as a tar to `stream` (the slot's stdin), then close it."""
+def _send_tar(stream, repo: str, files: list, deleted: list,
+              failed: Optional[list] = None) -> None:
+    """Write the uncommitted changes as a tar to `stream` (the slot's stdin), then close it. The
+    end mark goes last, and only when everything before it went: the slot starts Blender only
+    then. Why it did not go is added to `failed`."""
     total = 0
     try:
         with tarfile.open(fileobj=stream, mode="w|") as tf:
@@ -307,8 +347,10 @@ def _send_tar(stream, repo: str, files: list, deleted: list) -> None:
                 ti = tarfile.TarInfo(_DELETE_LIST)
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
-    except (BrokenPipeError, OSError):
-        pass
+            tf.addfile(tarfile.TarInfo(_END_MARK), io.BytesIO(b""))
+    except (OSError, RuntimeError, tarfile.TarError) as e:
+        if failed is not None:
+            failed.append(f"{type(e).__name__}: {e}"[:300])
     finally:
         try:
             stream.close()
@@ -317,40 +359,98 @@ def _send_tar(stream, repo: str, files: list, deleted: list) -> None:
 
 
 def receive(stream, repo: str) -> list:
-    """Write the slot's output tar into the worktree (repo-relative paths only); the list."""
+    """Write the slot's output tar into the worktree (repo-relative paths only); the list.
+    OutputsCut when the stream ended in the middle: a file is put in place only when all of it
+    came (v0.181.372)."""
+    from .slots import git_dir
     root = os.path.realpath(repo)
     out, total = [], 0
     try:
         tf = tarfile.open(fileobj=stream, mode="r|")
     except tarfile.ReadError:
         return out                                   # no outputs (or the run never started)
-    with tf:
-        for m in tf:
-            name = m.name.replace("\\", "/")
-            while name.startswith("./"):
-                name = name[2:]
-            if not m.isfile() or not name or name.startswith("/") or ".." in name.split("/") \
-                    or name.split("/")[0] == ".git":
-                continue
-            dest = os.path.realpath(os.path.join(root, *name.split("/")))
-            if not dest.startswith(root + os.sep):
-                continue
-            total += m.size
-            if total > BACK_CAP:
-                log(f"outputs are over {BACK_CAP >> 30} GB: the rest stays on the slot")
-                break
-            src = tf.extractfile(m)
-            if src is None:
-                continue
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with open(dest, "wb") as f:
-                while True:
-                    chunk = src.read(1 << 20)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-            out.append(name)
+    part = ""
+    try:
+        with tf:
+            for m in tf:
+                name = m.name.replace("\\", "/")
+                while name.startswith("./"):
+                    name = name[2:]
+                parts = name.split("/")
+                if not m.isfile() or not name or name.startswith("/") or ".." in parts \
+                        or git_dir(name):
+                    continue
+                dest = os.path.realpath(os.path.join(root, *parts))
+                if not dest.startswith(root + os.sep):
+                    continue
+                total += m.size
+                if total > BACK_CAP:
+                    raise OutputsCut(out, f"the outputs are over {BACK_CAP >> 30} GB: the rest "
+                                          "stays on the slot")
+                src = tf.extractfile(m)
+                if src is None:
+                    continue
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                part = f"{dest}.foundry-part"
+                got = 0
+                with open(part, "wb") as f:
+                    while True:
+                        chunk = src.read(1 << 20)
+                        if not chunk:
+                            break
+                        got += len(chunk)
+                        f.write(chunk)
+                if got != m.size:
+                    raise tarfile.ReadError(f"{name}: {got} of {m.size} bytes")
+                os.replace(part, dest)
+                part = ""
+                out.append(name)
+    except (tarfile.TarError, OSError) as e:
+        if part:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+        raise OutputsCut(out, f"{type(e).__name__}: {e}"[:300]) from e
     return out
+
+
+def exchange(p, repo: str, files: list, deleted: list) -> tuple[list, int, str]:
+    """One slot session `p`: send the changes, take the outputs. (files back, exit code, why it
+    is not whole). The exit code is Blender's, or INCOMPLETE_EXIT when either way broke off
+    (then never 0). For run and build_rerun."""
+    failed: list = []
+    sender = threading.Thread(target=_send_tar, args=(p.stdin, repo, files, deleted, failed),
+                              daemon=True)
+    sender.start()
+    why = ""
+    try:
+        back = receive(p.stdout, repo)
+    except OutputsCut as e:
+        back, why = e.files, f"the outputs broke off ({e})"
+    # tar pads its output past the end-of-archive blocks: read it to the end, or ssh waits for
+    # someone to take those bytes and never exits (2026-11-01, the first proof on slot-1 hung)
+    try:
+        while p.stdout.read(1 << 16):
+            pass
+    except (OSError, ValueError):
+        pass
+    try:
+        p.stdin.close()
+    except (OSError, ValueError):
+        pass
+    try:
+        rc = p.wait(timeout=120)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        log("the slot's session did not end; stopped it")
+        rc = p.wait() or INCOMPLETE_EXIT
+    sender.join(timeout=30)
+    if failed and rc in (0, 70, INCOMPLETE_EXIT):
+        why = f"the uncommitted changes were not sent whole ({failed[0]})"
+    if why and rc == 0:
+        rc = INCOMPLETE_EXIT
+    return back, rc, why
 
 
 def load_config(repo: str, path: str = "") -> dict:
@@ -400,6 +500,8 @@ def run(a, blender_args: list) -> int:
     for k in ("host", "container", "au_push_url"):
         if getattr(a, k, ""):
             slot[k] = getattr(a, k)
+    if getattr(a, "au_push_url", ""):        # the CLI's old flag name is the game mirror
+        slot["game_push_url"] = a.au_push_url
     if a.ssh:
         slot["ssh"] = shlex.split(a.ssh)
     return _run_slot(a, cfg, repo, blender_args, slot, 1, 1)
@@ -481,6 +583,27 @@ def _last_path(cfg_path: str) -> str:
     return cfg_path + ".last"
 
 
+def _wanted_file(worker: str) -> str:
+    return os.path.join(local_lock_dir(), (re.sub(r"[^A-Za-z0-9._-]", "-", worker) or "w") + ".wanted")
+
+
+def want(worker: str) -> None:
+    """A run waits for this slot: a clean-up that holds it (slot_clean.py) ends after its step."""
+    try:
+        os.makedirs(local_lock_dir(), exist_ok=True)
+        with open(_wanted_file(worker), "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except OSError:
+        pass
+
+
+def wanted_since(worker: str, since: float) -> bool:
+    try:
+        return os.path.getmtime(_wanted_file(worker)) > since + 1
+    except OSError:
+        return False
+
+
 def choose_worker(cfg: dict, cfg_path: str, wait: int, clock=time.time, sleep=time.sleep,
                   slot_probe=None, local_probe=None):
     """D-P4: the worker this worktree used last when it is free, else the pool's order (slots
@@ -510,6 +633,9 @@ def choose_worker(cfg: dict, cfg_path: str, wait: int, clock=time.time, sleep=ti
                     _remember(cfg_path, w["id"])
                     log(f"pool: {w['id']} (job {got[0]} of {w.get('jobs') or 1})")
                     return "slot", w, got
+        for w in order:
+            if w["id"] != LOCAL:
+                want(w["id"])
         if clock() >= t_end:
             return None
         if not noted:
@@ -562,6 +688,12 @@ def _written_since(repo: str, args: list, since: float) -> list:
     return renders_in_window(repo, args, "", since, time.time())
 
 
+def run_name(worktree: str) -> str:
+    """The branch name a worktree's runs use on a slot (blender/<name>)."""
+    base = re.split(r"[\\/]+", str(worktree).rstrip("\\/"))[-1]
+    return re.sub(r"[^A-Za-z0-9._-]", "-", base)[:64].strip("-.") or "run"
+
+
 def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
               jobs: int) -> int:
     from . import slots
@@ -570,24 +702,27 @@ def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
         log("no slot to run on: give --host and --container, or a "
             f"{CONFIG} (Foundry writes it when Blender runs on a slot)")
         return 2
-    url = slot.get("au_push_url") or f"ssh://{host}{slots.HOST_ROOT}/AnimalUprising.git"
+    game = slots.game_folder(str(cfg.get("project") or ""), slots.game_push_url(slot))
+    url = slots.game_push_url(slot) or f"ssh://{host}{slots.HOST_ROOT}/{game}.git"
     # one branch per worktree, overwritten each run and kept: a push then sends only what is new.
     # (Deleting it left the mirror without branches, and every push sent all 2.5 GB again.)
-    run_id = a.id or os.path.basename(repo)
-    run_id = re.sub(r"[^A-Za-z0-9._-]", "-", run_id)[:64].strip("-.") or "run"
+    run_id = run_name(a.id or repo)
     if not _ID_RE.fullmatch(run_id):
         log(f"bad run id {run_id!r}")
         return 2
     head = _git(repo, "rev-parse", "HEAD").stdout.decode().strip()
-    files, deleted = local_changes(repo)
+    try:
+        files, deleted = local_changes(repo)
+    except RuntimeError as e:
+        log(str(e))
+        return 2
     t0 = time.time()
     journal = bool(cfg.get("journal"))              # build replay R1 (BLENDER_BUILD_REPLAY_PLAN)
     marks: dict = {}
     log(f"{cfg.get('slot') or host}: {head[:12]} + {len(files)} changed, {len(deleted)} deleted "
         f"file(s) -> the slot")
     for attempt in range(3):
-        r = _git(repo, "push", "-q", "--force", url, f"{head}:refs/heads/blender/{run_id}",
-                 timeout=300, env=slots.git_ssh_env(slot))
+        r = slots.push_game(slot, repo, head, f"refs/heads/blender/{run_id}", url=url, timeout=300)
         if r.returncode == 0:
             break
         # builds started together from one worktree push the same branch at once; the loser
@@ -611,7 +746,8 @@ def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
     marks["library"] = time.time()
     script = remote_script(run_id, a.wait, a.threads, blender_args, library=bool(library),
                            job=job, jobs=jobs,
-                           max_seconds=int(cfg.get("max_job_seconds", MAX_JOB_SECONDS) or 0))
+                           max_seconds=int(cfg.get("max_job_seconds", MAX_JOB_SECONDS) or 0),
+                           source=f"/work/{game}")
     p = subprocess.Popen(slots.exec_argv(slot, ["bash", "-c", script], interactive=True),
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE if journal else None,
@@ -622,28 +758,7 @@ def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
         # Blender's output still streams live; a copy is kept for the journal's log tail
         teer = threading.Thread(target=_tee, args=(p.stderr, tail, keys, marks), daemon=True)
         teer.start()
-    sender = threading.Thread(target=_send_tar, args=(p.stdin, repo, files, deleted),
-                              daemon=True)
-    sender.start()
-    back = receive(p.stdout, repo)
-    # tar pads its output past the end-of-archive blocks: read it to the end, or ssh waits for
-    # someone to take those bytes and never exits (2026-11-01, the first proof on slot-1 hung)
-    try:
-        while p.stdout.read(1 << 16):
-            pass
-    except (OSError, ValueError):
-        pass
-    try:
-        p.stdin.close()
-    except (OSError, ValueError):
-        pass
-    try:
-        rc = p.wait(timeout=120)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        log("the slot's session did not end; stopped it")
-        rc = p.wait()
-    sender.join(timeout=30)
+    back, rc, why = exchange(p, repo, files, deleted)
     if teer is not None:
         teer.join(timeout=10)
     if journal:
@@ -653,6 +768,8 @@ def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
                   "branch": f"blender/{run_id}", "job": job})
     if rc == BUSY_EXIT:
         return rc
+    if why:
+        log(f"NOT WHOLE: {why}. Nothing of this run counts: run it again")
     log(f"Blender exit {rc} after {time.time() - t0:.0f} s; {len(back)} file(s) back"
         + (":" if back else ""))
     for name in back[:200]:
@@ -720,19 +837,52 @@ def _journal(cfg: dict, repo: str, args: list, rc: int, t0: float, marks: dict, 
 
 # what a sprint may not run while its Blender is on a slot (Kilo bash rules, kilo_config)
 LOCAL_BLENDER = ("*blender.exe*", "*Blender Foundation*")
-# the same on a Linux workstation: `blender` itself and its usual places (the drop-in's own path,
-# ~/.foundry-blender/..., never matches these)
-LOCAL_BLENDER_POSIX = ("blender *", "* blender *", "*/opt/blender/*", "*/bin/blender *")
+# the same on a Linux workstation: `blender` itself and its usual paths, also behind the guard
+# wrapper's `--`, a shell's -c, a shell separator or a command that runs another, each as a whole
+# word (the drop-in's own path, ~/.foundry-blender/..., never matches these). Not "* blender *"
+# (before v0.181.364): that also denied the drop-in run through the guard wrapper the sprint is
+# told to use (`run.py --name blender -- <drop-in>`). Nothing that only names a folder or file
+# called blender (AU has tools/blender) and nothing like `fix(blender):` in a commit message
+def _posix_blender() -> tuple:
+    pats = ["blender", "blender *", "./blender", "./blender *", "*/opt/blender/*",
+            "*$(blender*", "*`blender*", '*-- "blender*', "*-- 'blender*", '*-c "blender*',
+            "*-c 'blender*", '"blender" *', "*org.blender.Blender*", "*snap run blender*"]
+    for before in ("*/bin/", "*/blender/", "*/blender-*/",          # a path to the binary
+                   "*-- ", "*-c ", "*--blender ",                   # the wrapper, a shell, selftest
+                   "*& ", "*&", "*; ", "*;", "*| ", "*|",           # after a shell separator
+                   "*env ", "*nice ", "*nohup ", "*exec ", "*sudo ", "*time ", "*xargs ",
+                   "*xvfb-run ",
+                   # with that command's own arguments first: only at the start, where the guard
+                   # wrapper's line (python3 tools/guard/run.py --name blender ...) never begins
+                   "env * ", "timeout * ", "nice * ", "nohup * ", "sudo * ", "xvfb-run * "):
+        pats += [before + "blender", before + "blender *"]
+    return tuple(pats)
+
+
+LOCAL_BLENDER_POSIX = _posix_blender()
+
+
+def local_patterns() -> tuple:
+    """The Kilo bash patterns for this PC's own Blender (Windows or the rest)."""
+    return LOCAL_BLENDER if _plat.is_windows() else LOCAL_BLENDER_POSIX
+
+
+def _windows_slot(profile, sid: str) -> bool:
+    """v0.181.345 (D49 W2): a Windows slot runs no Blender pipeline (slots.blender_refusal)."""
+    s = ((getattr(profile, "raw", None) or {}).get("slots") or {}).get(sid)
+    return isinstance(s, dict) and s.get("os") == "windows"
 
 
 def blender_slot(profile) -> str:
     """The slot this project's Blender runs on ('' = this PC): a track bound to a slot uses
-    its own slot (D-B1), else the project's `blender.slot` setting."""
+    its own slot (D-B1), else the project's `blender.slot` setting. Never a Windows slot
+    (v0.181.345): a track bound to one gets the project's setting."""
     d = getattr(profile, "__dict__", {}) or {}
-    if d.get("slot"):
+    if d.get("slot") and not _windows_slot(profile, str(d["slot"])):
         return str(d["slot"])
     raw = getattr(profile, "raw", None) or {}
-    return str((raw.get("blender") or {}).get("slot") or "").strip()
+    s = str((raw.get("blender") or {}).get("slot") or "").strip()
+    return "" if _windows_slot(profile, s) else s
 
 
 def pool(profile) -> list:
@@ -761,13 +911,13 @@ def pool(profile) -> list:
             jobs = max(1, min(8, int(jobs)))
         except (TypeError, ValueError):
             jobs = 1
-        if wid and wid not in seen:
+        if wid and wid not in seen and not _windows_slot(profile, wid):
             seen.add(wid)
             out.append({"id": wid, "jobs": jobs})
     if not out:
         return []
     tslot = str((getattr(profile, "__dict__", {}) or {}).get("slot") or "")
-    if tslot:
+    if tslot and not _windows_slot(profile, tslot):
         mine = [w for w in out if w["id"] == tslot] or [{"id": tslot, "jobs": 1}]
         out = mine + [w for w in out if w["id"] != tslot]
     # this PC is always the last choice (D-P1)
@@ -791,8 +941,7 @@ def deny_rules(profile) -> list:
     pool (the drop-in runs it then)."""
     if not pooled(profile):
         return []
-    pats = LOCAL_BLENDER if _plat.is_windows() else LOCAL_BLENDER_POSIX
-    return [{"permission": "bash", "pattern": p, "action": "deny"} for p in pats]
+    return [{"permission": "bash", "pattern": p, "action": "deny"} for p in local_patterns()]
 
 
 def wrapper_dir() -> str:
@@ -838,7 +987,7 @@ def prepare(profile, state_dir: str, task_id: str = "", run_id: str = "") -> Opt
                           .get("library", "C:/Roblox/AssetLibrary") or ""),
            "max_job_seconds": int(((getattr(profile, "raw", None) or {}).get("blender") or {})
                                   .get("max_job_seconds", MAX_JOB_SECONDS) or 0),
-           **{k: s.get(k) for k in ("host", "container", "au_push_url")}}
+           **{k: s.get(k) for k in ("host", "container", "au_push_url", "game_push_url")}}
     # build replay (docs/plans/BLENDER_BUILD_REPLAY_PLAN.md R1): the task the prompt is for and
     # the journal settings, read again by every run of the drop-in
     from .build_journal import settings as journal_settings
@@ -869,7 +1018,7 @@ def _prepare_pool(profile, state_dir: str, task_id: str, run_id: str) -> dict:
         if not str(s.get("host") or "").strip():
             notes.append(f"{w['id']}: a local container slot (the pool needs a mini PC)")
             continue
-        x = {**w, **{k: s.get(k) for k in ("host", "container", "au_push_url")}}
+        x = {**w, **{k: s.get(k) for k in ("host", "container", "au_push_url", "game_push_url")}}
         if [str(v) for v in (s.get("ssh") or [])] not in ([], slots.SSH_DEFAULT):
             x["ssh"] = s["ssh"]
         workers.append(x)
@@ -946,7 +1095,7 @@ def add_parser(sub) -> None:
     b.add_argument("--repo", default="", help="the worktree (default: the current folder)")
     b.add_argument("--host", default="")
     b.add_argument("--container", default="")
-    b.add_argument("--au-push-url", default="")
+    b.add_argument("--game-push-url", "--au-push-url", dest="au_push_url", default="")
     b.add_argument("--ssh", default="")
     b.add_argument("--id", default="", help="run id (default: worktree name + time)")
     b.add_argument("--threads", type=int, default=0, help="0 = the slot's CPU limit")

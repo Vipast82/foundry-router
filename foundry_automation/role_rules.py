@@ -23,7 +23,8 @@ coordinator) and finally HARD_DENIES, which no setting removes: secrets and
 credential files (tools and shell), every git push (the coordinator publishes),
 ref deletion, history rewrites, hook bypasses, and the Studio tools no role may
 ever call (monetization, uploads, publishing, experience settings, imports,
-asset insertion, live script mutation).
+asset insertion, live script mutation, the official server's Open Cloud calls
+and its own Assistant agent).
 
 Edit scope (W2.2): an EMPTY `edit_paths.allow` means "the sprint's files
 only". The coordinator passes the sprint's scope (`scope=`) and it becomes the
@@ -62,17 +63,62 @@ STUDIO_TOOLS = ("Roblox_Studio_*", "robloxstudio-mcp_*", "robloxstudio_mcp_*")
 STUDIO_WRITE_TOOLS = ("set_*", "create_*", "delete_*", "insert_*", "mass_*", "*duplicate*",
                       "rename_*", "move_*", "run_code*", "run_*", "execute_*", "start_*",
                       "stop_*", "save_*", "publish_*", "clear_*", "undo*", "redo*",
-                      "select*", "play*")
+                      "select*", "play*",
+                      # v0.181.298 (Studio MCP audit M3): tools that change Studio, the
+                      # place, the creator's account or host files and matched none of the
+                      # globs above, so a read-only Studio role still got them. Official
+                      # server (41 tools, build version-7f4fdf0456f844a4) and community
+                      # robloxstudio-mcp 3.4.2-3.6.0. The gate drives Studio through its own
+                      # MCP clients, never through session rules, so nothing here limits it.
+                      "eval_*",              # community runtime eval (server / client VM)
+                      "*playtest*",          # solo_playtest, multiplayer_playtest
+                      "manage_*",            # manage_instance / _experience / _monetization
+                      "simulate_*",          # simulated keyboard / mouse input
+                      "user_*_input",        # official user_keyboard_input / user_mouse_input
+                      "character_navigation",
+                      "generate_*",          # official generate_* and community generate_model
+                      "auto_setup_avatar", "segment_mesh", "store_image", "upload_*",
+                      "edit_*",              # edit_skill, edit_script_lines
+                      "multi_edit", "find_and_replace*", "import_*", "export_*",
+                      "open_plugin", "open_place", "close_place", "breakpoints", "reset_*",
+                      "capture_video", "video_capture",
+                      "submit_feedback",     # sends feedback to Roblox (also a hard deny below)
+                      "open_cloud_invoke",   # Open Cloud writes (also a hard deny below)
+                      "subagent")            # Roblox's own agent (also a hard deny below)
 # Studio tools NO role may call (account / Robux effects, live script mutation
-# outside git): the live kilo.jsonc global denies, now a hard deny
-STUDIO_NEVER = ("*manage_monetization", "*upload_image", "*insert_asset", "*multi_edit",
-                "*set_script_source", "*edit_script_lines", "*insert_script_lines",
-                "*delete_script_lines", "*find_and_replace_in_scripts",
-                # 2026-10-27 rules streamline (AU §24/§27): uploads, experience settings,
-                # model imports and publishing are the owner's / the coordinator's, never a
-                # session's (Studio auto-reopen is the TEST place only)
-                "*upload_asset", "*manage_experience", "*import_rbxm", "Roblox_Studio_publish*",
-                "robloxstudio-mcp_publish*", "robloxstudio_mcp_publish*")
+# outside git): the live kilo.jsonc global denies, now a hard deny.
+# v0.181.299 (Rojo optional) split them in two:
+#   STUDIO_SCRIPT_WRITE  the script editing tools. Hard-denied for every role, except that
+#                        with [animaluprising] studio_sync = "manual" the IMPLEMENTER may use
+#                        them to copy committed code into Studio (the gate's pre-play check
+#                        proves the copy equals HEAD). Never reviewers, never the lead.
+#   STUDIO_NEVER_ALWAYS  everything else: no setting lifts it.
+# STUDIO_NEVER stays the union of both (what applies in every mode but manual).
+STUDIO_SCRIPT_WRITE = ("*multi_edit", "*set_script_source", "*edit_script_lines",
+                       "*insert_script_lines", "*delete_script_lines",
+                       "*find_and_replace_in_scripts")
+STUDIO_NEVER_ALWAYS = ("*manage_monetization", "*upload_image", "*insert_asset",
+                       # 2026-10-27 rules streamline (AU §24/§27): uploads, experience settings,
+                       # model imports and publishing are the owner's / the coordinator's, never a
+                       # session's (Studio auto-reopen is the TEST place only)
+                       "*upload_asset", "*manage_experience", "*import_rbxm",
+                       "Roblox_Studio_publish*", "robloxstudio-mcp_publish*",
+                       "robloxstudio_mcp_publish*",
+                       # v0.181.298 (Studio MCP audit M1): the official server's open_cloud_invoke
+                       # makes Open Cloud calls as the creator (place versions, developer
+                       # products, universe settings, asset uploads) and `subagent` runs
+                       # Roblox's own Assistant agent with its own edit and playtest tools
+                       # outside these rules. Named in
+                       # full: a bare "*subagent" would also deny OpenCode 2.x's own `subagent`
+                       # permission (Kilo's `task`)
+                       "*open_cloud_invoke", "Roblox_Studio_subagent",
+                       # v0.181.303 (Victor): the official server's submit_feedback sends
+                       # text to Roblox from the creator's account; no session sends it
+                       "*submit_feedback")
+OWNER_TOOLS = ("foundry-owner_*", "foundry_owner_*")
+STUDIO_NEVER = STUDIO_NEVER_ALWAYS[:3] + STUDIO_SCRIPT_WRITE + STUDIO_NEVER_ALWAYS[3:]
+# the only role the manual mode lifts STUDIO_SCRIPT_WRITE for
+MANUAL_SYNC_ROLES = ("implementer",)
 WEB_PERMS = ("webfetch", "websearch")
 # Roles a coordinator runs unattended: "ask" waits for the operator.
 UNATTENDED = ("implementer", "reviewer", "deep_reviewer", "visual_reviewer", "planner",
@@ -95,7 +141,9 @@ _SECRET_BASH = ("*_secrets*", "*credential*", "*.foundry-coordinator*",
                 "* .env", "* .env.*", "* .env *", "*/.env", "*/.env.*", "*/.env *",
                 "*\\.env", "*\\.env.*", "*\\.env *",
                 "env", "printenv*", "set", "export", "*$env:*", "*$Env:*", "*$ENV:*",
-                "*Env:*", "*env:*", "*FOUNDRY_COORDINATOR_KEY*", "*KILO_SERVER_PASSWORD*")
+                "*Env:*", "*env:*", "*FOUNDRY_COORDINATOR_KEY*", "*KILO_SERVER_PASSWORD*",
+                "*OPENCODE_SERVER_PASSWORD*", "*FOUNDRY_KEY*", "*FOUNDRY_CLIENT_KEY*",
+                "*FOUNDRY_OWNER_KEY*", "*FOUNDRY_MCP_TOKEN*", "*FOUNDRY_TRAINING_KEY*")
 # git: every push (2026-10-27, Victor: the coordinator pushes master, always; sessions
 # never push, CLOSE included; tracks never push, the merge stage publishes), force,
 # ref deletion, tag push / deletion, history rewrites, hook bypasses.
@@ -135,12 +183,37 @@ def _hard() -> list[dict]:
     for pat in STUDIO_NEVER:
         out.append({"permission": pat, "pattern": "*", "action": "deny",
                     "why": "Studio monetization, uploads, publishing, experience settings, "
-                           "imports, asset insertion and live script mutation are never "
-                           "allowed (scripts change through git)"})
+                           "Open Cloud calls, Roblox's own agent, feedback to Roblox, "
+                           "imports, asset insertion "
+                           "and live script mutation are never allowed (scripts change "
+                           "through git)" if pat not in STUDIO_SCRIPT_WRITE else
+                           "Studio script edits are never allowed: scripts change through "
+                           "git (only [animaluprising] studio_sync = \"manual\" lets the "
+                           "implementer copy committed code into Studio)"})
+    # v0.181.398: the Owner tools are for the agent the owner starts, never for a session of a
+    # coordinator (both spellings a program may give the server's name)
+    for pat in OWNER_TOOLS:
+        out.append({"permission": pat, "pattern": "*", "action": "deny",
+                    "why": "the Owner tools are for the owner's own agent only"})
     return out
 
 
 HARD_DENIES: tuple = tuple(_hard())
+
+
+def manual_lift(role: str, studio_sync: str = "") -> bool:
+    """v0.181.299: does studio_sync lift the Studio script-write hard deny for `role`?
+    Only "manual" and only for the implementer; every other role and mode keeps it."""
+    from .studio_sync import mode_of
+    return role in MANUAL_SYNC_ROLES and mode_of(studio_sync or "") == "manual"
+
+
+def hard_denies(role: str = "", studio_sync: str = "") -> tuple:
+    """HARD_DENIES as they apply to `role` under `studio_sync`: all of them, except the
+    Studio script-write group for the implementer in manual mode (manual_lift)."""
+    if not manual_lift(role, studio_sync):
+        return HARD_DENIES
+    return tuple(h for h in HARD_DENIES if h["permission"] not in STUDIO_SCRIPT_WRITE)
 
 
 def config_denies() -> list[dict]:
@@ -355,7 +428,7 @@ def validate(role_rules: Any, where: str = "role_rules") -> tuple[list[dict], li
                 err(f"{base}.extra[{i}]", "must be {permission, pattern, action: allow|ask|deny}")
             elif r.get("action") != "deny" and (
                     (r["permission"], r.get("pattern", "*")) in hard or
-                    any(wildcard(r["permission"], n) for n in STUDIO_NEVER)):
+                    any(wildcard(r["permission"], n) for n in STUDIO_NEVER + OWNER_TOOLS)):
                 warn(f"{base}.extra[{i}]", "always denied (hard deny)", "hard_deny_overrides")
     return errors, warnings
 
@@ -515,13 +588,19 @@ def _studio_rules(p: dict) -> list[dict]:
 
 
 def session_rules(role: str, rules: Optional[dict] = None, workspace: str = "",
-                  hard: bool = True, scope: Optional[list] = None) -> list[dict]:
+                  hard: bool = True, scope: Optional[list] = None,
+                  studio_sync: str = "") -> list[dict]:
     """Kilo session `permission[]` for one role. No "*" catch-all: the
     adapter's own rules (agent_manager, doom_loop ... denies) stay in force.
     `scope`: the sprint's files (workspace-relative globs) the coordinator
     injects; they become the edit/write allow list, `edit_paths.allow` adds
     to them, an empty result denies every edit. None = no sprint (GUI tester,
-    agent blocks): `edit_paths` alone, an empty allow list being the workspace."""
+    agent blocks): `edit_paths` alone, an empty allow list being the workspace.
+    `studio_sync`: the project's [animaluprising] studio_sync ("" = rojo). In
+    "manual" the implementer's Studio script tools are not hard-denied and get the
+    role's studio_write action after the Studio rules, so a config-file deny (kilo.jsonc)
+    does not win over it but the role's own deny_tools / extra denies do; every other
+    role and mode is unchanged."""
     r = normalize(role, rules)
     p = r["permissions"]
     out: list[dict] = []
@@ -571,6 +650,13 @@ def session_rules(role: str, rules: Optional[dict] = None, workspace: str = "",
     for perm in WEB_PERMS:
         add(perm, "*", p.get("webfetch", "deny"))
     out += _studio_rules(p)
+    if hard and manual_lift(role, studio_sync):
+        # v0.181.299 manual mode: the implementer's script tools follow its studio_write
+        # rule. Here, after the Studio rules (and after every kilo.jsonc deny, which comes
+        # before session rules) but BEFORE the role's own deny_tools / extra rules, so an
+        # owner's explicit deny for one of these tools still wins (the last match wins)
+        for pat in STUDIO_SCRIPT_WRITE:
+            add(pat, "*", p.get("studio_write", "deny"))
     # outside the workspace
     add("external_directory", "*", p.get("external_directory", "deny"))
     scoped = r["read_paths"]["allow"] + (edit_allow if p.get("edit") != "deny" else [])
@@ -583,16 +669,18 @@ def session_rules(role: str, rules: Optional[dict] = None, workspace: str = "",
     if role != "coordinator":
         out += config_denies()
     if hard:
-        for h in HARD_DENIES:
+        for h in hard_denies(role, studio_sync):
             add(h["permission"], h["pattern"], "deny")
     return out
 
 
-def floor_rules(role: str, workspace: str = "", scope: Optional[list] = None) -> list[dict]:
+def floor_rules(role: str, workspace: str = "", scope: Optional[list] = None,
+                studio_sync: str = "") -> list[dict]:
     """What applies to a session even when NO role rules are deployed: the
     sprint's edit scope (when given), the config-file denies (every role but
-    the coordinator) and the hard denies. Nothing else: a profile without
-    deployed role rules keeps its own client rules."""
+    the coordinator) and the hard denies (without the Studio script-write group
+    for the implementer in manual studio_sync; nothing is allowed here). Nothing
+    else: a profile without deployed role rules keeps its own client rules."""
     out: list[dict] = []
     if scope is not None:
         allow = list(dict.fromkeys(norm_path(s) for s in scope if str(s).strip()))
@@ -601,7 +689,7 @@ def floor_rules(role: str, workspace: str = "", scope: Optional[list] = None) ->
     if role != "coordinator":
         out += config_denies()
     out += [{"permission": h["permission"], "pattern": h["pattern"], "action": "deny"}
-            for h in HARD_DENIES]
+            for h in hard_denies(role, studio_sync)]
     return out
 
 
@@ -617,6 +705,14 @@ def fold(rules: list[dict]) -> dict:
             continue
         if isinstance(cur, str):
             cur = {"*": cur}
+        # a glob written after it ("bash*") decides over what it had: moved behind that glob, it
+        # takes the glob's rules along
+        for other in list(obj)[list(obj).index(perm) + 1:]:
+            if wildcard(perm, other):
+                late = obj[other] if isinstance(obj[other], dict) else {"*": obj[other]}
+                for k, v in late.items():
+                    cur.pop(k, None)
+                    cur[k] = v
         cur.pop(pat, None)
         cur[pat] = act
         # a perm whose only pattern is * stays a plain string

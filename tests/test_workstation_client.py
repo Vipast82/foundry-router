@@ -121,14 +121,14 @@ def test_kilo_jsonc_has_the_provider_model_and_media_adapter():
 
 def test_rewriter_handles_every_separator_and_keeps_neighbours():
     rw = move.Rewriter({r"C:\Roblox\AnimalUprising": "/srv/foundry/game/animaluprising",
-                        r"C:\Users\shock/.foundry-coordinator": "/srv/foundry/state"})
+                        r"C:\Users\owner/.foundry-coordinator": "/srv/foundry/state"})
     assert rw(r"C:\Roblox\AnimalUprising\.foundry-tracks\ux") == \
         "/srv/foundry/game/animaluprising/.foundry-tracks/ux"
     assert rw("c:/roblox/animaluprising/src/x.luau") == "/srv/foundry/game/animaluprising/src/x.luau"
     assert rw('{"p": "C:\\\\Roblox\\\\AnimalUprising\\\\docs"}') == \
         '{"p": "/srv/foundry/game/animaluprising/docs"}'
     assert rw(r"C:\Roblox\AnimalUprising-precode\x") == r"C:\Roblox\AnimalUprising-precode\x"
-    assert rw(r"C:\Users\shock\.foundry-coordinator\config\animaluprising.json") == \
+    assert rw(r"C:\Users\owner\.foundry-coordinator\config\animaluprising.json") == \
         "/srv/foundry/state/config/animaluprising.json"
     assert rw("no paths here") == "no paths here"
 
@@ -192,8 +192,10 @@ def test_export_then_import_carries_state_branches_and_worktrees(tmp_path, files
     con.close()
     profiles = tmp_path / "old" / "profiles"
     (profiles / "animaluprising").mkdir(parents=True)
+    # v0.181.303 (M2): an OpenCode project from before .303, on 4097
     (profiles / "animaluprising" / "project.toml").write_text(
-        f'id = "animaluprising"\n[workspace]\npath = "{game.as_posix()}"\n')
+        f'id = "animaluprising"\n[workspace]\npath = "{game.as_posix()}"\n'
+        '[client]\nkind = "opencode"\nurl = "http://127.0.0.1:4097"\n')
     cfgp = tmp_path / "old-client.toml"
     cfg = config._merge(config.DEFAULTS, {
         "client": {"state_dir": str(state)},
@@ -220,10 +222,19 @@ def test_export_then_import_carries_state_branches_and_worktrees(tmp_path, files
     subprocess.run(["git", "clone", "-q", str(origin), L["game"]], check=True, capture_output=True)
     os.makedirs(os.path.join(L["profiles"], "animaluprising"))
     new_cfg = config._merge(config.DEFAULTS, {"client": {"state_dir": L["state"]},
-                                              "workspace": {"game": L["game"]}})
+                                              "workspace": {"game": L["game"],
+                                                            "profiles": L["profiles"]}})
+    new_cfgp = tmp_path / "new-client.toml"                # what apply wrote: OpenCode 4120
+    config.save(new_cfg, new_cfgp)
     with pytest.raises(Exception, match="wrong passphrase"):
         move.import_(str(out), "not the passphrase", str(root), new_cfg)
-    r = move.import_(str(out), "a long passphrase", str(root), new_cfg)
+    logs = []
+    r = move.import_(str(out), "a long passphrase", str(root), new_cfg, log=logs.append,
+                     cfg_path=new_cfgp)
+    # the moved project keeps 4097: this machine's OpenCode server follows it
+    assert r["opencode_port"]["changed"] is True and r["opencode_port"]["client_after"] == 4097
+    assert config.load(new_cfgp)["components"]["opencode"]["port"] == 4097
+    assert any("OpenCode port" in ln and "4097" in ln for ln in logs)
     assert "track/ux" in r["branches"] and not r["branches_missing"]
     newwt = L["game"] + "/.foundry-tracks/ux"
     assert r["worktrees"] == [{"path": newwt, "branch": "track/ux", "ok": True, "error": ""}]

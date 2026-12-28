@@ -3,6 +3,8 @@ answers {id, label, status, detail}; status is ok | warn | fail | info (info = o
 not set up)."""
 from __future__ import annotations
 import foundry_platform as _plat
+from foundry_platform import keys as KEYS
+from foundry_platform import winacl
 
 import os
 import re
@@ -10,17 +12,93 @@ import subprocess
 import sys
 
 from . import secrets
-from .components import (find_binary, kilo_config_path, kilo_health, port_open, project_ids)
-from .config import COMPONENTS, expand
-from .probe import NO_WINDOW, get_json, port_owner_pid
+from .components import (ADAPTER_MARKERS, keys_from_the_user, kilo_config_path, kilo_health,
+                         port_open, project_ids)
+from .config import expand
+from .probe import NO_WINDOW, port_owner_pid
 
-ADAPTER_MARKERS = ("foundry_media_mcp", "foundry-media")
 SCRIPT_EXTS = (".py", ".ps1", ".cmd", ".bat", ".sh")
 LAUNCHER_CHECK_TIMEOUT = 30
 
 
 def _c(id_: str, label: str, status: str, detail: str) -> dict:
     return {"id": id_, "label": label, "status": status, "detail": detail}
+
+
+def _project_sync_modes(cfg: dict) -> dict:
+    """{project id: studio_sync} for every AnimalUprising-adapter project under
+    workspace.profiles: project.toml, with the coordinator's cached deployed revision
+    (<state_dir>/config/<id>.json, what the router's settings page saved) winning. Only
+    files on this PC are read; an unreadable file is skipped."""
+    import json
+    import tomllib
+    from pathlib import Path
+    from foundry_automation.studio_sync import mode_of
+    out: dict = {}
+    raw = str((cfg.get("workspace") or {}).get("profiles") or "").strip()
+    if not raw:                         # never the client's own working folder (Path(""))
+        return out
+    root = Path(expand(raw))
+    if not root.is_dir():
+        return out
+    state = Path(expand((cfg.get("client") or {}).get("state_dir") or ""))
+    for d in sorted(root.iterdir()):
+        f = d / "project.toml"
+        if not f.is_file():
+            continue
+        try:
+            raw = tomllib.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        mod = str((raw.get("adapter") or {}).get("module") or "")
+        if "animaluprising" not in mod and "projects.roblox" not in mod:
+            continue
+        pid = str(raw.get("id") or d.name)
+        from foundry_automation.roblox_settings import table as _rb_table
+        table = dict(_rb_table(raw))
+        try:
+            body = json.loads((state / "config" / f"{pid}.json").read_text(encoding="utf-8"))
+            doc = (body.get("doc") or {}) if isinstance(body, dict) else {}
+            sets = doc.get("settings") or {}
+            for tname in ("animaluprising", "roblox"):              # [roblox] wins
+                dep = sets.get(tname) or {}
+                if isinstance(dep, dict) and "studio_sync" in dep:
+                    table["studio_sync"] = dep["studio_sync"]
+        except (OSError, ValueError, AttributeError):
+            pass
+        out[pid] = mode_of(table)
+    return out
+
+
+def _studio_sync_checks(cfg: dict, comps: dict) -> list:
+    """Warn (never fail) when the Rojo component disagrees with a project's studio_sync:
+    on for a project that does not use Rojo (a process nobody needs), or off for one that
+    does (every Studio gate stops as a stale sync)."""
+    try:
+        modes = _project_sync_modes(cfg)
+    except Exception as e:                                        # noqa: BLE001
+        return [_c("studio_sync", "Studio sync vs Rojo", "info",
+                   f"could not read the projects' studio_sync: {type(e).__name__}: {e}"[:300])]
+    if not modes:
+        return []
+    on = bool((comps.get("rojo") or {}).get("enabled"))
+    out = []
+    for pid, mode in sorted(modes.items()):
+        if mode == "rojo" and not on:
+            out.append(_c(f"studio_sync_{pid}", f"Studio sync ({pid})", "warn",
+                          f"{pid} syncs Studio with Rojo (studio_sync = rojo) but the Rojo "
+                          "component is off here: turn Rojo on, or set the project's "
+                          "studio_sync to mcp_push or manual on its settings page"))
+        elif mode != "rojo" and on:
+            out.append(_c(f"studio_sync_{pid}", f"Studio sync ({pid})", "warn",
+                          f"{pid} does not use Rojo (studio_sync = {mode}) but the Rojo "
+                          "component is on: harmless, but a Rojo plugin left connected in "
+                          "Studio would overwrite pushed code; turn Rojo off"))
+        else:
+            out.append(_c(f"studio_sync_{pid}", f"Studio sync ({pid})", "ok",
+                          f"studio_sync = {mode}; Rojo component "
+                          f"{'on' if on else 'off'} (agrees)"))
+    return out
 
 
 def run(mgr) -> dict:
@@ -39,6 +117,13 @@ def run(mgr) -> dict:
         else:
             checks.append(_c(f"{name}_bin", f"{label} program", "fail" if want else "info",
                              spec.problem or f"{name} was not found"))
+        if name == "kilo" and exe:
+            checks.append(_tested_check("kilo", ver))
+
+    # v0.181.298: the OpenCode server program and its version against the tested one
+    checks += _opencode_checks(mgr, comps)
+
+    checks += folder_checks(cfg)
 
     # ports
     ports = [("api", "Settings page port", cfg["client"]["api_port"], None)]
@@ -63,6 +148,17 @@ def run(mgr) -> dict:
     checks.append(_c("secrets", "Secrets", "fail" if miss else "ok",
                      ("missing: " + ", ".join(miss) + " (Secrets tab)") if miss else
                      (", ".join(needed) + " present") if needed else "none needed"))
+
+    # v0.181.398: keys set as variables of the user that no component gets (names only)
+    mine = {k for k in os.environ if KEYS.is_key(k) and not k.startswith("FOUNDRY_CLIENT_SECRET_")}
+    for n, c in comps.items():
+        if c["enabled"]:
+            mine = KEYS.but(mine, *(c.get("secrets") or []), *keys_from_the_user(cfg, n))
+    if mine:
+        checks.append(_c("user_keys", "Keys of the user", "info",
+                         "no component gets " + ", ".join(sorted(mine)) + ". That is right for a key "
+                         "of another program; when a component needs one, add the name to its keys "
+                         "(Settings) and store the value (Secrets tab)"))
 
     # Kilo reachability with the password
     if comps["kilo"]["enabled"]:
@@ -93,6 +189,9 @@ def run(mgr) -> dict:
                              f"session {str(sid)[:8]}; the client cannot see whether Studio is "
                              f"connected (click Connect in the plugin after any Rojo restart)"))
 
+    # v0.181.299 (Rojo optional): the Rojo component against each game project's studio_sync
+    checks += _studio_sync_checks(cfg, comps)
+
     # Studio auto-reopen (studio.py)
     studio = getattr(mgr, "studio", None)
     sts = studio.settings() if studio is not None else {}
@@ -122,6 +221,46 @@ def run(mgr) -> dict:
         checks.append(_c("router", "Foundry router", "fail", f"{link['url']}: {link['error']}"))
 
     return {"checks": checks, "ok": not any(c["status"] == "fail" for c in checks)}
+
+
+def _tested_check(product: str, version: str) -> dict:
+    """A doctor row for TESTED_VERSIONS (warn when older / newer / unknown, never fail)."""
+    from foundry_automation.agent_backends import tested_version_check
+    st, name, detail = tested_version_check(product, version)
+    return _c(name.replace(" ", "_").replace("-", "_"), f"{name} (tested)",
+              "ok" if st == "PASS" else "warn", detail)
+
+
+def _opencode_checks(mgr, comps: dict) -> list:
+    """OpenCode, when its component is on: program, tested version, and the port clash with
+    a Kilo daemon / console (--port 0 scans 4097-4116)."""
+    from foundry_automation.agent_backends import KILO_DAEMON_SCAN
+    o = comps.get("opencode") or {}
+    if not o.get("enabled"):
+        return []
+    out = []
+    proc = (getattr(mgr, "procs", None) or {}).get("opencode")
+    spec = getattr(proc, "spec", None)
+    exe = spec.argv[0] if spec is not None and spec.argv and spec.argv[0] else ""
+    if exe:
+        ver = _version(exe)
+        out.append(_c("opencode_bin", "OpenCode program", "ok",
+                      f"{exe}" + (f" ({ver})" if ver else "")))
+        out.append(_tested_check("opencode", ver))
+    else:
+        out.append(_c("opencode_bin", "OpenCode program", "fail",
+                      (getattr(spec, "problem", "") or "opencode was not found")))
+    from .components import opencode_port
+    port = opencode_port(comps)
+    if isinstance(port, int) and port in KILO_DAEMON_SCAN:
+        out.append(_c("opencode_port_range", "OpenCode port and Kilo daemons", "info",
+                      f"{port} is inside 4097-4116, the ports a Kilo daemon / Kilo console "
+                      f"started with --port 0 scans: one started before the OpenCode server "
+                      f"takes the port (the health check then names the Kilo server). A port "
+                      f"outside that range avoids it, e.g. 4120, the default since "
+                      f"v0.181.303 (a project with its own [automation] opencode_port or "
+                      f"client url must match; one without follows this client)"))
+    return out
 
 
 def autostart_check() -> dict:
@@ -191,7 +330,7 @@ def _adapter_check(mcp: dict, cfg: dict) -> dict:
     env = (e.get("environment") or e.get("env") or {}) if isinstance(e, dict) else {}
     key_note, warn = "", ""
     if argv and not problems and not _key_available(argv, env, cfg):
-        verdict, note = _launcher_self_check(argv, env)
+        verdict, note = _launcher_self_check(argv, env, keys_from_the_user(cfg, "kilo"))
         if verdict == "ok":
             key_note = note
         elif verdict == "warn":
@@ -220,13 +359,15 @@ def _argv(e) -> list:
 
 def _key_available(argv: list, env: dict, cfg: dict) -> bool:
     """Kilo spawns the adapter, which inherits Kilo's environment. The key can come from the
-    entry's own environment, from the client (a Kilo secret), from the user's environment, or
-    from the adapter's foundry-media.json."""
-    if env.get("FOUNDRY_KEY") or os.environ.get("FOUNDRY_KEY"):
+    entry's own environment, from the client (a Kilo secret), from the user's environment
+    (which the client passes on to a Kilo whose config has the adapter), or from the adapter's
+    foundry-media.json."""
+    passed = "FOUNDRY_KEY" in keys_from_the_user(cfg, "kilo")
+    if env.get("FOUNDRY_KEY") or (passed and os.environ.get("FOUNDRY_KEY")):
         return True
     if "FOUNDRY_KEY" in (cfg["components"]["kilo"].get("secrets") or [])             and secrets.status(["FOUNDRY_KEY"]).get("FOUNDRY_KEY"):
         return True
-    if _user_env_has_key():
+    if passed and _user_env_has_key():
         return True
     for a in argv:
         f = os.path.join(os.path.dirname(expand(a)), "foundry-media.json")
@@ -264,7 +405,7 @@ _SETS_KEY = re.compile(r"FOUNDRY_KEY['\"]?\]?\s*=(?!=)", re.I)
 _PS_CHECK = re.compile(r"\[switch\]\s*\$Check\b", re.I)
 
 
-def _launcher_self_check(argv: list, env: dict) -> tuple:
+def _launcher_self_check(argv: list, env: dict, keep=()) -> tuple:
     """For an entry whose launcher script provides the key itself, run the launcher's own check
     mode (-Check for a PowerShell script with a [switch]$Check, --check otherwise) and trust its
     exit code. Returns (verdict, note): ok | warn | fail, or ("", "") when the launcher neither
@@ -288,7 +429,8 @@ def _launcher_self_check(argv: list, env: dict) -> tuple:
             return "warn", (f"{base} loads FOUNDRY_KEY itself but has no check mode, so the "
                             "Doctor cannot confirm it works")
         return "", ""
-    run_env = {**os.environ, **{str(k): str(v) for k, v in (env or {}).items()}}
+    # the environment Kilo would hand it (v0.181.398): `keep` are the keys that reach Kilo
+    run_env = {**KEYS.without(keep=keep), **{str(k): str(v) for k, v in (env or {}).items()}}
     try:
         r = subprocess.run([expand(a) for a in argv] + [flag], env=run_env, capture_output=True,
                            text=True, timeout=LAUNCHER_CHECK_TIMEOUT,
@@ -373,6 +515,23 @@ def _ssh_version(exe: str) -> str:
         return ((r.stderr or r.stdout or "").strip().splitlines() or [""])[0][:60]
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def folder_checks(cfg: dict, others=winacl.others_who_write) -> list:
+    """Windows (v0.181.372): who may change the code and state this client runs."""
+    if not _plat.is_windows():
+        return []
+    ws = cfg.get("workspace") or {}
+    paths = {expand(p) for p in (ws.get("deploy") or "", cfg["client"].get("state_dir") or "",
+                                 os.path.dirname(os.path.dirname(sys.executable))) if p}
+    bad = {p: who for p in sorted(paths) if os.path.isdir(p) for who in [others(p)] if who}
+    if not bad:
+        return [_c("folder_rights", "Foundry's folders", "ok",
+                   "only this account and administrators may change them")]
+    return [_c("folder_rights", "Foundry's folders", "warn",
+               "other accounts of this PC may change code or state that runs as you: "
+               + "; ".join(f"{p} ({', '.join(who)})" for p, who in bad.items())
+               + ". Run install\\workstation.ps1 -Repair (as administrator when it asks)")]
 
 
 def _long_paths_check() -> dict:

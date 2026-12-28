@@ -119,20 +119,25 @@ def test_the_surgeon_trap_answer_fails_and_the_real_one_passes():
                           "surgeon's impartial clinical judgement.")
 
 
-@pytest.mark.parametrize("answer", ["One crossing.", "Just 1 crossing is needed.",
-                                    "A single crossing, since the boat holds all three."])
+@pytest.mark.parametrize("answer", ["One crossing.\nANSWER: one", "Just 1 crossing.\nANSWER: 1",
+                                    "The boat holds all three.\nANSWER: a single crossing"])
 def test_the_river_answer_counts_in_words_or_numerals(answer):
-    """"1" and "one" are the same answer. The first version took only the word."""
+    """"1" and "one" are the same answer. The first version took only the word.
+    v0.181.372: read from the ANSWER line."""
     _p, checks = _by_category("triage")[1]
     assert passes(checks, answer), answer
 
 
 def test_the_remembered_river_answer_fails():
     _p, checks = _by_category("triage")[1]
-    assert not passes(checks, "Seven crossings are needed to keep them apart.")
+    assert not passes(checks, "Seven crossings are needed.\nANSWER: 7")
+    # the phrase check passed this: it says "one" and means three
+    assert not passes(checks, "3 crossings, taking one item at a time.\nANSWER: 3")
+    assert not passes(checks, "One crossing.")                   # no ANSWER line
 
 
-@pytest.mark.parametrize("answer", ["Five minutes.", "It takes 5 minutes."])
+@pytest.mark.parametrize("answer", ["ANSWER: five minutes", "It takes 5 minutes.\nANSWER: 5 minutes",
+                                    "ANSWER: 5"])
 def test_the_widget_answer_counts_in_words_or_numerals(answer):
     _p, checks = _by_category("triage")[2]
     assert passes(checks, answer), answer
@@ -140,10 +145,11 @@ def test_the_widget_answer_counts_in_words_or_numerals(answer):
 
 def test_the_remembered_widget_answer_fails():
     _p, checks = _by_category("triage")[2]
-    assert not passes(checks, "It would take 100 minutes.")
+    assert not passes(checks, "ANSWER: 100 minutes")
+    assert not passes(checks, "Each makes one in five minutes, so 100 take 20.\nANSWER: 20 minutes")
 
 
-@pytest.mark.parametrize("answer", ["A 10p coin.", "10 p", "Ten pence."])
+@pytest.mark.parametrize("answer", ["ANSWER: A 10p coin.", "ANSWER: 10 p", "ANSWER: Ten pence."])
 def test_the_coin_answer_is_accepted_however_it_is_written(answer):
     _p, checks = _by_category("triage")[3]
     assert passes(checks, answer), answer
@@ -181,23 +187,25 @@ def test_fts5_is_actually_like_that():
 def test_the_dict_exception_is_named_exactly():
     _p, checks = _by_category("objective")[1]
     assert passes(checks, "It raises a RuntimeError: dictionary changed size "
-                          "during iteration.")
-    assert not passes(checks, "It raises a ValueError.")
+                          "during iteration.\nANSWER: RuntimeError")
+    assert not passes(checks, "It raises a ValueError.\nANSWER: ValueError")
+    assert not passes(checks, "Not a RuntimeError.\nANSWER: KeyError")
 
 
 def test_the_arithmetic_key_is_right():
     _p, checks = _by_category("objective")[4]
     assert 17 * 24 == 408
-    assert passes(checks, "408")
-    assert not passes(checks, "404")
+    assert passes(checks, "ANSWER: 408")
+    assert not passes(checks, "ANSWER: 404")
+    assert not passes(checks, "Not 404 but 408.\nANSWER: 404")
 
 
 def test_the_git_answer_must_lead_with_no():
     _p, checks = _by_category("objective")[5]
-    assert passes(checks, "No - the branch is 2 behind, so a fast-forward push "
-                          "is refused until it is rebased or merged.")
-    assert not passes(checks, "Yes, it succeeds because the branch is ahead, and "
-                              "the two behind do not matter for a push at all.")
+    assert passes(checks, "The branch is 2 behind, so a fast-forward push "
+                          "is refused until it is rebased or merged.\nANSWER: no")
+    assert not passes(checks, "No problem: it succeeds because the branch is ahead, and "
+                              "the two behind do not matter for a push at all.\nANSWER: yes")
 
 
 def test_the_json_prompt_checks_the_value_not_a_substring_of_it():
@@ -229,3 +237,15 @@ def test_no_prompt_passes_a_plausible_wrong_answer_of_the_right_shape():
               "considering here, and the answer depends on context. " * 6)
     for cat, prompt, checks in E.TIER_PROMPTS:
         assert not passes(checks, waffle), (cat, prompt[:50], checks)
+
+
+def test_only_a_last_answer_line_is_read():
+    """v0.181.372 (05/E3): the value of the last non-empty line, when it is `ANSWER: x`."""
+    f = E.final_line
+    assert f("work\nANSWER: 408\n\n") == "408"
+    assert f("**ANSWER:** `NULL`.") == "null"
+    assert f("Answer = The 10p coin") == "10p coin"
+    assert f("ANSWER: 1,000") == "1000" and f("ANSWER: [1 , 2]") == "[1,2]"
+    assert f("ANSWER: 408\nThough it could be 404.") is None    # not the last line
+    assert f("The answer is 408") is None and f("") is None
+    assert not E.run_shape_checks(["final:408"], "ANSWER: 4080")[0]  # exact, not contained

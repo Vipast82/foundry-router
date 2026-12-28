@@ -34,7 +34,9 @@ def test_kilo_spec_holds_the_values_the_stack_used_before():
 
 def test_opencode_spec_keeps_claude_code_files_and_updates_out():
     o = AB.spec("opencode")
-    assert o.default_port == 4097 and o.default_username == "opencode"
+    # v0.181.303: 4120, outside Kilo's daemon scan range; 4097 is the legacy port
+    assert o.default_port == 4120 and o.default_username == "opencode"
+    assert o.default_port not in AB.KILO_DAEMON_SCAN and AB.OPENCODE_LEGACY_PORT == 4097
     assert o.config_name == "opencode.jsonc" and o.skills_dir == ".opencode/skills"
     for k in ("OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS",
               "OPENCODE_DISABLE_EXTERNAL_SKILLS", "OPENCODE_DISABLE_AUTOUPDATE"):
@@ -140,8 +142,12 @@ def test_2x_session_create_sends_location_model_and_2x_permissions(oc2):
     assert s["location"] == {"directory": "C:/work/pilot"}
     assert s["model"] == {"providerID": "foundry", "id": "Foundry-Kilo-Local"}
     assert s["metadata"] == {"coordinator": {"project": "pilot", "role": "implementer"}}
-    # the coordinator's rules first, then OpenCode's own guard (its config, its password)
-    assert s["permissions"][0] == {"action": "shell", "resource": "git push*", "effect": "deny"}
+    # v0.181.298: OpenCode 2.4+ built-ins denied first, then the coordinator's rules, then
+    # OpenCode's own guard (its config, its password)
+    from foundry_automation.agent_backends import OPENCODE_BUILTIN_DENY
+    n = len(OPENCODE_BUILTIN_DENY)
+    assert s["permissions"][0] == {"action": "generate_image", "resource": "*", "effect": "deny"}
+    assert s["permissions"][n] == {"action": "shell", "resource": "git push*", "effect": "deny"}
     assert {"action": "edit", "resource": "opencode.jsonc", "effect": "deny"} in s["permissions"]
     assert {"action": "shell", "resource": "*OPENCODE_SERVER_PASSWORD*",
             "effect": "deny"} in s["permissions"]
@@ -179,7 +185,7 @@ def test_2x_state_walks_the_same_lifecycle_as_kilo(oc2):
     fake.finish(sid, 'done\n```coordinator-report\n{"status": "DONE", "summary": "ok"}\n```')
     st = c.state(sid, directory="/w", since_ts=t0)
     assert st.status == "idle" and st.report["status"] == "DONE"
-    assert st.tokens == {"input": 1200, "output": 300} and st.context == 1600
+    assert st.tokens == {"input": 1200, "output": 300, "cache_read": 400} and st.context == 1600
 
 
 def test_2x_compaction_and_failed_runs(oc2):
@@ -234,8 +240,14 @@ def test_2x_config_view_and_preflight(oc2):
     assert c.model_config_problem("/w", "Foundry-Kilo-Local") == ""
     assert "no model" in c.model_config_problem("/w", "Foundry-Kilo-Other")
     pf = {n: lvl for lvl, n, d in c.preflight("/w")}
+    # v0.181.298: + the tested-version row and the automations row (v0.181.303: the fake's
+    # "fake-2.3.2" is older than the pinned 2.5.1, a WARN; the pinned version passes)
     assert pf == {"opencode serve": "PASS", "provider": "PASS", "enabled_providers": "PASS",
-                  "share": "PASS", "subagent_depth": "PASS"}
+                  "share": "PASS", "subagent_depth": "PASS", "opencode version": "WARN",
+                  "automations": "PASS"}
+    c.health = lambda: {"healthy": True, "version": "2.5.1"}
+    assert {n: lvl for lvl, n, d in c.preflight("/w")}["opencode version"] == "PASS"
+    del c.health
     fake.config_docs[0]["info"]["share"] = "manual"
     assert {n: lvl for lvl, n, d in c.preflight("/w")}["share"] == "FAIL"
     c.reload("/w")
@@ -278,7 +290,9 @@ class _Prof:
         return "pw"
 
 
-def test_only_client_table_builds_the_plain_client_as_before():
+def test_only_client_table_builds_the_plain_client_as_before(monkeypatch):
+    # no url, no opencode_port and no Foundry Client port: the port it used before (4097)
+    monkeypatch.delenv(AB.OPENCODE_PORT_ENV, raising=False)
     p = _Prof({"kind": "kilo", "url": "http://127.0.0.1:4096"}, {})
     assert type(build_client(p)) is KiloClient
     p = _Prof({"kind": "opencode"}, {})
@@ -321,19 +335,20 @@ def test_clientset_runs_a_role_on_its_server_and_follows_the_session():
 
 
 def test_profile_validation_of_client_tables(tmp_path):
-    from foundry_coordinator.profile import ProfileError, _client_tables
-    _client_tables("p", {"kind": "kilo"}, {})
-    _client_tables("p", {"kind": "kilo"}, {"clients": {"oc": {"kind": "opencode", "api": "oc2"}},
-                                           "client_roles": {"helper": "oc"}})
+    from foundry_automation.profile_checks import client_tables
+    from foundry_automation.schema import SettingsError
+    client_tables("p", {"client": {"kind": "kilo"}})
+    client_tables("p", {"client": {"kind": "kilo"},
+                        "clients": {"oc": {"kind": "opencode", "api": "oc2"}},
+                        "client_roles": {"helper": "oc"}})
     for raw, msg in (({"clients": {"oc": {"kind": "cline"}}}, "kind"),
                      ({"clients": {"default": {"kind": "kilo"}}}, "not 'default'"),
                      ({"client_roles": {"reviewer": "oc"}}, "roles are"),
                      ({"client_roles": {"helper": "nope"}}, "names no"),
-                     ({"clients": {"oc": {"kind": "opencode", "api": "v3"}}}, "api")):
-        with pytest.raises(ProfileError, match=msg):
-            _client_tables("p", {"kind": "kilo"}, raw)
-    with pytest.raises(ProfileError, match="api"):
-        _client_tables("p", {"kind": "opencode", "api": "x"}, {})
+                     ({"clients": {"oc": {"kind": "opencode", "api": "v3"}}}, "api"),
+                     ({"client": {"kind": "opencode", "api": "x"}}, "api")):
+        with pytest.raises(SettingsError, match=msg):
+            client_tables("p", raw)
 
 
 # -- telemetry -------------------------------------------------------------------------------

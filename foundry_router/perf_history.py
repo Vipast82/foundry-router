@@ -26,7 +26,9 @@ import statistics
 import threading
 from typing import Any, Optional
 
-from .db import Database, utcnow
+from .db import Database, since, utcnow
+from .livecount import BURST, MAX_ESTIMATED
+from .objkey import key_of
 
 # Retention: how far back samples are kept (config `perf.retention_days`,
 # default 14). A multi-day sprint is the use case, so two weeks comfortably
@@ -87,6 +89,10 @@ def set_run_label(db: Database, label: str) -> str:
 # No GPU this router drives prefills faster than this; a rate above it is an
 # unreported prompt-cache hit, not throughput (v0.181.211).
 MAX_PLAUSIBLE_PREFILL_TPS = 50_000.0
+# The same for a writing speed the router worked out itself from a stream (v0.181.402): about
+# 3,700 t/s was on the Live page for Claude, whose answer had arrived in one go. Such a call is
+# marked when it ends (livecount.py); figures from before are not shown above this.
+MAX_ESTIMATED_DECODE_TPS = MAX_ESTIMATED
 
 # The absolute ceiling catches only the big cache hits. Probing the brain lane
 # directly (v0.181.212) showed its server reports timings.prompt_n as the WHOLE
@@ -114,7 +120,8 @@ def _cold_history(db: Database, backend: str, model: str) -> dict:
     old one's."""
     # the database is part of the key: one process can hold more than one
     # (the tests do), and one database's history must not judge another's
-    where = getattr(db, "path", None) or getattr(getattr(db, "_db", None), "path", None)         or id(db)
+    where = getattr(db, "path", None) or getattr(getattr(db, "_db", None), "path", None) \
+        or key_of(db)
     key = (where, backend or "", model or "")
     with _cold_lock:
         if key in _cold:
@@ -202,7 +209,9 @@ def record_sample(db: Database, *, model: str, backend: str = "", persona: str =
                   first_token_at: Optional[str] = None,
                   prev_reply_at: Optional[str] = None,
                   clock_diff_ms: Optional[float] = None,
-                  queue_ms: Optional[float] = None) -> None:
+                  queue_ms: Optional[float] = None,
+                  cache_write_tokens: int = 0, conversation: str = "",
+                  context_tokens: int = 0, streamed: Optional[bool] = None) -> None:
     """Write one completed model call's metrics as a time-series point. Derived
     rates/percentages are computed here so every reader gets them consistently.
     Best-effort: a logging failure must never break the request that produced it.
@@ -211,6 +220,9 @@ def record_sample(db: Database, *, model: str, backend: str = "", persona: str =
     timings.prompt_n — excludes cache hits). Prefill tok/s divides THAT by the
     prefill time; 0 falls back to prompt_tokens (Ollama reports them as one)."""
     decode_tps = _rate(completion_tokens, eval_duration_ns)
+    if timing_source == BURST:
+        # handed over at once, or a part of it hidden: the time is kept, no speed (v0.181.402)
+        decode_tps = None
     prefill_tps = _rate(prefill_tokens or prompt_tokens, prompt_eval_duration_ns)
     if prefill_tps is not None and prefill_tps > MAX_PLAUSIBLE_PREFILL_TPS:
         # Not a speed: a prompt served from the KV cache by a backend that did
@@ -247,8 +259,9 @@ def record_sample(db: Database, *, model: str, backend: str = "", persona: str =
             "run_label, timing_src, prefill_tokens, reasoning_tokens, load_ms, "
             "headers_ms, start_ms, tcp_retrans, tcp_rwnd_ms, client_gap_ms, client_tool, "
             "router_ms, arrived_at, sent_at, first_token_at, prev_reply_at, clock_diff_ms, "
-            "queue_ms, request_id, client_id, project_id, work_task_id, run_id, role) "
-            "VALUES (" + ",".join("?" * 44) + ")",
+            "queue_ms, request_id, client_id, project_id, work_task_id, run_id, role, "
+            "cache_write_tokens, conversation, context_tokens, streamed) "
+            "VALUES (" + ",".join("?" * 48) + ")",
             (utcnow(), model, backend, persona, mode,
              int(prompt_tokens or 0), int(completion_tokens or 0), int(cached_tokens or 0),
              int(draft_n or 0), int(draft_n_accepted or 0),
@@ -270,7 +283,8 @@ def record_sample(db: Database, *, model: str, backend: str = "", persona: str =
              arrived_at, sent_at, first_token_at, prev_reply_at,
              (round(clock_diff_ms, 1) if clock_diff_ms is not None else None),
              (round(queue_ms, 1) if queue_ms is not None else None),
-             *_correlation()))
+             *_correlation(), int(cache_write_tokens or 0) or None, conversation or None,
+             int(context_tokens or 0) or None, None if streamed is None else int(bool(streamed))))
     except Exception:
         return
     # Opportunistic prune (≈2% of inserts) — keeps the table bounded without a
@@ -286,7 +300,9 @@ def record_sample(db: Database, *, model: str, backend: str = "", persona: str =
 # Columns exposed to the dashboard, in a stable order (also the CSV/export order).
 SERIES_COLUMNS = ("ts", "model", "backend", "persona", "mode", "run_label",
                   "prompt_tokens", "prefill_tokens", "completion_tokens",
-                  "reasoning_tokens", "cached_tokens", "draft_n", "draft_n_accepted",
+                  "reasoning_tokens", "cached_tokens", "cache_write_tokens",
+                  "context_tokens", "streamed",
+                  "draft_n", "draft_n_accepted",
                   "decode_tps", "prefill_tps", "decode_ms", "prefill_ms", "ttft_ms",
                   "eff_tps", "wall_ms", "load_ms", "cache_hit_pct", "spec_accept_pct",
                   "finish_reason", "timing_src", "headers_ms", "start_ms",
@@ -308,8 +324,9 @@ def _filters(hours: Optional[float], model: Optional[str], backend: Optional[str
     where: list[str] = []
     params: list[Any] = []
     if hours:
-        where.append("datetime(ts) >= datetime('now', ?)")
-        params.append(f"-{hours} hours")
+        window, args_ = since(hours)
+        where.append(window)
+        params += args_
     if model:
         where.append("model = ?")
         params.append(model)
@@ -388,14 +405,14 @@ def query_history(db: Database, hours: float = 72, model: Optional[str] = None,
         f"SUM(CASE WHEN finish_reason='length' THEN 1 ELSE 0 END) AS truncations, "
         f"COALESCE(SUM(completion_tokens),0) AS out_tokens, "
         f"COALESCE(SUM(prompt_tokens),0) AS in_tokens, "
-        f"SUM(CASE WHEN timing_src='estimated' THEN 1 ELSE 0 END) AS estimated "
+        f"SUM(CASE WHEN timing_src IN ('estimated','burst') THEN 1 ELSE 0 END) AS estimated "
         f"FROM perf_samples WHERE {clause}", tuple(params)) or {}
     summary = {k: agg.get(k) for k in ("samples", *_AVG_KEYS, "truncations",
                                        "out_tokens", "in_tokens", "estimated",
                                        "wait_ms", "wait_s_total", "wall_s_total")}
     tb = db.query(
-        f"SELECT CASE WHEN timing_src='server' THEN 'measured' WHEN timing_src='estimated' "
-        f"THEN 'estimated' ELSE 'unknown' END AS bucket, COUNT(*) AS n, {est_sql} "
+        f"SELECT CASE WHEN timing_src='server' THEN 'measured' WHEN timing_src IN "
+        f"('estimated','burst') THEN 'estimated' ELSE 'unknown' END AS bucket, COUNT(*) AS n, {est_sql} "
         f"FROM perf_samples WHERE {clause} GROUP BY bucket", tuple(params))
     summary["by_timing"] = {r["bucket"]: {k: r[k] for k in ("n", *_EST_KEYS)} for r in tb}
     summary["measured"] = (summary["by_timing"].get("measured") or {}).get("n", 0)
@@ -412,7 +429,7 @@ def query_history(db: Database, hours: float = 72, model: Optional[str] = None,
         f"SUM(CASE WHEN finish_reason='length' THEN 1 ELSE 0 END) AS truncations, "
         f"COALESCE(SUM(completion_tokens),0) AS out_tokens, "
         f"MAX(prompt_tokens) AS max_prompt_tokens, "
-        f"SUM(CASE WHEN timing_src='estimated' THEN 1 ELSE 0 END) AS estimated, "
+        f"SUM(CASE WHEN timing_src IN ('estimated','burst') THEN 1 ELSE 0 END) AS estimated, "
         f"MIN(ts) AS first_ts, MAX(ts) AS last_ts "
         f"FROM perf_samples WHERE {clause} "
         f"GROUP BY model, backend, COALESCE(run_label,'') "
@@ -435,7 +452,7 @@ def query_history(db: Database, hours: float = 72, model: Optional[str] = None,
     # The same speeds for the samples that were NOT measured, kept apart.
     est_rows = db.query(
         f"SELECT model, backend, COALESCE(run_label,'') AS run_label, "
-        f"CASE WHEN timing_src='estimated' THEN 'estimated' ELSE 'unknown' END AS bucket, "
+        f"CASE WHEN timing_src IN ('estimated','burst') THEN 'estimated' ELSE 'unknown' END AS bucket, "
         f"COUNT(*) AS n, {est_sql} FROM perf_samples WHERE {clause} AND "
         f"COALESCE(timing_src,'') != 'server' "
         f"GROUP BY model, backend, COALESCE(run_label,''), bucket", tuple(params))
@@ -514,12 +531,7 @@ def clear_samples(db: Database, model: Optional[str] = None,
     """Delete perf samples — everything, or narrowed to a model / backend / run
     label (all given filters must match). Returns the number of rows removed."""
     clause, params = _filters(None, model, backend, run_label)
-    row = db.query_one(f"SELECT COUNT(*) AS n FROM perf_samples WHERE {clause}",
-                       tuple(params)) or {}
-    n = int(row.get("n") or 0)
-    if n:
-        db.execute(f"DELETE FROM perf_samples WHERE {clause}", tuple(params))
-    return n
+    return db.delete_in_steps("perf_samples", clause, params)
 
 
 def _correlation() -> tuple:

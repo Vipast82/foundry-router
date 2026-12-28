@@ -89,7 +89,7 @@ def test_off_by_default_nothing_starts_and_the_board_still_says_what_would(tmp_p
     assert go(c, P, clk) is None and lanes(c) == {}
     st = slotfill.state(c, P)
     assert st["on"] is False and st["free"] == ["slot-1", "slot-2"]
-    assert st["next"] == {"sprint": "T2", "rule": "ready", "drop": []}
+    assert st["next"] == {"sprint": "T2", "rule": "ready", "drop": [], "slot": "slot-1"}
 
 
 def test_a_free_slot_starts_the_next_ready_sprint_that_shares_no_file(tmp_path):

@@ -52,7 +52,7 @@ def test_page_script_parses(tmp_path):
 def test_browser_storage_holds_preferences_and_the_dashboard_admin_key_only():
     s = _script()
     keys = set(re.findall(r'store\("([^"]+)"', s)) | set(re.findall(r"store\((ADMIN_KEY)", s))
-    assert keys <= {"fr-theme", "fr.auto.ws", "fr.auto.project", "fr.auto.memproject",
+    assert keys <= {"fr-theme", "fr-theme-device", "fr.auto.ws", "fr.auto.project", "fr.auto.memproject",
                     "fr.auto.memscope", "fr.auto.qview", "ADMIN_KEY"}, keys
     # the admin key is the dashboard's own (same origin), asked for only when
     # client_auth.protect_admin is on; the operator key is never stored
@@ -210,7 +210,7 @@ def test_every_settings_row_has_an_error_slot_so_a_saved_draft_never_reports_a_p
     src = (pathlib.Path(__file__).resolve().parents[1] / "foundry_router" / "ui" / "static" /
            "automation.html").read_text(encoding="utf-8")
     assert '`<div class="err" role="alert" hidden></div>`}</div>`;\n' in src.split('data-sf="slots"')[1][:3000]
-    loop = src.split("const saveSoon = debounce(")[1].split("}, 500);")[0]
+    loop = src.split("async function saveOnce()")[1].split("\n}\n")[0]
     assert "if (!err) continue;" in loop
 
 

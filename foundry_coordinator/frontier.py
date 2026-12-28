@@ -35,6 +35,11 @@ import time
 import uuid
 from typing import Optional
 
+from . import __version__
+from .store import _uj
+
+UNSUPPORTED_S = 86400.0      # how long a turn served by another model keeps the phase off
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS primary_phases (
   phase_id TEXT PRIMARY KEY, project_id TEXT, task_id TEXT, run_id TEXT, session_id TEXT,
@@ -108,9 +113,11 @@ class FrontierPhase:
                     "false, the default)")
         if not f["persona"]:
             return "[frontier_primary] persona is not set"
-        if (self.store.meta("frontier_unsupported") or "") not in ("", "0"):
+        seen = _uj(self.store.meta(f"frontier_unsupported:{pid}"), {}) or {}
+        if seen.get("why") and seen.get("version") == __version__ \
+                and self.clock() - float(seen.get("ts") or 0) < UNSUPPORTED_S:
             return ("an earlier phase showed the installed Kilo does not serve a per-prompt "
-                    "model switch: " + (self.store.meta("frontier_unsupported") or ""))
+                    "model switch: " + seen["why"])
         if not t or t["state"] not in states:
             return (f"{pid}/{tid} is not IMPLEMENTING (a phase starts only inside an "
                     f"approved, running implementation)")
@@ -296,7 +303,10 @@ class FrontierPhase:
         if served != ph["persona"]:
             why = (f"Kilo served this turn with {served or 'an unknown model'}, not {ph['persona']}: "
                    f"a per-prompt model switch is not supported here")
-            self.store.set_meta("frontier_unsupported", why[:300])
+            # (this project only, until a new release or a day has passed: a router fallback
+            # looks the same)
+            self.store.set_meta(f"frontier_unsupported:{P.id}", json.dumps(
+                {"why": why[:300], "version": __version__, "ts": self.clock()}))
             self._end(ph, "aborted", why)
             return self._resume_local(P, t, "the frontier phase was aborted (unsupported); the "
                                             "local primary continues", f"abort:{ph['phase_id']}")

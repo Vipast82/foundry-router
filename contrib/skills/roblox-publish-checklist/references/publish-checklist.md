@@ -35,7 +35,7 @@ User approval authorizes an otherwise permitted action; it does not satisfy a ma
 
 ### Persistence, conditional on stored state
 
-Load `roblox-data` for player profiles and `roblox-server-data` for shared or cross-server state. Verify the actual storage abstraction used by the project.
+Load `roblox-data` for player profiles and `roblox-data` (`server-data.md`) for shared or cross-server state. Verify the actual storage abstraction used by the project.
 
 - Existing data loads without being replaced by defaults.
 - Schema migrations are deterministic and safe to retry.
@@ -69,7 +69,7 @@ Load `roblox-monetization`.
 
 ### Cloud and webhooks, conditional on external integration
 
-Load `roblox-cloud`.
+Load `roblox-open-cloud` (`open-cloud.md`).
 
 - No key, secret, authorization code, access token, or refresh token appears in replicated content, URLs, client bundles, analytics, or ordinary logs.
 - API-key permissions or OAuth scopes and resource grants are minimal and current.
@@ -116,7 +116,7 @@ Run only supported combinations, but state the support matrix explicitly.
 - Localized strings fit representative long locales; missing keys and fallback behavior are visible.
 - Audio-dependent information has a non-audio route where required.
 
-Load `roblox-input`, `roblox-gui`, and `roblox-localization` for the relevant surfaces.
+Load `roblox-input`, `roblox-ui` (`gui.md`), and `roblox-localization` for the relevant surfaces.
 
 ## 7. Creator Dashboard and publication configuration
 

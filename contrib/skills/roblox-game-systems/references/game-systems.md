@@ -4,7 +4,7 @@
 
 Every recipe follows the same contract:
 1. **State lives on the server** in a service module; persistent parts go through the data layer
-   (`roblox-data-stores`).
+   (`roblox-data`).
 2. **Clients send intents** through validated, rate-limited remotes (`roblox-security`,
    `roblox-networking`) and render state they receive (attributes, snapshots/deltas).
 3. **Config is data**: tunables in a shared/server config module (or live `ConfigService` configs).
@@ -12,10 +12,10 @@ Every recipe follows the same contract:
 
 | System | Reference |
 | --- | --- |
-| Leaderstats, currency service, XP/levels, daily rewards, obby checkpoints | [references/progression.md](references/progression.md) |
-| Round loop (intermission → match → results), teams, spawning | [references/round-system.md](references/round-system.md) |
-| Melee and ranged combat with server validation, cooldowns, damage attribution | [references/combat.md](references/combat.md) |
-| Inventory, equipping tools, shop purchases (soft currency), pets that follow | [references/inventory-shop.md](references/inventory-shop.md) |
+| Leaderstats, currency service, XP/levels, daily rewards, obby checkpoints | [game-systems-progression.md](game-systems-progression.md) |
+| Round loop (intermission → match → results), teams, spawning | [game-systems-round-system.md](game-systems-round-system.md) |
+| Melee and ranged combat with server validation, cooldowns, damage attribution | [game-systems-combat.md](game-systems-combat.md) |
+| Inventory, equipping tools, shop purchases (soft currency), pets that follow | [game-systems-inventory-shop.md](game-systems-inventory-shop.md) |
 
 ## Currency service (the pattern every economy uses)
 
@@ -91,5 +91,5 @@ return CurrencyService
 
 ## Related skills
 
-`roblox-architecture`, `roblox-security`, `roblox-data-stores`, `roblox-networking`,
-`roblox-characters-animation`, `roblox-monetization`, `roblox-ui`.
+`roblox-architecture`, `roblox-security`, `roblox-data`, `roblox-networking`,
+`roblox-animation-vfx`, `roblox-monetization`, `roblox-ui`.

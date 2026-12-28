@@ -1,5 +1,5 @@
 """NATIVE_OPERATOR_HELPERS 1: the merge window. A lane merge waiting in stage `wait` is timed
-from when it started waiting (merge_wait_since), not from the track row's last change, and with
+from when it started waiting (merge_window_since), not from the track row's last change, and with
 [automation] merge_window on the main line yields to it at its next session boundary for a
 bounded time (what C:/Roblox/_scratch/merge_window.py did by pausing FIN-6, 2026-11-27/28)."""
 
@@ -27,7 +27,7 @@ def merging(c, name="lane", since=None, **data):
     now = c.clock()
     d = {"merge_stage": "wait", **data}
     if since is not None:
-        d["merge_wait_since"] = since
+        d["merge_window_since"] = since
     c.store.x("INSERT INTO tracks (project_id, name, kind, worktree, branch, base_sha, state, "
               "current_sprint, needs, sprints, created_by, created_ts, updated_ts, data) VALUES "
               "(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -36,13 +36,13 @@ def merging(c, name="lane", since=None, **data):
 
 
 def test_the_wait_clock_is_stamped_once_kept_while_waiting_and_cleared_on_leaving():
-    assert wait_clock({}, "wait", 100.0) == {"merge_wait_since": 100.0, "merge_hold_since": None}
-    assert wait_clock({"merge_stage": "wait", "merge_wait_since": 50.0}, "wait", 100.0) == {}
+    assert wait_clock({}, "wait", 100.0) == {"merge_window_since": 100.0, "merge_hold_since": None}
+    assert wait_clock({"merge_stage": "wait", "merge_window_since": 50.0}, "wait", 100.0) == {}
     # back to wait from another stage (a fast-forward retry): a new wait, a new clock
-    assert wait_clock({"merge_stage": "ff", "merge_wait_since": 50.0}, "wait", 100.0)[
-        "merge_wait_since"] == 100.0
-    assert wait_clock({"merge_stage": "wait", "merge_wait_since": 50.0}, "rebase", 100.0) == {
-        "merge_wait_since": None, "merge_hold_since": None}
+    assert wait_clock({"merge_stage": "ff", "merge_window_since": 50.0}, "wait", 100.0)[
+        "merge_window_since"] == 100.0
+    assert wait_clock({"merge_stage": "wait", "merge_window_since": 50.0}, "rebase", 100.0) == {
+        "merge_window_since": None, "merge_hold_since": None}
 
 
 def test_a_changing_wait_reason_no_longer_restarts_the_wait(tmp_path):
@@ -60,7 +60,7 @@ def test_a_changing_wait_reason_no_longer_restarts_the_wait(tmp_path):
         c.tick()
     row = c.store.track("game", "blender")
     assert row["data"]["merge_stage"] == "wait"
-    since = row["data"]["merge_wait_since"]
+    since = row["data"]["merge_window_since"]
     assert since == clock.t
     for i, why in enumerate(("main sprint busy: T1 VERIFYING", "main sprint busy: T1 REVIEWING",
                              "main sprint busy: T1 IMPLEMENTING")):
@@ -68,18 +68,37 @@ def test_a_changing_wait_reason_no_longer_restarts_the_wait(tmp_path):
         c.tracks.merger._wait(P, c.store.track("game", "blender"), why)
         row = c.store.track("game", "blender")
         assert row["data"]["merge_wait"] == why
-        assert row["data"]["merge_wait_since"] == since                  # the clock holds
+        assert row["data"]["merge_window_since"] == since                  # the clock holds
     assert row["updated_ts"] > since
 
 
 def test_switch_off_the_landing_drain_is_unchanged(tmp_path):
+    """It reads its own clock (merge_wait_since, else the row's last change), never the window's."""
     c, P, clock, _ = env(tmp_path)
     assert automation.get(P, "merge_window") is False
-    # waited an hour by its stamp, but the row changed just now: the old drain does not fire
     merging(c, since=clock.t - 3600)
     assert c._landing_drain(P) == ""
-    c.store.x("UPDATE tracks SET updated_ts=? WHERE name='lane'", (clock.t - 3600,))
-    assert "lane" in c._landing_drain(P)                        # by updated_ts, as before
+    c.store.merge_track_data("game", "lane", merge_wait_since=clock.t - 3600)
+    assert "lane" in c._landing_drain(P)
+
+
+def test_leaving_wait_keeps_the_landing_drains_own_clock(tmp_path):
+    """v0.181.372: a merge's wait goes on in its gate. The window's clock must not end it."""
+    c, P, clock, _ = env(tmp_path)
+    merging(c, since=clock.t - 60, merge_wait_since=clock.t - 60, merge_wait="main is busy")
+    c.tracks.merger._set(P, c.store.track("game", "lane"), merge_stage="gate")
+    d = c.store.track("game", "lane")["data"]
+    assert d["merge_wait_since"] == clock.t - 60 and "merge_window_since" not in d
+
+
+def test_switch_on_a_waiting_gate_is_still_the_landing_drains(tmp_path):
+    c, P, clock, _ = env(tmp_path)
+    automation.set_live(P, "merge_window", True)
+    merging(c, merge_wait_since=clock.t - 31 * 60)
+    c.store.merge_track_data("game", "lane", merge_stage="gate")
+    assert c._landing_drain(P) == "track lane's merge"
+    c.store.merge_track_data("game", "lane", merge_stage="wait")   # not timed by the window yet
+    assert c._landing_drain(P) == ""
 
 
 def test_switch_on_the_main_line_yields_then_the_hold_expires_and_cools_down(tmp_path):
@@ -115,6 +134,7 @@ def test_switch_on_a_merge_that_cannot_use_the_gap_holds_nothing(tmp_path):
             conflict={"lead_repair": {"status": "running", "case_id": "rc-1"}})
     merging(c, "gate", since=clock.t - 3600)
     c.store.merge_track_data("game", "gate", merge_stage="gate_running")
+    merging(c, "person", since=clock.t - 3600, main_dirty=5.0)  # waits for a person
     merging(c, "nostamp")                                       # from an older release
     assert c._landing_drain(P) == ""
 
@@ -144,11 +164,11 @@ def test_switch_on_a_finished_lane_merges_while_the_main_sprint_waits_at_its_bou
     # T1 between sessions with work in flight; the lane waited past the window
     c.store.update_task("game", "T1", state=S.CHANGES_REQUIRED, attempt=1, sessions=1,
                         started_ts=clock.t)
-    c.store.merge_track_data("game", "blender", merge_wait_since=clock.t - 11 * 60)
+    c.store.merge_track_data("game", "blender", merge_window_since=clock.t - 11 * 60)
     for _ in range(6):
         c.tick()
         if c.store.track("game", "blender")["state"] == "merged":
             break
     assert c.store.track("game", "blender")["state"] == "merged"
-    assert "merge_wait_since" not in c.store.track("game", "blender")["data"]
+    assert "merge_window_since" not in c.store.track("game", "blender")["data"]
     assert c._landing_drain(P) == ""                            # nothing holds T1 any more

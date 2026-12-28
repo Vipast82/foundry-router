@@ -2,13 +2,25 @@
 COORDINATOR_AUTOMATION_NEEDS): a project's saving mode lowers the backends' cutoffs, and
 going back to normal puts the Router settings values back."""
 
-from foundry_router import budget_caps
+import contextlib
+
+from foundry_router import budget_caps, usage_stop
 from tests.test_automation_store import A, H, _deploy, _import
 
 BACKENDS = [{"name": "meridian", "type": "anthropic-compatible", "url": "http://127.0.0.1:9"},
             {"name": "cliproxyapi", "type": "openai-compatible", "url": "http://127.0.0.1:9/v1"},
             {"name": "codex2", "type": "openai-compatible", "url": "http://127.0.0.1:9/v1"},
             {"name": "strata", "type": "ollama", "url": "http://127.0.0.1:9"}]
+
+
+@contextlib.contextmanager
+def signed_in():
+    """v0.181.403: a cutoff is raised only by an admin who signed in on the page."""
+    real, usage_stop.the_owner = usage_stop.the_owner, lambda: "victor"
+    try:
+        yield
+    finally:
+        usage_stop.the_owner = real
 
 
 def limits(svc):
@@ -25,7 +37,8 @@ def setup(client, app, router_cutoffs):
     doc["settings"] = {"backends": {k: {"cutoff_pct": v} for k, v in router_cutoffs.items()}}
     put = client.put(f"{A}/projects/_router/draft", headers=H, json={"doc": doc, "etag": d["etag"]})
     assert put.json()["validation"]["ok"], put.json()
-    client.post(f"{A}/projects/_router/deploy", headers=H, json={"etag": put.json()["etag"]})
+    with signed_in():
+        client.post(f"{A}/projects/_router/deploy", headers=H, json={"etag": put.json()["etag"]})
     _import(client)
     assert _deploy(client).status_code == 200
     return svc
@@ -64,7 +77,8 @@ def test_a_saving_mode_lowers_the_cutoffs_and_normal_puts_them_back(client, app)
     d["doc"]["settings"]["backends"] = {"meridian": {"cutoff_pct": 50},
                                         "cliproxyapi": {"cutoff_pct": 99}}
     put = client.put(f"{A}/projects/_router/draft", headers=H, json={"doc": d["doc"], "etag": d["etag"]})
-    client.post(f"{A}/projects/_router/deploy", headers=H, json={"etag": put.json()["etag"]})
+    with signed_in():
+        client.post(f"{A}/projects/_router/deploy", headers=H, json={"etag": put.json()["etag"]})
     assert limits(svc)["meridian"] == 50.0 and limits(svc)["cliproxyapi"] == 60.0
 
     # 0 = the mode leaves that cutoff
@@ -84,7 +98,8 @@ def test_a_saving_mode_lowers_the_cutoffs_and_normal_puts_them_back(client, app)
     d = client.get(f"{A}/projects/_router/draft").json()
     d["doc"]["settings"]["backends"]["meridian"]["cutoff_pct"] = 95
     put = client.put(f"{A}/projects/_router/draft", headers=H, json={"doc": d["doc"], "etag": d["etag"]})
-    client.post(f"{A}/projects/_router/deploy", headers=H, json={"etag": put.json()["etag"]})
+    with signed_in():
+        client.post(f"{A}/projects/_router/deploy", headers=H, json={"etag": put.json()["etag"]})
     assert limits(svc)["meridian"] == 75.0
 
 
@@ -150,3 +165,32 @@ def test_the_admission_answer_names_the_cutoff_a_sprint_is_held_to(client, app):
     assert effective_cutoff(svc.config_store.config, "meridian") == 95.0
     set_mode(client, budget_mode="save_claude")
     assert effective_cutoff(svc.config_store.config, "meridian") == 75.0
+
+
+def test_a_saving_mode_gives_back_what_the_owner_set_and_never_more(client, app):
+    """v0.181.403: whoever ends the mode, the owner's own value comes back; a Router settings
+    document with a higher one, deployed with a key, raises nothing, also not later."""
+    svc = setup(client, app, {"meridian": 80})
+    assert limits(svc)["meridian"] == 80.0
+    set_mode(client, budget_mode="save_claude", save_claude_cutoff_pct=60)
+    assert limits(svc)["meridian"] == 60.0
+    d = client.get(f"{A}/projects/_router/draft").json()
+    d["doc"]["settings"]["backends"]["meridian"]["cutoff_pct"] = 99
+    put = client.put(f"{A}/projects/_router/draft", headers=H, json={"doc": d["doc"],
+                                                                     "etag": d["etag"]})
+    client.post(f"{A}/projects/_router/deploy", headers=H, json={"etag": put.json()["etag"]})
+    assert limits(svc)["meridian"] == 60.0
+    out = set_mode(client, budget_mode="normal")
+    assert limits(svc)["meridian"] == 80.0
+    assert any("stays at 80% and not 99%" in n for n in out["router_notes"])
+    with signed_in():                                         # another page's click is no deploy of it
+        set_mode(client, max_agents=4)
+    assert limits(svc)["meridian"] == 80.0
+
+
+def test_the_saving_mode_holds_for_a_claude_backend_of_any_kind():
+    raw = [{"name": "a", "type": "anthropic-api", "url": "http://192.0.2.7:3456"},
+           {"name": "b", "type": "anthropic-api", "url": "https://api.anthropic.com"}]
+    values, _ = budget_caps.plan(None, raw, {"a": {"cutoff_pct": 95}, "b": {"cutoff_pct": 95}},
+                                 {"claude": 75.0, "other": None, "by": {"g": "save_claude"}})
+    assert values == {"a": 75.0, "b": 95.0}

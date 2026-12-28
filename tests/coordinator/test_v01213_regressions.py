@@ -216,12 +216,12 @@ def test_prompt_primary_failure_forgets_the_journal_entry(triage, monkeypatch):
 
     def bad_bind(*a, **k):
         raise RuntimeError("binding refused")
-    monkeypatch.setattr(c, "_bind", bad_bind)
-    with pytest.raises(RuntimeError, match="binding refused"):
-        c._prompt_primary(P, t, "hello primary", "k1")
-    assert c.store.op(okey) is None
+    with monkeypatch.context() as m:
+        m.setattr(c, "_bind", bad_bind)
+        with pytest.raises(RuntimeError, match="binding refused"):
+            c._prompt_primary(P, t, "hello primary", "k1")
+        assert c.store.op(okey) is None
     flag = [True]
-    monkeypatch.undo()
     fail_prompts_for(monkeypatch, env, flag)
     with pytest.raises(RuntimeError, match="kilo refused"):
         c._prompt_primary(P, t, "hello primary", "k1")

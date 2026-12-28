@@ -106,13 +106,13 @@ def _marker(d: str) -> Optional[dict]:
 def tracked(workspace: str, target: str) -> list[str]:
     """Files under target that git tracks ([] = safe to write). None-safe on a non-repo."""
     try:
-        r = subprocess.run(["git", "-C", workspace, "ls-files", "--", target],
+        r = subprocess.run(["git", "-C", workspace, "ls-files", "-z", "--", target],
                            capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return []
     if r.returncode != 0:
         return []
-    return [x for x in r.stdout.decode("utf-8", "replace").splitlines() if x.strip()]
+    return [x for x in r.stdout.decode("utf-8", "replace").split("\0") if x]
 
 
 def _copy_in(src: str, dst: str, meta: dict) -> None:

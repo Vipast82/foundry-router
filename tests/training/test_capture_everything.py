@@ -354,3 +354,22 @@ def test_router_labels_on_the_same_context_make_a_preference_pair(world):
     p.curate(PID)
     assert len(p.store.cur.q("SELECT * FROM preferences")) == 1
     assert LOCAL in p._cfg(PID).local_models
+
+
+def test_two_ends_in_one_millisecond_are_two_manifests(world, monkeypatch):
+    """v0.181.369: both took one file name, and the first one was lost."""
+    tmp, ws, base, head = world
+    st = coordinator(tmp, PID, "FX-1", SESSION, base, head)
+    spool = tmp / "spool"
+    P = SimpleNamespace(id=PID, profile=SimpleNamespace(
+        raw={"training": {"enabled": True, "spool": str(spool)}}, review={"required": True}, path=""))
+    monkeypatch.setattr(H.time, "time", lambda: 1_797_889_000.123)
+    for outcome in ("FAILED", "CANCELLED", "BLOCKED"):
+        H.finalize(st, P, st.task(PID, "FX-1"), outcome, str(tmp))
+    got = [json.loads(p.read_text())["outcome"] for p in sorted(spool.glob("*.json"))]
+    assert got == ["FAILED", "CANCELLED", "BLOCKED"]
+    assert not list(spool.glob(".*.tmp"))
+    # another process has taken the next name and is still writing it
+    (spool / f".{PID}__FX-1__1797889000126.json.tmp").write_text("")
+    H.finalize(st, P, st.task(PID, "FX-1"), "FAILED", str(tmp))
+    assert (spool / f"{PID}__FX-1__1797889000127.json").exists() and len(list(spool.glob("*.json"))) == 4

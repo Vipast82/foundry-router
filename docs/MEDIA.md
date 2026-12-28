@@ -160,6 +160,42 @@ direct path (the client brings its own tools):
   private") turns this off.
 - All of these are on Logs → Usage Log → Images, under "Files tools make in a chat".
 
+### Media_Gen 5.29: structured results, long-poll and the job webhook
+
+- **MCP SDK 1.30.** The router speaks MCP protocol 2025-11-25 (it was 2025-03-26 with mcp
+  1.9.4), so a `resource_link` block no longer fails the whole call, and Media_Gen 5.29
+  sends its job reports with `structuredContent` as well as text.
+- **Structured job state.** `mg_jobs.job_info` reads a report's job id, status, progress
+  and files (`files[].url` with `files[].mime`) from the structured content first, and
+  from the text otherwise, exactly as before, so an older Media_Gen works unchanged. A
+  file's type decides whether it is media: a `.lua`, `.json` or `.fbx` link (build_vehicle,
+  rig_3d_model, convert_3d_model) stays a link and is never fetched. A leading
+  `STOP: ... check again after HH:MM` line is ignored.
+- **Long-poll.** When `media_check_job`'s schema has `wait_seconds`, the queued-job wait
+  asks the server to wait, up to 15 s a call (so the chat still gets a line about every
+  15 s), instead of polling every `job_check_every_seconds`. The server's
+  `timeout_seconds` must stay above that plus a margin; Media_Gen's 300 is fine, and it
+  should not go under 90.
+- **Job webhook.** Jobs that outlast the chat's wait (3D models, films) used to be heard of
+  only when the user asked. Point Media_Gen's console **Notifications** page (or its
+  `NOTIFY_WEBHOOK_URL`) at `http(s)://<router>/hooks/media-gen`, and set the same secret
+  on both sides: on the router it is **Media → webhook secret** (write-only, kept in the
+  database). The router checks `X-MediaGen-Signature-V2` with the timestamp (at most 300 s
+  off), takes the older `X-MediaGen-Signature` only with "accept v1 signatures" on, and
+  takes unsigned calls only while no secret is set; refusals are on the event log without
+  the secret. A delivery for a job a chat left running stores its files like a
+  `media_check_job` result and keeps a "ready" notice for that conversation (the client's
+  session header, else its system prompt and first message). The router cannot write
+  into a chat program on its own, so the notice is shown once, at the top of the media
+  footer of that conversation's next reply: `✅ Media_Gen/generate_3d_model fox is ready
+  (job …)` with the picture links and `📎` links for the other files. Jobs it did not
+  queue and repeat deliveries are ignored. "receive Media_Gen's job webhook" turns the
+  route off.
+- **Token.** When Media_Gen has `MCP_TOKEN` set, give the router the same token as the
+  Media_Gen server's token (Tools & MCP → the server → token; header `Authorization`,
+  sent as `Bearer <token>`). Media_Gen's `ALLOWED_HOSTS` should list the host names the
+  router uses to reach it; with `*` its Host/Origin checks are off.
+
 ### Long-running generation tools
 
 Mark the server `long_running: true` when one call can take 10+ minutes (Media_Gen

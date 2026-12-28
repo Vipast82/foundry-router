@@ -21,6 +21,8 @@ def _run(task_base, base_sha, ancestors):
     ws = SimpleNamespace(is_ancestor=lambda a, b: a in ancestors, commits=commits)
     P = SimpleNamespace(ws=ws, adapter=SimpleNamespace(exempt_paths=lambda spec: []))
     me = SimpleNamespace(tracks=SimpleNamespace(effective_base=lambda P, b, h: b))
+    for name in ("_check_base", "_check_exempt"):
+        setattr(me, name, getattr(Coordinator, name).__get__(me))
     t = {"base_sha": base_sha, "data": {"task_base": task_base}}
     try:
         out = Coordinator._generic_checks_uncached(me, P, t, None, "head", "verify")

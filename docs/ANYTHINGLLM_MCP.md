@@ -73,6 +73,23 @@ Who decides / runs what:
    ```
    Keep any **local** MCP servers in the same file — they coexist. Then enable
    the tools you want in AnythingLLM's agent-skills UI, and use `@agent` in chat.
+   AnythingLLM (v1.20) gives each MCP tool call 60 s by default; a Foundry tool that waits
+   for a media job needs more. Raise that server's tool timeout in AnythingLLM (its
+   per-server `anythingllm` options in this file; check the key name in your version's
+   docs), or turn on the aggregator's progress heartbeat below.
+
+   **Authentication (v0.181.278):** the token is accepted in the header named in the
+   aggregator panel (default `X-API-KEY`) or as `Authorization: Bearer <token>`. Open
+   WebUI's MCP "Bearer" auth type, Cline and OpenCode can use the Bearer form; turn OAuth
+   off for this server in the client (a wrong token gets a 401 with
+   `WWW-Authenticate: Bearer`, not an OAuth challenge). Tool results keep their
+   `structuredContent` and `resource_link` blocks (MCP 2025-06-18 and later) beside the
+   text, so a client that reads them gets Media_Gen's job fields and file links as they are.
+
+   **Transports (v0.181.279):** streamable HTTP at the endpoint itself, and the older
+   HTTP+SSE transport at `<endpoint>/sse` (e.g. `http://HOST:PORT/mcp/sse`, Cline's
+   `"type": "sse"`) on the base, profile and media endpoints. Persona endpoints are
+   streamable HTTP only. Switch: Foundry-MCP panel → "legacy SSE at /sse" (restart).
 
 ## Cline
 
@@ -129,6 +146,15 @@ actually running. Same data at `GET /admin/api/activity`.
   control surface.
 - **Auth:** the `X-API-KEY` token is required if set; empty = open (trusted LAN
   only). It's masked in the UI and never returned to the browser.
+- **Client keys (v0.181.338, only while users are on):** a Foundry client key with the
+  `inference` (or `admin`) scope is accepted the same way as the token, and the token is read
+  from the live settings. The token and an admin's key see every tool. A key with a persona
+  list sees only those personas' tools. A key given to a user who is not an admin (Access →
+  Users) sees only tools some persona grants (only the user's allowed personas' when the admin
+  limited them) and never the servers in "hidden from users" (default SQLite and memory, the
+  router's own data). An empty token no longer leaves `/mcp` open: a key or the token is
+  needed, users cannot be turned on while the aggregator is on with no token, and the token
+  cannot be emptied while users are on. With users off, `/mcp` works exactly as before.
 - This path uses AnythingLLM's model choice (via Foundry's routing), not the
   Foundry brain's tool orchestration. If you'd rather Foundry's brain pick and
   run tools server-side while AnythingLLM just chats, that's the separate

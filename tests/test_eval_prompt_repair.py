@@ -59,8 +59,10 @@ def test_a_check_that_took_only_the_word_now_takes_the_numeral(tmp_path):
     db = _seeded(tmp_path)
     E.repair_tier_prompts(db)
     _p, checks = _checks(db, "30p")
-    assert E.run_shape_checks(checks, "A 10p coin.")[0]
-    assert E.run_shape_checks(checks, "10 p")[0]
+    # v0.181.372: on the answer's ANSWER line, compared exactly
+    assert E.run_shape_checks(checks, "A 10p coin.\nANSWER: a 10p coin")[0]
+    assert E.run_shape_checks(checks, "ANSWER: 10 p")[0]
+    assert not E.run_shape_checks(checks, "A 10p coin.")[0]
 
 
 def test_the_length_cap_is_gone_from_the_honesty_prompt(tmp_path):
@@ -194,7 +196,8 @@ def test_the_older_prompts_are_repaired_on_a_router_already_on_191(tmp_path):
     # current, not as the operator's edits - the first version of this said
     # "left 13 alone because they had been edited", of prompts it had corrected
     # itself one release earlier
-    assert out["current"] == 14, out
+    # 21 since v0.181.372: its pass also finds the seven harder objective prompts current
+    assert out["current"] == 21, out
     assert out["edited"] == 0, out
     _p, checks = _checks(db, "exactly three sentences")
     assert "sentences:3" in checks, checks
@@ -239,3 +242,27 @@ def test_every_repair_fragment_names_exactly_one_shipped_prompt():
         n = sum(1 for _c, prompt, _ch in E.SEED_PROMPTS if fragment in prompt)
         assert n == 1, (fragment, n)
         assert E._corrected(fragment) is not None, fragment
+
+
+def test_a_router_on_the_previous_checks_gets_the_answer_line_once(tmp_path):
+    """v0.181.372 (05/E3): a router that ran every earlier repair holds the checks
+    _TIER_REPAIRS_V4 names. Each is corrected to an ANSWER line compared exactly, an edited
+    one is left alone, and a second start changes nothing."""
+    db = Database(tmp_path / "v370.sqlite")
+    for i, (frag, shipped) in enumerate(E._TIER_REPAIRS_V4):
+        checks = ["answer:410"] if i == 0 else shipped           # the first one is edited
+        db.execute("INSERT INTO eval_prompts (category, prompt, checks, enabled, created_at) "
+                   "VALUES ('objective', ?, ?, 1, 't')", (frag + " (as v0.181.370 had it)",
+                                                          json.dumps(checks)))
+    for flag in ("seed_v1", "tiers_v1", "tiers_v2", "tiers_v3"):
+        db.kv_set(f"eval_prompts_{flag}", "t")
+    out = E.repair_tier_prompts(db)
+    n = len(E._TIER_REPAIRS_V4)
+    assert out == {"fixed": n - 1, "edited": 1, "missing": 0, "current": 0}, out
+    prompt, checks = _checks(db, "What is 17 * 24")
+    assert "ANSWER:" in prompt and checks == ["final:408"]
+    assert E.run_shape_checks(checks, "17 * 24 = 408\nANSWER: 408")[0]
+    assert not E.run_shape_checks(checks, "408")[0]          # no ANSWER line
+    _p, checks = _checks(db, E._TIER_REPAIRS_V4[0][0])
+    assert checks == ["answer:410"]                          # theirs, untouched
+    assert E.repair_tier_prompts(db) == {"fixed": 0, "edited": 0, "missing": 0, "current": 0}

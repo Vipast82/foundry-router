@@ -34,8 +34,9 @@ forwarded per flavor (a strict OpenAI endpoint gets only the standard set):
 * **llama.cpp:** top_k, min_p, typical_p, repeat_penalty, repeat_last_n,
   DRY (`dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n`,
   `dry_sequence_breakers`), XTC (`xtc_probability`, `xtc_threshold`),
-  top_n_sigma, dynatemp, mirostat, samplers, n_keep, n_probs, cache_prompt,
+  top_n_sigma, dynatemp, mirostat, samplers, n_keep, n_probs,
   id_slot, grammar / json_schema, reasoning_format, t_max_predict_ms, lora …
+  `cache_prompt` is always true (PROMPT_CACHE.md)
 * **vLLM:** top_k, min_p, repetition_penalty, length_penalty, min_tokens,
   stop_token_ids, ignore_eos, bad_words, priority, truncate_prompt_tokens,
   guided_json / guided_regex / guided_choice / guided_grammar, structured_outputs …
@@ -61,6 +62,25 @@ vLLM (2 GPUs): `vllm serve <model> --tensor-parallel-size 2
 Turing cards (RTX 20xx, e.g. 2080 Ti) have no bf16 — use `--dtype half` and an
 AWQ/GPTQ quant; FlashAttention-2 needs Ampere+, so vLLM falls back to another
 attention backend there.
+
+### Qwen tool calls (Media_Gen 5.29 router prompt, item 7)
+
+- **Tool calls inside the thinking block (llama.cpp issue 20837).** Qwen3.5 on llama.cpp can
+  write its tool call inside `<think>`, where the server never turns it into a call. Agent
+  brain → "no thinking with tools for" (`agent_brain.no_think_with_tools`, default
+  `qwen3.5`) turns thinking off on every turn that offers tools for a model whose id
+  contains one of the entries; a turn without tools keeps its thinking. A thinking change
+  between turns makes llama.cpp read the prompt again, so list only the models that need it.
+- **Ollama.** Qwen3.5 needs its Modelfile to use `RENDERER qwen3-coder` and `PARSER
+  qwen3-coder` (Ollama issue 14493); without them its tool calls come back as text. Check
+  with `ollama show --modelfile <model>`. Foundry reads tool calls a model wrote as text
+  anyway (toolcall_text.py: `<tool_call>` blocks, bare `<function=NAME>`, and since this
+  release a bare `<function NAME>` when NAME is an offered tool and a parameter follows),
+  but a call the server parsed itself is always the better one.
+- **Constrained decoding.** llama.cpp started with `--jinja` already constrains a tool call
+  to the offered tools' schemas (a lazy grammar that starts at the call); keep `--jinja`
+  on. vLLM needs `--enable-auto-tool-choice --tool-call-parser <qwen3_coder|hermes>` for
+  the same. Foundry does not send a grammar of its own.
 
 ## Comparing hardware / clearing data
 

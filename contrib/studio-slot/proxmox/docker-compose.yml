@@ -1,12 +1,20 @@
 # A Studio slot on a Proxmox mini PC (an LXC running Docker; setup-host.sh prepares it).
 # Nothing from the workstation is mounted: Foundry pushes each track commit to the bare AU mirror
 # and the deployed Foundry to the Foundry mirror (foundry_coordinator/slots.py, `host` slots).
-#   cd /srv/studio-slot/foundry/contrib/studio-slot/proxmox && docker compose up -d --build
+# Since v0.181.300 compose runs from the image's own checkout of the release,
+# /srv/studio-slot/image-src/contrib/studio-slot/proxmox, never from the Foundry checkout the
+# coordinator moves; `foundry-slot update` builds foundry/studio-slot:v<release> and switches the
+# container to it when the slot is idle (foundry-slot status says which image runs).
 # Settings come from .env next to this file: setup-host.sh writes it (a link to /srv/studio-slot/slot.env).
 services:
   studio-slot:
+    # SLOT_IMAGE_TAG=v<release> in slot.env; `latest` only for a slot.env from before v0.181.300
     image: foundry/studio-slot:${SLOT_IMAGE_TAG:-latest}
-    build: ..
+    build:
+      context: ..
+      args:
+        # the image's org.foundry.release label (Fleet: "image v<release>")
+        FOUNDRY_RELEASE: "${SLOT_IMAGE_RELEASE:-dev}"
     container_name: ${SLOT_CONTAINER:-studio-slot}
     ports:
       # noVNC: SLOT_NOVNC_BIND=0.0.0.0 (setup-host.sh, from the slot's "VNC on the LAN" setting
@@ -15,6 +23,8 @@ services:
       - "${SLOT_NOVNC_BIND:-127.0.0.1}:${SLOT_NOVNC_PORT:-6080}:6080"
     environment:
       GEOMETRY: "${SLOT_GEOMETRY:-2560x1440}"
+      # v0.181.325 (D30): 1 = the desktop opens only with a VNC password (entrypoint.sh)
+      SLOT_VNC_REQUIRED: "${SLOT_VNC_REQUIRED:-0}"
       # Mesa's software renderer (llvmpipe / lavapipe: no GPU) uses this many threads; it
       # follows the slot's CPU limit, so an idle Studio cannot take every core of the host
       LP_NUM_THREADS: "${SLOT_RENDER_THREADS:-4}"
@@ -26,6 +36,7 @@ services:
       FOUNDRY_MCP_COMMUNITY: '["/usr/local/bin/robloxstudio-mcp"]'
       ROBLOX_STUDIO_NO_AUTH: "1"
       AU_LOCK_DIR: "/home/studio/locks"
+      GAME_LOCK_DIR: "/home/studio/locks"     # v0.181.306: a Roblox kit game's runner
       # 2-player playtests need about 14+ GB in software rendering; 0 keeps those rows MANUAL
       # (they run on the workstation Studio at the track's merge)
       FOUNDRY_GATE_MULTIPLAYER: "${SLOT_MULTIPLAYER:-0}"
@@ -34,12 +45,16 @@ services:
       FOUNDRY_URL: "${FOUNDRY_URL:?FOUNDRY_URL missing: run setup-host.sh}"
       FOUNDRY_TLS_FINGERPRINT: "${FOUNDRY_TLS_FINGERPRINT:-}"
       FOUNDRY_PROJECT: "${FOUNDRY_PROJECT:-animaluprising}"
+      # v0.181.306: the project this slot serves (slot scripts and the gate read it)
+      SLOT_PROJECT: "${FOUNDRY_PROJECT:-animaluprising}"
       FOUNDRY_SLOT: "${FOUNDRY_SLOT:?FOUNDRY_SLOT missing: run setup-host.sh}"
       FOUNDRY_SLOT_KEY_FILE: "/run/slot-key/slot-key.txt"
       # the game's mirror and the slot's own checkout of it (SLOT_GAME: the project's mirror
       # name, setup-host.sh; AnimalUprising when unset, as every slot so far)
       AU_SOURCE: "/work/${SLOT_GAME:-AnimalUprising}"
       AU_CHECKOUT: "/home/studio/work/${SLOT_GAME:-AnimalUprising}"
+      GAME_SOURCE: "/work/${SLOT_GAME:-AnimalUprising}"
+      GAME_CHECKOUT: "/home/studio/work/${SLOT_GAME:-AnimalUprising}"
     volumes:
       - studio-home:/home/studio
       # the bare game mirror Foundry pushes to (the slot clones and fetches from it). SLOT_ROOT:
@@ -49,6 +64,9 @@ services:
       - "${SLOT_ROOT:-/srv/studio-slot}/foundry:/opt/foundry:ro"
       # this slot's own client key (secrets scope), mode 600 on the host; never in the image
       - "${SLOT_ROOT:-/srv/studio-slot}/slot-key:/run/slot-key:ro"
+      # v0.181.379: the host's CA list, for an https router without a fingerprint (a private CA
+      # you added to the host counts in here too; nothing secret)
+      - "/etc/ssl/certs:/run/host-certs:ro"
     # the pulled values live in memory only (mode 600 files, gone when the container stops)
     tmpfs:
       - "/run/secrets:mode=0700,uid=1000,gid=1000,size=1m"

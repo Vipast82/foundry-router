@@ -19,8 +19,9 @@ text line after the attachments:
 
 The picture itself stays in the message (vision models still see it). Attachments are numbered
 per kind in conversation order, so "use image 2" and "the photo I sent earlier" work. A public
-http(s) URL is passed as its own reference (media-gen fetches URLs); a URL on Foundry's own file
-store (/media/a/ links) or a host in media.attachments_fetch_hosts is fetched here and uploaded.
+http(s) URL is passed as its own reference (media-gen fetches URLs); the file of a /media/a/ link
+Foundry signed is read from its store, and a URL on media.public_base_url's /media/a/ or on a host
+in media.attachments_fetch_hosts is fetched here, and uploaded.
 A failure never blocks the chat: the line says "[image 1 couldn't be passed to media tools:
 <reason>]" and a warning is logged (persona and reason, never the data). A request without
 attachments is untouched.
@@ -28,9 +29,11 @@ attachments is untouched.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
+import json
 import logging
 import os
 import re
@@ -267,10 +270,26 @@ def _fetch_hosts(svc) -> set:
 
 
 def _own_url(svc, url: str) -> bool:
-    """A URL Foundry should fetch itself: its own file store (/media/a/ signed links) or a host
-    listed in media.attachments_fetch_hosts (e.g. a chat front end's file store)."""
+    """A URL Foundry should fetch itself: /media/a/ on its own public address, or a host
+    listed in media.attachments_fetch_hosts (e.g. a chat front end's file store). A path alone
+    says nothing: anyone can write one for a host in the local network."""
     p = urlparse(url)
-    return "/media/a/" in p.path or (p.hostname or "").lower() in _fetch_hosts(svc)
+    host = (p.hostname or "").lower()
+    base = str(getattr(svc.config_store.config.media, "public_base_url", "") or "")
+    return host in _fetch_hosts(svc) or ("/media/a/" in p.path and bool(host)
+                                         and host == (urlparse(base).hostname or "").lower())
+
+
+def _stored(svc, url: str) -> Optional[tuple]:
+    """(path, mime) of the file behind a link Foundry signed, whatever host name the link has
+    (another address of this router, a proxy): read from the store, so nothing is fetched."""
+    m = re.search(r"/media/a/([^/]+)", urlparse(url).path)
+    if m is None or getattr(svc, "media", None) is None:
+        return None
+    from . import tool_media
+    hit = tool_media.verify(svc.db, m.group(1))
+    found = svc.media.artifact_path(*hit) if hit else None
+    return (found[0], str(found[1].get("mime") or "")) if found else None
 
 
 # ------------------------------------------------------------------ extraction
@@ -369,20 +388,41 @@ def openai_side_parts(content: list) -> tuple[list, list]:
 
 # ------------------------------------------------------------------ upload
 
-async def _fetch(a: Attachment, client) -> None:
+async def _fetch(svc, a: Attachment, client) -> None:
+    """GET a URL _own_url() allows. A redirect is followed only to another one it allows."""
+    url, buf, mime = a.url, bytearray(), ""
     try:
-        r = await client.get(a.url, timeout=FETCH_TIMEOUT_S, follow_redirects=True)
+        for _hop in range(4):
+            async with client.stream("GET", url, timeout=FETCH_TIMEOUT_S,
+                                     follow_redirects=False) as r:
+                if r.is_redirect:
+                    url = str(r.url.join(r.headers.get("location") or ""))
+                    if _own_url(svc, url):
+                        continue
+                    a.error = "could not fetch it (it redirects to another host)"
+                    return
+                if r.status_code != 200:
+                    a.error = f"could not fetch it (HTTP {r.status_code})"
+                    return
+                async for chunk in r.aiter_bytes():
+                    buf.extend(chunk)
+                    if len(buf) > MAX_ATTACHMENT_BYTES:
+                        a.error = "too large (the limit is 50 MB)"
+                        return
+                mime = r.headers.get("content-type") or ""
+                break
+        else:
+            a.error = "could not fetch it (too many redirects)"
+            return
     except Exception as e:                                        # noqa: BLE001
         a.error = f"could not fetch it ({type(e).__name__})"
         return
-    if r.status_code != 200:
-        a.error = f"could not fetch it (HTTP {r.status_code})"
-        return
-    data = r.content
-    if len(data) > MAX_ATTACHMENT_BYTES:
-        a.error = f"too large ({_human(len(data))}, the limit is 50 MB)"
-        return
-    mime = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+    _take(a, bytes(buf), mime)
+
+
+def _take(a: Attachment, data: bytes, mime: str) -> None:
+    """The attachment's content, from its URL."""
+    mime = mime.split(";")[0].strip().lower()
     name = a.name or a.url
     mime = mime if kind_of(mime, name) else (sniff_mime(data) or mime)
     kind = kind_of(mime, name)
@@ -463,8 +503,14 @@ async def resolve(svc, atts: list[Attachment], client=None) -> None:
             if a.error or a.ref:
                 continue
             if a.url and a.data is None:
-                if _own_url(svc, a.url):
-                    await _fetch(a, client)
+                stored = _stored(svc, a.url)
+                if stored:
+                    if stored[0].stat().st_size > MAX_ATTACHMENT_BYTES:
+                        a.error = "too large (the limit is 50 MB)"
+                        continue
+                    _take(a, await asyncio.to_thread(stored[0].read_bytes), stored[1])
+                elif _own_url(svc, a.url):
+                    await _fetch(svc, a, client)
                 else:
                     a.ref = a.url                      # media-gen fetches public URLs itself
                     continue
@@ -573,3 +619,90 @@ async def apply(svc, persona: Optional[dict], raw_messages: list, messages: list
         except Exception:                                         # noqa: BLE001
             pass
     return inject(messages, atts)
+
+
+# ------------------------------------------------------------------ vision: http(s) images
+
+VISION_FETCH_MAX = 20 * 1024 * 1024
+VISION_FETCH_COUNT = 8
+
+
+async def _public_host(host: str) -> bool:
+    """True when every address the host resolves to is a public one (no loopback, private,
+    link-local or reserved address): a picture link in a chat must not make Foundry reach
+    into the local network (SSRF)."""
+    import ipaddress
+    if not host:
+        return False
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None)
+    except OSError:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved \
+                or ip.is_multicast or ip.is_unspecified:
+            return False
+    return bool(infos)
+
+
+async def inline_images(svc, persona: Optional[dict], messages: list, client=None) -> list:
+    """v0.181.279: an OpenAI image_url part with an http(s) link reached no model (only
+    data-URI pictures did). For a persona that takes image input, those pictures are now
+    fetched and passed as images: from a public host, Foundry's own /media/a/ links, or a
+    host in media.attachments_fetch_hosts (a chat front end's file store); at most 8 per
+    request and 20 MB each, image types only. The links stay for media tools as before."""
+    caps = persona.get("capabilities") if persona else None
+    try:
+        caps = json.loads(caps) if isinstance(caps, str) else (caps or [])
+    except ValueError:
+        caps = []
+    if "image_input" not in caps or not getattr(svc.config_store.config.media,
+                                                 "vision_fetch_urls", True):
+        return messages
+    todo = [(i, u) for i, m in enumerate(messages) for u in (m.get("_media_urls") or [])
+            if isinstance(u, str) and u.startswith(("http://", "https://"))]
+    if not todo:
+        return messages
+    client = client or svc.http
+    out = [dict(m) for m in messages]
+    n = 0
+    for i, u in todo:
+        if n >= VISION_FETCH_COUNT:
+            break
+        host = (urlparse(u).hostname or "").lower()
+        stored = _stored(svc, u)
+        if not (stored or _own_url(svc, u) or await _public_host(host)):
+            log.info("vision: %s not fetched (a local-network address)", host)
+            continue
+        try:
+            buf = bytearray()
+            if stored:
+                if stored[1].startswith("image/") and stored[0].stat().st_size <= VISION_FETCH_MAX:
+                    buf.extend(await asyncio.to_thread(stored[0].read_bytes))
+            else:
+                async with client.stream("GET", u, timeout=FETCH_TIMEOUT_S,
+                                         follow_redirects=False) as r:
+                    if r.status_code != 200:
+                        continue
+                    ctype = (r.headers.get("content-type") or "").lower()
+                    if ctype and not ctype.startswith(("image/", "application/octet-stream")):
+                        continue
+                    async for chunk in r.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > VISION_FETCH_MAX:
+                            buf = bytearray()
+                            break
+        except Exception:                                         # noqa: BLE001
+            continue
+        if not buf:
+            continue
+        from .media import sniff_media
+        if not (sniff_media(bytes(buf))[0] or "").startswith("image/"):
+            continue                     # whatever the server called it, it is not a picture
+        out[i]["images"] = list(out[i].get("images") or []) + [base64.b64encode(bytes(buf)).decode()]
+        n += 1
+    return out if n else messages

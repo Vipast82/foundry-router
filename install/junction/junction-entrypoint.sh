@@ -61,7 +61,9 @@ case "$cmd" in
         exec runuser -u "$USER_NAME" -- env HOME="$(home_of)" "$ROOT/venv/bin/python" -m foundry_client doctor --platform
         ;;
     studio-enrol)
-        # --router URL [--fingerprint SHA256] [--code-stdin]
+        # --router URL [--fingerprint SHA256|none] [--code-stdin]. The fingerprint of an earlier
+        # enrolment stays ("none" forgets it); an https router without one needs a certificate
+        # this container trusts by itself
         router="" ; fp="" ; stdin=0
         while [ $# -gt 0 ]; do
             case "$1" in
@@ -73,8 +75,33 @@ case "$cmd" in
         done
         if [ -z "$router" ] && [ -f "$ROOT/studio-main/router.txt" ]; then router="$(head -1 "$ROOT/studio-main/router.txt")"; fi
         if [ -z "$router" ]; then read -r -p "Foundry router address (e.g. http://192.168.0.10:11435): " router; fi
+        if [ "$fp" = none ]; then fp=""
+        elif [ -z "$fp" ] && [ -f "$ROOT/studio-main/fingerprint.txt" ]; then fp="$(head -1 "$ROOT/studio-main/fingerprint.txt")"; fi
         [ -n "$router" ] || { echo "no router address (--router http://<router>:11435)" >&2; exit 2; }
-        case "$router" in http://*|https://*) ;; *) router="http://$router" ;; esac
+        with_scheme() {                 # with_scheme <address>: with its scheme, or 1 = the person must say which
+            # Ports 443 and 11436, and a DNS name alone, are https: a code must never go to a public name in
+            # clear. An IP address, a single name (router), a home-only name (router.lan) with a port and the
+            # router's plain port 11435 stay http, as before. A home-only name alone, or a public name with
+            # another port, can be either: asked for, never guessed
+            local a="$1" h n
+            case "$a" in http://*|https://*) printf '%s' "$a"; return 0 ;; esac
+            h="${a%%/*}"; h="${h,,}"; n="${h%%:*}"
+            case "$h" in
+                *:443|*:11436) printf 'https://%s' "$a"; return 0 ;;
+                \[*|*:11435) ;;
+                *.*) if [[ "$n" =~ [^0-9.] ]]; then
+                         case "${n%.}" in
+                             *.lan|*.local|*.home|*.internal|*.localdomain|*.localhost|*.home.arpa)
+                                 [ "$h" != "$n" ] || return 1 ;;
+                             *)  [ "$h" = "$n" ] || return 1
+                                 printf 'https://%s' "$a"; return 0 ;;
+                         esac
+                     fi ;;
+            esac
+            printf 'http://%s' "$a"
+        }
+        named="$router"
+        router="$(with_scheme "$named")" || { echo "$named: write http:// or https:// before it (for example https://$named)" >&2; exit 2; }
         if [ "$stdin" = 1 ]; then read -r code || true
         else read -r -s -p "One-time code for studio-main (Access → Machines → Add a Studio slot): " code; echo; fi
         [ -n "$code" ] || { echo "no code" >&2; exit 2; }
@@ -82,27 +109,45 @@ case "$cmd" in
         # uid 1000 = the slot image's `studio` user, which reads the key; values never printed
         CODE="$code" ROUTER="$router" FP="$fp" OUT="$ROOT/studio-main" python3 - <<'PY'
 import hashlib, http.client, json, os, socket, ssl, sys, urllib.parse
+def http_said(status):
+    # nothing here follows a redirect
+    return (f"HTTP {status}, a redirect and not the router's own answer. Does your reverse proxy ask for "
+            "its own sign-in? It must leave out the paths that machines use (docs/INSTALL_ROUTER.md, "
+            "section 6)" if 300 <= status < 400 else f"HTTP {status}")
 router, out, fp = os.environ["ROUTER"].rstrip("/"), os.environ["OUT"], os.environ.get("FP", "")
 u = urllib.parse.urlsplit(router)
 try:
     if u.scheme == "https":
-        ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+        ctx = ssl.create_default_context()
+        if fp:
+            ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
         c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30, context=ctx)
-        c.connect()
+        try:
+            c.connect()
+        except ssl.SSLCertVerificationError as e:
+            sys.exit(f"✗ the router's certificate is not trusted here ({e.verify_message or e}): give "
+                     "--fingerprint (Access → Secrets → Transport): stopped")
         got = hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest().upper()
-        if not fp or fp.replace(":", "").upper() != got:
-            sys.exit("✗ an https router needs --fingerprint (Access → Secrets → Transport): stopped")
+        if fp and fp.replace(":", "").upper() != got:
+            sys.exit("✗ the router's certificate does not match the fingerprint given or stored (Access → "
+                     "Secrets → Transport): stopped. (For your DNS name with a trusted certificate: "
+                     "--fingerprint none forgets the stored one)")
     else:
         c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
     c.request("POST", "/v1/foundry/enroll",
               json.dumps({"code": os.environ["CODE"], "hostname": socket.gethostname()}),
               {"Content-Type": "application/json", "User-Agent": "foundry-junction/1"})
-    r = c.getresponse(); data = json.loads(r.read() or b"{}")
+    r = c.getresponse(); raw = r.read()
+    # a proxy's own page is no JSON
+    data = json.loads(raw or b"{}") if r.status == 200 else {}
+    if r.status != 200:
+        try: data = json.loads(raw)
+        except ValueError: pass
 except (OSError, ValueError) as e:
     sys.exit(f"✗ cannot reach the router at {router} ({e})")
 if r.status != 200:
     e = data.get("error") or {}
-    sys.exit("✗ the router refused the code: " + ((e.get("message") if isinstance(e, dict) else str(e)) or f"HTTP {r.status}"))
+    sys.exit("✗ the router refused the code: " + ((e.get("message") if isinstance(e, dict) else str(e)) or http_said(r.status)))
 if data.get("kind") != "slot" or data.get("slot") != "studio-main":
     sys.exit(f"✗ this code is for {data.get('kind')} {data.get('slot') or data.get('machine')}, "
              "not the Studio slot studio-main")

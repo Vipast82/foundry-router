@@ -401,3 +401,21 @@ def test_a_judge_call_cut_off_by_a_coordinator_restart_is_made_once_more(tmp_pat
     monkeypatch.setattr(L, "PROCESS_START", _t.time() + 2)
     prior, go = AJ._op(c, key, "game", "T1", "asset_checklist")
     assert not go and prior["status"] == "calling"
+
+
+def test_every_finding_of_the_best_candidate_reaches_the_fix_list(tmp_path, monkeypatch):
+    """Findings after the twelfth were dropped, so a later round found them again."""
+    from foundry_coordinator import visual_approval as VA
+    many = [f"defect {i}: the trim is cut" for i in range(14)]
+
+    def answers(call, parts):
+        if call == 1:
+            return {"checklist": CHECK}
+        Ls = _letters_in(parts)
+        return {"verdict": "changes_required", "items": _items(("fail", "pass", "pass"), letters=(Ls[0],)),
+                "frames": [_frame(L, many if L == Ls[0] else ()) for L in Ls]}
+    P, rule, c, t, calls, frames = _cand_env(tmp_path, answers)
+    said = []
+    monkeypatch.setattr(VA, "_changes", lambda *a, **k: said.extend(a[-1]))
+    AJ.step(c, P, t, _spec(SCOPE + ["docs/evidence/AS-X1/cand_A/**"]), rule, "rev1")
+    assert all(any(m in s for s in said) for m in many)

@@ -28,7 +28,7 @@ claude mcp add Roblox_Studio -- cmd.exe /c "%LOCALAPPDATA%\Roblox\mcp.bat"   # W
 ```
 
 Client-specific config (Codex `config.toml`, OpenCode `opencode.json`, Cursor/VS Code `mcp.json`):
-[references/client-setup.md](references/client-setup.md). A green indicator in **Manage MCP Servers**
+[studio-mcp-client-setup.md](studio-mcp-client-setup.md). A green indicator in **Manage MCP Servers**
 confirms the connection. Only connect clients you trust: they can read and modify your places.
 
 ## Tools

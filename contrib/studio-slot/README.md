@@ -34,7 +34,8 @@ Set up once:
      mini PC: `/srv/studio-slot/slot-key/slot-key.txt`, mode 600, owner 1000).
 2. `FOUNDRY_URL` in `docker-compose.yml` points at the router (`http://192.168.0.112:11435`). With
    the router's HTTPS listener, use `https://...:11436` and set `FOUNDRY_TLS_FINGERPRINT` to the
-   fingerprint the Secrets page shows.
+   fingerprint the Secrets page shows. With the router's DNS name and a trusted certificate, use
+   `https://foundry.example.com` and leave the fingerprint empty.
 3. `docker compose up -d --build`, then check:
    `docker exec studio-slot-poc slot-secrets --status` (names and dates only).
 
@@ -62,8 +63,8 @@ processes rendering in software; 8 GB ran out of memory).
 | Desktop | TigerVNC Xvnc 2560x1440 + openbox + noVNC on 127.0.0.1:6080 |
 | Studio | Vinegar 1.9.4 (built from its checksum-verified tarball), Debian Wine 10, `renderer = "D3D11"`, WebView2 `--no-sandbox` |
 | Rojo | 7.7.1 CLI + the matching Studio plugin (GitHub release) |
-| Studio MCP | Roblox's `StudioMCP.exe` under Wine (`studio-mcp-official`) and `@chrrxs/robloxstudio-mcp@3.4.2` on Node 22.21 (+ its `MCPPlugin.rbxmx`) |
-| Coding clients | Kilo Code CLI `@kilocode/cli@7.8.32` and OpenCode `@opencode/cli@2.3.2` (pinned, registry integrity checked). Installed, not started: the lane agent starts them from Distributed Foundry phase b (`docs/DISTRIBUTED_FOUNDRY.md`) |
+| Studio MCP | Roblox's `StudioMCP.exe` under Wine (`studio-mcp-official`) and `@chrrxs/robloxstudio-mcp@3.6.0` on Node 22.21 (+ its `MCPPlugin.rbxmx`) |
+| Coding clients | Kilo Code CLI `@kilocode/cli@7.8.40` and OpenCode `@opencode/cli@2.5.1` (pinned, registry integrity checked). Installed, not started: the lane agent starts them from Distributed Foundry phase b (`docs/DISTRIBUTED_FOUNDRY.md`) |
 | Gate runner | Python 3.13 + Pillow; Foundry mounted read-only at `/opt/foundry` (the deployed release) |
 | AU toolchain | PowerShell 7.6.9 (`tools/gate.ps1`), rokit 1.2.0 → lune, selene, stylua, wally from AU's `rokit.toml` |
 | Blender | 4.5.12 LTS (same build as the build PC, hash 84afd5f785f7), numpy, ffmpeg |
@@ -129,6 +130,24 @@ docker exec -w /home/studio/work/AnimalUprising studio-slot-poc bash -lc \
   changes, and when the move adds files or touches `default.project.json` restarts Rojo and
   reopens Studio (Rojo 7.7 misses new files, rojo-rbx/rojo#1300). Measured: 20 new files → ready in
   53 s.
+- A game with `studio_sync = mcp_push` (v0.181.329, plan 11 R1): the coordinator calls
+  `slot-checkout <ref> --sync mcp_push`. That stops Rojo and keeps it stopped
+  (`~/.foundry-sync`, read by the entrypoint's Rojo loop), never reopens Studio after the first
+  checkout, and answers `... OK (sync mcp_push)`; the gate then pushes HEAD into the slot's Studio
+  itself. A checkout without `--sync` takes the file away, Rojo starts again and Studio reopens.
+  An image older than this release ignores `--sync` and serves Rojo; the gate notices (no
+  `(sync mcp_push)` in the answer) and uses Rojo, so rebuild the image. The coordinator copies its
+  Studio hand-edit record into the slot's checkout before the gate and takes back what the
+  slot's push found (each item's branch comes back as a git bundle into a quarantine ref and is
+  checked: one commit on the item's base that changes only scripts the coordinator's own reading
+  of the project map pushes there). The move that leaves Rojo is still synced by Rojo, which stops
+  at its end. `foundry-slot doctor --sync mcp_push`
+  adds two checks: Rojo stopped, and a dry-run push from the slot's checkout.
+- A slot that served Rojo before still holds Rojo's scripts. Scripts HEAD no longer maps show
+  up as untracked (the gate's `host.studio_untracked` check): once, run
+  `docker exec -e FOUNDRY_STUDIO_ID=<slot id> -w /home/studio/work/<Game> <container> bash -lc 'PYTHONPATH=/opt/foundry python3 -m foundry_coordinator.projects.roblox.studio_gate --repo . --sync mcp_push push --adopt-clean'`
+  (the slot's id keeps any hand edit it finds as the slot's own; a game imported from Studio
+  refuses `--adopt-clean`: delete such scripts in the slot's Studio by hand).
 - The gate reaches the slot's MCP servers through `FOUNDRY_MCP_OFFICIAL` /
   `FOUNDRY_MCP_COMMUNITY` (set in docker-compose.yml); AU's `studio.lock` lives in `AU_LOCK_DIR`.
 - `studio_gate doctor` (same environment, `... studio_gate --repo ~/work/AnimalUprising doctor`)
@@ -162,7 +181,9 @@ commands the asset plans use on the workstation (with `blender` instead of the W
    enrollment code.
 2. Proxmox host shell: `bash create-slot-lxc.sh`. It creates the LXC and runs `setup-host.sh`
    inside it; on a machine you made yourself, run `setup-host.sh` directly.
-3. Sign Studio in once through the noVNC tunnel the installer prints.
+3. Sign Studio in once on the slot's desktop. The installer prints its address: on the LAN at
+   `http://<slot IP>:6080/` by default, or an ssh tunnel when the slot's "VNC on the LAN" setting
+   is off (Access → Machines → Settings).
 
 How a remote slot works: the workstation's Foundry drives it over **ssh**
 (`foundry_coordinator/slots.py`, a slot with `host`).
@@ -172,7 +193,9 @@ How a remote slot works: the workstation's Foundry drives it over **ssh**
   (`slot/<task>`, the slot's `origin`) and the deployed Foundry to the host's Foundry mirror, whose
   checkout is the slot's `/opt/foundry`.
 - The push targets default to the installer's layout under `/srv/studio-slot`.
-- A new host's ssh key is accepted on first contact.
+- A slot that reported its ssh host key to the router is checked strictly against Foundry's own
+  known_hosts (`StrictHostKeyChecking=yes`, `~/.foundry-coordinator/ssh/known_hosts`). Only a host
+  that reported none (installed before v0.162.0) is accepted on first contact.
 - The first gate clones the game into the slot.
 
 Memory: Studio + a solo playtest fits 12 GB in software rendering; 2-player rows need about 14+ GB

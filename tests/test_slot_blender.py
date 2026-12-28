@@ -94,7 +94,7 @@ def test_send_tar_carries_files_and_the_delete_list(tmp_path):
     SB._send_tar(sink, str(r), ["a.txt"], ["gone.txt"])
     with tarfile.open(fileobj=io.BytesIO(sink.done)) as tf:
         names = tf.getnames()
-        assert names == ["a.txt", SB._DELETE_LIST]
+        assert names == ["a.txt", SB._DELETE_LIST, SB._END_MARK]
         assert tf.extractfile(SB._DELETE_LIST).read() == b"gone.txt"
 
 
@@ -140,7 +140,7 @@ def test_blender_slot_comes_from_the_track_then_the_project():
     assert SB.blender_slot(_Prof("w", _raw(""))) == ""
     assert SB.blender_slot(_Prof("w", _raw(""), slot="slot-2")) == "slot-2"   # a slot-bound track
     assert SB.deny_rules(_Prof("w", _raw(""))) == []
-    assert {r["pattern"] for r in SB.deny_rules(_Prof("w", _raw()))} == set(SB.LOCAL_BLENDER)
+    assert {r["pattern"] for r in SB.deny_rules(_Prof("w", _raw()))} == set(SB.local_patterns())
 
 
 def test_prepare_writes_a_drop_in_for_blender(tmp_path, monkeypatch):
@@ -174,8 +174,9 @@ def test_absolute_paths_inside_the_worktree_become_relative(tmp_path):
     assert out == [] and "outside the worktree" in why
 
 
-def test_kilo_rules_deny_the_local_blender_while_it_runs_on_a_slot(tmp_path):
+def test_kilo_rules_deny_the_local_blender_while_it_runs_on_a_slot(tmp_path, monkeypatch):
     from foundry_coordinator import kilo_config as KC
+    monkeypatch.setattr(SB._plat, "is_windows", lambda: True)     # Windows' rules (Linux: below)
     rules = KC.with_extra({"implementer": {}}, SB.deny_rules(_Prof("w", _raw())))
     from foundry_automation import role_rules as RR
     for role in RR.RULE_ROLES:
@@ -195,6 +196,59 @@ def test_kilo_rules_deny_the_local_blender_while_it_runs_on_a_slot(tmp_path):
     # the Blender tools themselves stay allowed
     t = RR.test("implementer", rules["implementer"], "bash", "py -3 tools/assets/selftest_all.py")
     assert t["decision"] == "allow", t
+
+
+@pytest.mark.parametrize("cmd,decision", [
+    ("blender -b scene.blend", "deny"),
+    ("/usr/bin/blender -b scene.blend", "deny"),
+    ("/opt/blender/blender -b", "deny"),
+    ("/home/x/blender-4.5-linux-x64/blender --background", "deny"),
+    ("blender", "deny"),
+    ("cd /tmp && blender -b x.blend", "deny"),
+    ("true; blender -b", "deny"),
+    ("echo x | blender -b", "deny"),
+    ("nice blender -b", "deny"),
+    ("env blender -b", "deny"),
+    ("env DISPLAY=:0 blender -b", "deny"),
+    ("timeout 600 blender -b x.blend", "deny"),
+    ("xvfb-run -a blender -b", "deny"),
+    ("sudo -u x blender -b", "deny"),
+    ("python3 tools/guard/run.py --name blender --shell none -- blender -b x.blend", "deny"),
+    ("python3 tools/guard/run.py --name blender --shell none -- /usr/bin/blender -b", "deny"),
+    ("/home/x/apps/blender/blender -b", "deny"),
+    ("cd tools/blender && python3 x.py", "allow"),
+    ("ls tools/blender", "allow"),
+    ("python3 tools/blender/check.py --out tools/blender/out", "allow"),
+    ("find tools/blender -name '*.py'", "allow"),
+    ("grep -rn Mesh tools/blender --include=*.py", "allow"),
+    ("cat tools/blender/blender_util.py", "allow"),
+    ('git commit -m "fix(blender): hero mesh"', "allow"),
+    ("python3 tools/guard/run.py --name blender -- /home/x/.foundry-blender/au-1.sh -b -P "
+     "tools/blender/x.py -- blender_out/hero.glb", "allow"),
+    ('python3 tools/guard/run.py --name blender --shell none -- "blender" -b', "deny"),
+    ('python3 tools/guard/run.py --name blender --shell bash -- "blender -b x.blend"', "deny"),
+    ('bash -c "blender -b x.blend"', "deny"),
+    ("flatpak run org.blender.Blender -b", "deny"),
+    ("snap run blender -b", "deny"),
+    ("python3 tools/assets/selftest_all.py --blender blender", "deny"),
+    ("./blender -b", "deny"),
+    ("python3 tools/guard/run.py --timeout 600 --name blender -- /home/x/.foundry-blender/au-1.sh",
+     "allow"),
+    ("nohup blender -b &", "deny"),
+    ("sh -c \"$(blender --version)\"", "deny"),
+    ("python3 tools/guard/run.py --name blender-tree --bg -- /home/x/.foundry-blender/au-1.sh -b",
+     "allow"),
+    ("python3 tools/guard/run.py --name blender --shell none -- /home/x/.foundry-blender/au-1.sh -b",
+     "allow"),
+    ("/home/x/.foundry-blender/au-1.sh -b -P tools/blender/x.py", "allow"),
+    ("python3 tools/assets/selftest_all.py", "allow")])
+def test_on_linux_the_local_blender_is_denied_and_the_drop_in_is_not(monkeypatch, cmd, decision):
+    from foundry_automation import role_rules as RR
+    from foundry_coordinator import kilo_config as KC
+    monkeypatch.setattr(SB._plat, "is_windows", lambda: False)
+    rules = KC.with_extra({"implementer": {}}, SB.deny_rules(_Prof("w", _raw())))
+    t = RR.test("implementer", rules["implementer"], "bash", cmd)
+    assert t["decision"] == decision, (cmd, t)
 
 
 def test_the_config_pull_rewrites_kilo_when_the_blender_setting_changes():
@@ -237,7 +291,7 @@ def test_run_script_points_the_tools_at_the_slots_copy():
     s = SB.remote_script("x", 5, 0, ["-b"], library=True)
     assert 'export AU_ASSET_LIBRARY="$HOME/assetlib"' in s
     assert 'ln -sfn "$HOME/assetlib" "$W/C:/Roblox/AssetLibrary"' in s
-    assert 'ln -sfn "$HOME/assetlib" "$W/C:\Roblox\AssetLibrary"' in s
+    assert 'ln -sfn "$HOME/assetlib" "$W/C:\\Roblox\\AssetLibrary"' in s
     # links are made after `git clean` and before the marker, so they are never copied back
     assert s.index("clean -q -fd") < s.index("ln -sfn") < s.index('touch "$M"')
     assert "AU_ASSET_LIBRARY" not in SB.remote_script("x", 5, 0, ["-b"])

@@ -34,7 +34,7 @@ from typing import Callable, Optional
 
 from .. import states as S
 from ..adapters import Project, load_adapter
-from ..adapters.git import GitError, Workspace
+from ..adapters.git import Workspace
 from . import analysis as AN
 from .resources import OBSERVE_EVERY_S, ResourceManager, needs_locks
 
@@ -48,6 +48,11 @@ PLAN_TTL_S = 24 * 3600
 
 class TrackError(ValueError):
     pass
+
+
+# A lane's first checkout of a large game (19 GB, 16 of them evidence) took 4.5 to 5.5 minutes;
+# 300 s cut four of eight starts short although the folder was whole (v0.181.388).
+WORKTREE_ADD_TIMEOUT_S = 3600
 
 
 def _git(cwd: str, *args, check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess:
@@ -137,6 +142,10 @@ class TrackManager:
             self.refresh_track_profiles(P)
         except Exception:                                         # noqa: BLE001
             pass
+        try:
+            self.repatch_slot_mcp(P)
+        except Exception:                                         # noqa: BLE001
+            pass
         key = f"max_agents:{P.id}"
         new_v = self._doc_max_agents(new_doc)
         if new_v is not None and new_v != self._doc_max_agents(prev_doc):
@@ -152,6 +161,38 @@ class TrackManager:
                 set_live(P, "max_agents", max(1, min(MAX_AGENTS_LIMIT, int(v))))
             except Exception:                                     # noqa: BLE001
                 pass
+
+    def repatch_slot_mcp(self, P) -> list:
+        """v0.181.347 (D60): a live track bound to a Windows slot has its kilo.jsonc's Studio
+        MCP blocks follow the slot's settings (its lanes account, or switched off while the slot
+        has none), and its Kilo reloads before its next session. A Linux slot's tracks are left
+        as they are. Returns the tracks changed."""
+        from .. import slots as SL
+        P = self.main_of(P)
+        cfgs = SL.configured(P.profile)
+        out = []
+        for row in self.store.tracks(P.id):
+            data = row.get("data") or {}
+            slot, kc = str(data.get("slot") or ""), str(data.get("kilo_config") or "")
+            cfg = cfgs.get(slot) if slot else None
+            # a remote lane's kilo.jsonc is on the slot, with the relay connector: not this one
+            if row.get("state") not in LIVE_STATES or not cfg or cfg.get("os") != "windows" \
+                    or data.get("remote_worktree") or data.get("host") \
+                    or not kc or not os.path.isfile(kc):
+                continue
+            try:
+                changed = SL.patch_kilo_config(kc, {**cfg, "id": slot})
+            except Exception as e:                                # noqa: BLE001
+                self.store.event(P.id, "", "track_kilo_config_failed", detail={
+                    "track": row["name"], "slot": slot, "error": f"{type(e).__name__}: {e}"[:300]})
+                continue
+            if changed:
+                self.store.merge_track_data(P.id, row["name"], kilo_reload=True)
+                self.store.event(P.id, "", "track_slot_mcp", detail={
+                    "track": row["name"], "slot": slot, "servers": changed,
+                    "refused": SL.lanes_refusal({**cfg, "id": slot})})
+                out.append(row["name"])
+        return out
 
     def max_agents(self) -> int:
         """The live cap: the --max-writers override when given, else the largest
@@ -196,11 +237,59 @@ class TrackManager:
     def writer_slots(self, P, t: Optional[dict] = None) -> range:
         """Writer slots this task may take: the main checkout any of 0..n-1, a
         track 1..n-1 (the main sprint is counted first)."""
-        n = self.max_agents()
+        lent = self.waiting_in_a_gate()
+        if self.agents_running(lent) >= self.max_agents():
+            # by count, not by seat number: a sprint that took a seat past the cap while
+            # another waited in its gate is counted too once that one is back at work, or
+            # once max_agents_skip_gate_waits is switched off
+            return range(0)
+        n = self.max_agents() + lent
         return range(1, n) if self.is_track(P) else range(0, n)
 
-    def agents_running(self) -> int:
-        return len([l for l in self.store.locks() if l["resource"].startswith("writer:")])
+    def agents_running(self, lent: Optional[int] = None) -> int:
+        """Sprints counted against max_agents: every one that holds a writer seat, less those
+        that wait in their gate where the project does not count them (waiting_in_a_gate)."""
+        held = len([l for l in self.store.locks() if l["resource"].startswith("writer:")])
+        return max(0, held - (self.waiting_in_a_gate() if lent is None else lent))
+
+    def _skips_gate_waits(self, pid: str) -> bool:
+        """[automation] max_agents_skip_gate_waits of the project; what cannot be read is off."""
+        P = self.c.projects.get(pid)
+        try:
+            return P is not None and self.setting(P, "max_agents_skip_gate_waits") is True
+        except Exception:                                         # noqa: BLE001
+            return False
+
+    def waiting_in_a_gate(self) -> int:
+        """Writer seats that are not counted against max_agents because their sprint waits
+        for the Studio run its session asked for (the run is under way, or it waits for
+        Studio or a slot). 0 unless the sprint's own project has [automation]
+        max_agents_skip_gate_waits on (v0.181.395, off by default): with it off such a sprint
+        is counted like any other. The one place that reads the setting: writer_slots,
+        agents_running, slotfill, the status and the engine's notes all ask here.
+
+        With it on another sprint may start meanwhile (v0.181.389). The waiting sprint keeps
+        its seat: when its run is back it goes on at once, so for a while more than max_agents
+        sessions can be at work, by at most the number of runs that came back; no new sprint
+        starts until the count is under max_agents again (writer_slots gives no seat while it
+        is not). That also makes a change of the setting safe: switched off with more sprints
+        at work than max_agents, nothing is stopped and nothing new starts until the count is
+        under it. With max_agents 1 the main checkout's next sprint too waits for a track that
+        started during a gate."""
+        n = 0
+        for l in self.store.locks():
+            if not l["resource"].startswith("writer:") or \
+                    not self._skips_gate_waits(l["project_id"]):
+                continue
+            try:
+                t = self.store.task(l["project_id"], l["task_id"]) or {}
+            except Exception:                                     # noqa: BLE001
+                continue
+            calls = (t.get("data") or {}).get("studio_calls") or {}
+            if t.get("state") == S.IMPLEMENTING and isinstance(calls, dict) and (
+                    calls.get("run") or calls.get("pending")):
+                n += 1
+        return n
 
     # ------------------------------------------------------------------ track projects
 
@@ -476,6 +565,53 @@ class TrackManager:
                                  detail={"track": row["name"], "error": str(e)[:300]})
         return dst if os.path.isfile(dst) else ""
 
+    @staticmethod
+    def _whole_or_raise(path: str, branch: str, after: str = "") -> None:
+        """A track folder that is there already is taken only when its checkout is whole: it
+        is on the track's branch, git is not still writing it (no index lock), and no tracked
+        file is missing. A folder of holes alone is finished; anything else raises and says
+        what to do."""
+        say = (after + ": ") if after else ""
+        try:
+            TrackManager._whole(path, branch, say)
+        except subprocess.TimeoutExpired:
+            raise TrackError(f"{say}git did not finish reading {path} in time. Start the track "
+                             "again; if that keeps happening, remove the folder (`git worktree "
+                             "remove --force`) first") from None
+
+    @staticmethod
+    def _whole(path: str, branch: str, say: str) -> None:
+        r = _git(path, "rev-parse", "--abbrev-ref", "HEAD", check=False)
+        if r.returncode != 0 or r.stdout.strip() != branch:
+            raise TrackError(f"{say}{path} is not a finished checkout of {branch} "
+                             f"({(r.stderr or r.stdout).strip()[:200] or 'no HEAD'}). Remove the "
+                             "folder (`git worktree remove --force`) and start the track again")
+        gd = _git(path, "rev-parse", "--git-dir", check=False).stdout.strip()
+        if gd and os.path.exists(os.path.join(gd if os.path.isabs(gd) else os.path.join(path, gd),
+                                              "index.lock")):
+            raise TrackError(f"{say}git is still writing {path} (index.lock). Wait for it and "
+                             "start the track again: the folder is taken once it is whole. If "
+                             "no git is at work there, remove the folder (`git worktree remove "
+                             "--force`) and start again")
+        st = _git(path, "status", "--porcelain=v1", "-z", "--untracked-files=no", check=False,
+                  timeout=600)
+        if st.returncode != 0:
+            raise TrackError(f"{say}{path} could not be read: {(st.stderr or '').strip()[:200]}")
+        rows = [x for x in st.stdout.split("\0") if x]
+        # a file is missing when the folder does not hold it (second letter D) or the index
+        # says it is deleted; only rows that are nothing but that are a checkout cut short
+        holes = [x for x in rows if x[:2] in (" D", "D ")]
+        gone = [x for x in rows if x[1:2] == "D" or x[:2] == "D "]
+        if not gone:
+            return
+        if len(holes) == len(rows):                 # nothing but holes: finish the checkout
+            fin = _git(path, "reset", "-q", "--hard", check=False, timeout=WORKTREE_ADD_TIMEOUT_S)
+            if fin.returncode == 0:
+                return
+        raise TrackError(f"{say}the checkout of {path} is not whole ({len(gone)} file(s) missing"
+                         + ("" if len(holes) == len(rows) else ", and it holds changed files")
+                         + "). Remove the folder and start the track again")
+
     def create(self, P, name: str, sprints: list[str], needs: Optional[list[str]] = None,
                actor: str = "operator", kind: str = "parallel", slot: str = "") -> dict:
         """Create the worktree + branch and register the track (state planned). `slot`: a
@@ -487,6 +623,18 @@ class TrackManager:
             if slot not in SL.configured(P.profile):
                 raise TrackError(f"no enabled Studio slot {slot!r} in [slots] "
                                  f"({', '.join(SL.configured(P.profile)) or 'none configured'})")
+            # v0.181.354 (D64): a Windows slot cannot serve a project that syncs Studio by hand
+            why = SL.sync_refusal({**SL.configured(P.profile)[slot], "id": slot}, P.profile)
+            if why:
+                raise TrackError(why)
+            from .. import slotkeep as SK           # v0.181.355 (fix355): its upgrade runs
+            why = SK.upgrade_block(self.c, P, slot)
+            if why:
+                raise TrackError(f"{why}: give the track another slot")
+            from .. import slot_pool as SP          # plan 8.2: released for another project
+            why = SP.blocked(self.store, P.id, slot, P.profile)  # or not reseeded / signed in
+            if why:
+                raise TrackError(f"{why}: give the track another slot")
         if self.store.track(P.id, name):
             raise TrackError(f"track {name} already exists ({self.store.track(P.id, name)['state']})")
         sprints = self._check_sprints(P, sprints)
@@ -502,6 +650,14 @@ class TrackManager:
             needs = AN._normalize(n for p in plans for n in p.needs)
         if remote:
             return self._create_remote(P, name, kind, sprints, needs, actor, slot, remote)
+        if slot:
+            # v0.181.343 (D49 W1): a track bound to a slot runs its Studio gate there
+            from .. import slots as _SL
+            s = {**(_SL.configured(P.profile).get(slot) or {}), "id": slot}
+            why = _SL.studio_refusal(s) or (
+                "blender" in (needs or []) and _SL.blender_refusal(s))  # v0.181.345
+            if why:
+                raise TrackError(why)
         if slot and "studio" not in (needs or []):
             # 2026-11-01: a slot track's kilo.jsonc enables (and points at the slot) only the
             # Studio MCP servers its needs turn on. Blender plans read as `blender` alone, so
@@ -518,14 +674,20 @@ class TrackManager:
         if os.path.exists(path):
             if tip and os.path.isdir(os.path.join(path, ".git")) or os.path.isfile(
                     os.path.join(path, ".git")):
-                pass                                               # a crashed create: adopt
+                # a create that was cut short: adopt it, when its checkout is whole
+                self._whole_or_raise(path, branch)
             else:
                 raise TrackError(f"{path} exists and is not a track worktree")
         else:
-            if tip:
-                _git(P.profile.workspace, "worktree", "add", path, branch)
-            else:
-                _git(P.profile.workspace, "worktree", "add", "-b", branch, path, base)
+            add = (("worktree", "add", path, branch) if tip
+                   else ("worktree", "add", "-b", branch, path, base))
+            try:
+                _git(P.profile.workspace, *add, timeout=WORKTREE_ADD_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                # git may have finished the checkout all the same (the limit ends the wait,
+                # not always the work): a whole folder is taken, anything else says why
+                self._whole_or_raise(path, branch, f"git worktree add did not finish in "
+                                                   f"{WORKTREE_ADD_TIMEOUT_S // 60} minutes")
         data = {"created_ts": self.clock()}
         if slot:
             data["slot"] = slot
@@ -587,14 +749,19 @@ class TrackManager:
     def _create_remote(self, P, name: str, kind: str, sprints: list, needs, actor: str,
                        slot: str, s: dict) -> dict:
         from .. import lane_fetch as LF
+        from .. import slots as _SL
         if needs is None:
             plans = [AN.plan_from_spec(P.adapter.describe(x)) for x in sprints]
             needs = AN._normalize(n for pl in plans for n in pl.needs)
         # phase c: Studio (the slot's own, its gate and MCP) and Lune run on the slot. Not yet:
-        # Blender on a lane (its pool runs from this machine's worktree), and Studio on a
-        # Windows slot (its native-Studio gate is not built)
+        # Blender on a lane (its pool runs from this machine's worktree). v0.181.345 (D49 W2):
+        # Studio on a Windows slot runs (its gate and MCP through the Studio account's client)
+        # once its installer ran with -StudioUser (studio_gate)
+        why = _SL.lanes_refusal({**s, "id": slot})     # v0.181.347 (D60)
+        if why:
+            raise TrackError(why)
         bad = sorted({n for n in (needs or []) if n == "blender"
-                      or (n == "studio" and s.get("os") == "windows")})
+                      or (n == "studio" and _SL.studio_refusal(s))})
         if bad:
             raise TrackError(f"a lane on slot {slot} has no {' or '.join(bad)} yet: start the "
                              f"track without lanes, or turn [automation] remote_lanes off")
@@ -660,10 +827,11 @@ class TrackManager:
                         and block.get("enabled") is not False):
                     continue
                 if mname in SL.STUDIO_MCP and slot.get(SL.STUDIO_MCP[mname]):
-                    # phase c: the slot's own Studio MCP server, a local command on the slot
+                    # phase c: the slot's own Studio MCP server, a local command on the slot.
+                    # v0.181.345 (D49 W2): on a Windows slot the lane's Kilo starts commands
+                    # with no shell, so not the bash wrapper: the relay connector itself
                     text = jsonc.replace_value(text, ("mcp", mname), {
-                        **block, "enabled": True,
-                        "command": [str(slot[SL.STUDIO_MCP[mname]])]})
+                        **block, "enabled": True, **SL.lane_mcp_block(slot, mname, block)})
                     continue
                 text = jsonc.replace_value(text, ("mcp", mname), {**block, "enabled": False})
         except Exception as e:                                    # noqa: BLE001
@@ -948,6 +1116,25 @@ class TrackManager:
         if not unbind and slot not in SL.configured(P.profile):
             raise TrackError(f"no enabled Studio slot {slot!r} in [slots] "
                              f"({', '.join(SL.configured(P.profile)) or 'none configured'})")
+        if not unbind and str((row.get("data") or {}).get("slot") or "") != slot:
+            s = {**SL.configured(P.profile)[slot], "id": slot}
+            why = SL.studio_refusal(s) or (         # v0.181.343 (D49 W1); Blender v0.181.345
+                "blender" in (row.get("needs") or []) and SL.blender_refusal(s))
+            if why:
+                raise TrackError(why)
+        if not unbind:
+            # v0.181.354 (D64): a Windows slot cannot serve a project that syncs Studio by hand
+            why = SL.sync_refusal({**SL.configured(P.profile)[slot], "id": slot}, P.profile)
+            if why:
+                raise TrackError(why)
+            from .. import slotkeep as SK           # v0.181.355 (fix355): its upgrade runs
+            why = SK.upgrade_block(self.c, P, slot)
+            if why:
+                raise TrackError(f"{why}: bind the track to another slot")
+            from .. import slot_pool as SP          # plan 8.2: released for another project
+            why = SP.blocked(self.store, P.id, slot, P.profile)  # or not reseeded / signed in
+            if why:
+                raise TrackError(f"{why}: bind the track to another slot")
         old = str((row.get("data") or {}).get("slot") or "")
         if (unbind and not old) or old == slot:
             return row
@@ -964,7 +1151,7 @@ class TrackManager:
         calls = getattr(self.c, "studio_calls", None)
         for tid in sprints:
             try:
-                busy = bool(calls is not None and calls.active(P, tid))
+                busy = bool(calls is not None and getattr(calls, "running", calls.active)(P, tid))
             except Exception:                                     # noqa: BLE001
                 busy = False
             if busy:
@@ -1162,6 +1349,8 @@ class TrackManager:
     def tick(self, P) -> None:
         if self.is_track(P):
             return
+        from . import candidate
+        candidate.settle(self.merger, P)
         rows = [r for r in self.store.tracks(P.id) if r["state"] in LIVE_STATES]
         if not rows:
             return
@@ -1210,7 +1399,7 @@ class TrackManager:
             if all(st == S.COMPLETE for st in states.values()):
                 self.resources.release_for_track(P, row["name"])
                 self.store.merge_track_data(P.id, row["name"], merge_stage="wait",
-                                            merge_wait_since=self.clock(),
+                                            merge_window_since=self.clock(),
                                             merge_hold_since=None, merge_hold_expired=None)
                 row = self.store.update_track(P.id, row["name"], state="merging",
                                               current_sprint="")
@@ -1220,9 +1409,38 @@ class TrackManager:
 
     # ------------------------------------------------------------------ main-sprint facts
 
-    def main_tasks(self, P) -> list[dict]:
+    def delivered(self, P, t: dict) -> bool:
+        """v0.181.372: is this finished sprint's work on main? The one answer for its
+        dependents. A track that is still live or merging: no. A failed or stopped one: only
+        when its merge got as far as main (a red gate after the fast-forward), or when the
+        sprint's own last commit is on main (it ran there again, or was merged by hand)."""
         P = self.main_of(P)
-        return [t for t in self.store.tasks(P.id) if not self.store.task_track(P.id, t["task_id"])]
+        name = self.store.task_track(P.id, t["task_id"])
+        row = self.store.track(P.id, name) if name else None
+        if row is None or row["state"] == "merged":
+            return True
+        if row["state"] in LIVE_STATES:
+            return False
+        if (row.get("data") or {}).get("delivered"):
+            return True                                   # the owner said so (mark_delivered)
+        head = self.base_sha(P)                  # main itself, also while a merge is tested
+        for sha in ((row.get("data") or {}).get("merge_head"), t.get("head_sha")):
+            if not sha:
+                continue
+            try:
+                if P.ws.is_ancestor(sha, head):
+                    return True
+            except Exception:                                     # noqa: BLE001
+                continue                    # a commit this checkout does not have
+        return False
+
+    def main_tasks(self, P) -> list[dict]:
+        """The sprints that run in the main checkout: those project_for sends there, so also a
+        sprint of a track that failed or was stopped (v0.181.372)."""
+        P = self.main_of(P)
+        live = {r["name"] for r in self.store.tracks(P.id) if r["state"] in LIVE_STATES}
+        return [t for t in self.store.tasks(P.id)
+                if self.store.task_track(P.id, t["task_id"]) not in live]
 
     QUIET_BLOCKERS = (S.IMPLEMENTING, S.VERIFYING, S.REVIEWING, S.APPROVED, S.CLOSING)
 
@@ -1233,6 +1451,8 @@ class TrackManager:
                 if t["state"] in self.QUIET_BLOCKERS]
         if busy:
             return False, "main sprint busy: " + ", ".join(busy[:4])
+        if P.id in getattr(self.c, "_walks", {}):
+            return False, "the player walk uses the main checkout"
         return True, ""
 
     def main_running_sprint(self, P) -> str:
@@ -1352,7 +1572,9 @@ class TrackManager:
                          "merge": {k: d.get(k) for k in ("merge_stage", "merge_wait", "conflict",
                                                          "decision", "gate", "merged_files",
                                                          "merge_head", "merge_base", "failed",
-                                                         "stopped", "merge_requested_by")
+                                                         "stopped", "merge_requested_by",
+                                                         "candidate",
+                                                         "delivered")
                                    if d.get(k) is not None},
                          "kilo_config": d.get("kilo_config") or "",
                          # Distributed Foundry phase b: where the worktree is ('' = here)
@@ -1367,6 +1589,7 @@ class TrackManager:
         return {"max_agents": self.max_agents(),
                 "max_agents_override": getattr(self.c, "max_writers_override", None),
                 "agents_running": self.agents_running(),
+                "waiting_in_a_gate": self.waiting_in_a_gate(),
                 "main": {"sprint": self.main_running_sprint(P), "quiescent": quiet, "why": why},
                 "tracks": rows, "studio": self.resources.studio_view(P),
                 "lane_tunnels": tunnels}

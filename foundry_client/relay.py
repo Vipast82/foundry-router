@@ -26,6 +26,8 @@ import urllib.error
 import urllib.request
 from typing import Callable, Optional
 
+from foundry_platform.router_http import open_router
+
 from . import __version__, config, secrets
 from .config import TOGGLE_COMPONENTS
 
@@ -39,6 +41,15 @@ BACKOFF = (5, 15, 30, 60, 120)
 
 class RelayError(RuntimeError):
     pass
+
+
+def _saved_specs() -> dict:
+    """This machine's last spec check (specs.json beside client.toml), for Fleet."""
+    try:
+        from . import specs
+        return specs.report(specs.load())
+    except Exception:                                            # noqa: BLE001
+        return {}
 
 
 class Relay:
@@ -64,6 +75,7 @@ class Relay:
         self.compat: dict = {}
         self.handled: list[dict] = []
         self.thread: Optional[threading.Thread] = None
+        self.halted = False               # stop(): client.relay_enabled switched off
 
     # ---------------------------------------------------------------- transport
 
@@ -72,7 +84,7 @@ class Relay:
                                      headers={"content-type": "application/json",
                                               "authorization": f"Bearer {self.key}"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with open_router(req, timeout) as r:
                 raw = r.read()
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
@@ -87,19 +99,40 @@ class Relay:
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
             raise RelayError(f"{path}: {e}") from None
 
+    def machine_specs(self, timeout: float = 5) -> dict:
+        """The router's recommended-specs thresholds (machine_specs.py, v0.181.312)."""
+        req = urllib.request.Request(self.url + "/v1/foundry/telemetry/machine-specs",
+                                     headers={"authorization": f"Bearer {self.key}"})
+        try:
+            with open_router(req, timeout) as r:
+                b = json.loads(r.read() or b"{}")
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            return {}
+        return b.get("specs") if isinstance(b.get("specs"), dict) else {}
+
     # ---------------------------------------------------------------- heartbeat
 
     def beat_payload(self) -> dict:
         st = self.mgr.status()
+        # B1 (v0.181.300): a frozen manager runs the coordinator from the deploy checkout, so
+        # the version this machine runs (what Fleet compares with the router) is that
+        # checkout's; manager_version is the installed client (tray app) itself
+        from .components import reported_version
+        try:
+            ver = reported_version(self.mgr.cfg, __version__)
+        except Exception:                                        # noqa: BLE001
+            ver = __version__
         try:
             sv = self.mgr.mcp_status()
         except Exception:                                        # noqa: BLE001
             sv = {}
         return {"mcp": [{k: r.get(k) for k in ("name", "type", "enabled", "available", "detail",
                                                 "target")} for r in sv.get("mcp") or []],
-                "services": sv.get("services") or [],"source": {"id": self.source_id, "kind": "client", "host": socket.gethostname(),
-                           "version": __version__, "capabilities": {"actions": list(KINDS)}},
-                "contract": CONTRACT, "features": list(FEATURES), "client_version": __version__,
+                "services": sv.get("services") or [],
+                "source": {"id": self.source_id, "kind": "client", "host": socket.gethostname(),
+                           "version": ver, "capabilities": {"actions": list(KINDS)}},
+                "contract": CONTRACT, "features": list(FEATURES), "client_version": ver,
+                "manager_version": __version__,
                 "overall": st.get("overall"),
                 "components": [{k: c.get(k) for k in ("name", "label", "state", "detail", "enabled",
                                                       "want", "pid", "uptime_s", "restarts",
@@ -107,7 +140,35 @@ class Relay:
                                st.get("components") or []],
                 "config_problems": list(st.get("config_problems") or []),
                 "events": list(st.get("events") or [])[-10:],
+                "specs": _saved_specs(),
+                # v0.181.407: whether this client tells the owner when the router is down
+                **self._router_watch(),
+                # v0.181.411: this machine's disks and what takes the room (disk.py)
+                **self._disk(),
+                # v0.181.414: the old update copies, and which of them may go (cleanup.py)
+                **self._cleanup(),
                 "sent_ts": self.clock()}
+
+    def _disk(self) -> dict:
+        try:
+            return {"disk": self.mgr.disk.beat()} if hasattr(self.mgr, "disk") else {}
+        except Exception as e:                                   # noqa: BLE001
+            self.log(f"relay: the disks could not be read: {type(e).__name__}")
+            return {}
+
+    def _cleanup(self) -> dict:
+        try:
+            return {"cleanup": self.mgr.cleanup.beat()} if hasattr(self.mgr, "cleanup") else {}
+        except Exception as e:                                   # noqa: BLE001
+            self.log(f"relay: the old update copies could not be listed: {type(e).__name__}")
+            return {}
+
+    def _router_watch(self) -> dict:
+        try:
+            return {"router_watch": self.mgr.router_watch.beat()} if hasattr(self.mgr, "router_watch") else {}
+        except Exception as e:                                   # noqa: BLE001
+            self.log(f"relay: the router watch has no answer: {type(e).__name__}")
+            return {}
 
     def heartbeat(self) -> dict:
         out = self._post("/v1/foundry/telemetry/heartbeat", self.beat_payload())
@@ -116,6 +177,11 @@ class Relay:
                        "server_version": out.get("server_version")}
         if out.get("compat") in ("warn", "refuse") and out.get("compat_reason"):
             self.log(f"relay: router says {out['compat']}: {out['compat_reason']}")
+        if hasattr(self.mgr, "router_watch"):
+            try:                         # (orders are fetched after this, whatever comes of it)
+                self.mgr.router_watch.take(out.get("alert_place"))
+            except Exception as e:                               # noqa: BLE001
+                self.log(f"relay: the router's ntfy was not stored: {type(e).__name__}")
         return out
 
     # ---------------------------------------------------------------- actions
@@ -189,6 +255,12 @@ class Relay:
         import copy
         new = copy.deepcopy(self.mgr.cfg)
         new["components"][comp]["enabled"] = on
+        if hasattr(self.mgr, "place_from_disk"):
+            # v0.181.354 (D62, B-06 fix): the Studio place keys as client.toml holds them now
+            # (account-setup -PlaceOnly writes them behind the running client), never memory's
+            self.mgr.place_from_disk(new)
+        if hasattr(self.mgr, "router_from_disk"):
+            self.mgr.router_from_disk(new)
         errs = config.validate(new)
         if errs and on:
             return False, "; ".join(errs)[:300]
@@ -226,16 +298,29 @@ class Relay:
 
     def tick(self) -> None:
         now = self.clock()
+        self.cfg = getattr(self.mgr, "cfg", None) or self.cfg      # a save replaces mgr.cfg
+        url = str(self.cfg["client"]["backend_url"]).rstrip("/")
+        if url != self.url or "HTTP 401" in self.last_error:      # another router, or a new key
+            self.key = router_key(self.cfg) or (self.key if url == self.url else "")
+        self.url = url
         if now - self.last_beat >= HEARTBEAT_S:
             self.heartbeat()
+        failed = None
         for a in self.claim():
-            self.handle(a)
+            try:
+                self.handle(a)
+            except RelayError as e:              # its report: the other claimed ones still run
+                failed = failed or e
+        if failed:
+            raise failed
         self.last_ok = now
         self.fails = 0
         self.last_error = ""
 
     def run_forever(self, stop: threading.Event) -> None:
         while not stop.is_set():
+            if self.halted:               # switched off: no further heartbeat or claim
+                break
             try:
                 self.tick()
                 wait = CLAIM_S
@@ -258,10 +343,15 @@ class Relay:
                                            name="foundry-client-relay", daemon=True)
             self.thread.start()
 
+    def stop(self) -> None:
+        """Stop after the current wait (at most one claim interval or back-off): the loop
+        makes no further heartbeat or claim, so no stack action is taken after this."""
+        self.halted = True
+
     def status(self) -> dict:
         return {"source_id": self.source_id, "router": self.url, "last_beat": self.last_beat,
                 "last_ok": self.last_ok, "last_error": self.last_error, "compat": self.compat,
-                "handled": self.handled[-10:]}
+                "handled": self.handled[-10:], "halted": self.halted}
 
 
 def router_key(cfg: dict) -> str:
@@ -286,3 +376,36 @@ def start_if_enabled(mgr, cfg: dict, stop: threading.Event, log: Callable[[str],
     relay = Relay(mgr, cfg, key, log=log)
     relay.start_thread(stop)
     return relay
+
+
+def follow_setting(mgr, cfg: dict, was_on: bool = True,
+                   log: Optional[Callable[[str], None]] = None) -> str:
+    """After a settings save: the running relay follows client.relay_enabled at once.
+    Off stops it (mgr.relay = None). On after off starts one, but only inside the client's
+    run loop (`foundry-client run` sets mgr.relay_stop, the event that ends the client), so
+    a manager without one (a test, a tool) never starts a relay of its own. Returns what
+    happened: stopped / started / no key / unchanged."""
+    on = (cfg.get("client") or {}).get("relay_enabled", True) is not False
+    cur = getattr(mgr, "relay", None)
+    if not on:
+        if cur is None:
+            return "unchanged"
+        cur.stop()
+        mgr.relay = None
+        _note(mgr, log, "router relay stopped (client.relay_enabled is off)")
+        return "stopped"
+    stop = getattr(mgr, "relay_stop", None)
+    if was_on or cur is not None or stop is None:
+        return "unchanged"
+    mgr.relay = start_if_enabled(mgr, cfg, stop, log=lambda s: _note(mgr, log, s))
+    if mgr.relay is None:
+        return "no key"
+    _note(mgr, log, "router relay started (client.relay_enabled is on)")
+    return "started"
+
+
+def _note(mgr, log, text: str) -> None:
+    if log is not None:
+        log(text)
+    elif hasattr(mgr, "_event"):
+        mgr._event("client", text)

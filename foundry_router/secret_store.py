@@ -17,6 +17,21 @@ Master key (Victor 2026-10-31: a passphrase)
   unlocks it on the Secrets page. While it is locked, pulls answer 503 and the slots
   keep the files they pulled last.
 
+Studio passwords (v0.181.348, Roblox game factory plan D61)
+  A Windows slot's Studio account gets a fresh random password whenever the slot changes
+  users (foundry-slot reseed --signout). The coordinator makes it, stages it here, runs the
+  reset and confirms it once the slot set it (`studio_passwords`: one current and at most one
+  pending per machine, encrypted like the values, AAD `studio|machine|which|attempt|key_id`).
+  No pull ever serves one (no client key reads them, the slot key included); only Access ->
+  Machines (an admin) and My account (the slot's new owner) show the current one.
+
+Slot key deliveries (v0.181.354, D62 part 2)
+  A Windows slot's move to another user gives its slot key a new value at once (only its hash
+  on the key). The value waits here, encrypted (`slot_key_deliveries`, one per machine, bound
+  to the move's sign-in, AAD `slotkey|machine|signin_id|key_id`), until the coordinator's stage
+  of that sign-in's Studio password carries it to the slot's reset (as the admin, on standard
+  input) and confirms it; then it is dropped. No pull ever serves it.
+
 Audit
   `secret_pulls` records every pull (time, client, address, user agent, project, slot,
   names served, outcome) and never a value. It is pruned after
@@ -27,6 +42,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets as _rand
@@ -35,6 +51,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Optional
+
+log = logging.getLogger(__name__)
 
 SHARED = "shared"
 GROUP_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
@@ -111,6 +129,9 @@ class SecretStore:
         self._key_id = ""
         self._failed = 0
         self._last_fail = 0.0
+        # v0.181.354 (D62, fix): told (machine, signin_id, key_hash) of each held slot key a
+        # passphrase change had to drop (it could not be opened); the slot pool records it
+        self.on_slot_key_lost = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         new = not self.path.exists()
         self.conn = sqlite3.connect(str(self.path), check_same_thread=False,
@@ -131,7 +152,20 @@ class SecretStore:
                 project TEXT, slot TEXT, names TEXT, outcome TEXT NOT NULL, detail TEXT);
             CREATE INDEX IF NOT EXISTS secret_pulls_ts ON secret_pulls (ts);
             CREATE INDEX IF NOT EXISTS secret_pulls_client ON secret_pulls (client);
+            CREATE TABLE IF NOT EXISTS studio_passwords (
+                machine TEXT NOT NULL, which TEXT NOT NULL, attempt TEXT NOT NULL,
+                account TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '',
+                signin_id TEXT NOT NULL DEFAULT '', ciphertext BLOB NOT NULL,
+                nonce BLOB NOT NULL, key_id TEXT NOT NULL, set_at REAL NOT NULL,
+                PRIMARY KEY (machine, which));
+            CREATE TABLE IF NOT EXISTS slot_key_deliveries (
+                machine TEXT PRIMARY KEY, signin_id TEXT NOT NULL, key_hash TEXT NOT NULL,
+                ciphertext BLOB NOT NULL, nonce BLOB NOT NULL, key_id TEXT NOT NULL,
+                made_at REAL NOT NULL);
         """)
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(secret_pulls)")}
+        if "via" not in cols:                 # v0.181.379: "own" TLS listener or "proxy"
+            self.conn.execute("ALTER TABLE secret_pulls ADD COLUMN via TEXT")
         if new and os.name != "nt":
             try:
                 os.chmod(self.path.parent, 0o700)
@@ -261,6 +295,7 @@ class SecretStore:
             new_key = _derive(n, salt, KDF)
             new_id = _rand.token_hex(4)
             A = _aead()
+            lost: list = []
             rows = self.conn.execute("SELECT grp, name, ciphertext, nonce, key_id FROM secrets "
                                      "WHERE ciphertext IS NOT NULL").fetchall()
             self.conn.execute("BEGIN")
@@ -273,6 +308,41 @@ class SecretStore:
                     self.conn.execute("UPDATE secrets SET ciphertext=?, nonce=?, key_id=? "
                                       "WHERE grp=? AND name=?", (ct, nonce, new_id, r["grp"],
                                                                  r["name"]))
+                # v0.181.348 (D61): the Studio passwords too (one that cannot be opened, changed
+                # outside Foundry, is dropped: the slot's next move to another user sets one)
+                for r in self.conn.execute("SELECT * FROM studio_passwords").fetchall():
+                    try:
+                        plain = A(old_key).decrypt(r["nonce"], r["ciphertext"], self._spw_aad(
+                            r["machine"], r["which"], r["attempt"], r["key_id"]))
+                    except Exception:                            # noqa: BLE001
+                        self.conn.execute("DELETE FROM studio_passwords WHERE machine=? AND "
+                                          "which=?", (r["machine"], r["which"]))
+                        continue
+                    nonce = os.urandom(12)
+                    ct = A(new_key).encrypt(nonce, plain, self._spw_aad(
+                        r["machine"], r["which"], r["attempt"], new_id))
+                    self.conn.execute("UPDATE studio_passwords SET ciphertext=?, nonce=?, "
+                                      "key_id=? WHERE machine=? AND which=?",
+                                      (ct, nonce, new_id, r["machine"], r["which"]))
+                # v0.181.354 (D62): the held slot keys too (one that cannot be opened is
+                # dropped: the slot then needs a new code; fix: the slot pool is told after the
+                # commit, so the stage answers slot_key_missing and the reset never starts)
+                for r in self.conn.execute("SELECT * FROM slot_key_deliveries").fetchall():
+                    try:
+                        plain = A(old_key).decrypt(r["nonce"], r["ciphertext"], self._sk_aad(
+                            r["machine"], r["signin_id"], r["key_id"]))
+                    except Exception:                            # noqa: BLE001
+                        self.conn.execute("DELETE FROM slot_key_deliveries WHERE machine=?",
+                                          (r["machine"],))
+                        lost.append((str(r["machine"]), str(r["signin_id"]),
+                                     str(r["key_hash"] or "")))
+                        continue
+                    nonce = os.urandom(12)
+                    ct = A(new_key).encrypt(nonce, plain, self._sk_aad(
+                        r["machine"], r["signin_id"], new_id))
+                    self.conn.execute("UPDATE slot_key_deliveries SET ciphertext=?, nonce=?, "
+                                      "key_id=? WHERE machine=?",
+                                      (ct, nonce, new_id, r["machine"]))
                 vn, ver = self._make_verifier(new_key, new_id)
                 self._set_meta("kdf", json.dumps(KDF))
                 self._set_meta("salt", salt.hex())
@@ -286,6 +356,16 @@ class SecretStore:
                 raise
             del old_id
             self._key, self._key_id, self._failed = new_key, new_id, 0
+        hook = self.on_slot_key_lost
+        for machine, sid, kh in lost:
+            log.warning("secret store: the held slot key of %s could not be opened at the "
+                        "passphrase change and was dropped", machine)
+            if hook is not None:
+                try:
+                    hook(machine, sid, kh)
+                except Exception:                                # noqa: BLE001
+                    log.exception("secret store: the dropped slot key of %s was not recorded",
+                                  machine)
         return self.status()
 
     # ------------------------------------------------------------------ values
@@ -312,11 +392,13 @@ class SecretStore:
         g, n = check_group(group), check_name(name)
         f = check_file(file) if file else default_file(n)
         with self._lock:
-            if self._row(g, n):
+            row = self._row(g, n)
+            if not row or row["file"] != f:
+                self._file_free(g, n, f)
+            if row:
                 self.conn.execute("UPDATE secrets SET file=?, description=? WHERE grp=? AND "
                                   "name=?", (f, str(description or "")[:300], g, n))
             else:
-                self._file_free(g, n, f)
                 self.conn.execute("INSERT INTO secrets (grp, name, file, description, "
                                   "created_at) VALUES (?, ?, ?, ?, ?)",
                                   (g, n, f, str(description or "")[:300], self.clock()))
@@ -412,27 +494,226 @@ class SecretStore:
 
     def known_values(self) -> set[str]:
         """Every stored value while unlocked, so diagnostic text can scrub them
-        (configops.secret_values). Empty while locked."""
+        (configops.secret_values); the Studio passwords too (v0.181.348). Empty while locked."""
         if self._key is None:
             return set()
         try:
             groups = self.groups()
-            return {s["value"] for s in self.bundle(groups) if len(s["value"]) >= 6}
+            out = {s["value"] for s in self.bundle(groups) if len(s["value"]) >= 6}
+            with self._lock:
+                rows = self.conn.execute("SELECT * FROM studio_passwords").fetchall()
+            for r in rows:
+                try:
+                    out.add(self._spw_open(r))
+                except Exception:                                # noqa: BLE001
+                    pass
+            with self._lock:                      # v0.181.354 (D62): held slot keys
+                rows = self.conn.execute("SELECT * FROM slot_key_deliveries").fetchall()
+            for r in rows:
+                try:
+                    out.add(self._sk_open(r))
+                except Exception:                                # noqa: BLE001
+                    pass
+            return out
         except SecretStoreError:
             return set()
+
+    # ------------------------------------------------------------------ Studio passwords
+
+    SPW_RE = re.compile(r"^[A-Za-z0-9-]{16,64}$")
+    ACCOUNT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$")
+
+    @staticmethod
+    def _spw_aad(machine: str, which: str, attempt: str, key_id: str) -> bytes:
+        return f"studio|{machine}|{which}|{attempt}|{key_id}".encode()
+
+    def _spw_open(self, r) -> str:
+        key = self._need_key()
+        try:
+            return _aead()(key).decrypt(r["nonce"], r["ciphertext"], self._spw_aad(
+                r["machine"], r["which"], r["attempt"], r["key_id"])).decode("utf-8")
+        except Exception:                                        # noqa: BLE001
+            raise SecretStoreError("the stored Studio password cannot be opened (it was "
+                                   "changed outside Foundry): the slot's next move to another "
+                                   "user sets a new one", "corrupt", 500) from None
+
+    def _spw_put(self, machine: str, which: str, attempt: str, value: str, account: str,
+                 owner: str, signin_id: str) -> None:
+        key = self._need_key()
+        nonce = os.urandom(12)
+        ct = _aead()(key).encrypt(nonce, value.encode("utf-8"),
+                                  self._spw_aad(machine, which, attempt, self._key_id))
+        self.conn.execute("INSERT INTO studio_passwords (machine, which, attempt, account, owner, "
+                          "signin_id, ciphertext, nonce, key_id, set_at) VALUES "
+                          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(machine, which) DO UPDATE "
+                          "SET attempt=excluded.attempt, account=excluded.account, "
+                          "owner=excluded.owner, signin_id=excluded.signin_id, "
+                          "ciphertext=excluded.ciphertext, nonce=excluded.nonce, "
+                          "key_id=excluded.key_id, set_at=excluded.set_at",
+                          (machine, which, attempt, account, owner, signin_id, ct, nonce,
+                           self._key_id, self.clock()))
+
+    def stage_studio_password(self, machine: str, attempt: str, value: str, owner: str,
+                              signin_id: str) -> None:
+        """A new password the coordinator is about to set on the slot (v0.181.348, D61): kept
+        as `pending` until the slot set it (a later attempt replaces it). Raises 503 while
+        locked: the reset does not run then."""
+        if not isinstance(value, str) or not self.SPW_RE.match(value):
+            raise SecretStoreError("password: 16 to 64 letters, digits and -", "invalid_value")
+        if not re.match(r"^[0-9a-f]{8,32}$", str(attempt or "")):
+            raise SecretStoreError("attempt: 8 to 32 hex digits", "invalid")
+        with self._lock:
+            self._spw_put(str(machine), "pending", attempt, value, "", str(owner or "")[:80],
+                          str(signin_id or "")[:40])
+
+    def confirm_studio_password(self, machine: str, attempt: str, account: str,
+                                signin_id: Optional[str] = None) -> str:
+        """The slot set the pending password of `attempt` for `account`: it becomes the
+        current one ("set"; "": no such pending attempt, nothing changes). Confirming the
+        current password's own attempt again is answered "again" (a confirm whose answer was
+        lost). v0.181.354 (C-6): with `signin_id`, only a password staged for that sign-in."""
+        if not self.ACCOUNT_RE.match(str(account or "")):
+            raise SecretStoreError("account: a local account name", "invalid")
+        with self._lock:
+            r = self.conn.execute("SELECT * FROM studio_passwords WHERE machine=? AND "
+                                  "which='pending' AND attempt=?", (str(machine), str(attempt))
+                                  ).fetchone()
+            if r and signin_id is not None and r["signin_id"] != str(signin_id):
+                return ""                     # staged for an earlier sign-in: stale
+            if not r:
+                done = self.conn.execute(
+                    "SELECT account, signin_id FROM studio_passwords WHERE machine=? AND "
+                    "which='current' AND attempt=?", (str(machine), str(attempt))).fetchone()
+                return "again" if done and done["account"] == str(account) and (
+                    signin_id is None or done["signin_id"] == str(signin_id)) else ""
+            value = self._spw_open(r)
+            self.conn.execute("BEGIN")
+            try:
+                self._spw_put(str(machine), "current", r["attempt"], value, account, r["owner"],
+                              r["signin_id"])
+                self.conn.execute("DELETE FROM studio_passwords WHERE machine=? AND "
+                                  "which='pending'", (str(machine),))
+                self.conn.execute("COMMIT")
+            except Exception:
+                self.conn.execute("ROLLBACK")
+                raise
+        return "set"
+
+    def studio_password_meta(self, machine: str) -> Optional[dict]:
+        """The current password's facts, never its value (works while locked): {account,
+        owner, signin_id, set_at, pending} or None."""
+        with self._lock:
+            rows = {r["which"]: r for r in self.conn.execute(
+                "SELECT which, account, owner, signin_id, set_at FROM studio_passwords WHERE "
+                "machine=?", (str(machine),))}
+        cur = rows.get("current")
+        if not cur and "pending" not in rows:
+            return None
+        return {"set": cur is not None, "account": cur["account"] if cur else "",
+                "owner": cur["owner"] if cur else "", "signin_id": cur["signin_id"] if cur else "",
+                "set_at": cur["set_at"] if cur else None, "pending": "pending" in rows}
+
+    def studio_password(self, machine: str, which: str = "current") -> Optional[str]:
+        """The current (or, for an admin, the pending) password of the machine's Studio
+        account (None: none). Raises 503 while locked. Only the admin's Access -> Machines
+        and the new owner's My account call this; no pull does."""
+        if which not in ("current", "pending"):
+            raise SecretStoreError("which: current or pending", "invalid")
+        with self._lock:
+            r = self.conn.execute("SELECT * FROM studio_passwords WHERE machine=? AND "
+                                  "which=?", (str(machine), which)).fetchone()
+            return self._spw_open(r) if r else None
+
+    def drop_studio_password(self, machine: str) -> None:
+        with self._lock:
+            self.conn.execute("DELETE FROM studio_passwords WHERE machine=?", (str(machine),))
+
+    # ------------------------------------------------------------------ slot key deliveries
+
+    # v0.181.354 (D62 part 2, contract 1): the slot side reads `-` or this (foundry-slot reseed)
+    SLOT_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{20,200}$")
+
+    @staticmethod
+    def _sk_aad(machine: str, signin_id: str, key_id: str) -> bytes:
+        return f"slotkey|{machine}|{signin_id}|{key_id}".encode()
+
+    def _sk_open(self, r) -> str:
+        key = self._need_key()
+        try:
+            return _aead()(key).decrypt(r["nonce"], r["ciphertext"], self._sk_aad(
+                r["machine"], r["signin_id"], r["key_id"])).decode("utf-8")
+        except Exception:                                        # noqa: BLE001
+            raise SecretStoreError("the held slot key cannot be opened (it was changed outside "
+                                   "Foundry): make a new code for the slot on Access -> Machines",
+                                   "corrupt", 500) from None
+
+    def hold_slot_key(self, machine: str, signin_id: str, value: str, key_hash: str) -> None:
+        """Keep a Windows slot's new slot key (its value, encrypted) for the move's sign-in
+        until the slot took it (v0.181.354, D62): one per machine, a later move replaces it.
+        Raises 503 while locked."""
+        if not isinstance(value, str) or not self.SLOT_KEY_RE.match(value):
+            raise SecretStoreError("slot key: 20 to 200 letters, digits, _ and -", "invalid_value")
+        sid = str(signin_id or "")
+        if not re.match(r"^[0-9a-f]{8,40}$", sid):
+            raise SecretStoreError("signin_id: hex digits", "invalid")
+        with self._lock:
+            key = self._need_key()
+            nonce = os.urandom(12)
+            ct = _aead()(key).encrypt(nonce, value.encode("utf-8"),
+                                      self._sk_aad(str(machine), sid, self._key_id))
+            self.conn.execute("INSERT INTO slot_key_deliveries (machine, signin_id, key_hash, "
+                              "ciphertext, nonce, key_id, made_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                              "ON CONFLICT(machine) DO UPDATE SET signin_id=excluded.signin_id, "
+                              "key_hash=excluded.key_hash, ciphertext=excluded.ciphertext, "
+                              "nonce=excluded.nonce, key_id=excluded.key_id, "
+                              "made_at=excluded.made_at",
+                              (str(machine), sid, str(key_hash or ""), ct, nonce, self._key_id,
+                               self.clock()))
+
+    def slot_key_held(self, machine: str) -> Optional[dict]:
+        """The held slot key's facts, never its value (works while locked): {signin_id,
+        key_hash, made_at} or None."""
+        with self._lock:
+            r = self.conn.execute("SELECT signin_id, key_hash, made_at FROM slot_key_deliveries "
+                                  "WHERE machine=?", (str(machine),)).fetchone()
+        return dict(r) if r else None
+
+    def slot_key_delivery(self, machine: str, signin_id: str) -> Optional[dict]:
+        """{value, key_hash} of the slot key held for this machine and sign-in (None: none,
+        or held for another sign-in). Raises 503 while locked. Only the coordinator's stage of
+        that sign-in's Studio password reads it; no pull does."""
+        with self._lock:
+            r = self.conn.execute("SELECT * FROM slot_key_deliveries WHERE machine=? AND "
+                                  "signin_id=?", (str(machine), str(signin_id or ""))).fetchone()
+            if not r:
+                return None
+            return {"value": self._sk_open(r), "key_hash": r["key_hash"]}
+
+    def drop_slot_key(self, machine: str, signin_id: Optional[str] = None) -> bool:
+        """Forget the held slot key (only the one of `signin_id` when given). True when one
+        was dropped."""
+        with self._lock:
+            if signin_id is None:
+                n = self.conn.execute("DELETE FROM slot_key_deliveries WHERE machine=?",
+                                      (str(machine),)).rowcount
+            else:
+                n = self.conn.execute("DELETE FROM slot_key_deliveries WHERE machine=? AND "
+                                      "signin_id=?", (str(machine), str(signin_id))).rowcount
+        return bool(n)
 
     # ------------------------------------------------------------------ audit
 
     def record_pull(self, client: str, addr: str, agent: str, transport: str, project: str,
-                    slot: str, served: list[dict], outcome: str, detail: str = "") -> None:
+                    slot: str, served: list[dict], outcome: str, detail: str = "",
+                    via: str = "") -> None:
         now = self.clock()
         names = [f"{s['group']}/{s['name']}" for s in served]
         with self._lock:
             self.conn.execute(
                 "INSERT INTO secret_pulls (ts, client, addr, agent, transport, project, slot, "
-                "names, outcome, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "names, outcome, detail, via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (now, client[:80], addr[:80], agent[:160], transport[:10], project[:40],
-                 slot[:40], json.dumps(names), outcome[:20], detail[:300]))
+                 slot[:40], json.dumps(names), outcome[:20], detail[:300], via[:10]))
             if outcome in ("ok", "unchanged"):
                 for s in served:
                     self.conn.execute("UPDATE secrets SET last_pulled_at=?, last_pulled_by=?, "
@@ -443,6 +724,18 @@ class SecretStore:
         with self._lock:
             return self.conn.execute("SELECT 1 FROM secret_pulls WHERE client=? AND outcome IN "
                                      "('ok', 'unchanged') LIMIT 1", (client,)).fetchone() is not None
+
+    def pullers(self, way: str) -> list[str]:
+        """The clients whose newest answered pull came this way: "http", "own" (the router's own
+        HTTPS listener; an https pull from before the way was kept counts too) or "proxy"."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT client, transport, via, MAX(id) FROM secret_pulls WHERE outcome IN "
+                "('ok', 'unchanged') AND transport IN ('http', 'https') GROUP BY client "
+                "ORDER BY client").fetchall()
+        # "own" and "http" both: a proxy on the listener that says its caller used plain http
+        return [r["client"] for r in rows if way == (r["via"] or "own" if r["transport"] == "https"
+                                                     else "http") or way == r["via"]]
 
     def pulls(self, limit: int = 100, client: str = "", project: str = "") -> list[dict]:
         q, args = "SELECT * FROM secret_pulls WHERE 1=1", []

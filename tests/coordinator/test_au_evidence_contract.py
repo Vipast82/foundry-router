@@ -423,8 +423,10 @@ def test_readiness_classes_and_offline_live_hook(repo):
     # tools present + kilo.jsonc listing Roblox Studio (comments, URLs, trailing commas)
     for rel in ("tools/gate.ps1", "tests/GateRunner.lua", "tests/lune/run.luau"):
         _write(ws, rel, "-- stub\n")
+    # v0.181.298: both Studio servers (the official one and robloxstudio-mcp) are required
     _write(ws, "kilo.jsonc", '{\n  // servers\n  "mcp": {\n    "Roblox_Studio": {"type": "local",'
-                             ' "url": "http://127.0.0.1:44755/mcp"}, /* x */\n  },\n}\n')
+                             ' "url": "http://127.0.0.1:44755/mcp"}, /* x */\n'
+                             '    "robloxstudio-mcp": {"type": "local"},\n  },\n}\n')
     r = a.readiness(spec)
     assert _res(r, "au.tool.tools/gate.ps1")["ok"] is True
     assert _res(r, "au.mcp.roblox_studio_configured")["ok"] is True

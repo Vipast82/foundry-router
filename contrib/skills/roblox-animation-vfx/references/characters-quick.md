@@ -160,7 +160,7 @@ composable **abilities** (Running, Jumping, Climbing, custom Dash...) coordinate
 conditions (`StartsWhen`/`RunsWhile` with `All`/`Any`/`Not`), conflicts (`Blocks`/`Stops`/`Suspends`),
 and lifecycle callbacks. Enable it via **File → Beta Features** and **Avatar Settings → Movement →
 Abilities**. Only use it when the project has opted in; APIs may change while in beta.
-Sketch: [references/character-controller-library.md](references/character-controller-library.md).
+Sketch: [characters-character-controller-library.md](characters-character-controller-library.md).
 
 ## Related skills
 

@@ -208,9 +208,9 @@ return banForExploiting
 Enable `Players.BanningEnabled` for the Ban API. Prefer reversible, time-limited bans (check
 `Players:GetBanHistoryAsync` to escalate); version detection rules and monitor false-positive rates.
 
-Security review checklist and common vulnerable-code patterns: [references/checklist.md](references/checklist.md).
+Security review checklist and common vulnerable-code patterns: [security-checklist.md](security-checklist.md).
 
 ## Related skills
 
-`roblox-networking`, `roblox-physics` (ownership, server authority), `roblox-data-stores`,
+`roblox-networking`, `roblox-physics` (ownership, server authority), `roblox-data`,
 `roblox-monetization`, `roblox-code-review`.

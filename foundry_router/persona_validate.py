@@ -117,6 +117,7 @@ class _Run:
 
 async def _route(run: _Run) -> bool:
     from .facade.ollama_api import is_strict, strict_candidates
+    from .connections import why_held
     from .guardrails import RequestGuardState
     svc, p = run.svc, run.persona
     if not is_strict(p):
@@ -129,13 +130,15 @@ async def _route(run: _Run) -> bool:
     if not cands:
         where = f" on backend {backend}" if backend else ""
         run.add("route", "fail", f"no model in the allowlist ({', '.join(allow) or 'empty'}) "
-                                 f"is reachable{where}; requests are refused")
+                                 f"is reachable{where}; requests are refused"
+                                 + why_held(svc.pool, *allow))
         return False
     eff = svc.guardrails.effective(p)
     denied = []
     for c in cands:
         v = await svc.guardrails.check_paid_call(c, svc.pool.backend_info(c),
-                                                 svc.registry.get(c), RequestGuardState(), eff)
+                                                 svc.registry.get(c), RequestGuardState(), eff,
+                                                 reserve=False)
         if v.allowed:
             run.add("route", "ok", f"{c}" + (f" on {backend}" if backend else "")
                     + (f" (after {', '.join(denied)} denied)" if denied else ""))

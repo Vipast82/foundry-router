@@ -170,8 +170,13 @@ def test_kilo_jsonc_allows_the_installed_skills(tmp_path):
 def test_a_skills_change_regenerates_kilo_and_the_as_prompt_names_the_skill():
     assert config_pull.role_rules_changed({"settings": {"skills": {"install": []}}},
                                           {"settings": {"skills": {"install": ["au-blender-asset"]}}})
-    on = SimpleNamespace(p=SimpleNamespace(raw={"skills": {"install": ["au-blender-asset"]}}))
-    off = SimpleNamespace(p=SimpleNamespace(raw={}))
+    # v0.181.304: the notice lives in the kit adapter and names the adapter's ASSET_SKILL when
+    # its asset pipeline is on (AU's: au-blender-asset, pipeline on)
+    assert AnimalUprisingAdapter.ASSET_SKILL == "au-blender-asset"
+    kw = {"ASSET_SKILL": AnimalUprisingAdapter.ASSET_SKILL, "asset_pipeline": lambda: True}
+    on = SimpleNamespace(p=SimpleNamespace(raw={"skills": {"install": ["au-blender-asset"]}}),
+                         **kw)
+    off = SimpleNamespace(p=SimpleNamespace(raw={}), **kw)
     assert "au-blender-asset" in AnimalUprisingAdapter._asset_skill_notice(on, "AS-K1")
     assert AnimalUprisingAdapter._asset_skill_notice(on, "GF-RT3") == ""
     assert AnimalUprisingAdapter._asset_skill_notice(off, "AS-K1") == ""

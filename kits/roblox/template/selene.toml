@@ -1,0 +1,5 @@
+# Lint config for {{GAME_NAME}} (Luau).
+#
+# std = "roblox" enables the Roblox standard library, so Luau globals
+# (typeof, game, Instance, task, ...) are known across the project.
+std = "roblox"

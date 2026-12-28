@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse
 
-from .. import __version__
+from .. import __version__, proxy_trust
 
 router = APIRouter()
 PAGE = Path(__file__).resolve().parent / "static" / "setup.html"
@@ -68,7 +68,8 @@ def state(svc) -> dict:
         "backends": {"done": any(b.get("healthy") for b in backends), "backends": backends,
                      "provider_keys": keys},
         "personas": {"done": any(p["installed"] for p in profs), "profiles": profs,
-                     "applied_at_start": list(cfg.persona_profiles)},
+                     "applied_at_start": list(dict.fromkeys(
+                         profiles.canonical(i) for i in cfg.persona_profiles))},
         "budgets": {"done": bool(cfg.budgets.enabled and cfg.budgets.rules),
                     "enabled": bool(cfg.budgets.enabled),
                     "rules": [{"name": r.name, "enabled": r.enabled, "mode": r.mode}
@@ -83,7 +84,8 @@ def state(svc) -> dict:
             "restored": getattr(svc, "restored_from", None),
             "staged_restore": backup.staged(data),
             "https": {"enabled": bool(cfg.secrets.https_enabled), "port": cfg.secrets.https_port,
-                      "allow_http": bool(cfg.secrets.allow_http)},
+                      "allow_http": bool(cfg.secrets.allow_http),
+                      "public": proxy_trust.public_url(cfg)},
             "steps": steps}
 
 

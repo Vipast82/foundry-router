@@ -86,7 +86,8 @@ def test_init_creates_the_layout_once_and_commits_it(game):
     assert out["sha"] and out["sha"] != before and not out["error"]
     msg = git(root, "log", "-1", "--format=%s%n%b")
     assert msg.startswith("MEMORY: create the docs/memory layout")
-    assert "AU_ALLOW_SCOPE" in msg                        # the AU hook's override is declared
+    # v0.181.304: the generic adapter has no hook override, so none is declared or set
+    assert "Coordinator memory commit (docs/memory)." in msg and "ALLOW_SCOPE" not in msg
     assert git(root, "status", "--porcelain") == ""      # nothing left uncommitted
     again = c.memory.init(P)
     assert again["created"] == [] and again["sha"] == ""
@@ -515,3 +516,24 @@ def test_lead_and_review_prompts_carry_memory(game):
     lead = c.memory.prompt_block(P, "T1", "", role="lead")
     assert "## Project memory (T1, lead)" in lead and "src/a.txt must end with a newline" in lead
     assert slices.compact([], 100) == ""
+
+
+def test_memory_commit_takes_the_hook_override_from_the_adapter(game, monkeypatch):
+    """v0.181.304 (Roblox game factory 3.1): the override comes from adapter.commit_env
+    (AU_ALLOW_SCOPE for AnimalUprising, <PREFIX>_ALLOW_SCOPE for a kit game), not a
+    hardcoded AU name; it is set to exactly the committed paths and the body names it."""
+    tmp, root, prof, c = game
+    P = c.projects["game"]
+    seen = []
+
+    def env(paths):
+        seen.append(list(paths))
+        return {"CRASH_ALLOW_SCOPE": ";".join(paths), "GAME_ALLOW_SCOPE": ";".join(paths)}
+
+    monkeypatch.setattr(P.adapter, "commit_env", env, raising=False)
+    out = c.memory.init(P, "victor")
+    assert out["sha"] and not out["error"]
+    msg = git(root, "log", "-1", "--format=%s%n%b")
+    assert "Scope override CRASH_ALLOW_SCOPE, GAME_ALLOW_SCOPE set to exactly these paths" in msg
+    assert "for victor" in msg and "AU_ALLOW_SCOPE" not in msg
+    assert seen and all(p.startswith("docs/memory/") for p in seen[0])

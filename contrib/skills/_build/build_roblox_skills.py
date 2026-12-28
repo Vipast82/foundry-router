@@ -102,6 +102,20 @@ def header(src: str, path: str) -> str:
             f"rules win where they differ. -->\n\n")
 
 
+def fix_refs(text: str, name: str, stem: str = "") -> str:
+    """An upstream skill's name -> the skill (or, inside it, the file) that holds it here; a link to
+    an upstream `references/x.md` -> its name in this folder."""
+    for target, parts in MAP.items():
+        for src, path, fname in parts:
+            old = path.split("/")[-1]
+            if old in MAP:
+                continue
+            if target != name and src == "brain":
+                text = text.replace(f"`{old}`", f"`{target}` (`{fname}`)")
+            text = re.sub(rf"(?<![\w/-]){old}(?![\w-])", fname if target == name else target, text)
+    return re.sub(r"(?<![\w/-])references/([\w-]+\.md)", rf"{stem}-\1", text) if stem else text
+
+
 def build(name: str, parts: list) -> list:
     d = os.path.join(OUT, name, "references")
     os.makedirs(d, exist_ok=True)       # hand-written references (no provenance header) are kept
@@ -111,22 +125,22 @@ def build(name: str, parts: list) -> list:
         if src == "brain":
             text = open(os.path.join(BRAIN, path, "references", "full.md"), encoding="utf-8").read()
             with open(os.path.join(d, fname), "w", encoding="utf-8", newline="\n") as f:
-                f.write(header(src, path + "/references/full.md") + text)
+                f.write(header(src, path + "/references/full.md") + fix_refs(text, name))
             made.append(fname)
         else:
             base = os.path.join(EL4, path)
+            stem = os.path.splitext(fname)[0].replace("-quick", "")
             text = body(open(os.path.join(base, "SKILL.md"), encoding="utf-8").read())
             with open(os.path.join(d, fname), "w", encoding="utf-8", newline="\n") as f:
-                f.write(header(src, path + "/SKILL.md") + text)
+                f.write(header(src, path + "/SKILL.md") + fix_refs(text, name, stem))
             made.append(fname)
             refs = os.path.join(base, "references")
             if os.path.isdir(refs):
                 for r in sorted(os.listdir(refs)):
-                    stem = os.path.splitext(fname)[0].replace("-quick", "")
                     out = f"{stem}-{r}"
                     t = open(os.path.join(refs, r), encoding="utf-8").read()
                     with open(os.path.join(d, out), "w", encoding="utf-8", newline="\n") as f:
-                        f.write(header(src, f"{path}/references/{r}") + t)
+                        f.write(header(src, f"{path}/references/{r}") + fix_refs(t, name, stem))
                     made.append(out)
     notice = ["# Third-party notices", "",
               "Files in this folder other than this notice are copied from the libraries below "

@@ -205,9 +205,10 @@ class Tasks:
     def __init__(self):
         self._t: "OrderedDict[str, dict]" = OrderedDict()
 
-    def new(self, persona: str, context_id: str, ver: str) -> dict:
+    def new(self, persona: str, context_id: str, ver: str, caller: str = "") -> dict:
         rec = {"id": new_id(), "contextId": context_id, "persona": persona, "ver": ver,
-               "state": "working", "text": "", "error": "", "created": time.time(), "runner": None}
+               "state": "working", "text": "", "error": "", "created": time.time(), "runner": None,
+               "caller": caller}
         self._t[rec["id"]] = rec
         for k in [k for k, v in self._t.items() if v["state"] != "working"]:
             if len(self._t) <= self.MAX:

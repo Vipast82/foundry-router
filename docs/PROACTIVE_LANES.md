@@ -87,7 +87,7 @@ primary (Kilo, busy) --tool results--> ingest (GET transcript, rate-limited)
 
 - `helper_units` gets 20 nullable columns. `lane IS NULL` means an ordinary unit, so old rows keep their meaning.
 - New tables: `artifacts`, `source_snapshots`, `fs_watch`, `lane_events`, `lane_cache`, `primary_phases`.
-- New meta keys: `lanes_paused:<project>` and `frontier_unsupported`.
+- New meta keys: `lanes_paused:<project>` and `frontier_unsupported:<project>`.
 
 **Foundry database:**
 

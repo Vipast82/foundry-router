@@ -31,7 +31,7 @@ raw_days = 30
 normalized_days = 180
 [training.export]
 targets = ["canonical", "chatml-tools"]
-allow_frontier_targets = false            # provider terms: see docs/TRAINING_DATA.md
+allow_frontier_targets = true             # keep everything (owner, 2026-11-15); provider terms: docs/TRAINING_DATA.md; read only with exclude = true
 include_reasoning = false                 # true: target turns carry reasoning_content
 calls_quality = "verified"                # calls kind: "verified" | "ok" (router_ok)
 calls_purposes = ["agent_turn"]           # calls kind: which capture purposes
@@ -92,8 +92,11 @@ class TrainingProject:
     exclude: bool = False
 
     def frontier_targets(self) -> bool:
-        """May a turn written by a hosted model be a training target?"""
-        return (not self.exclude) or bool(self.export.get("allow_frontier_targets", False))
+        """May a turn written by a hosted model be a training target? v0.181.297: an
+        unset `allow_frontier_targets` means yes, the owner's standing decision to keep
+        everything, frontier included (2026-11-15); the coordinator's settings page
+        shows the same default. A profile can still set it to false."""
+        return (not self.exclude) or bool(self.export.get("allow_frontier_targets", True))
 
     def require(self, kind: str) -> list[str]:
         return list((self.policy.get(kind) or {}).get("require") or DEFAULT_REQUIRE.get(kind, []))

@@ -2,9 +2,11 @@
 whether a restart must wait for a safe point (no live coding session)."""
 from __future__ import annotations
 import foundry_platform as _plat
+from foundry_platform import keys as KEYS
 
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -41,6 +43,9 @@ class Spec:
     port: int = 0                  # the port it listens on (0 = none)
     owner_pid: Optional[Callable[[], Optional[int]]] = None   # who runs it, if not launched by us
     problem: str = ""              # why it can't start (missing binary, missing folder)
+    # v0.181.354 (D62, D65/B-12): who listens on its port, (verdict, detail): called with None
+    # before a start and with our process's pid after it (rojo_port_check; Rojo only)
+    port_guard: Optional[Callable[..., tuple]] = None
 
 
 def self_argv() -> list:
@@ -52,6 +57,122 @@ def self_argv() -> list:
         con = d / ("foundry-client.exe" if _plat.is_windows() else "foundry-client")
         return [str(con if con.is_file() else sys.executable)]
     return [console_python(sys.executable), "-m", "foundry_client"]
+
+
+def frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def restore_library_path(environ=None, is_frozen=None, os_name: str = "") -> bool:
+    """A frozen Linux client: PyInstaller's bootloader puts the bundle's folder first on
+    LD_LIBRARY_PATH and keeps the original in LD_LIBRARY_PATH_ORIG. The programs this client
+    starts (the venv's python for the coordinator and the supervisor, git, kilo, npm) must not
+    load the bundle's libssl / libcrypto / libsqlite3: they get the original back, or none.
+    The client itself is unaffected (the loader read the variable when it started)."""
+    env = os.environ if environ is None else environ
+    if not (frozen() if is_frozen is None else is_frozen):
+        return False
+    if (os_name or ("windows" if _plat.is_windows() else "linux")) == "windows":
+        return False
+    orig = env.get("LD_LIBRARY_PATH_ORIG")
+    if orig:
+        env["LD_LIBRARY_PATH"] = orig
+    else:
+        env.pop("LD_LIBRARY_PATH", None)
+    return True
+
+
+def library_env(environ=None, is_frozen=None, os_name: str = "") -> dict:
+    """The LD_LIBRARY_PATH a child of a frozen Linux client gets ({} elsewhere, or when the
+    original was empty: restore_library_path then removed it from this process's own)."""
+    env = dict(os.environ if environ is None else environ)
+    if not restore_library_path(env, is_frozen, os_name):
+        return {}
+    return {"LD_LIBRARY_PATH": env["LD_LIBRARY_PATH"]} if env.get("LD_LIBRARY_PATH") else {}
+
+
+def venv_python(cfg: dict) -> str:
+    """The Python of the Foundry venv beside the deploy checkout, or ''. The workstation layout
+    (foundry_client/workstation.py) is <root>/app (workspace.deploy) + <root>/venv; a developer
+    checkout may hold its own .venv or venv. workspace.venv names it outright."""
+    ws = cfg.get("workspace") or {}
+    deploy = expand(ws.get("deploy") or "")
+    cands = []
+    if ws.get("venv"):
+        cands.append(expand(ws["venv"]))
+    if deploy:
+        d = os.path.normpath(deploy)
+        cands += [os.path.join(os.path.dirname(d), "venv"), os.path.join(d, ".venv"),
+                  os.path.join(d, "venv")]
+    rel = ("Scripts", "python.exe") if _plat.is_windows() else ("bin", "python")
+    for v in cands:
+        p = os.path.join(v, *rel)
+        if os.path.isfile(p):
+            return p
+    return ""
+
+
+def manager_python(cfg: dict) -> str:
+    """B1 (v0.181.300): an installed (frozen) Foundry Client is a manager only. The coordinator,
+    the upgrade supervisor and the kilo.jsonc generator run the deploy checkout's code from its
+    venv, so Update now (which moves that checkout) really moves them. '' when this client is
+    not frozen (a source install runs its own Python, which is the venv) or no venv holding the
+    deploy checkout is there."""
+    if not frozen():
+        return ""
+    deploy = expand((cfg.get("workspace") or {}).get("deploy") or "")
+    if not deploy or not os.path.isdir(os.path.join(deploy, "foundry_client")):
+        return ""
+    return venv_python(cfg)
+
+
+def stack_argv(cfg: dict) -> list:
+    """How to run the coordinator / supervisor CLIs: the deploy checkout's venv when this is a
+    frozen manager with one (manager_python), else this client itself (self_argv)."""
+    py = manager_python(cfg)
+    return [console_python(py), "-m", "foundry_client"] if py else self_argv()
+
+
+def deploy_version(cfg: dict) -> str:
+    """__version__ in the deploy checkout's working tree ('' when there is none)."""
+    deploy = expand((cfg.get("workspace") or {}).get("deploy") or "")
+    return tree_version(deploy) if deploy else ""
+
+
+def launch_version(cfg: dict) -> str:
+    """__version__ in the tree a coordinator started now would run (v0.181.391). An
+    installed manager with its venv (manager_python): the deploy checkout; with no such
+    venv: '', it runs the code it was built with, which no checkout moves. A source
+    install starts it with the deploy checkout as its working folder, so a checkout that
+    holds the packages is the code that runs; else this client's own tree."""
+    if frozen():
+        return deploy_version(cfg) if manager_python(cfg) else ""
+    deploy = expand((cfg.get("workspace") or {}).get("deploy") or "")
+    if deploy and os.path.isdir(os.path.join(deploy, "foundry_client")):
+        return tree_version(deploy)
+    return tree_version(str(Path(__file__).resolve().parent.parent))
+
+
+def tree_version(root: str) -> str:
+    """__version__ as the files under `root` say it now ('' when they do not)."""
+    try:
+        with open(os.path.join(root, "foundry_router", "__init__.py"), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("__version__"):
+                    return line.split("=", 1)[1].strip().strip("\"'")
+    except OSError:
+        pass
+    return ""
+
+
+def reported_version(cfg: dict, own: str = "") -> str:
+    """The Foundry version this stack runs, for heartbeats and Fleet: the deploy checkout's
+    when a frozen manager runs the coordinator from it (B1), else this client's own."""
+    if own == "":
+        from . import __version__ as own
+    if manager_python(cfg):
+        return deploy_version(cfg) or own
+    return own
 
 
 def console_python(exe: str) -> str:
@@ -93,7 +214,8 @@ def find_binary(configured: str, names: list[str], extra: list[str] = ()) -> str
 def heartbeat_age(state_dir: str) -> Optional[float]:
     p = Path(expand(state_dir)) / "coordinator.heartbeat"
     try:
-        hb = json.loads(p.read_text(encoding="utf-8"))
+        # v0.181.356: read with delete sharing, so the coordinator's write lands meanwhile
+        hb = json.loads(_plat.read_shared(str(p)))
         return time.time() - float(hb.get("ts") or 0)
     except (OSError, ValueError):
         return None
@@ -157,15 +279,62 @@ def safe_point(state_dir: str, game_dir: str = "") -> tuple[bool, str]:
     return (not busy), ("safe" if not busy else "; ".join(busy))
 
 
+_CASE_CLOSED = ("RESOLVED", "CANCELLED")
+_SESSION_OVER = ("ended", "aborted")
+
+
 def _lead_busy(c) -> list[str]:
     """Lead / repair sessions in flight (the lead edits a BLOCKED task, so the task
-    state alone never shows it)."""
+    state alone never shows it).
+
+    v0.181.388: a started row counts only while it can still be a session: its case is
+    open, and the session it names, when it names one, is not recorded as over. A row left
+    behind by a case that was cancelled weeks ago counted as "1 lead session in flight" for
+    ever, so no safe point ever came and every restart had to be forced."""
     try:
-        n = c.execute("SELECT count(*) FROM recovery_actions WHERE kind IN "
-                      "('lead_call','repair_session') AND status='started'").fetchone()[0]
+        rows = c.execute("SELECT case_id, detail FROM recovery_actions WHERE kind IN "
+                         "('lead_call','repair_session') AND status='started'").fetchall()
     except sqlite3.Error:
-        return []                                   # no lead tables: no lead
+        try:                                        # an older table without `detail`
+            rows = [(r[0], None) for r in c.execute(
+                "SELECT case_id FROM recovery_actions WHERE kind IN "
+                "('lead_call','repair_session') AND status='started'").fetchall()]
+        except sqlite3.Error:
+            return []                               # no lead tables: no lead
+    n = sum(1 for case_id, detail in rows
+            if not _case_closed(c, case_id) and not _session_over(c, detail))
     return [f"{n} lead session(s) in flight"] if n else []
+
+
+def _case_closed(c, case_id) -> bool:
+    """Is the row's case resolved, cancelled or gone? (No cases table: it cannot be told, so
+    the row counts, as before.)"""
+    try:
+        r = c.execute("SELECT state FROM recovery_cases WHERE case_id=?", (case_id,)).fetchone()
+    except sqlite3.Error:
+        return False
+    return r is None or str(r[0] or "") in _CASE_CLOSED
+
+
+def _session_over(c, detail) -> bool:
+    """Does the row name a session whose record says it is over? A row that names none (the
+    call is still being made) is not over, and neither is one whose session has no record: a
+    session taken up again after a restart can be at work without one, and the coordinator
+    never removes a record."""
+    try:
+        sid = str((json.loads(detail or "{}") or {}).get("session_id") or "")
+    except (ValueError, TypeError, AttributeError):
+        sid = ""
+    if not sid:
+        return False
+    try:
+        r = c.execute("SELECT status, ended_ts FROM sessions WHERE session_id=?", (sid,)).fetchone()
+    except sqlite3.Error:
+        try:
+            r = c.execute("SELECT status, NULL FROM sessions WHERE session_id=?", (sid,)).fetchone()
+        except sqlite3.Error:
+            return False
+    return r is not None and (str(r[0] or "") in _SESSION_OVER or bool(r[1]))
 
 
 def _runner_busy(c) -> list[str]:
@@ -199,6 +368,64 @@ def _lock_busy(game_dir: str) -> str:
     return ""
 
 
+def kilo_port(comps: dict) -> int:
+    """v0.181.298: the Kilo server's port, never the OpenCode server's while that one is on
+    (config validation refuses the same port; this keeps a start from taking it anyway:
+    0 / unset is 4096, and a clash moves Kilo to 4096, or 4095 when OpenCode has 4096)."""
+    from foundry_automation.agent_backends import KILO, OPENCODE
+    k = comps.get("kilo") or {}
+    o = comps.get("opencode") or {}
+    try:
+        port = int(k.get("port") or KILO.default_port)
+    except (TypeError, ValueError):
+        port = KILO.default_port
+    if o.get("enabled"):
+        try:
+            oport = int(o.get("port") or OPENCODE.default_port)
+        except (TypeError, ValueError):
+            oport = OPENCODE.default_port
+        if port == oport:
+            port = KILO.default_port if KILO.default_port != oport else KILO.default_port - 1
+    return port
+
+
+def opencode_port(comps: dict) -> int:
+    """The port this client's OpenCode server uses (or would use): components.opencode.port,
+    0 / unset / not a number = OpenCode's default (4120 since v0.181.303; a settings file
+    made before keeps 4097 through config.load)."""
+    from foundry_automation.agent_backends import OPENCODE
+    try:
+        return int((comps.get("opencode") or {}).get("port") or OPENCODE.default_port)
+    except (TypeError, ValueError):
+        return OPENCODE.default_port
+
+
+def coordinator_env(cfg: dict) -> dict:
+    """The coordinator's environment: components.coordinator.env plus, v0.181.303, this
+    client's OpenCode server port (agent_backends.OPENCODE_PORT_ENV), which a project with no
+    client url and no [automation] opencode_port connects to. A value set in env wins."""
+    from foundry_automation.agent_backends import OPENCODE_PORT_ENV
+    c = (cfg.get("components") or {}).get("coordinator") or {}
+    return {OPENCODE_PORT_ENV: str(opencode_port(cfg.get("components") or {})),
+            **(c.get("env") or {})}
+
+
+def kit_rojo_port(game_dir: str) -> int:
+    """A Roblox kit game's game.toml [ports] rojo ([game] kit_version set), else 0 (AU and
+    any game without the kit's game.toml)."""
+    try:
+        import tomllib
+        with open(os.path.join(game_dir or "", "game.toml"), "rb") as f:
+            d = tomllib.load(f)
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(d, dict) or not (d.get("game") or {}).get("kit_version"):
+        return 0
+    port = (d.get("ports") or {}).get("rojo")
+    return port if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536 \
+        else 0
+
+
 def build(cfg: dict) -> dict[str, Spec]:
     cl, ws, comps = cfg["client"], cfg["workspace"], cfg["components"]
     state = expand(cl["state_dir"])
@@ -208,7 +435,7 @@ def build(cfg: dict) -> dict[str, Spec]:
     k = comps["kilo"]
     kilo = find_binary(k.get("path", ""), ["kilo", "kilo.cmd"],
                        ["~/AppData/Roaming/npm/kilo.cmd", "~/.npm-global/bin/kilo"])
-    port = int(k.get("port") or 4096)
+    port = kilo_port(comps)
     out["kilo"] = Spec("kilo", "Kilo server",
                        [kilo, "serve", "--hostname", str(k.get("hostname") or "127.0.0.1"), "--port", str(port),
                         *k["args"]],
@@ -222,7 +449,7 @@ def build(cfg: dict) -> dict[str, Spec]:
     if o:                       # always built (the manager tracks every component); `enabled` runs it
         from foundry_automation.agent_backends import OPENCODE
         oc = find_binary(o.get("path", ""), list(OPENCODE.binaries), list(OPENCODE.npm_fallbacks))
-        oport = int(o.get("port") or OPENCODE.default_port)
+        oport = opencode_port(comps)
         ocwd = expand(o.get("cwd") or "") or game
         out["opencode"] = Spec(
             "opencode", "OpenCode server",
@@ -237,11 +464,14 @@ def build(cfg: dict) -> dict[str, Spec]:
 
     c = comps["coordinator"]
     me = self_argv()
+    # B1: a frozen manager runs the coordinator and the supervisor from the deploy venv
+    stack = stack_argv(cfg)
+    mpy = manager_python(cfg)
     out["coordinator"] = Spec(
         "coordinator", "Coordinator",
-        [*me, "coordinator", "--state", state, "--profiles", profiles, "run", "--poll",
+        [*stack, "coordinator", "--state", state, "--profiles", profiles, "run", "--poll",
          str(c.get("poll_seconds") or 3), "--control", "--telemetry", *c["args"]],
-        cwd=deploy or profiles, env=c.get("env") or {}, secrets=c.get("secrets") or [],
+        cwd=deploy or profiles, env=coordinator_env(cfg), secrets=c.get("secrets") or [],
         health=lambda: _hb_health(state), safe_restart=bool(c.get("safe_restart", True)),
         owner_pid=lambda: heartbeat_pid(state),
         after=c.get("after") or [],
@@ -252,9 +482,9 @@ def build(cfg: dict) -> dict[str, Spec]:
     restart_coord = " ".join(_q(x) for x in [*me, "restart", "coordinator", "--wait"])
     out["supervisor"] = Spec(
         "supervisor", "Upgrade supervisor",
-        [*me, "supervisor", "--state", state, "--repo", deploy, "--profiles", profiles,
+        [*stack, "supervisor", "--state", state, "--repo", deploy, "--profiles", profiles,
          "--coordinator-cmd", restart_coord,
-         *([] if getattr(sys, "frozen", False) else ["--python", sys.executable]),
+         *(["--python", mpy] if mpy else [] if frozen() else ["--python", sys.executable]),
          "--loop", *s["args"]],
         cwd=deploy, env=s.get("env") or {}, secrets=s.get("secrets") or [],
         after=s.get("after") or [],
@@ -263,16 +493,31 @@ def build(cfg: dict) -> dict[str, Spec]:
         health=lambda: supervisor_health(state), owner_pid=lambda: supervisor_loop_pid(state),
         problem="" if deploy and os.path.isdir(os.path.join(deploy, ".git")) else
         "the upgrade supervisor needs a git release checkout (workspace.deploy)")
+    lib = library_env()
+    if lib:
+        # the venv's python (B1) must not load the bundle's libraries: the original path
+        for n in ("coordinator", "supervisor", "kilo", "opencode"):
+            if n in out:
+                out[n].env = {**lib, **(out[n].env or {})}
 
     r = comps["rojo"]
-    rojo = find_binary(r.get("path", ""), ["rojo"], ["~/.rokit/bin/rojo.exe", "~/.rokit/bin/rojo",
-                                                     "~/.aftman/bin/rojo.exe", "~/.aftman/bin/rojo"])
+    # v0.181.353 (D62): with ROKIT_ROOT set (a Windows slot's lanes account: its Rokit home
+    # outside the profile) its bin is looked in before ~/.rokit/bin; without it, as before
+    rr = os.environ.get("ROKIT_ROOT", "")
+    rokit_home = [os.path.join(rr, "bin", "rojo.exe"), os.path.join(rr, "bin", "rojo")] if rr else []
+    rojo = find_binary(r.get("path", ""), ["rojo"], rokit_home + [
+        "~/.rokit/bin/rojo.exe", "~/.rokit/bin/rojo", "~/.aftman/bin/rojo.exe", "~/.aftman/bin/rojo"])
     rport = int(r.get("port") or 34872)
     project = expand(r.get("project") or "") or game
+    if rport == 34872:
+        # v0.181.340 (gap audit): a kit game serves on its game.toml [ports] rojo, which the
+        # coordinator's Rojo check reads; a port someone set stays
+        rport = kit_rojo_port(project) or rport
     out["rojo"] = Spec("rojo", "Rojo", [rojo, "serve", "--port", str(rport), *r["args"]],
                        cwd=project, env=r.get("env") or {}, secrets=r.get("secrets") or [],
                        health=lambda: rojo_health(rport), port=rport,
                        owner_pid=lambda: port_owner_pid(rport),
+                       port_guard=lambda own=None: rojo_port_check(rport, own),
                        problem="" if rojo else "rojo was not found; set its path in Settings")
 
     labels = {"blender": "Blender (blender-mcp add-on)", "acestep-music": "ACE-Step music",
@@ -360,11 +605,55 @@ def _hb_health(state: str) -> tuple[bool, str]:
     return age < 90, f"heartbeat {int(age)} s ago" + (f"; busy: {busy}" if busy else "")
 
 
+HEARTBEAT_FRESH_S = 600.0        # as the command line's own guard: an older one says nothing
+
+
+def _plain_version(v) -> str:
+    return str(v or "").strip().lstrip("vV")
+
+
+def heartbeat_version(state_dir: str) -> str:
+    """The Foundry release the running coordinator wrote into its heartbeat ('' when there is
+    no heartbeat, it names none, it is older than HEARTBEAT_FRESH_S, or its process has
+    ended)."""
+    p = Path(expand(state_dir)) / "coordinator.heartbeat"
+    try:
+        hb = json.loads(_plat.read_shared(str(p)))
+        if not isinstance(hb, dict) or \
+                time.time() - float(hb.get("ts") or 0) >= HEARTBEAT_FRESH_S:
+            return ""
+        pid = int(hb.get("pid") or 0)
+    except (OSError, ValueError, TypeError):
+        return ""
+    if not pid or not pid_alive(pid):
+        return ""
+    v = hb.get("release") or hb.get("version")
+    return _plain_version(v) if isinstance(v, str) else ""
+
+
+def other_version(cfg: dict) -> dict:
+    """v0.181.391: the coordinator that runs is another release than the tree it starts from
+    holds now (the client took up a coordinator that was running already, after the checkout
+    moved). {} when they are the same or one of them cannot be told."""
+    state = str((cfg.get("client") or {}).get("state_dir") or "")
+    if not state:
+        return {}
+    try:
+        running, checkout = heartbeat_version(state), _plain_version(launch_version(cfg))
+    except Exception:                                             # noqa: BLE001
+        return {}
+    if not running or not checkout or running == checkout:
+        return {}
+    return {"running": running, "checkout": checkout,
+            "text": f"It runs v{running}; the checkout it starts from holds v{checkout}. "
+                    "That code runs only after a restart."}
+
+
 def _heartbeat_busy(state_dir: str) -> str:
     """The long step the coordinator's keep-alive beat names ("verify au/GF-GATE1, 4 min")."""
     p = Path(expand(state_dir)) / "coordinator.heartbeat"
     try:
-        hb = json.loads(p.read_text(encoding="utf-8"))
+        hb = json.loads(_plat.read_shared(str(p)))
     except (OSError, ValueError):
         return ""
     if not isinstance(hb, dict):
@@ -381,7 +670,7 @@ def _heartbeat_raw_pid(state_dir: str) -> Optional[int]:
     """The pid written in the coordinator's heartbeat, alive or not."""
     p = Path(expand(state_dir)) / "coordinator.heartbeat"
     try:
-        return int(json.loads(p.read_text(encoding="utf-8")).get("pid") or 0) or None
+        return int(json.loads(_plat.read_shared(str(p))).get("pid") or 0) or None
     except (OSError, ValueError, TypeError, AttributeError):
         return None
 
@@ -434,15 +723,39 @@ def opencode_health(port: int) -> tuple:
     if code == 200:
         return True, f"port {port}, OpenCode {(body or {}).get('version') or '2.x'}"
     if code in (401, 403):
+        kilo = _kilo_on_port(port)
+        if kilo:
+            return False, kilo
         return False, f"port {port} is open but rejects the OpenCode server password (HTTP {code})"
     code1, body1, err1 = get_json(f"http://127.0.0.1:{port}/global/health", auth, 3)
     if code1 == 200:
         return True, f"port {port}, OpenCode {(body1 or {}).get('version') or '1.x'}"
     if code1 in (401, 403):
+        kilo = _kilo_on_port(port)
+        if kilo:
+            return False, kilo
         return False, f"port {port} is open but rejects the OpenCode server password (HTTP {code1})"
     if code == 0 and code1 == 0:
         return False, f"port {port} is open but OpenCode does not answer ({err or err1})"
     return False, f"port {port} is open but /api/info returned HTTP {code} and /global/health "                   f"HTTP {code1}"
+
+
+def _kilo_on_port(port: int) -> str:
+    """v0.181.298: '' unless a Kilo server answers on `port` (with Kilo's password, user
+    kilo); then why the OpenCode server cannot have it. `kilo daemon` / `kilo console` with
+    --port 0 take the first free port of 4097-4116; 4097 was OpenCode's default until
+    v0.181.303 (now 4120) and is still the port of setups made before."""
+    try:
+        auth = basic_auth(kilo_password(), username="kilo")
+    except Exception:                                            # noqa: BLE001
+        return ""
+    code, body, _ = get_json(f"http://127.0.0.1:{port}/global/health", auth, 3)
+    if code != 200:
+        return ""
+    ver = (body or {}).get("version") if isinstance(body, dict) else ""
+    return (f"port {port} is taken by a Kilo server{f' {ver}' if ver else ''}, not OpenCode "
+            f"(a Kilo daemon, Kilo console or the VS Code extension started with --port 0 scans "
+            f"4097-4116): stop it, or give the OpenCode server another port in Settings")
 
 
 def kilo_health(port: int) -> tuple:
@@ -482,6 +795,116 @@ def rojo_health(port: int) -> tuple:
     return False, f"port {port} is open but /api/rojo returned HTTP {code or err}"
 
 
+_GONE = object()        # v0.181.354 (C354-3): _proc_words' answer for a process that has ended
+
+
+def _proc_words(ps, pid: int) -> tuple:
+    """(name, user or None) of a process; user None when this account cannot read its owner.
+    v0.181.354 (D62, C354-3): (_GONE, None) when the process has ended (psutil.NoSuchProcess,
+    also when it ends between the reads): a listener that just went is not another account's."""
+    nsp = getattr(ps, "NoSuchProcess", None)
+    gone = (lambda e: isinstance(nsp, type) and isinstance(e, nsp))
+    try:
+        proc = ps.Process(pid)
+    except Exception as e:                                       # noqa: BLE001 (gone, denied)
+        return (_GONE, None) if gone(e) else ("?", None)
+    try:
+        name = str(proc.name() or "?")
+    except Exception as e:                                       # noqa: BLE001
+        if gone(e):
+            return _GONE, None
+        name = "?"
+    try:
+        user = str(proc.username() or "") or None
+    except Exception as e:                                       # noqa: BLE001 (AccessDenied)
+        if gone(e):
+            return _GONE, None
+        user = None
+    return name, user
+
+
+def rojo_port_check(port: int, own_pid: Optional[int] = None, ps=None,
+                    sleep: Callable[[float], None] = time.sleep, _retry: bool = True) -> tuple:
+    """v0.181.354 (D62, D65/B-12): who listens on Rojo's port, on any address (127.0.0.1, ::1,
+    0.0.0.0: Studio's plugin asks for localhost). Rojo has no sign-in, so a process of another
+    account listening there would serve its own tree into the owner's Studio (and read what the
+    plugin sends). Returns (verdict, detail):
+    - ("free", "") nobody listens (yet);
+    - ("ours", "") every listener is own_pid or one of its children (a Rokit shim starts the
+      real rojo as its child);
+    - ("account", detail) a listener of this account that is not own_pid's (before a start,
+      own_pid None: a Rojo started outside the client, adopted as before);
+    - ("other", detail) a listener of another account, or one whose owner this account cannot
+      read (SYSTEM, an elevated process): never adopted, and ours is stopped beside it;
+    - ("unknown", detail) psutil is missing or the listeners could not be read: the caller
+      warns and goes on (a workstation or a Linux setup is never blocked by this check).
+    detail names the pid, the process name and its account.
+    v0.181.354 (C354-3): a listener whose process has ended by the time it is read (a Rojo that
+    just restarted) makes the whole check run once more after a short pause; on that second
+    read a listener whose process has ended is gone (left out). When every listener left on the
+    second read has ended, the verdict is "unknown" (warned, never a refusal)."""
+    if ps is None:
+        try:
+            import psutil as ps
+        except ImportError:
+            return "unknown", ("psutil is not installed, so who listens on Rojo's port "
+                               f"{port} is not checked")
+    try:
+        listen = getattr(ps, "CONN_LISTEN", "LISTEN")
+        pids = sorted({c.pid for c in ps.net_connections(kind="tcp")
+                       if c.status == listen and c.laddr and c.laddr.port == port},
+                      key=lambda x: (x is None, x or 0))
+    except Exception as e:                                       # noqa: BLE001 (AccessDenied)
+        return "unknown", f"the listeners on port {port} could not be read ({type(e).__name__})"
+    if not pids:
+        return "free", ""
+    if None in pids:
+        return "unknown", (f"a listener on port {port} belongs to a process this account "
+                           "cannot see")
+    ours = set()
+    if own_pid:
+        ours.add(int(own_pid))
+        try:
+            ours |= {c.pid for c in ps.Process(int(own_pid)).children(recursive=True)}
+        except Exception:                                        # noqa: BLE001 (it ended)
+            pass
+    try:
+        me = str(ps.Process().username() or "")
+    except Exception:                                            # noqa: BLE001
+        me = ""
+    if not me:
+        return "unknown", "this account's own name could not be read"
+    mine, ended, live = [], [], 0
+    for pid in pids:
+        if pid in ours:
+            live += 1
+            continue
+        name, user = _proc_words(ps, pid)
+        if name is _GONE:
+            if _retry:                                           # it may have just restarted
+                sleep(0.5)
+                return _ROJO_PORT_CHECK(port, own_pid, ps=ps, sleep=sleep, _retry=False)
+            ended.append(pid)
+            continue
+        live += 1
+        if user is None or user.lower() != me.lower():
+            who = (f"of the account {user}" if user else
+                   "of another account (its owner cannot be read by this account)")
+            return "other", f"pid {pid} ({name[:60]}) {who}"[:200]
+        mine.append(f"pid {pid} ({name[:60]}) of this account")
+    if not live:
+        return "unknown", (f"the listener(s) on port {port} (pid "
+                           f"{', '.join(str(p) for p in ended[:5])}) ended while they were "
+                           "read")[:200]
+    if mine:
+        return "account", ", ".join(mine)[:200]
+    return "ours", ""
+
+
+# the retry calls the real check, never a stand-in a test put in the module's name
+_ROJO_PORT_CHECK = rojo_port_check
+
+
 def _rojo_msgpack(port: int) -> dict:
     try:
         import urllib.request
@@ -518,6 +941,73 @@ def kilo_config_path(cfg: dict, project: str = "") -> str:
     ws = project_workspace(cfg, project)
     return expand(ws.get("kilo_config") or "") or (
         os.path.join(expand(ws["game"]), "kilo.jsonc") if ws.get("game") else "")
+
+
+_ENV_REF = re.compile(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+# what the coordinator and the training import read when a profile names no variable
+_COORDINATOR_KEYS = ("FOUNDRY_COORDINATOR_KEY", "FOUNDRY_TRAINING_KEY", "KILO_SERVER_PASSWORD",
+                     "OPENCODE_SERVER_PASSWORD")
+# an entry of the media adapter in a Kilo or OpenCode config: it reads FOUNDRY_KEY from the
+# environment it inherits, so no {env:...} names it
+ADAPTER_MARKERS = ("foundry_media_mcp", "foundry-media")
+
+
+def keys_from_the_user(cfg: dict, name: str) -> set:
+    """The keys a component may still take from this user's own variables, by name, beside the
+    secrets it declares (v0.181.398). Never the Owner agent's, which is for a program the owner
+    starts.
+
+    Kilo and OpenCode: their own (KILO_..., OPENCODE_...), those their config files name as
+    {env:NAME}, in the projects and in the user's own folder, and FOUNDRY_KEY when one of these
+    files has the media adapter. The coordinator and the upgrade supervisor: those the
+    coordinator declares, those the project profiles name, and its defaults."""
+    from foundry_automation import owner_agent as OA
+    comps = cfg.get("components") or {}
+    if name in ("coordinator", "supervisor"):
+        out = {*_COORDINATOR_KEYS, *((comps.get("coordinator") or {}).get("secrets") or [])}
+        root = expand((cfg.get("workspace") or {}).get("profiles") or "")
+        for f in (sorted(Path(root).glob("*/project.toml")) if root else []):
+            out |= KEYS.named(_toml(f))
+        return KEYS.but(out, OA.KEY_ENV)
+    if name not in ("kilo", "opencode"):
+        return set()
+    env = {**os.environ, **((comps.get(name) or {}).get("env") or {})}
+    files = [OA.config_dir(name, env) / f for f in OA.FILES[name]]
+    pre = name.upper()
+    if env.get(f"{pre}_CONFIG"):
+        files.append(Path(expand(env[f"{pre}_CONFIG"])))
+    if env.get(f"{pre}_CONFIG_DIR"):
+        files += [Path(expand(env[f"{pre}_CONFIG_DIR"])) / f for f in OA.FILES[name]]
+    for pid in ["", *((cfg.get("workspace") or {}).get("projects") or {})]:
+        try:
+            kilo = kilo_config_path(cfg, pid)
+        except Exception:                                         # noqa: BLE001
+            continue
+        if kilo:
+            here = Path(kilo).parent
+            files += [Path(kilo)] + [d / f for d in (here, here / f".{name}") for f in OA.FILES[name]]
+    out = {k for k in os.environ if k.upper().startswith(name.upper() + "_")}
+    texts = [str(env.get(f"{pre}_CONFIG_CONTENT") or "")]
+    for f in files:
+        try:
+            texts.append(f.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+    for text in texts:
+        out |= set(_ENV_REF.findall(text))
+        if any(m in text.lower() for m in ADAPTER_MARKERS):
+            out.add("FOUNDRY_KEY")
+    return KEYS.but(out, OA.KEY_ENV)
+
+
+def _toml(f: Path) -> dict:
+    import tomllib
+    try:
+        return tomllib.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def _q(x: str) -> str:

@@ -51,7 +51,9 @@ def test_the_worker_builds_one_example_per_conversation(tmp_path):
     assert status["state"] == "done" and status["records"] == 5 and status["through"] == 5
     ds = status["dataset"]
     assert ds["conversations"] == 3 and sum(ds["examples"].values()) == 3     # s1 once (its longest call), s2, s3
-    out = tmp_path / "training" / "datasets" / "router" / "all-sessions"
+    # v0.181.297: a dated version, named by LATEST
+    out = training_prep.latest_dir(tmp_path / "training" / "datasets" / "router" / "all-sessions")
+    assert out.name == time.strftime("%Y-%m-%d", time.gmtime()) and ds["version"] == out.name
     assert {f.name for f in out.iterdir()} >= {"train.jsonl", "validation.jsonl", "manifest.json", "README.md"}
     lines = [json.loads(x) for n in ("train.jsonl", "validation.jsonl")
              for x in (out / n).read_text(encoding="utf-8").splitlines() if x.strip()]
@@ -111,9 +113,13 @@ def test_when_it_is_due_and_what_the_page_gets(tmp_path):
     assert s["run"]["state"] == "stopped" and "continues" in s["run"]["error"] and training_prep.due(svc) is True
 
 
-def test_the_router_starts_a_separate_process(tmp_path):
+def test_the_router_starts_a_separate_process(tmp_path, monkeypatch):
     st = _capture(tmp_path)
     svc = _svc(tmp_path, st)
+    # v0.181.326: this stand-in has no users table (a real router with none leaves nothing out;
+    # one that cannot read it refuses the build, test_training_usage_v326)
+    monkeypatch.setattr(training_prep, "leave_out",
+                        lambda svc: {"users": [], "projects": [], "clients": []})
     training_prep.start(svc)
     p = training_prep._proc["p"]
     assert p is not None and "foundry_router.training_prep_worker" in p.args
@@ -207,11 +213,11 @@ def test_routes_and_page():
     from foundry_router.ui import routes
     src = inspect.getsource(routes)
     for needle in ('@router.post("/admin/api/training/prep")', '@router.get("/admin/api/training/prep/file/{name}")',
-                   '@router.post("/admin/api/training/capture/sweep")', '"prep": await asyncio.to_thread(training_prep.status, svc)',
+                   '@router.post("/admin/api/training/capture/sweep")', '"prep": await asyncio.to_thread(training_prep.page, svc)',
                    '("prep_hours", 0, 8760)'):
         assert needle in src, needle
     msrc = inspect.getsource(main)
-    assert "training_prep.due(self)" in msrc and "sweep_due(int(tc.blob_sweep_days or 0))" in msrc
+    assert "training_prep.plan, self" in msrc and "sweep_due(int(tc.blob_sweep_days or 0))" in msrc
     html = (Path(routes.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
     for fid in ("prep-hours", "prep-max", "prep-unbound", "prep-save", "prep-run", "sweep-days", "sweep-save", "sweep-run"):
         assert f'id="{fid}"' in html, fid

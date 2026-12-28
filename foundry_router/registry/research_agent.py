@@ -490,14 +490,24 @@ class ResearchAgent:
         # this sweep AND the worker/brain tool paths uniformly (set them on the
         # search server's MCP config: pace_seconds / rate_limit_*).
         from .. import request_context
+        self._not_admin_tool(ref.tool)
         return await request_context.mcp_attributed(
             self.mcp.call_tool(ref.server, ref.tool, {ref.query_param: query}), "research")
+
+    @staticmethod
+    def _not_admin_tool(tool: str) -> None:
+        """v0.181.371: a gateway's own admin tools (they start programs) are no search tool."""
+        from ..tools.sync import is_gateway_admin_tool
+        if is_gateway_admin_tool(tool):
+            raise RuntimeError(f"{tool} is a gateway admin tool and cannot be the research's "
+                               "search or fetch tool")
 
     async def _fetch(self, url: str) -> str:
         ref = self.cfg.fetch
         if not ref.server or not ref.tool:
             raise RuntimeError("no fetch MCP tool configured")
         from .. import request_context
+        self._not_admin_tool(ref.tool)
         return await request_context.mcp_attributed(
             self.mcp.call_tool(ref.server, ref.tool, {ref.url_param: url}), "research")
 

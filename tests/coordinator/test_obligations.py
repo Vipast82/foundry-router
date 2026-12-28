@@ -685,3 +685,27 @@ def test_visual_fix_rounds_bring_their_own_attempt_and_review_room(store):
     assert ob.effective_limits(P, t9)["review_calls"]["max"] == 20      # capped at 8 rounds
     assert ob.effective_limits(project(limits={"max_review_calls": 4}), t)[
         "review_calls"]["max"] == 4                                       # no visual_rounds_max
+
+
+def test_evidence_is_read_outside_the_write_lock_and_a_row_changed_meanwhile_is_kept(store):
+    """v0.181.372 (12/C3): git reads ran inside BEGIN IMMEDIATE, so every other writer waited
+    on a slow disk. Now they run first; a row someone changed meanwhile is not overwritten."""
+    depths, hit = [], {}
+
+    class LockWS(FakeWS):
+        def blob_at(self, rev, path):
+            depths.append(getattr(store, "_depth", 0))
+            if path.endswith("gallery_desktop.png") and not hit:     # an operator acts meanwhile
+                hit[1] = True
+                store.x("UPDATE obligations SET status='waived', updated_ts=? WHERE "
+                        "obligation_id='cap-gallery_desktop'", (999.0,))
+            return super().blob_at(rev, path)
+    ws = LockWS(trees={"h1": {"docs/evidence/UI-01/gallery_desktop.png": "b-old"},
+                       "h2": {"docs/evidence/UI-01/gallery_desktop.png": "b-new"}})
+    ob, P = Obligations(store), project(ws=ws)
+    t = task_row(store)
+    ob.seed(P, spec())
+    r = ob.evaluate(P, t, "h2", {"au.gate": GATE_PASS}, [])
+    assert depths and set(depths) == {0}
+    assert "gate" in r["verified"] and "cap-gallery_desktop" not in r["verified"]
+    assert ob.get("game", "UI-01", "cap-gallery_desktop")["status"] == "waived"

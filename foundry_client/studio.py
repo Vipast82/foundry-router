@@ -43,7 +43,6 @@ import calendar
 import json
 import os
 import re
-import sys
 import threading
 import time
 import uuid
@@ -56,6 +55,11 @@ CLOSE_WAIT_S = 60
 OPEN_WAIT_S = 240
 SETTLE_S = 30
 REUSE_S = 300                 # a reopen that succeeded this recently answers the next request
+# v0.181.345 (D49 W2): a slot's reopen (the gate asks through the Studio MCP relay) may end
+# Studio when it asks to save: a slot's place content comes from the game's commit, as the
+# Linux slot's studio-reopen kills Studio. Its auto-recovery copies go too (they would ask
+# to be restored at the next open).
+AUTORECOVERY_GLOB = "*_AutoRecovery_*.rbxl"
 UPDATE_WAIT_S = 900           # how long a job waits for a running Studio update
 # %LOCALAPPDATA%/Roblox/logs/0.748.0.7481526_20261118T035745Z_Studio_9151C_last.log
 _LOG_RE = re.compile(r"^(\d+\.\d+\.\d+\.\d+)_(\d{8}T\d{6})Z_Studio_")
@@ -93,7 +97,15 @@ DEFAULTS = {
     "max_per_hour": 2,
     # 2026-10-30 Victor: "make Rojo automatically connect and sync so it doesn't ask"
     "rojo_auto_sync": True,
+    # v0.181.344 (D58): mcp_relay.py; off by default
+    "mcp_relay": False,
+    "mcp_relay_port": 0,
+    "mcp_relay_file": "",
+    # v0.181.345: one more account that may read the relay file (an account SID)
+    "mcp_relay_reader": "",
 }
+# v0.181.354 (D62, B-06): what a reopen reads from client.toml on disk (reopen_settings)
+PLACE_KEYS = ("place_id", "universe_id", "never_place_ids")
 
 # Rojo plugin settings (rojo-rbx/rojo v7.7.1 plugin/src/App/init.lua): autoReconnect
 # connects on place open when that place synced before (priorEndpoints[placeId]) and
@@ -139,9 +151,59 @@ def apply_rojo_auto_sync(never_place_ids=(), base: Optional[str] = None) -> list
     return changed
 
 
+def autorecovery_dirs() -> list[Path]:
+    """Where Studio keeps its auto-recovery copies on Windows (both places Studio has used)."""
+    out = []
+    la, home = os.environ.get("LOCALAPPDATA") or "", os.path.expanduser("~")
+    if os.path.isabs(la):
+        out.append(Path(la) / "Roblox" / "RobloxStudio" / "AutoSaves")
+    if os.path.isabs(home):
+        out.append(Path(home) / "Documents" / "ROBLOX" / "AutoSaves")
+    return out
+
+
+def clear_autorecovery(dirs: Optional[list] = None) -> list[str]:
+    """Remove Studio's auto-recovery copies (a slot's forced reopen); the files removed."""
+    gone = []
+    for d in (autorecovery_dirs() if dirs is None else dirs):
+        try:
+            found = sorted(Path(d).glob(AUTORECOVERY_GLOB))
+        except OSError:
+            continue
+        for f in found:
+            try:
+                f.unlink()
+                gone.append(str(f))
+            except OSError:
+                pass
+    return gone
+
+
+def clean_overrides(o) -> dict:
+    """v0.181.345: the place a slot's reopen opens, as the gate sent it (the slot's router
+    settings): place_id / universe_id (whole numbers above 0) and never_place_ids (at most 50);
+    anything else is left out, so the client's own settings apply. v0.181.354 (D62, B-06): a
+    place or universe other than the client's own is refused by the job (_reopen), and the
+    relay sends none (it checks the request against the client's settings itself)."""
+    out = {}
+    if not isinstance(o, dict):
+        return out
+    for k in ("place_id", "universe_id"):
+        v = o.get(k)
+        if type(v) is int and 0 < v < 2 ** 53:
+            out[k] = v
+    nv = o.get("never_place_ids")
+    if isinstance(nv, list) and len(nv) <= 50 and all(type(x) is int and 0 < x < 2 ** 53
+                                                      for x in nv):
+        out["never_place_ids"] = list(nv)
+    return out
+
+
 def validate(st: dict) -> list[str]:
     errs = []
-    for k in ("auto_reopen", "rojo_auto_sync"):
+    st = {**{k: DEFAULTS[k] for k in ("mcp_relay", "mcp_relay_port", "mcp_relay_file",
+                                      "mcp_relay_reader")}, **st}
+    for k in ("auto_reopen", "rojo_auto_sync", "mcp_relay"):
         if not isinstance(st.get(k), bool):
             errs.append(f"studio.{k} must be true or false")
     for k in ("place_id", "universe_id", "idle_minutes", "max_wait_minutes", "max_per_hour"):
@@ -150,6 +212,15 @@ def validate(st: dict) -> list[str]:
             errs.append(f"studio.{k} must be a whole number, 0 or more")
     if not isinstance(st.get("title_match"), str):
         errs.append("studio.title_match must be text")
+    rp = st.get("mcp_relay_port")
+    if isinstance(rp, bool) or not isinstance(rp, int) or not 0 <= rp <= 65535:
+        errs.append("studio.mcp_relay_port must be a port number (0 = a free port)")
+    if not isinstance(st.get("mcp_relay_file"), str) or "\x00" in str(st.get("mcp_relay_file")):
+        errs.append("studio.mcp_relay_file must be text (a file path)")
+    rd = st.get("mcp_relay_reader")
+    if not isinstance(rd, str) or (rd.strip() and not re.fullmatch(
+            r"S-1-5-21-\d{1,10}-\d{1,10}-\d{1,10}-\d{1,10}", rd.strip())):
+        errs.append("studio.mcp_relay_reader must be empty or an account SID (S-1-5-21-...)")
     nv = st.get("never_place_ids")
     if not (isinstance(nv, list) and all(isinstance(x, int) and not isinstance(x, bool)
                                          for x in nv)):
@@ -159,7 +230,7 @@ def validate(st: dict) -> list[str]:
             errs.append("studio.place_id and studio.universe_id are required for auto_reopen")
         if len(str(st.get("title_match") or "").strip()) < 3:
             errs.append("studio.title_match (e.g. \"[TEST]\") is required for auto_reopen")
-        if st.get("place_id") in (nv or []):
+        if isinstance(nv, list) and st.get("place_id") in nv:
             errs.append("studio.place_id is listed in studio.never_place_ids")
     return errs
 
@@ -244,6 +315,15 @@ class WinBackend:
     def launch(self, uri: str) -> None:
         os.startfile(uri)                                          # the roblox-studio: handler
 
+    def kill(self, pid: int) -> None:
+        """v0.181.345: end Studio and its children (a slot's forced reopen only)."""
+        import subprocess
+        exe = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32",
+                           "taskkill.exe")
+        subprocess.run([exe, "/PID", str(int(pid)), "/T", "/F"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+                       creationflags=_plat.no_window_flags())
+
     def updating(self) -> str:
         """'' or the Studio installer that is running ("RobloxStudioInstaller.exe pid 1234"):
         Studio is being updated. Needs psutil; without it the answer is always ''."""
@@ -272,8 +352,16 @@ class StudioReopen:
                  alert: Callable[[str, str], None] = lambda key, text: None,
                  clock: Callable[[], float] = time.time,
                  sleep: Callable[[float], None] = time.sleep,
-                 plugin_settings_dir: Optional[str] = None):
+                 plugin_settings_dir: Optional[str] = None,
+                 read_place: Optional[Callable[[], dict]] = None,
+                 log: Callable[[str], None] = lambda text: None):
         self.plugin_settings_dir = plugin_settings_dir
+        # v0.181.354 (D62, B-06): the [studio] table of client.toml as it is on disk now
+        # (account-setup rewrites the file at a reseed; the running client never reloads it)
+        self.read_place = read_place
+        self.log = log
+        self._place_note = ""
+        self.autorecovery_dirs: Optional[list] = None    # None = autorecovery_dirs() (tests set it)
         self.get_settings = get_settings
         self.state_dir = state_dir
         self.backend_factory = backend_factory
@@ -288,6 +376,32 @@ class StudioReopen:
     def settings(self) -> dict:
         st = dict(DEFAULTS)
         st.update(self.get_settings() or {})
+        return st
+
+    def reopen_settings(self) -> dict:
+        """v0.181.354 (D62, B-06): settings() with the place, universe and never-open list
+        read from client.toml on disk at each call (read_place): account-setup.ps1 -PlaceOnly
+        rewrites them at every reseed and the running client keeps its old copy in memory.
+        Only when the file cannot be read are the in-memory values used, and the client's log
+        says so (once per reason)."""
+        st = self.settings()
+        if self.read_place is None:
+            return st
+        try:
+            disk = self.read_place()
+            if not isinstance(disk, dict):
+                raise ValueError("its [studio] is not a table")
+        except Exception as e:                                    # noqa: BLE001
+            why = f"{type(e).__name__}: {e}"[:200]
+            text = (f"Studio reopen: the place in client.toml could not be read ({why}); the "
+                    "settings the client started with (or last saved) are used")
+            if text != self._place_note:
+                self._place_note = text
+                self.log(text)
+            return st
+        self._place_note = ""
+        for k in PLACE_KEYS:
+            st[k] = disk.get(k, DEFAULTS[k])
         return st
 
     def _history_path(self) -> Path:
@@ -312,12 +426,22 @@ class StudioReopen:
 
     # -- jobs
 
-    def start(self, task: str = "", dry_run: bool = False, wait: bool = False) -> dict:
+    def start(self, task: str = "", dry_run: bool = False, wait: bool = False,
+              overrides: Optional[dict] = None, force: bool = False) -> dict:
         """Start a reopen job; {"job": id, "state": ...}. Guards that fail before any
-        action make the job fail at once with the reason."""
+        action make the job fail at once with the reason. v0.181.345 (a slot, through the
+        Studio MCP relay): `overrides` names the place (clean_overrides), and `force` ends
+        Studio when it does not close (it asks to save) and never answers from a reopen that
+        is already done (the gate may have restarted Rojo since)."""
+        overrides = clean_overrides(overrides)
         if not dry_run:
             with self.lock:
-                cur = self._reusable()
+                cur = self._reusable(join_done=not force, force=force, overrides=overrides)
+                if cur is not None and "busy" in cur:
+                    other = cur["busy"]
+                    return {"job": "", "state": "failed", "steps": [], "result": (
+                        f"another Studio reopen is running (job {other['job']}, for "
+                        f"{other.get('task') or 'another task'}); try again when it has ended")}
                 if cur is not None:
                     # the request joins the reopen under way (or just made): a second job
                     # would close the window the first one opened
@@ -329,6 +453,10 @@ class StudioReopen:
         jid = "sr-" + uuid.uuid4().hex[:10]
         job = {"job": jid, "task": str(task)[:80], "dry_run": bool(dry_run), "state": "running",
                "steps": [], "result": "", "started": self.clock(), "ended": None}
+        if overrides:
+            job["overrides"] = overrides
+        if force:
+            job["force"] = True
         with self.lock:
             self.jobs[jid] = job
             for k in list(self.jobs)[:-50]:
@@ -345,16 +473,23 @@ class StudioReopen:
             j = self.jobs.get(jid)
             return json.loads(json.dumps(j)) if j else None
 
-    def _reusable(self) -> Optional[dict]:
-        """The real (not dry-run) job a new request joins: one still running, or one that
-        reopened the TEST place within REUSE_S. Called with the lock held."""
+    def _reusable(self, join_done: bool = True, force: bool = False,
+                  overrides: Optional[dict] = None) -> Optional[dict]:
+        """The real (not dry-run) job a new request joins: one still running, or (join_done)
+        one that reopened the TEST place within REUSE_S. v0.181.345: a forced request joins
+        only a forced job for the same place (an ordinary one cancels the save question, or
+        opens another place). Called with the lock held."""
         now = self.clock()
         for j in reversed(list(self.jobs.values())):
             if j.get("dry_run"):
                 continue
+            if force and (not j.get("force") or (j.get("overrides") or {}) != (overrides or {})):
+                if j["state"] == "running":
+                    return {"busy": j}          # never two reopens at once: the caller waits
+                continue
             if j["state"] == "running":
                 return j
-            if j["state"] == "done" and now - float(j.get("ended") or 0) < REUSE_S:
+            if join_done and j["state"] == "done" and now - float(j.get("ended") or 0) < REUSE_S:
                 return j
         return None
 
@@ -421,7 +556,24 @@ class StudioReopen:
             self.alert("studio_reopen", f"Studio auto-reopen did not finish: {result}")
 
     def _reopen(self, job: dict) -> tuple[str, str]:
-        st = self.settings()
+        # v0.181.354 (D62, B-06): the place as client.toml holds it now, as the relay checked it
+        own = self.reopen_settings()
+        # v0.181.354 (D62, B-06): an override may name only the client's own place (the relay
+        # checks it first: mcp_relay.reopen_place); another is refused here too, never opened
+        for k in ("place_id", "universe_id"):
+            v = (job.get("overrides") or {}).get(k)
+            if v is not None and v != own.get(k):
+                return "failed", (f"the request names {k} {v}, not this client's own "
+                                  f"({own.get(k)}): a reopen opens only the client's place")
+        st = {**own, **(job.get("overrides") or {})}
+        # v0.181.345: a request adds to the client's never-open places (LIVE), never replaces
+        # them: a place the client's own settings list is refused, whatever the request says
+        mine = own.get("never_place_ids", [])
+        if isinstance(mine, list):
+            st["never_place_ids"] = list(dict.fromkeys(list(mine) + list(
+                (job.get("overrides") or {}).get("never_place_ids") or [])))
+        else:
+            st["never_place_ids"] = mine    # not a list: validate refuses it (fails closed)
         errs = validate(st)
         if not st.get("auto_reopen") and not job["dry_run"]:
             return "failed", "studio.auto_reopen is off"
@@ -475,12 +627,30 @@ class StudioReopen:
                 dialogs = [x for x in be.windows() if x["pid"] == w["pid"]
                            and x["hwnd"] != w["hwnd"]]
                 if dialogs and self.clock() - t0 >= 2:
+                    if job.get("force"):
+                        self._step(job, f"Studio asked '{dialogs[0]['title'] or 'a question'}' "
+                                        f"(unsaved changes): a slot's place comes from the "
+                                        f"game's commit, so Studio is ended")
+                        break
                     for d in dialogs:
                         be.close(d["hwnd"])                     # cancel the question
                     return "failed", (f"Studio asked '{dialogs[0]['title'] or 'a question'}' "
                                       f"(unsaved changes?): cancelled, Studio left open")
+            if be.pid_alive(w["pid"]) and job.get("force") and callable(getattr(be, "kill", None)):
+                be.kill(w["pid"])
+                t1 = self.clock()
+                while be.pid_alive(w["pid"]) and self.clock() - t1 < CLOSE_WAIT_S:
+                    self.sleep(1)
+                if not be.pid_alive(w["pid"]):
+                    self._step(job, "Studio ended")
+                    gone = clear_autorecovery(getattr(self, "autorecovery_dirs", None))
+                    if gone:
+                        self._step(job, f"removed {len(gone)} auto-recovery cop"
+                                        f"{'y' if len(gone) == 1 else 'ies'}")
             if be.pid_alive(w["pid"]):
-                return "failed", f"Studio (pid {w['pid']}) did not close within {CLOSE_WAIT_S} s"
+                return "failed", (f"Studio (pid {w['pid']}) did not "
+                                  f"{'end' if job.get('force') else 'close'} within "
+                                  f"{CLOSE_WAIT_S} s")
             self._step(job, "Studio closed")
         if st.get("rojo_auto_sync"):
             # Studio is closed now, so its plugin settings can be written without being

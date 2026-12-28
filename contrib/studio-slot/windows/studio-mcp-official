@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# studio-mcp-official on a Windows slot (D58, v0.181.344): the official Studio MCP server, reached through
+# the Foundry Client's relay. The client runs in the Studio account's session and starts the
+# server there; this passes stdin and stdout through 127.0.0.1 (foundry_client/mcp_relay.py).
+# Kilo sessions on the coordinator start it over ssh (slots.kilo_mcp_overrides).
+# FOUNDRY_DIR: the Foundry checkout the coordinator keeps current; FOUNDRY_PY: its python;
+# FOUNDRY_MCP_RELAY_FILE: the relay file (default C:/Foundry/studio-slot/relay/mcp-relay.json).
+F="${FOUNDRY_DIR:-C:/Foundry/studio-slot/foundry}"
+PY="${FOUNDRY_PY:-C:/Foundry/venv/Scripts/python.exe}"
+# v0.181.351 (B-17): python never imports from the folder Kilo started this in (no current
+# folder on its path, -P, and it runs from the slot's folder; FOUNDRY_SLOT_ROOT moves it)
+export PYTHONPATH="$F" PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1
+cd "${FOUNDRY_SLOT_ROOT:-C:/Foundry/studio-slot}" 2>/dev/null || cd /
+# v0.181.352 (D64): its arguments go to the connector (--profile lane: the lanes' tool list)
+exec "$PY" -P -m foundry_client.mcp_relay connect official "$@"

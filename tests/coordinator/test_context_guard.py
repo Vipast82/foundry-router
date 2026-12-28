@@ -1,8 +1,9 @@
 """2026-10-27: GF-GATE1's session went 207k -> 230k tokens in one Studio call and died in
 Kilo's compaction ("Compaction exhausted"), losing two hours of uncommitted triage. The
 handoff ceiling only applied to an IDLE session. Now a BUSY implement session past the stop
-line (min(Red 90%, usable - 24k)) is stopped, asked to commit and report, then handed off
-to a fresh session without charging an attempt."""
+line (min(Red 90%, usable - 24k)) is asked to commit and report (stopped first until
+v0.181.415, test_finish_request_v415.py), then handed off to a fresh session without
+charging an attempt."""
 
 import json
 
@@ -20,25 +21,43 @@ NOT_DONE = "```coordinator-report\n" + json.dumps(
 
 class BusyKilo(FlakyKilo):
     """The first prompt keeps the session busy while its context grows; abort() ends
-    the turn like Kilo does (MessageAbortedError)."""
+    the turn like Kilo does (MessageAbortedError). A prompt sent while it works waits
+    until the running step has ended (`holds` polls; None = never) and is read by the
+    next step. Measured on Kilo 7.8.32 and OpenCode 2.3.2, also what an abort leaves of
+    a message that waits: Kilo calls it unanswered and runs nothing."""
 
-    def __init__(self, script, contexts):
+    def __init__(self, script, contexts, holds=1):
         super().__init__(script, down=False)
         self.contexts = list(contexts)
         self.ctx = 0
         self.aborts = []
+        self.holds = holds
+        self.sent = []                   # (session, was it working, persona, text)
+        self.log = {}                    # session -> its messages (role, text)
 
     def state(self, session_id, *, directory, since_ts):
         s = self.sessions.get(session_id)
         if s is not None and s.get("busy"):
             if self.contexts:
                 self.ctx = self.contexts.pop(0)
+            if s.get("queued") and self.holds is not None:
+                s["queued"] -= 1
+                if not s["queued"]:      # the step ended: the next one reads the message
+                    s["busy"], s["pending"] = False, True
+                    self.log[session_id].append(("assistant", ""))
             return SessionState(status="busy")
         return super().state(session_id, directory=directory, since_ts=since_ts)
 
     def prompt(self, session_id, text, *, directory, persona, agent):
-        super().prompt(session_id, text, directory=directory, persona=persona, agent=agent)
         s = self.sessions[session_id]
+        self.sent.append((session_id, bool(s.get("busy")), persona, text))
+        self.log.setdefault(session_id, []).append(("user", text))
+        if s.get("busy"):
+            s["prompts"].append(text)
+            s["queued"] = self.holds or 1
+            return
+        super().prompt(session_id, text, directory=directory, persona=persona, agent=agent)
+        self.log[session_id].append(("assistant", ""))
         if len(s["prompts"]) == 1 and not self.aborts and len(self.starts) == 1:
             s["busy"], s["pending"] = True, False
 
@@ -47,13 +66,16 @@ class BusyKilo(FlakyKilo):
         s = self.sessions[session_id]
         if s.get("busy"):
             s["busy"] = False
-            s["state"] = SessionState(status="error", error=json.dumps(
-                {"name": "MessageAbortedError", "data": {"message": "Aborted"}}))
+            s["state"] = SessionState(status="busy", unanswered=True) if s.pop("queued", 0) else \
+                SessionState(status="error", error=json.dumps(
+                    {"name": "MessageAbortedError", "data": {"message": "Aborted"}}))
         return True
 
     def transcript(self, session_id, *, directory):
-        return [{"info": {"role": "assistant", "tokens": {
-            "input": 500, "output": 90, "cache": {"read": self.ctx - 500, "write": 0}}}}]
+        return [{"info": {"role": role, **({"modelID": "the-model-it-runs-on", "tokens": {
+            "input": 500, "output": 90, "cache": {"read": self.ctx - 500, "write": 0}}}
+            if role == "assistant" else {})}, "parts": [{"type": "text", "text": text}]}
+            for role, text in self.log.get(session_id, [])]
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +99,7 @@ def test_a_busy_session_near_its_window_commits_and_hands_off_free(tmp_path):
 
     def script(ctx):
         n.append(ctx["prompt"])
-        if "The coordinator stopped your last step" in ctx["prompt"]:
+        if CW.ASK in ctx["prompt"]:
             return {"writes": {"src/a.txt": "half\n"}, "commit": "T1: wip triage rows 1-40",
                     "final": NOT_DONE}
         return good(ctx)
@@ -88,10 +110,10 @@ def test_a_busy_session_near_its_window_commits_and_hands_off_free(tmp_path):
         clock.advance(31)
     t = c.store.task("game", "T1")
     assert t["state"] == S.COMPLETE, (t["state"], t["next_action"])
-    assert len(k.aborts) == 1                             # stopped once, at 207k
+    assert not k.aborts                                   # asked once, at 207k
     [w] = events(c, "context_wrapup")
-    assert w["context"] == 207000 and w["threshold"] == 205376
-    wrap = [p for p in n if "The coordinator stopped your last step" in p]
+    assert w["context"] == 207000 and w["threshold"] == 205376 and w["asked"] is True
+    wrap = [p for p in n if CW.ASK in p]
     assert len(wrap) == 1 and "207,000 tokens of 229,376" in wrap[0]
     [h] = events(c, "context_handoff")
     assert "context wrap-up" in h["why"]
@@ -117,11 +139,16 @@ class TrimmedKilo(BusyKilo):
     guard note says the real history is 215k (2026-11-09 NW-1a)."""
 
     def transcript(self, session_id, *, directory):
-        return [{"info": {"role": "assistant", "tokens": {
-                    "input": 500, "output": 90, "cache": {"read": 124500, "write": 0}}},
-                 "parts": [{"type": "reasoning", "text": (
-                     "⚠️ context guard: ~215k tokens would overflow the 200k window "
-                     "— collapsed 46 older message(s) into a tool ledger → ~124k sent.")}]}]
+        rows = super().transcript(session_id, directory=directory) or [
+            {"info": {"role": "assistant", "tokens": {}}}]
+        for m in rows:
+            if m["info"]["role"] == "assistant":
+                m["info"]["tokens"] = {
+                    "input": 500, "output": 90, "cache": {"read": 124500, "write": 0}}
+                m["parts"] = [{"type": "reasoning", "text": (
+                    "⚠️ context guard: ~215k tokens would overflow the 200k window "
+                    "— collapsed 46 older message(s) into a tool ledger → ~124k sent.")}]
+        return rows
 
 
 def test_a_router_trimmed_session_is_handed_off_by_the_guard_note(tmp_path):
@@ -132,7 +159,7 @@ def test_a_router_trimmed_session_is_handed_off_by_the_guard_note(tmp_path):
 
     def script(ctx):
         n.append(ctx["prompt"])
-        if "The coordinator stopped your last step" in ctx["prompt"]:
+        if CW.ASK in ctx["prompt"]:
             return {"writes": {"src/a.txt": "half\n"}, "commit": "T1: wip",
                     "final": NOT_DONE}
         return good(ctx)
@@ -146,6 +173,6 @@ def test_a_router_trimmed_session_is_handed_off_by_the_guard_note(tmp_path):
     [w] = events(c, "context_wrapup")
     assert w["context"] == 215000
     # the wrap-up turn itself is not hard-stopped by the note (it commits the work)
-    assert len(k.aborts) == 1
+    assert not k.aborts
     assert not [e for e in events(c, "context_handoff") if "hard stop" in e["why"]]
     assert CW.context_of(k.transcript("x", directory=""), guard_notes=False) == 125000

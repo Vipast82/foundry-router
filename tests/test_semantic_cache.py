@@ -84,8 +84,8 @@ def test_eligibility_rules(tmp_path):
 
 async def test_similar_question_hits_and_bumps_counter(tmp_path):
     cache, db = _cache(tmp_path)
-    assert await cache.store(PERSONA, "what is a monad", "A monad is a monoid…")
-    hit = await cache.lookup(PERSONA, "explain what a monad is")
+    assert await cache.store(PERSONA, "what is a monad", "A monad is a monoid…", "me")
+    hit = await cache.lookup(PERSONA, "explain what a monad is", "me")
     assert hit and hit["answer"].startswith("A monad")
     assert hit["similarity"] >= 0.99
     assert db.query_one("SELECT hits FROM semantic_cache")["hits"] == 1
@@ -93,30 +93,30 @@ async def test_similar_question_hits_and_bumps_counter(tmp_path):
 
 async def test_unrelated_question_misses(tmp_path):
     cache, _ = _cache(tmp_path)
-    await cache.store(PERSONA, "what is a monad", "A monad is a monoid…")
-    assert await cache.lookup(PERSONA, "what's the weather like") is None
+    await cache.store(PERSONA, "what is a monad", "A monad is a monoid…", "me")
+    assert await cache.lookup(PERSONA, "what's the weather like", "me") is None
 
 
 async def test_hits_are_persona_scoped(tmp_path):
     cache, _ = _cache(tmp_path)
-    await cache.store(PERSONA, "what is a monad", "A monad is a monoid…")
+    await cache.store(PERSONA, "what is a monad", "A monad is a monoid…", "me")
     other = {**PERSONA, "virtual_name": "Foundry-Coding"}
-    assert await cache.lookup(other, "what is a monad") is None
+    assert await cache.lookup(other, "what is a monad", "me") is None
 
 
 async def test_python_fallback_agrees_with_vec_path(tmp_path):
     cache, _ = _cache(tmp_path)
-    await cache.store(PERSONA, "what is a monad", "A monad is a monoid…")
+    await cache.store(PERSONA, "what is a monad", "A monad is a monoid…", "me")
     cache._vec_loaded = False        # force the pure-Python scan
-    hit = await cache.lookup(PERSONA, "explain what a monad is")
+    hit = await cache.lookup(PERSONA, "explain what a monad is", "me")
     assert hit and hit["similarity"] >= 0.99
 
 
 async def test_expired_entry_is_not_served_and_purges(tmp_path):
     cache, db = _cache(tmp_path)
-    await cache.store(PERSONA, "what is a monad", "A monad is a monoid…")
+    await cache.store(PERSONA, "what is a monad", "A monad is a monoid…", "me")
     db.execute("UPDATE semantic_cache SET ts=datetime('now', '-10 days')")
-    assert await cache.lookup(PERSONA, "what is a monad") is None
+    assert await cache.lookup(PERSONA, "what is a monad", "me") is None
     cache.purge()
     assert db.query("SELECT * FROM semantic_cache") == []
 
@@ -124,15 +124,15 @@ async def test_expired_entry_is_not_served_and_purges(tmp_path):
 async def test_category_ttl_zero_never_stores(tmp_path):
     cache, db = _cache(tmp_path)
     agentic = {**PERSONA, "benchmark_category": "agentic"}
-    assert not await cache.store(agentic, "search for x", "answer")
+    assert not await cache.store(agentic, "search for x", "answer", "me")
     assert db.query("SELECT * FROM semantic_cache") == []
 
 
 async def test_embed_outage_degrades_to_no_cache(tmp_path):
     http = FakeEmbedHTTP(fail=True)
     cache, db = _cache(tmp_path, http=http)
-    assert not await cache.store(PERSONA, "what is a monad", "answer")
-    assert await cache.lookup(PERSONA, "what is a monad") is None
+    assert not await cache.store(PERSONA, "what is a monad", "answer", "me")
+    assert await cache.lookup(PERSONA, "what is a monad", "me") is None
     # edge-triggered outage alert, once
     events = db.query("SELECT * FROM event_log WHERE source='semcache'")
     assert len(events) == 1 and "unavailable" in events[0]["message"]
@@ -140,9 +140,9 @@ async def test_embed_outage_degrades_to_no_cache(tmp_path):
 
 async def test_max_entries_evicts_oldest(tmp_path):
     cache, db = _cache(tmp_path, max_entries=2)
-    await cache.store(PERSONA, "what is a monad", "a1")
-    await cache.store(PERSONA, "what's the weather like", "a2")
-    await cache.store(PERSONA, "explain what a monad is", "a3")
+    await cache.store(PERSONA, "what is a monad", "a1", "me")
+    await cache.store(PERSONA, "what's the weather like", "a2", "me")
+    await cache.store(PERSONA, "explain what a monad is", "a3", "me")
     assert db.query_one("SELECT COUNT(*) AS n FROM semantic_cache")["n"] == 2
 
 
@@ -206,7 +206,8 @@ async def test_cache_hit_bypasses_routing_entirely(app):
                             embed_model="nomic-embed-text"),
         FakeEmbedHTTP(), svc.db)
     persona = svc.personas.get("Foundry-Chat")
-    await svc.semcache.store(persona, "what is a monad", "A monad is a monoid…")
+    await svc.semcache.store(persona, "what is a monad", "A monad is a monoid…",
+                             svc.semcache.scope([{"role": "user", "content": "what is a monad"}]))
 
     ctx = RequestContext(
         persona=persona,

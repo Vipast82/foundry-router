@@ -10,6 +10,7 @@ blocking on writers.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sqlite3
@@ -215,7 +216,7 @@ KILO_REVIEW_SEED_TAG = "foundry-default:kilo-review@1"
 KILO_REVIEW_PERSONA = {
     "virtual_name": "Foundry-Kilo-Review",
     "description": "Normal reviewer for the development coordinator (roles.reviewer) and "
-                   "Kilo's au-review helper: exact-commit review and findings, never edits. "
+                   "Kilo's review helper: exact-commit review and findings, never edits. "
                    "Strict route: claude-sonnet-5-5, then gpt-6.1-sol; refuses otherwise.",
     "benchmark_category": "coding",
     "local_bias_strength": "prefer_paid",
@@ -239,10 +240,45 @@ KILO_REVIEW_PERSONA = {
             "with response_format json_schema, x-session-id bound to the task's run. The "
             "coordinator key must list Foundry-Kilo-Review itself; legacy aliases such as "
             "Foundry-Kilo-Sonnet don't authorize it.",
-        "Kilo": "au-review helper agent, model foundry/Foundry-Kilo-Review. Read-only: returns "
+        "Kilo": "review helper agent, model foundry/Foundry-Kilo-Review. Read-only: returns "
             "findings, never edits.",
     }),
     "enabled": 1,
+}
+
+# v0.181.382: the model behind the Owner agent in Kilo and OpenCode (owner_door.py,
+# docs/OWNER.md). Inserted whole, once, switched off: the owner turns it on when the Owner
+# agent is set up. Claude Sonnet, then GPT. Its pinned route is its model list
+# (persona_list.py, v0.181.387): when neither can answer, the request fails and says so.
+OWNER_SEED_TAG = "foundry-default:owner@1"
+OWNER_PERSONA = {
+    "virtual_name": "Foundry-Owner",
+    "description": "The Owner agent's model (Kilo's chat panel, OpenCode): runs the factory "
+                   "through the Owner tools. Claude Sonnet, then GPT (its pinned route is its model list). "
+                   "Switched off until the Owner agent is set up.",
+    "benchmark_category": "coding",
+    "local_bias_strength": "prefer_paid",
+    "escalation_triggers": json.dumps([]),
+    "preferred_mcp_tools": json.dumps([]),
+    "guardrail_overrides": json.dumps({}),
+    "execution_mode": "direct",
+    "pipeline_check_enabled": 0,
+    "routing": None,
+    "backend": None,
+    "pinned_models": json.dumps(["claude-sonnet-5-5", "gpt-6.1-sol"]),
+    "model_allowlist": json.dumps([]),
+    "fallback_policy": None,
+    "reasoning_effort": "medium",
+    "context_window": 200000,
+    "max_output_tokens": 16384,
+    "capabilities": json.dumps(["text", "tools"]),
+    "kind": "chat",
+    "client_compat": json.dumps({
+        "Kilo": "the Owner agent, model foundry-owner/Foundry-Owner; the client brings the Owner "
+            "tools itself (the tool server at /mcp/owner).",
+        "OpenCode": "the Owner agent, model foundry-owner/Foundry-Owner.",
+    }),
+    "enabled": 0,
 }
 
 # Turn-assist defaults seeded onto claude-cline-act (see _seed_cline_assist).
@@ -324,6 +360,18 @@ STARTER_CLIENT_COMPAT = {
 }
 
 
+# "in the last ..." on a text time column, twice the same modifier ("-24 hours"). The first test
+# is on the column itself, so its index is used (datetime(ts) alone read the whole table at each
+# call); a day of margin covers both ways a time is written ("2026-12-21T..." and
+# "2026-12-21 ..."), and the second test is exact (v0.181.372)
+SINCE = "(ts >= date('now', ?, '-1 day') AND datetime(ts) >= datetime('now', ?))"
+
+
+def since(hours: float, col: str = "ts") -> tuple[str, list]:
+    """(SINCE on column `col`, its parameters) for the last `hours`."""
+    return SINCE.replace("ts ", f"{col} ").replace("(ts)", f"({col})"), [f"-{hours} hours"] * 2
+
+
 class _Reader:
     """Database.reader(): `query` / `query_one` / `kv_get` read on the read-only
     connection; everything else is the database itself."""
@@ -354,20 +402,60 @@ DELETE_FAST_SECONDS = 0.03
 DELETE_SLOW_SECONDS = 0.2
 
 
+class OwnedLock:
+    """A lock that raises when the thread that holds it takes it again (v0.181.368). A plain Lock
+    waits for itself there, for ever, and everything that uses the database waits behind it; an
+    RLock would let a read run inside a half-done write. The error names the nested call."""
+
+    def __init__(self, name: str = "database"):
+        self._lock = threading.Lock()
+        self._owner: Optional[int] = None
+        self._name = name
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        me = threading.get_ident()
+        if self._owner == me:
+            raise RuntimeError(f"the {self._name} lock is already held by this thread: a "
+                               "database call was made inside a transaction")
+        got = self._lock.acquire(blocking, timeout)
+        if got:
+            self._owner = me
+        return got
+
+    def release(self) -> None:
+        self._owner = None
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def __enter__(self) -> "OwnedLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.release()
+
+
 class Database:
     def __init__(self, path: Path | str):
         self.path = str(path)
-        self._lock = threading.Lock()
+        self._lock = OwnedLock()
         # v0.181.125: calls that held this lock, or waited for it, for over a second
         self.slow_calls: deque = deque(maxlen=40)
         self._ro: Optional[sqlite3.Connection] = None
-        self._ro_lock = threading.Lock()
+        self._ro_lock = OwnedLock("read-only database")
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        # v0.181.282: a new database gives pruned pages back in steps (storage.py); an
+        # existing one stays as it is until its one-time full shrink
+        self._conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._init_schema()
         self._migrate()
+        self._fix_negative_costs()
+        self._forget_burst_speeds()
         self._seed_personas()
 
     # -- setup ----------------------------------------------------------------
@@ -377,6 +465,36 @@ class Database:
         with self._lock:
             self._conn.executescript(schema)
             self._conn.commit()
+
+    def _fix_negative_costs(self) -> None:
+        """Once (v0.181.371): a price of "it varies" was stored as a negative one, and a call to
+        such a model took money off the spend that the dollar caps read."""
+        if self.kv_get("negative_costs_fixed"):
+            return
+        self.execute("UPDATE request_log SET est_cost_usd=0 WHERE est_cost_usd<0")
+        # (a table older than the prices has none to fix)
+        if any(r["name"] == "cost_per_1k_input" for r in self.query("PRAGMA table_info(models)")):
+            self.execute("UPDATE models SET cost_per_1k_input=NULL, cost_per_1k_output=NULL, "
+                         "relative_cost_tier=NULL WHERE cost_per_1k_input<0 OR cost_per_1k_output<0")
+        self.kv_set("negative_costs_fixed", "1")
+
+    def _forget_burst_speeds(self) -> None:
+        """Once (v0.181.402): an answer that arrived in one go was taken for a very fast one, and
+        a model's average speed held it for good. The averages of models whose speed the router
+        works out itself start over; every call that is recorded stays as it is."""
+        if self.kv_get("burst_speeds_forgotten"):
+            return
+        try:
+            # (the newest calls only: the table has millions of rows on a busy router)
+            self.execute(
+                "UPDATE models SET eval_tps_avg=NULL, eval_samples=0, last_eval_tps=NULL, "
+                "decode_ms_avg=NULL, last_decode_ms=NULL WHERE id IN (SELECT model FROM "
+                "perf_samples WHERE id > (SELECT MAX(id) FROM perf_samples) - 20000 "
+                "AND timing_src='estimated')")
+        except sqlite3.OperationalError:                          # tried again at the next start
+            log.warning("could not start the average speeds over", exc_info=True)
+            return
+        self.kv_set("burst_speeds_forgotten", "1")
 
     def _migrate(self) -> None:
         """Additive column migrations. schema.sql's CREATE TABLE IF NOT EXISTS
@@ -491,6 +609,13 @@ class Database:
             ("perf_samples", "first_token_at", "TEXT"),
             ("perf_samples", "prev_reply_at", "TEXT"),
             ("perf_samples", "clock_diff_ms", "REAL"),
+            # v0.181.403: tokens written to the prompt cache, and the conversation (a hash)
+            ("perf_samples", "cache_write_tokens", "INTEGER"),
+            ("perf_samples", "conversation", "TEXT"),
+            # v0.181.406: the size of the conversation where the server counted more than one
+            # call as one, and whether the answer came as a stream
+            ("perf_samples", "context_tokens", "INTEGER"),
+            ("perf_samples", "streamed", "INTEGER"),
             # time the call waited in Foundry for a backend stream / queue
             # slot before it was sent (router time, not server wait)
             ("perf_samples", "queue_ms", "REAL"),
@@ -524,8 +649,8 @@ class Database:
             ("personas", "output_style", "TEXT"),
             # Hard candidate restriction (JSON list of model ids). Empty/NULL =
             # no restriction (brain picks from all). One id locks the persona to
-            # it; a few ids limit the brain's choice to that set. Filtered in
-            # agent._filter_model_allowlist with a degrade-to-full safety valve.
+            # it; a few ids limit the brain's choice to that set. A persona with
+            # a list never answers from outside it (persona_list.py, v0.181.387).
             ("personas", "model_allowlist", "TEXT"),
             # Per-persona reasoning effort (thinking level). Empty/NULL = fall
             # through to the global agent_brain.reasoning_effort. One of
@@ -664,6 +789,11 @@ class Database:
             ("personas", "code_checks", "INTEGER DEFAULT 1"),
             ("personas", "recall", "INTEGER DEFAULT 0"),
             ("recall_entries", "gist", "TEXT DEFAULT ''"),
+            # v0.181.371: whose work an entry is (recall.py; NULL = not known yet: the next
+            # build fills it in) and who a cached answer is for (NULL = served to nobody)
+            ("recall_entries", "project", "TEXT"),
+            ("recall_entries", "owner", "TEXT"),
+            ("semantic_cache", "scope", "TEXT"),
             ("bench_runs", "recall", "INTEGER DEFAULT 0"),
             ("lesson_findings", "gist", "TEXT DEFAULT ''"),
             ("eval_results", "error", "TEXT DEFAULT ''"),
@@ -681,7 +811,11 @@ class Database:
             # two personas' answers to one prompt can be compared pairwise.
             # answer_head is 200 characters, which would rank openings.
             ("eval_results", "answer_full", "TEXT DEFAULT ''"),
+            # v0.181.372: the model that wrote the answer ('' = not known)
+            ("eval_results", "served_model", "TEXT DEFAULT ''"),
             ("personas", "lessons", "INTEGER DEFAULT 0"),
+            # Media_Gen job tools become check_media_job (media_job_tool.py)
+            ("personas", "media_job_tool", "INTEGER DEFAULT 0"),
             # v0.181.206: what an agent task produced, so two runs' answers
             # to one task can be compared. A deliverable has no answer key and
             # is never scored; answer_chars alone cannot be compared.
@@ -702,8 +836,27 @@ class Database:
             # NULL = on the card. Kept, never deleted, so the card can say what
             # it replaced and deleting the profile still takes it along
             ("bench_runs", "replaced_by", "INTEGER"),
+            # v0.181.287: the fingerprint of the case a result answered (its
+            # content, suite, scorer version, judge), so bringing a card up to
+            # date can carry over the cases a rebuild did not change
+            ("bench_results", "case_hash", "TEXT DEFAULT ''"),
             # media hand-back: a long-running tool job's text result
             ("media_jobs", "result_text", "TEXT"),
+            # v0.181.339 (gap audit item 30): whose project and user a row belongs to, so the
+            # users' own views can be read without the admin's rows ("" = the router's own)
+            ("event_log", "project_id", "TEXT DEFAULT ''"),
+            ("event_log", "owner", "TEXT DEFAULT ''"),
+            ("claude_usage_log", "project_id", "TEXT DEFAULT ''"),
+            ("claude_usage_log", "owner", "TEXT DEFAULT ''"),
+            ("mcp_call_log", "project_id", "TEXT DEFAULT ''"),
+            ("mcp_call_log", "owner", "TEXT DEFAULT ''"),
+            ("media_jobs", "owner", "TEXT DEFAULT ''"),
+            # v0.181.371: which program without a key made the job (request_context.job_caller)
+            ("media_jobs", "caller", "TEXT DEFAULT ''"),
+            # v0.181.371: the code-execution audit too, for the admin's owner filter
+            ("tool_call_log", "project_id", "TEXT DEFAULT ''"),
+            # no default: a row from before this column has no known owner (owners.row_sql)
+            ("tool_call_log", "owner", "TEXT"),
         ]
         with self._lock:
             for table, column, ddl in added:
@@ -717,6 +870,9 @@ class Database:
                     ("idx_request_log_rid", "request_log", "request_id"),
                     ("idx_perf_samples_rid", "perf_samples", "request_id"),
                     ("idx_usage_events_rid", "usage_events", "request_id"),
+                    # Ledger.sessions(): the calls on one backend in the last minutes
+                    ("idx_usage_events_live", "usage_events",
+                     "backend, COALESCE(settled_ts, ts)"),
                     ("idx_request_log_task", "request_log", "project_id, work_task_id"),
                     ("idx_perf_samples_task", "perf_samples", "project_id, work_task_id")):
                 self._conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {table}({cols})")
@@ -764,6 +920,29 @@ class Database:
         self._seed_cline_assist()
         self._seed_cline_sticky()
         self._seed_kilo_review()
+        self._seed_owner()
+
+    def _seed_owner(self) -> None:
+        """v12 (v0.181.382): add the Foundry-Owner persona, complete and switched off, once.
+        INSERT OR IGNORE: a persona of that name that exists is left exactly as it is. Runs
+        once, so one the operator later deletes is not made again."""
+        if self.kv_get("persona_seed_v12_owner"):
+            return
+        now = utcnow()
+        row = dict(OWNER_PERSONA, profile=OWNER_SEED_TAG, created_at=now, updated_at=now)
+        cols = list(row)
+        with self._lock:
+            cur = self._conn.execute(
+                f"INSERT OR IGNORE INTO personas ({','.join(cols)}) "
+                f"VALUES ({','.join('?' * len(cols))})", [row[c] for c in cols])
+            added = cur.rowcount == 1
+            self._conn.commit()
+        self.kv_set("persona_seed_v12_owner", now)
+        self.log_event("info", "main",
+                       "persona seed v12: " + ("added Foundry-Owner, switched off (claude-sonnet-5-5, "
+                                               "then gpt-6.1-sol)"
+                                               if added else "Foundry-Owner already exists; "
+                                               "left unchanged"))
 
     def _seed_kilo_review(self) -> None:
         """v11: add the canonical Foundry-Kilo-Review persona, complete, once.
@@ -990,16 +1169,38 @@ class Database:
         """A read on a second, read-only connection, for slow reads made off the event
         loop (table sizes, exports): it does not hold the lock the request path uses,
         and WAL lets it read while the main connection writes. It sees committed data.
-        An in-memory database has only the one connection."""
+        An in-memory database has only the one connection. The rows come in slices: fewer
+        objects in memory, so a garbage collection stops every thread for a shorter time. A caller
+        that needs each row once takes `ro_iter`."""
         if self.path == ":memory:" or self.path.startswith("file:"):
             return self.query(sql, params)
+        out: list[dict] = []
         with self._ro_lock:
             if self._ro is None:
                 self._ro = sqlite3.connect(Path(self.path).resolve().as_uri() + "?mode=ro",
                                            uri=True, check_same_thread=False, timeout=30)
                 self._ro.row_factory = sqlite3.Row
-            rows = self._ro.execute(sql, tuple(params)).fetchall()
-        return [dict(r) for r in rows]
+            # closed also when a row cannot be read: an open one would keep an old view of the data
+            with contextlib.closing(self._ro.execute(sql, tuple(params))) as cur:
+                while rows := cur.fetchmany(500):
+                    out.extend([dict(r) for r in rows])
+        return out
+
+    def ro_iter(self, sql: str, params: Iterable[Any] = (), size: int = 500):
+        """The rows of a long read, `size` at a time, on a connection of its own (exports): it
+        holds no lock, and all of them are never in memory at once."""
+        if self.path == ":memory:" or self.path.startswith("file:"):
+            yield from self.query(sql, params)
+            return
+        con = sqlite3.connect(Path(self.path).resolve().as_uri() + "?mode=ro", uri=True,
+                              check_same_thread=False, timeout=30)
+        try:
+            con.row_factory = sqlite3.Row
+            cur = con.execute(sql, tuple(params))
+            while rows := cur.fetchmany(size):
+                yield from (dict(r) for r in rows)
+        finally:
+            con.close()
 
     def reader(self) -> "_Reader":
         """This database with its reads on the second connection: hand it to a
@@ -1053,12 +1254,25 @@ class Database:
         rows = self.query(sql, params)
         return rows[0] if rows else None
 
+    @contextlib.contextmanager
+    def _commit(self):
+        """Commit what the block wrote. A block that fails leaves nothing for the next write to
+        commit; inside a caller's own transaction that is the caller's to decide."""
+        own = not self._conn.in_transaction
+        try:
+            yield
+        except BaseException:
+            if own:
+                self._conn.rollback()
+            raise
+        self._conn.commit()
+
     def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
         t0 = time.monotonic()
         with self._lock:
             t1 = time.monotonic()
-            cur = self._conn.execute(sql, tuple(params))
-            self._conn.commit()
+            with self._commit():
+                cur = self._conn.execute(sql, tuple(params))
             out = cur.lastrowid or cur.rowcount
         self.note_slow(sql, t0, t1)
         return out
@@ -1070,16 +1284,15 @@ class Database:
         t0 = time.monotonic()
         with self._lock:
             t1 = time.monotonic()
-            cur = self._conn.execute(sql, tuple(params))
-            self._conn.commit()
+            with self._commit():
+                cur = self._conn.execute(sql, tuple(params))
             out = cur.rowcount
         self.note_slow(sql, t0, t1)
         return out
 
     def executemany(self, sql: str, seq: Iterable[Iterable[Any]]) -> None:
-        with self._lock:
+        with self._lock, self._commit():        # all rows, or none when one fails
             self._conn.executemany(sql, [tuple(p) for p in seq])
-            self._conn.commit()
 
     # -- kv ----------------------------------------------------------------------
 
@@ -1101,9 +1314,12 @@ class Database:
 
     def log_event(self, level: str, source: str, message: str, detail: str = "") -> None:
         try:
+            from .request_context import project_owner
+            project, owner = project_owner()
             self.execute(
-                "INSERT INTO event_log(ts, level, source, message, detail) VALUES(?,?,?,?,?)",
-                (utcnow(), level, source, message[:500], (detail or "")[:4000]),
+                "INSERT INTO event_log(ts, level, source, message, detail, project_id, owner) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (utcnow(), level, source, message[:500], (detail or "")[:4000], project, owner),
             )
         except Exception:  # logging must never take down a request
             log.exception("failed to write event_log row")

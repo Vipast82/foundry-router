@@ -11,8 +11,6 @@ forever on a tooling fault, and every coordinator commit is hook-safe.
 Temp git repos and scripted sessions only."""
 
 import json
-import os
-import stat
 from types import SimpleNamespace
 
 import pytest
@@ -28,6 +26,7 @@ from foundry_coordinator.projects.animaluprising.adapter import AnimalUprisingAd
 from tests.coordinator.helpers import FakeFoundry, git, run_until
 from tests.coordinator.test_lifecycle_e2e import green_t1
 from tests.coordinator.test_lifecycle_engine import _access_denied, _game, _state
+from tests.stand_in import stand_in
 
 P0 = SimpleNamespace(profile=SimpleNamespace(raw={}))
 
@@ -161,8 +160,7 @@ def _hooked_repo(tmp_path):
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "init")
     hook = root / ".git" / "hooks" / "pre-commit"
-    hook.write_text(HOOK, newline="\n")
-    os.chmod(hook, os.stat(hook).st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+    stand_in(hook, HOOK)
     return root, Workspace(str(root))
 
 
@@ -244,14 +242,15 @@ def test_a_scope_grant_commit_carries_the_env_and_is_unstaged_on_refusal(tmp_pat
             return "plan.md"
     t = {"task_id": "T1", "data": {}, "session_id": ""}
     c = SimpleNamespace(store=_Store(t), clock=lambda: 1.0)
-    sha = SC._grant(c, _P(ws, root, Grant()), t, None, "tests/x.lua", "r", "rule", {},
+    spec = SimpleNamespace(scope=["src/a.txt"])
+    sha = SC._grant(c, _P(ws, root, Grant()), t, spec, "tests/x.lua", "r", "rule", {},
                     actor="policy")
     assert sha and git(root, "status", "--porcelain").strip() == ""
 
     class Refused(Grant):
         def commit_env(self, paths):
             return {}
-    sha = SC._grant(c, _P(ws, root, Refused()), t, None, "tests/y.lua", "r", "rule", {},
+    sha = SC._grant(c, _P(ws, root, Refused()), t, spec, "tests/y.lua", "r", "rule", {},
                     actor="policy")
     assert sha == "" and c.store.events[-1][0] == "scope_grant_failed"
     assert git(root, "status", "--porcelain").strip() == ""      # unstaged and restored

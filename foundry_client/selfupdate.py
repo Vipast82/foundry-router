@@ -9,7 +9,9 @@ v0.181.253 after the router moved to .256.
 One update is a job journaled to <state_dir>/client-update.json, so it survives the client's
 own restart (and a crash) and carries on from the phase it reached:
 
-  checking                fetch the tags; the tag must exist, be on origin/main, and name
+  checking                fetch the tags (v0.181.361: from every release source the router
+                          names, and all that answer must name the same commit, see
+                          release_git.py); the tag must exist, be on origin/main, and name
                           its own release in foundry_router/__init__.py; it must be newer
                           than what the deploy checkout holds; no modified tracked files; and
                           no local change the checkout would throw away. A file is a local
@@ -25,7 +27,9 @@ own restart (and a crash) and carries on from the phase it reached:
                           the supervisor holds no upgrade lock. client.update_gap_max_minutes
                           caps the wait; then the pauses are released and the job fails.
   installing              an online backup of coordinator.sqlite, then
-                          `git checkout --detach <tag>` in the deploy checkout
+                          `git checkout --detach <tag>` in the deploy checkout; when the
+                          release changed pyproject.toml / requirements.txt, `pip install -e
+                          <deploy>[client]` in its venv (v0.181.300)
   restarting_coordinator  the client restarts the coordinator and waits for a heartbeat from
                           the new process naming the new release
   resuming                the job's own pauses are cleared (an operator's are never touched)
@@ -35,7 +39,7 @@ own restart (and a crash) and carries on from the phase it reached:
                           job when it runs the new release
 
 A failure in installing or restarting_coordinator rolls back: the checkout returns to the old
-HEAD, the database is restored only when the new build migrated it, the coordinator restarts
+HEAD (and the old release's requirements are installed again when the new ones were), the database is restored only when the new build migrated it, the coordinator restarts
 on the old code and the pauses are released. Kilo, OpenCode, Rojo and Blender are never
 restarted. The router runs on another machine and is not updated here.
 
@@ -59,22 +63,29 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import __version__, selfrestart
-from .components import console_python, safe_point
+from . import __version__, autostart, release_git as RG, release_source as RS, selfrestart
+from .components import console_python, manager_python, safe_point
 from .config import expand
 
 STATE_FILE = "client-update.json"
 ACTOR = "client-update"
-PHASES = ("checking", "making_gap", "installing", "restarting_coordinator", "resuming",
-          "restarting_supervisor", "restarting_client")
+# v0.181.372: the projects stay paused until the new client answers, so a client that does not
+# start can still be undone with the database (before, `resuming` came after the coordinator)
+PHASES = ("checking", "making_gap", "installing", "restarting_coordinator",
+          "restarting_supervisor", "restarting_client", "resuming")
 TERMINAL = ("done", "failed", "rolled_back", "cancelled")
-# a failure here puts the old build back
-ROLLBACK_PHASES = ("installing", "restarting_coordinator")
+# any failure here puts the old build back
+ROLLBACK_PHASES = ("installing", "restarting_coordinator", "restarting_supervisor",
+                   "restarting_client")
+CHECKOUT_S = 900                              # a slow disk or a virus scanner
 # phases a cancel can still stop (nothing has changed yet)
 CANCELLABLE = ("checking", "making_gap")
 HISTORY = 10
 NO_WINDOW = _plat.NO_WINDOW
 TAG_RE = re.compile(r"^v?\d+(\.\d+){1,3}$")
+SOURCE_ALERT = "release_source"               # a release source problem the owner must look at
+SOURCE_WAIT_S = 6 * 3600                      # an automatic update after one: not at every check
+SOURCE_TOLD_S = 24 * 3600                     # this long without a usable answer: an alert
 
 
 class UpdateFailed(RuntimeError):
@@ -90,13 +101,48 @@ def parse_version(v: str) -> tuple:
     return tuple(int(n) for n in nums[:4]) or (0,)
 
 
-def git(repo: str, *args: str, check: bool = True, timeout: float = 120) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=timeout,
-                       stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+def git(repo: str, *args: str, check: bool = True, timeout: float = 120,
+        env: Optional[dict] = None) -> subprocess.CompletedProcess:
+    try:
+        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=env,
+                           encoding="utf-8", errors="replace", timeout=timeout,
+                           stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        if not check:
+            raise
+        raise UpdateFailed(f"git {' '.join(args[:3])} did not finish within {int(timeout)} s") \
+            from None
     if check and r.returncode:
         raise UpdateFailed(f"git {' '.join(args[:3])} failed: {(r.stderr or r.stdout).strip()[:300]}")
     return r
+
+
+def put_back(repo: str, prior: str, sha: str) -> None:
+    """The checkout at `prior` again, also when the checkout of `sha` was cut off half way: HEAD
+    still names `prior` then, with some of the new files in place. The caller knows that this
+    folder had no local changes and that the git it ended is gone."""
+    gd = git(repo, "rev-parse", "--absolute-git-dir").stdout.strip()
+    try:
+        os.unlink(os.path.join(gd, "index.lock"))      # left by the git that was ended
+    except OSError:
+        pass
+    git(repo, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--force", "--detach",
+        prior, timeout=CHECKOUT_S)
+    if not sha:
+        return
+    # new files of the release that no index knows: they would stop the next update
+    new = git(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", prior,
+              sha).stdout.split("\0")
+    for rel in [f for f in new if f]:
+        p = os.path.join(repo, *rel.split("/"))
+        if not os.path.isfile(p) or os.path.islink(p):
+            continue
+        want = git(repo, "rev-parse", f"{sha}:{rel}", check=False).stdout.strip()
+        if git(repo, "hash-object", "--path", rel, "--", p, check=False).stdout.strip() == want:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
 
 
 def release_at(repo: str, ref: str) -> str:
@@ -179,8 +225,8 @@ class Ops:
     def heartbeat(self) -> dict:
         p = os.path.join(expand(self.mgr.cfg["client"]["state_dir"]), "coordinator.heartbeat")
         try:
-            with open(p, encoding="utf-8") as fh:
-                d = json.load(fh)
+            # v0.181.356: read with delete sharing, so the coordinator's write lands meanwhile
+            d = json.loads(_plat.read_shared(p))
             return d if isinstance(d, dict) else {}
         except (OSError, ValueError):
             return {}
@@ -209,19 +255,62 @@ class Ops:
         return bool(getattr(sys, "frozen", False))
 
     def smoke(self, deploy: str) -> str:
-        """'' when the new code imports, else the error."""
+        """'' when the new code imports and takes this machine's settings, else the error."""
         r = subprocess.run([console_python(sys.executable), "-c",
-                            "import foundry_client.api, foundry_client.manager, "
-                            "foundry_coordinator.engine, foundry_coordinator.supervisor"],
+                            "import foundry_client.__main__, foundry_client.api, "
+                            "foundry_client.manager, foundry_client.tray, foundry_client.relay, "
+                            "foundry_client.lane, foundry_client.mcp_relay, "
+                            "foundry_coordinator.engine, foundry_coordinator.supervisor\n"
+                            "from foundry_client import config\nconfig.load()"],
                            cwd=deploy, capture_output=True, text=True, timeout=180,
                            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         return "" if r.returncode == 0 else (r.stderr or r.stdout).strip()[-600:]
 
-    def restart_client(self, deploy: str) -> None:
-        # selfrestart and components are imported with this module: once the checkout has
-        # moved, a lazy import here would load the NEW code into this old client
-        selfrestart.spawn_successor(self.mgr.cfg["client"]["api_port"], cwd=deploy)
-        selfrestart.exit_soon(self.mgr, delay=2.0)
+    def venv_python(self) -> str:
+        """The venv the release checkout's code runs in: a frozen manager's (B1), or this
+        client's own when it runs from a venv; '' when there is none."""
+        from .components import manager_python
+        py = manager_python(self.mgr.cfg)
+        if py:
+            return py
+        if not self.frozen() and sys.prefix != getattr(sys, "base_prefix", sys.prefix):
+            return console_python(sys.executable)
+        return ""
+
+    def pip_install(self, py: str, deploy: str) -> str:
+        """pip install -e <deploy>[client] in that venv: '' when it worked, else the error."""
+        try:
+            r = subprocess.run([py, "-m", "pip", "install", "--quiet",
+                                "--disable-pip-version-check", "-e", deploy + "[client]"],
+                               cwd=deploy, capture_output=True, text=True, timeout=1800,
+                               stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        except (OSError, subprocess.SubprocessError) as e:
+            return str(e)
+        return "" if r.returncode == 0 else (r.stderr or r.stdout).strip()[-600:]
+
+    def restart_client(self, deploy: str, journal: str = "") -> None:
+        # selfrestart, autostart and components are imported with this module: once the checkout
+        # has moved, a lazy import here would load the NEW code into this old client
+        if autostart.service_path().is_file() and not _plat.is_windows():
+            # the unit gets the new release's restart rules before the restart that needs them
+            subprocess.run([console_python(sys.executable), "-m", "foundry_client",
+                            "refresh-service"], cwd=deploy, capture_output=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
+        selfrestart.restart(self.mgr, cwd=deploy, journal=journal, delay=2.0)
+
+    def client_answers(self) -> bool:
+        """This client's own page answers (the update is not over before)."""
+        import urllib.error
+        import urllib.request
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            op.open(f"http://127.0.0.1:{self.mgr.cfg['client']['api_port']}/api/status",
+                    timeout=3).close()
+            return True
+        except urllib.error.HTTPError:
+            return True
+        except (OSError, ValueError):
+            return False
 
     def event(self, text: str) -> None:
         self.mgr._event("update", text)
@@ -291,7 +380,11 @@ class Updater:
         self._note(d, text)
         if status in ("failed", "rolled_back") and job.get("auto") and not job.get("retry_auto"):
             d["auto_failed"] = (d.get("auto_failed") or [])[-20:] + [job["tag"]]
-        d["history"] = ([job] + list(d.get("history") or []))[:HISTORY]
+        hist = list(d.get("history") or [])
+        if job.get("source_retry") and hist and hist[0].get("source_retry") and \
+                hist[0].get("tag") == job["tag"]:
+            hist.pop(0)                           # the same release tried again: one row, the newest
+        d["history"] = ([job] + hist)[:HISTORY]
         d["job"] = None
         self.save(d)
         return job
@@ -310,6 +403,31 @@ class Updater:
                 "auto_update": bool(cl.get("auto_update")),
                 "installed": self.installed(),
                 "cancellable": bool(job and job.get("phase") in CANCELLABLE)}
+
+    def busy(self) -> bool:
+        """An update runs, or one that was cut off may still carry on or go back."""
+        with self.lock:
+            if self.thread and self.thread.is_alive():
+                return True
+            try:
+                with open(self.path(), encoding="utf-8") as fh:
+                    return bool(json.load(fh).get("job"))
+            except FileNotFoundError:
+                return False
+            except (OSError, ValueError, AttributeError):
+                return True                       # not readable: nobody knows, so take it as yes
+
+    def not_put_back(self) -> Optional[set]:
+        """The updates that failed and could not be put back, as far as the notes go: the copy of such a one may
+        be the only database from before it. None = the notes could not be read."""
+        with self.lock:
+            try:
+                with open(self.path(), encoding="utf-8") as fh:
+                    return {str(h["id"]) for h in json.load(fh).get("history") or [] if h.get("status") == "failed"}
+            except FileNotFoundError:
+                return set()
+            except (OSError, ValueError, AttributeError, KeyError, TypeError):
+                return None
 
     def installed(self) -> str:
         dep = self.deploy()
@@ -330,6 +448,17 @@ class Updater:
             if not dep or not os.path.isdir(os.path.join(dep, ".git")):
                 return {"error": "set the coordinator release checkout (workspace.deploy) in "
                                  "Settings: the update moves that checkout to the new release"}
+            if self.ops.frozen() and not manager_python(self.cfg):
+                # B1 (v0.181.300): an installed client without the deploy venv runs the
+                # coordinator from its own bundle, so moving the checkout would change nothing
+                # and the job would time out waiting for the new release, then roll back
+                return {"error": "this Foundry Client is an installed build and runs the "
+                                 "coordinator from its own bundle: there is no Python "
+                                 f"environment (venv) for the release checkout {dep} (looked for "
+                                 "<root>/venv beside it, or set workspace.venv in Settings). "
+                                 "Run Setup (Components: Foundry release) or the workstation "
+                                 "installer once to create it; then Update now can move the "
+                                 "coordinator to a new release"}
             if not tag:
                 u = self.mgr.update.snapshot()
                 tag = u.get("latest") or ""
@@ -387,6 +516,9 @@ class Updater:
             tag = latest if latest.startswith("v") else "v" + latest
             if tag in (d.get("auto_failed") or []):
                 return None
+            w = d.get("source_wait") or {}
+            if w.get("tag") == tag and self.clock() < (w.get("next") or 0):
+                return None
         have = self.installed()
         if not have or parse_version(latest) <= parse_version(have):
             return None
@@ -418,7 +550,10 @@ class Updater:
                 return None
             phase = job["phase"]
             if phase == "verifying_client":
-                return self._verify_client(d)
+                out = self._verify_client(d)
+                if out is not None:
+                    return out
+                continue
             try:
                 if self.cancel_evt.is_set() and phase in CANCELLABLE:
                     raise Cancelled()
@@ -432,19 +567,40 @@ class Updater:
                 self._release(d)
                 return self._finish(d, "failed", f"stopped at {phase.replace('_', ' ')}; "
                                                  "nothing was changed", str(e))
+            except Exception as e:                                # noqa: BLE001
+                # v0.181.372: a locked file, a database error, a restart that failed: whatever
+                # it was, a half-made change is undone (before, the new release stayed)
+                if phase not in ROLLBACK_PHASES:
+                    raise
+                return self._rollback(d, f"{phase.replace('_', ' ')}: {type(e).__name__}: {e}")
             if out is not None:            # the phase ended the job (done, or a client restart)
                 return out
             nxt = PHASES.index(phase) + 1
             if nxt >= len(PHASES):
-                return self._finish(d, "done", f"updated to {job['tag']}")
+                return self._finish(d, "done", job.pop("end_text", "") or f"updated to {job['tag']}",
+                                    job.pop("end_error", ""))
             self._note(d, f"{phase.replace('_', ' ')} done", PHASES[nxt])
 
     # checking --------------------------------------------------------------------
-    def _checking(self, d: dict) -> None:
+    def _release_sha(self, d: dict) -> str:
+        """The release's commit, its tag in the deploy checkout. GitHub only (the router's
+        default): the checkout's own origin, as always. Else every release source (v0.181.361):
+        the same commit on all that answer, else nothing is changed."""
         job, dep = d["job"], self.deploy()
         tag = job["tag"]
-        git(dep, "fetch", "--quiet", "origin", "--tags", "+refs/heads/main:refs/remotes/origin/main",
-            timeout=300)
+        sl = getattr(self.mgr, "release_sources", None)
+        sources = sl.refresh() if sl else [RS.github()]
+        if not RS.plain(sources):
+            return self._from_sources(d, sources)
+        try:
+            git(dep, "fetch", "--quiet", "origin", "--tags",
+                "+refs/heads/main:refs/remotes/origin/main", timeout=300)
+        except UpdateFailed:
+            # v0.181.372: no connection says nothing about the release: tried again later
+            job["retry_auto"] = True
+            d["source_wait"] = {"tag": tag, "next": self.clock() + SOURCE_WAIT_S,
+                                "since": (d.get("source_wait") or {}).get("since") or self.clock()}
+            raise
         r = git(dep, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}", check=False)
         if r.returncode:
             raise UpdateFailed(f"the tag {tag} is not in the repository")
@@ -452,6 +608,71 @@ class Updater:
         if git(dep, "merge-base", "--is-ancestor", sha, "refs/remotes/origin/main",
                check=False).returncode:
             raise UpdateFailed(f"{tag} is not on main")
+        self._checked(d, RG.signed, sources, sources, tag, sha)
+        self._sources_ok(d)
+        return sha
+
+    def _checked(self, d: dict, fn: Callable, *args):
+        """A release_git step; what stops it fails the job. What can be put right without a new
+        release (no answer, another certificate, sources that differ) keeps the release out of
+        auto_failed: an automatic update tries it again after SOURCE_WAIT_S. All but a source
+        that did not answer is an alert at once; that is one after a day."""
+        try:
+            return fn(*args)
+        except (RS.PinMismatch, RG.ReleaseError) as e:
+            job, now = d["job"], self.clock()
+            quiet = isinstance(e, RG.ReleaseError) and e.retry
+            if quiet or isinstance(e, RS.PinMismatch) or e.differs:
+                # since: the first try that failed, whatever its release; a good check ends it
+                since = (d.get("source_wait") or {}).get("since") or now
+                d["source_wait"] = {"tag": job["tag"], "since": since, "next": now + SOURCE_WAIT_S}
+                job["retry_auto"] = job["source_retry"] = True
+                quiet = quiet and now - since < SOURCE_TOLD_S
+            alert = getattr(self.mgr, "_alert", None)
+            if alert and not quiet:
+                alert(SOURCE_ALERT, f"{job['tag']} was not installed: {e}. Put it right, then "
+                                    "press Update now")
+            raise UpdateFailed(str(e)) from None
+
+    def _sources_ok(self, d: dict, every: bool = True) -> None:
+        """The release can be used: the wait of an earlier try goes, and its alert too when
+        every source answered and agreed."""
+        d.pop("source_wait", None)
+        clear = getattr(self.mgr, "_clear_alert", None)
+        if clear and every:
+            clear(SOURCE_ALERT)
+
+    def _from_sources(self, d: dict, sources: list) -> str:
+        job, dep = d["job"], self.deploy()
+        tag = job["tag"]
+
+        def run(args: list, env: Optional[dict], timeout: float) -> tuple:
+            try:
+                r = git(dep, *args, check=False, timeout=timeout, env=RG.merged_env(env))
+            except subprocess.TimeoutExpired:
+                return 124, f"git did not finish within {int(timeout)} s"
+            return r.returncode, r.stdout if r.returncode == 0 else r.stderr or r.stdout
+        rel = self._checked(d, RG.fetch, run, sources, tag)
+        for n in rel.notes:
+            self._note(d, n)
+        self._checked(d, RG.signed, sources, rel.answered, tag, rel.commit)
+        self._sources_ok(d, every=len(rel.answered) == len(sources))
+        have = git(dep, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}", check=False)
+        if have.returncode:                       # new here: made only when still absent
+            git(dep, "update-ref", f"refs/tags/{tag}", rel.obj, "0" * len(rel.obj))
+        else:
+            at = git(dep, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}",
+                     check=False).stdout.strip()
+            if at != rel.commit:
+                raise UpdateFailed(f"the deploy checkout already has a tag {tag} at "
+                                   f"{at or 'no commit'}, but the release is {rel.commit}")
+        self._note(d, f"read {tag} from {rel.read_from()}")
+        return rel.commit
+
+    def _checking(self, d: dict) -> None:
+        job, dep = d["job"], self.deploy()
+        tag = job["tag"]
+        sha = self._release_sha(d)
         rel = release_at(dep, sha)
         if rel != job["release"]:
             raise UpdateFailed(f"{tag} names release {rel or 'none'} in foundry_router/__init__.py")
@@ -591,10 +812,51 @@ class Updater:
             job["install_started"] = True
             self.save(d)
             git(dep, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach",
-                job["sha"])
+                job["sha"], timeout=CHECKOUT_S)
         if git(dep, "rev-parse", "HEAD").stdout.strip() != job["sha"]:
             raise UpdateFailed("the checkout did not land on the release")
         self._note(d, f"deploy checkout moved to {job['tag']}")
+        self._requirements(d)
+        if self._runs_here():
+            err = self.ops.smoke(dep)
+            if err:
+                raise UpdateFailed(f"the new client does not start on this machine: {err}")
+
+    def _runs_here(self) -> bool:
+        """This client's own code is the checkout that moves (not an installed build)."""
+        if self.ops.frozen():
+            return False
+        try:
+            return os.path.samefile(self.ops.client_runs_from(), self.deploy())
+        except OSError:
+            return False
+
+    DEPENDENCY_FILES = ("pyproject.toml", "requirements.txt")
+
+    def _requirements(self, d: dict) -> None:
+        """A release whose pyproject.toml / requirements.txt changed gets them installed into
+        the venv (pip install -e <deploy>[client]) before anything restarts on it; a failure
+        rolls back, and the rollback installs the old release's again."""
+        job, dep = d["job"], self.deploy()
+        if job.get("deps") == "installed":
+            return
+        diff = git(dep, "diff", "--name-only", job["prior_sha"], job["sha"], "--",
+                   *self.DEPENDENCY_FILES, check=False)
+        if diff.returncode != 0 or not diff.stdout.strip():
+            return
+        venv = getattr(self.ops, "venv_python", None)
+        py = venv() if venv else ""
+        if not py:
+            self._note(d, "the release changes its requirements, but no venv was found to "
+                          "install them into")
+            return
+        job["deps"] = "installing"
+        self.save(d)
+        err = self.ops.pip_install(py, dep)
+        if err:
+            raise UpdateFailed(f"pip install of the release's requirements failed: {err}")
+        job["deps"] = "installed"
+        self._note(d, "the release's requirements installed in the venv")
 
     # restarting_coordinator ------------------------------------------------------
     def _wait_coordinator(self, release: str, since: float, old_pid: int) -> str:
@@ -655,33 +917,42 @@ class Updater:
     def _restarting_client(self, d: dict) -> Optional[dict]:
         job, dep = d["job"], self.deploy()
         if self.ops.frozen():
-            return self._finish(d, "done", f"updated to {job['tag']}; this client is an "
-                                           "installed build: install the new release to update "
-                                           "the client itself")
-        try:
-            same = os.path.samefile(self.ops.client_runs_from(), dep)
-        except OSError:
-            same = False
-        if not same:
-            return self._finish(d, "done", f"updated to {job['tag']}; the client runs from "
-                                           f"{self.ops.client_runs_from()}, not the deploy "
-                                           "checkout, so it was not restarted")
-        err = self.ops.smoke(dep)
-        if err:
-            return self._finish(d, "done", f"updated the coordinator to {job['tag']}, but the "
-                                           "new client code does not import, so this client "
-                                           "keeps running the old code", err)
+            job["end_text"] = (f"updated to {job['tag']}: the coordinator and the upgrade "
+                               "supervisor run it from the release checkout's venv; this "
+                               "installed client (the tray app) keeps its own version until you "
+                               "install the new Foundry Client package")
+            return None
+        if not self._runs_here():
+            job["end_text"] = (f"updated to {job['tag']}; the client runs from "
+                               f"{self.ops.client_runs_from()}, not the deploy checkout, so it "
+                               "was not restarted")
+            return None
         self._note(d, "starting a fresh client on the new code", "verifying_client")
-        self.ops.restart_client(dep)
+        try:
+            self.ops.restart_client(dep, self.path())
+        except Exception:
+            job["phase"] = "restarting_client"
+            raise
         return job
 
-    def _verify_client(self, d: dict) -> dict:
+    def _verify_client(self, d: dict) -> Optional[dict]:
+        """In the client that was started: the new one, or the old one again after the helper
+        put the checkout back (selfrestart.HELPER) because the new one did not answer."""
         job = d["job"]
-        if self.current == job["release"]:
-            return self._finish(d, "done", f"updated to {job['tag']}")
-        return self._finish(d, "done", f"updated the coordinator to {job['tag']}; the client "
-                                       f"restarted but runs {self.current}",
-                            f"the client runs {self.current}, not {job['release']}")
+        if job.get("client_failed"):
+            return self._rollback(d, job["client_failed"])
+        answers = getattr(self.ops, "client_answers", None)
+        end = self.clock() + selfrestart.WATCH_S * 2
+        while answers and not answers():
+            if self.clock() > end:                # the helper ends this client and puts it back
+                break
+            self.sleep(1.0)
+        if self.current != job["release"]:
+            job["end_text"] = (f"updated the coordinator to {job['tag']}; the client restarted "
+                               f"but runs {self.current}")
+            job["end_error"] = f"the client runs {self.current}, not {job['release']}"
+        self._note(d, f"the client runs {self.current}", "resuming")
+        return None
 
     # rollback --------------------------------------------------------------------
     def _rollback(self, d: dict, why: str) -> dict:
@@ -690,13 +961,19 @@ class Updater:
         runs = self.ops.component_wanted("coordinator")
         try:
             head = git(dep, "rev-parse", "HEAD").stdout.strip()
-            if head != job["prior_sha"]:
-                if head != job.get("sha"):
-                    raise UpdateFailed(f"the checkout is at {head[:9]}, neither the old "
-                                       f"{job['prior_sha'][:9]} nor the release: left for you")
-                git(dep, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach",
-                    job["prior_sha"])
+            if head not in (job["prior_sha"], job.get("sha")):
+                raise UpdateFailed(f"the checkout is at {head[:9]}, neither the old "
+                                   f"{job['prior_sha'][:9]} nor the release: left for you")
+            if job.get("install_started") or head != job["prior_sha"]:
+                put_back(dep, job["prior_sha"], job.get("sha") or "")
                 steps.append(f"checkout back on {job.get('prior_release') or job['prior_sha'][:9]}")
+            if job.get("deps") in ("installing", "installed"):
+                venv = getattr(self.ops, "venv_python", None)
+                py = venv() if venv else ""
+                err = self.ops.pip_install(py, dep) if py else "no venv"
+                steps.append("the old release's requirements installed again" if not err else
+                             f"the old release's requirements could not be installed again "
+                             f"({err[-200:]}): run pip install -e <release>[client] in the venv")
             state = expand(self.cfg["client"]["state_dir"])
             db = os.path.join(state, "coordinator.sqlite")
             before = job.get("schema_before")

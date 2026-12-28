@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 from typing import Callable, Optional
@@ -48,7 +49,9 @@ def store_path(slot: dict, project: str) -> str:
 def store_url(slot: dict, project: str) -> str:
     """The lane store as git sees it from here: ssh://<host><path>, or the path itself for a
     slot whose docker runs on this machine (and in tests)."""
-    host = str(slot.get("host") or "").strip()
+    # v0.181.347 (D60): a Windows slot's store is its lanes account's (its hooks run as that
+    # non-admin account, never as the elevated admin)
+    host = str(SL.lanes_slot(slot).get("host") or "").strip()
     path = store_path(slot, project)
     if host and slot.get("os") == "windows":
         return f"{host}:{path}"      # scp-style: C:/ paths reach the slot's bash as they are
@@ -66,7 +69,7 @@ def git_env(slot: dict) -> Optional[dict]:
     instead of at the timeout. None for a slot without a host (its store is a local path)."""
     if not str(slot.get("host") or "").strip():
         return None
-    env = dict(SL.git_ssh_env(slot))
+    env = dict(SL.git_ssh_env(SL.lanes_slot(slot)))
     cmd = env.get("GIT_SSH_COMMAND") or ""
     if cmd and "ServerAliveInterval" not in cmd:
         env["GIT_SSH_COMMAND"] = cmd + " " + " ".join(SSH_KEEPALIVE)
@@ -86,13 +89,50 @@ def _git(cwd: str, args: list, slot: dict, timeout: float) -> tuple:
     return r.returncode, r.stdout or "", r.stderr or ""
 
 
+def _store_ends(slot: dict, project: str) -> None:
+    """v0.181.378: the store borrows from the slot's bare copy of the game, whose history may have got
+    another end since the last lane (a branch from before the cut). Without it a lane cannot be read."""
+    source = SL.source_in_slot(slot)
+    if not source:
+        return
+    try:
+        SL._docker(SL.lanes_slot(slot), f"""S={shlex.quote(source)}/shallow; D={shlex.quote(store_path(slot, project))}
+[ -s "$S" ] && [ -d "$D/objects" ] || exit 0
+touch "$D/shallow" && sort -u "$S" "$D/shallow" > "$D/shallow.new" || exit 1
+if cmp -s "$D/shallow.new" "$D/shallow"; then rm -f "$D/shallow.new"; exit 0; fi
+mv -f "$D/shallow.new" "$D/shallow"
+git -C "$D" config receive.shallowUpdate true
+rm -rf "$D/objects/info/commit-graph" "$D/objects/info/commit-graphs"
+""", timeout=300)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass                                # the push says what is wrong
+
+
 def push_base(workspace: str, slot: dict, project: str, lane: str, base: str) -> dict:
     if not _LANE_RE.match(lane or "") or not re.fullmatch(r"[0-9a-f]{40}", base or ""):
         return {"ok": False, "detail": f"bad lane {lane!r} or base {base!r}"}
+    why = SL.lanes_refusal(slot)        # v0.181.347 (D60): never as a Windows slot's admin
+    if why:
+        return {"ok": False, "detail": why}
     ref = f"refs/heads/slot/_base/{lane}"
     t0 = time.time()
-    rc, out, err = _git(workspace, ["push", "-q", store_url(slot, project), f"{base}:{ref}"],
+    _store_ends(slot, project)
+    try:
+        SL.bring(workspace, base, store_url(slot, project), git_env(slot))
+        whole = SL._whole_files(workspace)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return {"ok": False, "detail": f"base push to the lane store: {type(e).__name__}: {e}"[:300]}
+    rc, out, err = _git(workspace, ["push", "-q", *whole, store_url(slot, project), f"{base}:{ref}"],
                         slot, PUSH_TIMEOUT_S)
+    if rc != 0 and SL.HISTORY_CUT.search(err + out):
+        # v0.181.378: the store keeps the recent history only and the lane starts before it
+        try:
+            r = SL._push_older(slot, workspace, base, ref, store_url(slot, project), store_path(slot, project),
+                               git_env(slot))
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            r, err = None, f"{err}\n{type(e).__name__}: {e}"
+        if r is not None:
+            rc, out, err = r.returncode, (r.stdout or b"").decode("utf-8", "replace"), ""
     if rc != 0:
         return {"ok": False, "detail": f"base push to the lane store: {(err or out).strip()[-300:]}"}
     return {"ok": True, "seconds": int(time.time() - t0), "detail": f"{base[:12]} -> {ref}"}
@@ -239,7 +279,19 @@ def mirror_create(main_ws: str, sid: str, lane: str, branch: str, base: str,
     """The lane's read mirror at its base: a sparse worktree on `branch` (made at `base`)."""
     path = mirror_path(main_ws, sid, lane)
     if os.path.isdir(path):
-        return {"ok": True, "path": path, "detail": "already there"}
+        # v0.181.372: a first checkout that stopped half way was "already there", and its
+        # missing files then went to the slot as deletions
+        rc, st, err = _git(path, ["status", "--porcelain=v1", "-z", "--untracked-files=no"], {}, 600)
+        gone = [x for x in st.split("\0") if x[:2] in (" D", "D ")] if rc == 0 else []
+        if rc == 0 and not gone:
+            return {"ok": True, "path": path, "detail": "already there"}
+        if rc == 0 and len(gone) == len([x for x in st.split("\0") if x]):
+            rc, _, err = _git(path, ["reset", "-q", "--hard"], {}, 1800)     # nothing but holes
+            if rc == 0:
+                return {"ok": True, "path": path, "detail": "already there; its checkout was "
+                                                            "finished"}
+        return {"ok": False, "path": path, "detail": "mirror: its first checkout is not whole: "
+                                                     + (err or "it holds changed files").strip()[-300:]}
     _exclude_mirrors(main_ws)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     rc, _, err = _git(main_ws, ["rev-parse", "--verify", "-q", f"refs/heads/{branch}"], {}, 60)
@@ -264,6 +316,27 @@ def mirror_full(path: str) -> dict:
     return {"ok": rc == 0, "detail": (err or out).strip()[-300:] if rc else "full checkout"}
 
 
+def _fetch_whole(workspace: str, slot: dict, url: str, branch: str, into: str) -> tuple:
+    """The fetch into a copy that lacks old files. `git fetch` asks for a changed file as its
+    difference from an older one, and may not have that one here. `git fetch-pack` asks for whole
+    files. A file the slot takes for known here is then fetched from the project's server, with the
+    project's own access."""
+    rc, out, err = _git(workspace, ["fetch-pack", "-q", "--no-progress", url, f"refs/heads/{branch}"],
+                        slot, FETCH_TIMEOUT_S)
+    tip = out.split()[0] if rc == 0 and out.split() else ""
+    if not re.fullmatch(r"[0-9a-f]{40}", tip):
+        return rc or 1, out, err
+    rc, known, err = _git(workspace, ["for-each-ref", "--format=^%(objectname)", "refs/heads", "refs/lanes",
+                                      "refs/remotes"], {}, 60)
+    if rc == 0 and "^" + tip not in known.split():
+        from . import full_copy
+        try:
+            full_copy.bring(workspace, workspace, [tip, *dict.fromkeys(known.split())], strict=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            return 1, "", str(e)
+    return _git(workspace, ["update-ref", into, tip], {}, 60) if rc == 0 else (rc, "", err)
+
+
 def fetch(workspace: str, slot: dict, sid: str, project: str, lane: str,
           branch: str = "", mirror: str = "") -> dict:
     """Bring the lane's commits here. {"ok", "tip", "moved", "diverged", "reached", "detail"}.
@@ -280,10 +353,22 @@ def fetch(workspace: str, slot: dict, sid: str, project: str, lane: str,
     branch = branch or f"track/{lane}"
     if not _LANE_RE.match(lane or "") or not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", branch):
         return {"ok": False, "detail": f"bad lane {lane!r} or branch {branch!r}"}
+    why = SL.lanes_refusal(slot)        # v0.181.347 (D60): never as a Windows slot's admin
+    if why:
+        return {"ok": False, "detail": why}
     lref = f"refs/lanes/{sid}/{lane}"
     inc = f"refs/lanes/{sid}/_incoming/{lane}"
-    rc, out, err = _git(workspace, ["fetch", "-q", "--no-tags", store_url(slot, project),
-                                    f"+refs/heads/{branch}:{inc}"], slot, FETCH_TIMEOUT_S)
+    from . import full_copy
+    url = store_url(slot, project)
+    try:
+        partial = full_copy.partial(workspace)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"ok": False, "detail": f"git here: {type(e).__name__}: {e}"[:300]}
+    if partial:
+        rc, out, err = _fetch_whole(workspace, slot, url, branch, inc)
+    else:
+        rc, out, err = _git(workspace, ["fetch", "-q", "--no-tags", url, f"+refs/heads/{branch}:{inc}"], slot,
+                            FETCH_TIMEOUT_S)
     if rc != 0:
         return {"ok": False, "detail": f"fetch from the lane store: {(err or out).strip()[-300:]}"}
     rc, tip, _ = _git(workspace, ["rev-parse", "--verify", "-q", inc], slot, 60)

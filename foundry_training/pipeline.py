@@ -166,6 +166,16 @@ class Pipeline:
         return self.ing.run(f"cline:{sessions_dir}", self._filter(
             cline.sessions(sessions_dir, list(self.projects.values())), "cline"), cline.normalize)
 
+    def ingested_commits(self, pid: str) -> set:
+        """Commit shas this project already has a `commit` event for (v0.181.297). A
+        commit's event id is derived from project and sha, so ingesting it again only
+        re-ran git for nothing. Abbreviated shas in coordinator evidence match by prefix."""
+        rows = self.store.norm.q(
+            "SELECT DISTINCT source_revision FROM events WHERE project_id=? AND "
+            "source_adapter='git' AND event_type='commit' AND deleted=0 AND "
+            "source_revision IS NOT NULL", (pid,))
+        return {r["source_revision"] for r in rows if r["source_revision"]}
+
     def ingest_git(self, pid: str) -> dict:
         cfg = self._cfg(pid)
         shas = set()
@@ -192,8 +202,25 @@ class Pipeline:
             for b in bs:
                 for h in heads.get(tid, ()):
                     shas.update(G.range_shas(cfg.workspace, b, h))
-        res = self.ing.run(f"git:{pid}", self._filter(G.commits(cfg.workspace, pid, sorted(shas)),
+        # v0.181.297: a commit already ingested is not read again. Every run rebuilt the
+        # whole set (16k commits on the live store) and ran four `git show` per commit, so
+        # no run finished inside the 90-minute watchdog and the spool stopped draining on
+        # 2026-10-28. A commit that was missing (capture_gap) is tried again.
+        done = self.ingested_commits(pid)
+        ordered = sorted(done)
+
+        def have(s: str) -> bool:
+            if s in done:
+                return True
+            if len(s) >= 40:
+                return False
+            import bisect
+            i = bisect.bisect_left(ordered, s)            # an abbreviated sha: by prefix
+            return i < len(ordered) and ordered[i].startswith(s)
+        todo = sorted(s for s in shas if not have(s))
+        res = self.ing.run(f"git:{pid}", self._filter(G.commits(cfg.workspace, pid, todo),
                                                       "git"), G.normalize)
+        res["already_ingested"] = len(shas) - len(todo)
         # harvested frontier pre-code models (docs/progress/*_PRECODE/)
         pre = self.ing.run(f"git-precode:{pid}", self._filter(
             G.precode_records(cfg.workspace, pid), "git"), G.normalize)

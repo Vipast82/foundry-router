@@ -12,6 +12,7 @@ import time
 import pytest
 
 from foundry_client import lane as L
+from tests.proc_alive import alive as _alive
 
 
 def git(cwd, *args):
@@ -303,22 +304,6 @@ def test_cancel_ends_the_whole_process_tree(host, tmp_path):
     while _alive(child) and time.time() - t0 < 15:
         time.sleep(0.2)
     assert not _alive(child), "the check's child process outlived the cancel"
-
-
-def _alive(pid: int) -> bool:
-    if os.name == "nt":
-        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True,
-                           text=True)
-        return str(pid) in r.stdout
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    try:                                   # a zombie (reaped by nobody yet) counts as gone
-        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
-            return f.read().split()[2] != "Z"
-    except OSError:
-        return True
 
 
 def test_toolchain_is_its_own_job_and_lune_waits_for_it(host, monkeypatch):

@@ -3,7 +3,8 @@
 It is NOT OpenCode: /api/info reports version "fake-2.3.2". It serves the routes the
 coordinator's Oc2Client and the telemetry Oc2Observer use, with the shapes of the
 OpenCode 2.3.2 OpenAPI document, behind HTTP Basic auth (user `opencode`). The folder of
-a request is read from the `x-opencode-directory` header. It has no /global/health, so
+a request is read from the `location[directory]` query (the OpenAPI form) or the
+`x-opencode-directory` header. It has no /global/health, so
 client detection sees a 2.x server.
 
 `sse_events` (v0.181.256) is what GET /api/event streams; None makes it a 404.
@@ -187,10 +188,15 @@ class FakeOpenCode2:
                 u = urlsplit(self.path)
                 n = int(self.headers.get("content-length") or 0)
                 body = json.loads(self.rfile.read(n) or b"null") if n else None
-                d = self.headers.get("x-opencode-directory") or ""
+                q = parse_qs(u.query)
+                hd = self.headers.get("x-opencode-directory") or ""
+                # v0.181.298: the OpenAPI `location[directory]` query (deepObject) wins
+                qd = (q.get("location[directory]") or [""])[0]
+                d = qd or hd
                 with fake.lock:
-                    fake.requests.append({"method": method, "path": u.path, "directory": d})
-                code, out = fake.route(method, unquote(u.path), parse_qs(u.query), body, d)
+                    fake.requests.append({"method": method, "path": u.path, "directory": d,
+                                          "header_directory": hd, "query_directory": qd})
+                code, out = fake.route(method, unquote(u.path), q, body, d)
                 self._send(code, out)
 
             def do_GET(self):
@@ -200,10 +206,13 @@ class FakeOpenCode2:
                     if fake.sse_events is None:
                         self._send(404, {"error": "not found"})
                         return
+                    hd = self.headers.get("x-opencode-directory") or ""
+                    qd = (parse_qs(urlsplit(self.path).query).get("location[directory]")
+                          or [""])[0]
                     with fake.lock:
                         fake.requests.append({"method": "GET", "path": "/api/event",
-                                              "directory": self.headers.get(
-                                                  "x-opencode-directory") or ""})
+                                              "directory": qd or hd, "header_directory": hd,
+                                              "query_directory": qd})
                         evs = list(fake.sse_events)
                     self.send_response(200)
                     self.send_header("content-type", "text/event-stream")

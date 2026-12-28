@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from . import client_auth
+from . import client_auth, proxy_trust
 from .control_center import CONTRACT, ControlError
 
 router = APIRouter()
@@ -45,8 +45,99 @@ def _err(e: ControlError) -> JSONResponse:
     return JSONResponse({"error": str(e), "code": e.code, **e.extra}, status_code=e.status)
 
 
+def _user_session(request: Request):
+    """A /ui session (users.py, v0.181.315) as a control-center session: one sign-in for both.
+    An admin sees every project. A `user` (v0.181.317, plan 4.4) is an operator limited to
+    the projects given to them by name, and never to router-wide data."""
+    svc = request.app.state.services
+    cfg = svc.config_store.config
+    if not getattr(getattr(cfg, "users_auth", None), "enabled", False):
+        return None
+    from . import users as U
+    u = U.store(request).session(U.token_of(request.cookies, proxy_trust.scheme_of(request)))
+    if not u:
+        return None
+    actor = u["user"] if str(u["user"]).startswith("key:") else f"user:{u['user']}"
+    base = {"actor": actor, "client_id": actor, "user_session": True,
+            "csrf": u["csrf"], "expires_ts": u["expires_ts"], "created_ts": u["created_ts"],
+            "last_seen": u["last_seen"]}
+    if u["role"] == "admin":
+        return {**base, "scopes": ["admin"], "projects": list(u.get("projects") or [])}
+    if u["role"] != "user":
+        return None
+    from .owners import user_projects
+    return {**base, "scopes": ["operator"], "role": "user", "user": u["user"],
+            "projects": user_projects(svc, u["user"])}
+
+
+def _owner_limit(request: Request, s: dict) -> dict:
+    """A control-center key session whose key belongs to a non-admin user (while users are
+    on) is limited to that user's projects, read again on every request (v0.181.317)."""
+    if s.get("user_session"):
+        return s
+    svc = request.app.state.services
+    from .owners import key_projects, key_refused, users_on
+    if key_refused(svc, str(s.get("client_id") or "")):
+        raise ControlError("this key may not be used now: sign in again", "login_required", 401)
+    if users_on(svc):
+        cid = str(s.get("client_id") or "")
+        c = next((c for c in svc.config_store.config.clients or [] if c.name == cid), None)
+        if c is None or not c.enabled or not ({"operator", "admin"} & set(c.scopes or [])):
+            raise ControlError("this key was removed or turned off: sign in again",
+                               "login_required", 401)
+    lim = key_projects(svc, str(s.get("client_id") or ""), list(s.get("projects") or []))
+    if lim is None:
+        return s
+    return {**s, "projects": lim, "role": "user"}
+
+
+def _key_ref(request: Request, client_id: str) -> str:
+    c = next((c for c in request.app.state.services.config_store.config.clients or []
+              if c.name == client_id), None)
+    return str((getattr(c, "key_hash", None) or getattr(c, "key", None) or "") if c else "")
+
+
+def _key_still(request: Request, s: dict, tok: str) -> bool:
+    """v0.181.319: a key session holds a fingerprint of the key it signed in with (an HMAC
+    keyed by the session's own token, so the column alone says nothing); a rotated key, or a
+    new entry under the same name, no longer matches. Sessions from before have none."""
+    fp = str(s.get("key_fp") or "")
+    if not fp:
+        return True
+    from .control_center import key_fp
+    return hmac.compare_digest(fp, key_fp(tok, _key_ref(request, str(s.get("client_id") or ""))))
+
+
+def _session(request: Request):
+    """The caller's control-center session with its owner limit, or None. A key session
+    whose key was removed or turned off is ended, and the /ui session (if any) is used."""
+    tok = request.cookies.get(COOKIE, "")
+    s = _cc(request).op_session(tok)
+    if s and not _key_still(request, s, tok):
+        _cc(request).logout(tok)          # the key was rotated or replaced (v0.181.319)
+        s = None
+    if s:
+        try:
+            return _owner_limit(request, s)
+        except ControlError:
+            _cc(request).logout(tok)
+    s = _user_session(request)
+    return _owner_limit(request, s) if s else None
+
+
+def _own_only(s: dict) -> bool:
+    return s.get("role") == "user"
+
+
+def _not_for_users(s: dict, what: str) -> None:
+    """Router-wide data and settings stay with admins (plan 10.3): a user's session, or a
+    key of a user's, is refused."""
+    if s.get("role") == "user":
+        raise ControlError(f"{what} is for admins", "admin_only", 403)
+
+
 def _op(request: Request, mutate: bool = False) -> dict:
-    s = _cc(request).op_session(request.cookies.get(COOKIE, ""))
+    s = _session(request)
     if not s:
         raise ControlError("sign in to the control center", "login_required", 401)
     if mutate:
@@ -56,10 +147,22 @@ def _op(request: Request, mutate: bool = False) -> dict:
         origin = request.headers.get("origin") or request.headers.get("referer") or ""
         if origin:
             host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
-            if urlsplit(origin).netloc.lower() != host.lower():
+            o = urlsplit(origin)
+            if o.netloc.lower() != host.lower() and \
+                    f"{o.scheme}://{o.netloc}".lower() != (proxy_trust.own_origin(request) or None):
                 raise ControlError("cross-origin request refused", "csrf", 403)
         if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
             raise ControlError("cross-site request refused", "csrf", 403)
+    from .client_auth import signed_in
+    if s.get("role") != "user":
+        signed_in("")
+    else:
+        from .owners import key_user
+        # a key's owner that cannot be read any more stays a caller of its own (no rights)
+        who = str(s.get("user") or "") or key_user(request.app.state.services,
+                                                   str(s.get("client_id") or ""))
+        if who:
+            signed_in(who)
     return s
 
 
@@ -110,9 +213,24 @@ async def login(request: Request):
     if not key:
         raise ControlError("paste a client key with the operator scope", "operator_key_required", 401)
     cfg = request.app.state.services.config_store.config
+    # the pages' own sign-in counts the wrong tries of an address, for both
+    from . import users as U
+    users, tries = U.store(request), (f"a:{U.limit_key(U.peer(request))}",)
+    try:
+        mark = users._begin(tries)
+    except U.UserError as e:
+        raise ControlError(str(e), e.code, e.status, **e.extra) from None
     client, _ = client_auth.identify(cfg, {"authorization": f"Bearer {key}"})
-    out = _cc(request).login(key, client)
-    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    if client is not None:
+        from .owners import key_refused
+        why = key_refused(request.app.state.services, client["client_id"])
+        if why:
+            raise ControlError(why, "operator_key_required", 401)
+    out = _cc(request).login(key, client,
+                             key_ref=_key_ref(request, client["client_id"]) if client else "")
+    users._ok(tries, mark)
+    # (the bare header only ever adds the Secure flag to the caller's own cookie)
+    secure = proxy_trust.is_https(request) or request.headers.get("x-forwarded-proto") == "https"
     resp = JSONResponse({k: v for k, v in out.items() if k != "token"})
     resp.set_cookie(COOKIE, out["token"], httponly=True, samesite="strict", secure=secure,
                     path="/control", max_age=int(out["expires_ts"] - _cc(request).clock()))
@@ -123,17 +241,66 @@ async def login(request: Request):
 @_guard
 async def session_info(request: Request):
     s = _op(request)
-    return {"actor": s["actor"], "csrf": s["csrf"], "expires_ts": s["expires_ts"],
-            "projects": s["projects"], "contract": CONTRACT}
+    out = {"actor": s["actor"], "csrf": s["csrf"], "expires_ts": s["expires_ts"],
+           "projects": s["projects"], "contract": CONTRACT,
+           "role": s.get("role") or "admin"}
+    if not _own_only(s) and not s["projects"]:
+        # v0.181.341 (gap audit item 32): each game's owner, for the admin's owner chip and
+        # filter (a user sees only their own games, so they get none)
+        try:
+            from .owners import owners_snapshot
+            ex, first = owners_snapshot(request.app.state.services)
+            out["owners"] = {"projects": dict(ex), "first_admin": first}
+        except Exception:                                        # noqa: BLE001
+            pass
+    try:                              # v0.181.341: commit and branch links (workspace.web_url)
+        out["web"] = await asyncio.to_thread(repo_links, request.app.state.services,
+                                             s["projects"])
+    except Exception:                                            # noqa: BLE001
+        out["web"] = {}
+    return out
+
+
+def repo_links(svc, projects: list) -> dict:
+    """{project: {"url", "provider"}} of the session's projects (empty = every project) whose
+    deployed settings name an http(s) workspace.web_url (v0.181.341, gap audit item 32)."""
+    from foundry_automation.document import flatten
+    st = svc.automation
+    out = {}
+    for r in st.projects():
+        p = str(r.get("project") or "")
+        if not p or (projects and p not in projects):
+            continue
+        row = st._latest(p)
+        flat = flatten(((row or {}).get("doc") or {}).get("settings") or {})
+        url = str(flat.get("workspace.web_url") or "").strip().rstrip("/")
+        if url.lower().startswith(("https://", "http://")) and not any(
+                c in url for c in ' "<>`'):
+            out[p] = {"url": url, "provider": str(flat.get("workspace.git_provider") or "github")}
+    return out
 
 
 @router.post("/control/api/logout")
 @_guard
 async def logout(request: Request):
-    _op(request, mutate=True)
+    try:
+        _op(request, mutate=True)
+    except ControlError as e:
+        if e.code != "login_required":
+            raise
+        # no live session (it ended, or its key was removed): still clear the cookies
+        # (v0.181.317), so the page is not stuck between sign-in and the control center
     _cc(request).logout(request.cookies.get(COOKIE, ""))
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(COOKIE, path="/control")
+    # v0.181.315: signing out here ends the pages' session too (one sign-in for both)
+    from . import users as U
+    tok = U.token_of(request.cookies, proxy_trust.scheme_of(request))
+    if tok:
+        U.store(request).logout(tok)
+        for name in (U.COOKIE, U.CSRF_COOKIE):
+            resp.delete_cookie(name, path="/")
+            resp.delete_cookie(U.HOST_PREFIX + name, path="/", secure=True)
     return resp
 
 
@@ -230,6 +397,8 @@ async def memory(request: Request, project: str):
     if not project:
         raise ControlError("project is required")
     # "@playbook" is the cross-project playbook snapshot: readable by any operator
+    if project == "@playbook":
+        _not_for_users(s, "the playbook")
     if project != "@playbook" and s["projects"] and project not in s["projects"]:
         raise ControlError("unknown project", "not_found", 404)
     from .memory_view import summary
@@ -248,6 +417,8 @@ async def memory(request: Request, project: str):
 async def memory_search(request: Request, project: str, q: str = "", file: str = "",
                         limit: int = 20):
     s = _op(request)
+    if project == "@playbook":
+        _not_for_users(s, "the playbook")
     if project != "@playbook" and s["projects"] and project not in s["projects"]:
         raise ControlError("unknown project", "not_found", 404)
     from .memory_view import search
@@ -291,6 +462,18 @@ async def board(request: Request, project: str = ""):
     return _cc(request).board_view(s["projects"], project)
 
 
+@router.get("/control/api/quality")
+@_guard
+async def quality(request: Request, project: str = ""):
+    """How well the work goes, per project, as the coordinator's heartbeat reports it: each
+    measure for the newest 25 finished sprints and the 25 before them, and the models that
+    served each role with their tokens. Read-only; `[automation] quality_records` turns it on."""
+    s = _op(request)
+    if project and s["projects"] and project not in s["projects"]:
+        raise ControlError("unknown project", "not_found", 404)
+    return _cc(request).quality_view(s["projects"], project)
+
+
 @router.get("/control/api/orders")
 @_guard
 async def orders(request: Request, project: str = ""):
@@ -312,7 +495,10 @@ async def queue(request: Request, project: str):
     edits go through POST /control/api/actions (queue_approve, queue_reorder,
     queue_deps, queue_requeue)."""
     s = _op(request)
-    return _cc(request).queue_view(s["projects"], project)
+    out = _cc(request).queue_view(s["projects"], project)
+    if s.get("role") != "user" and isinstance(out, dict):
+        out["usage_hold"] = request.app.state.services.usage_guard.hold()   # v0.181.403
+    return out
 
 
 @router.get("/control/api/inbox")
@@ -323,7 +509,27 @@ async def inbox(request: Request):
     reason it reached you, plus open operator questions and how many decisions
     the Lead resolved itself this week."""
     s = _op(request)
-    return _cc(request).decisions_inbox(s["projects"])
+    out = _cc(request).decisions_inbox(s["projects"])
+    try:                              # v0.181.324: slots waiting for their owner's sign-in
+        from .slot_pool import signins
+        from starlette.concurrency import run_in_threadpool
+        out["signins"] = await run_in_threadpool(signins, request.app.state.services,
+                                                 s["projects"], not _own_only(s))
+    except Exception:                                            # noqa: BLE001
+        out["signins"] = []
+    try:                              # v0.181.327: Studio hand edits waiting for the owner
+        out["studio_edits"] = _cc(request).studio_edits_view(s["projects"]).get("studio_edits") \
+            or {}
+    except Exception:                                            # noqa: BLE001
+        out["studio_edits"] = {}
+    try:                              # v0.181.341 (plan 7.2): games that get 0 agents
+        from .agent_leases import no_agents
+        from starlette.concurrency import run_in_threadpool
+        out["no_agents"] = await run_in_threadpool(no_agents, request.app.state.services,
+                                                   s["projects"])
+    except Exception:                                            # noqa: BLE001
+        out["no_agents"] = []
+    return out
 
 
 @router.get("/control/api/lanes")
@@ -374,7 +580,7 @@ async def capabilities(request: Request):
     s = _op(request)
     cc = _cc(request)
     return {"contract": CONTRACT, "capture_boundary": cc.capture_boundary(),
-            "sources": cc.sources(s["projects"]),
+            "sources": cc.public_sources(s["projects"]),
             "delivery": {"visual": "in-page, while a control-center page is open",
                          "audio": "Web Audio in an open page after you press Enable sound",
                          "notification": "browser notifications from an open page after you "
@@ -389,28 +595,29 @@ async def capabilities(request: Request):
 @_guard
 async def alerts(request: Request, status: str = "open", limit: int = 100, log: int = 0):
     s = _op(request)
-    return {"alerts": _cc(request).alerts(s["projects"], status, limit, bool(log))}
+    return {"alerts": _cc(request).alerts(s["projects"], status, limit, bool(log),
+                                          own_only=_own_only(s))}
 
 
 @router.post("/control/api/alerts/{alert_id}/ack")
 @_guard
 async def ack(request: Request, alert_id: str):
     s = _op(request, mutate=True)
-    return _cc(request).acknowledge(alert_id, s["actor"], s["projects"])
+    return _cc(request).acknowledge(alert_id, s["actor"], s["projects"], own_only=_own_only(s))
 
 
 @router.post("/control/api/alerts/{alert_id}/dismiss")
 @_guard
 async def dismiss(request: Request, alert_id: str):
     s = _op(request, mutate=True)
-    return _cc(request).dismiss(alert_id, s["actor"], s["projects"])
+    return _cc(request).dismiss(alert_id, s["actor"], s["projects"], own_only=_own_only(s))
 
 
 @router.post("/control/api/alerts/dismiss-info")
 @_guard
 async def dismiss_info(request: Request):
     s = _op(request, mutate=True)
-    return _cc(request).dismiss_info(s["actor"], s["projects"])
+    return _cc(request).dismiss_info(s["actor"], s["projects"], own_only=_own_only(s))
 
 
 @router.post("/control/api/alerts/{alert_id}/delivery")
@@ -418,6 +625,10 @@ async def dismiss_info(request: Request):
 async def delivery(request: Request, alert_id: str):
     s = _op(request, mutate=True)
     b = await _body(request)
+    if s.get("role") == "user" and alert_id != "test":
+        a = _cc(request).alert(alert_id)
+        if not a or (a.get("project_id") or "") not in s["projects"]:
+            raise ControlError("no such alert", "not_found", 404)
     _cc(request).delivery(alert_id, s["actor"], str(b.get("channel")), str(b.get("result")),
                           str(b.get("detail") or ""))
     return {"ok": True}
@@ -438,7 +649,9 @@ async def actions(request: Request, project: str = "", task: str = "", status: s
 async def action(request: Request, action_id: str):
     s = _op(request)
     a = _cc(request).action_view(action_id)
-    if not a or (s["projects"] and a["project_id"] not in s["projects"]):
+    from .control_center import SLOT_POOL_ACTIONS
+    if not a or (s["projects"] and (a["project_id"] not in s["projects"]
+                                    or a.get("kind") in SLOT_POOL_ACTIONS)):
         raise ControlError("no such action", "not_found", 404)
     return a
 
@@ -448,7 +661,8 @@ async def action(request: Request, action_id: str):
 async def create_action(request: Request):
     s = _op(request, mutate=True)
     b = await _body(request)
-    return _cc(request).create_action(s["actor"], s["projects"], b, scopes=s["scopes"])
+    return _cc(request).create_action(s["actor"], s["projects"], b, scopes=s["scopes"],
+                                      role=str(s.get("role") or ""))
 
 
 @router.post("/control/api/actions/{action_id}/cancel")
@@ -474,6 +688,10 @@ async def put_settings(request: Request):
     s = _op(request, mutate=True)
     if not {"admin", "operator"} & set(s["scopes"]):
         raise ControlError("operator scope required", "forbidden", 403)
+    _not_for_users(s, "changing the control center's settings")
+    if s["projects"] and "admin" not in s["scopes"]:
+        raise ControlError("the control center's settings are every project's; this session is "
+                           "restricted to projects", "forbidden", 403)
     return {"settings": _cc(request).update_settings(await _body(request), s["actor"])}
 
 
@@ -525,7 +743,8 @@ HELPER_POLICY_FIELDS = ("optional_enabled", "cutoff_pct", "hysteresis_pct", "coo
                         "max_observation_age_seconds", "backend_preference",
                         "selective_backends", "required_helper_sessions_per_run",
                         "trust_fetch_time_for", "refresh_probe",
-                        "refresh_probe_min_interval_seconds")
+                        "refresh_probe_min_interval_seconds", "decision_cache_seconds",
+                        "source_alert_after_seconds", "source_resolve_after_seconds")
 
 
 def _helper_status(svc) -> dict:
@@ -555,7 +774,7 @@ def _helper_status(svc) -> dict:
 @router.get("/control/api/helpers")
 @_guard
 async def helpers_status(request: Request):
-    _op(request)
+    _not_for_users(_op(request), "the helper status (backends and account windows)")
     return _helper_status(request.app.state.services)
 
 
@@ -563,7 +782,7 @@ async def helpers_status(request: Request):
 @_guard
 async def helpers_evaluate(request: Request):
     """Re-read the quota sources for one backend + model (non-inference)."""
-    _op(request, mutate=True)
+    _not_for_users(_op(request, mutate=True), "the helper status (backends and account windows)")
     b = await _body(request)
     gate = request.app.state.services.quota_gate
     gate._cache.pop(f"{b.get('backend')}|{b.get('model')}", None)
@@ -587,6 +806,20 @@ async def helpers_policy(request: Request):
     caps = b.get("backends") or {}
     if "cutoff_pct" in pol and not 1 <= float(pol["cutoff_pct"]) <= 99:
         raise ControlError("cutoff_pct must be between 1 and 99")
+    for k, lo, hi in (("decision_cache_seconds", 0, 3600), ("source_alert_after_seconds", 0, 86400),
+                      ("source_resolve_after_seconds", 0, 86400)):
+        if k in pol:
+            try:
+                v = float(pol[k])
+            except (TypeError, ValueError):
+                raise ControlError(f"{k} must be a number") from None
+            if not lo <= v <= hi:
+                raise ControlError(f"{k} must be between {lo} and {hi}")
+            pol[k] = v if k == "decision_cache_seconds" else int(v)
+    if "trust_fetch_time_for" in pol:
+        t = pol["trust_fetch_time_for"]
+        if not isinstance(t, list) or not all(isinstance(x, str) for x in t):
+            raise ControlError("trust_fetch_time_for must be a list of backend names")
     for name, v in caps.items():
         for k in ("helpers_allowed", "max_concurrent"):
             if k in v and v[k] is not None and (int(v[k]) < 0 or int(v[k]) > 32):
@@ -673,10 +906,14 @@ async def stream(request: Request, after: int = 0, sessions: str = ""):
             while True:
                 if await request.is_disconnected():
                     return
-                if cc.op_session(request.cookies.get(COOKIE, "")) is None:
+                now_s = _session(request)
+                if now_s is None or now_s["projects"] != s["projects"] \
+                        or now_s.get("role") != s.get("role"):
+                    # ended, or its projects changed (v0.181.317): the page signs in again
                     yield "event: expired\ndata: {}\n\n"
                     return
-                items, last = await asyncio.to_thread(cc.feed, cursor, s["projects"], subs)
+                items, last = await asyncio.to_thread(cc.feed, cursor, s["projects"], subs,
+                                                      300, _own_only(s))
                 if items or last != cursor:
                     cursor = last
                     if items:
@@ -692,7 +929,7 @@ async def stream(request: Request, after: int = 0, sessions: str = ""):
                 if idle >= 15:
                     idle = 0.0
                     yield (f"event: heartbeat\ndata: "
-                           f"{json.dumps({'server_ts': cc.clock(), 'seq': cursor, 'sources': cc.sources(s['projects'])}, default=str)}\n\n")
+                           f"{json.dumps({'server_ts': cc.clock(), 'seq': cursor, 'sources': cc.public_sources(s['projects'])}, default=str)}\n\n")
         finally:
             bump.waiters.discard(ev)
             _streams[actor] = max(0, _streams.get(actor, 1) - 1)
@@ -707,13 +944,20 @@ def _client() -> dict:
     return client_auth.current()
 
 
+def _limited_client(request: Request) -> dict:
+    """The caller with `projects` cut to its limit and `owner_limited` set (v0.181.322):
+    an admin's key reads as before, a user's key only within its user's projects."""
+    from .project_limits import as_client
+    return as_client(request.app.state.services)
+
+
 @router.post("/v1/foundry/telemetry/batch")
 @_guard
 async def telemetry_batch(request: Request):
     """A batch takes seconds (redaction, then hundreds of writes): it runs on a worker
     thread, one batch at a time and in arrival order, so streams keep flowing meanwhile."""
     b = await _body(request)
-    cc, client = _cc(request), _client()
+    cc, client = _cc(request), _limited_client(request)
     async with _ingest_lock():
         return await asyncio.to_thread(cc.ingest, b, client)
 
@@ -740,19 +984,41 @@ def _relay_only(c: dict) -> bool:
 @_guard
 async def telemetry_heartbeat(request: Request):
     b = await _body(request)
-    c = _client()
+    c = _limited_client(request)
     if _relay_only(c) and ((b.get("source") or {}).get("kind") != "client"):
         raise ControlError("an operator key may heart-beat as a Foundry Client (source.kind client) "
                            "only", "forbidden", 403)
-    return _cc(request).heartbeat(b, c)
+    if c.get("owner_limited") and (b.get("source") or {}).get("kind") == "client":
+        raise ControlError("a user's key never reports as the Foundry Client", "forbidden", 403)
+    # v0.181.354 (fix R354-3): how this source reached the router (the socket's own scheme and
+    # peer, or a trusted proxy's word): a Windows slot's move to another user reads it
+    from .slot_pool import transport_facts
+    out = _cc(request).heartbeat(b, c, transport=transport_facts(request))
+    if (b.get("source") or {}).get("kind") == "coordinator" and isinstance(b.get("pushes"), dict):
+        from . import git_repos                # v0.181.371: the LAN copy syncs after a push
+        git_repos.note_pushes(request.app.state.services, b["pushes"],
+                              c.get("projects") or [])
+    if (b.get("source") or {}).get("kind") == "client" and isinstance(b.get("router_watch"), dict):
+        # v0.181.407: the workstation tells the owner when this router is down, through the same
+        # ntfy with a write token of its own. Only a key that may act as the Foundry Client gets it
+        from .ui.alerts_routes import client_place, may_have_place
+        svc = request.app.state.services
+        place = await asyncio.to_thread(client_place, svc, b["router_watch"]) \
+            if may_have_place(svc, c) else None
+        if place is not None:
+            out = {**out, "alert_place": place}
+    return out
 
 
 @router.post("/v1/foundry/control/claim")
 @_guard
 async def control_claim(request: Request):
     b = await _body(request)
-    c = _client()
+    c = _limited_client(request)
     if str(b.get("source_kind") or "") == "client":
+        if c.get("owner_limited"):
+            raise ControlError("a user's key never claims the Foundry Client's stack actions",
+                               "forbidden", 403)
         # the Foundry Client: stack actions only (control_center.claim_client);
         # an operator, orchestration or admin key may claim them
         if not {"operator", "orchestration", "admin"} & set(c.get("scopes") or []):
@@ -763,16 +1029,32 @@ async def control_claim(request: Request):
     if not {"orchestration", "admin"} & set(c.get("scopes") or []):
         raise ControlError("claiming operator actions needs the orchestration scope", "forbidden", 403)
     projects = [str(p) for p in (b.get("projects") or [])][:50]
+    if c.get("owner_limited") and not _cc(request)._own_source(str(b.get("source_id") or ""), c):
+        raise ControlError("that source reports for another client key", "forbidden", 403)
+    # v0.181.324: a user's coordinator never takes the slot pool's orders (a release it
+    # answered would move a slot its admin's coordinator still uses)
+    from .control_center import SLOT_POOL_ACTIONS
     return {"actions": _cc(request).claim(str(b.get("source_id") or ""), projects,
-                                          c.get("projects") or [], int(b.get("limit") or 20))}
+                                          c.get("projects") or [], int(b.get("limit") or 20),
+                                          exclude=SLOT_POOL_ACTIONS if c.get("owner_limited")
+                                          else ())}
 
 
 @router.post("/v1/foundry/control/actions/{action_id}/status")
 @_guard
 async def control_status(request: Request, action_id: str):
     b = await _body(request)
-    c = _client()
+    c = _limited_client(request)
     cc = _cc(request)
+    if c.get("owner_limited"):
+        # v0.181.322: a user's key reports only its projects' actions, from its own source
+        from .control_center import CLIENT_ACTIONS, SLOT_POOL_ACTIONS
+        a = cc.action_view(action_id, with_log=False)
+        if not a or a["kind"] in CLIENT_ACTIONS or a["kind"] in SLOT_POOL_ACTIONS or \
+                str(a.get("project_id") or "") not in (c.get("projects") or []):
+            raise ControlError("no such action for this key", "not_found", 404)
+        if not cc._own_source(str(b.get("source_id") or ""), c):
+            raise ControlError("that source reports for another client key", "forbidden", 403)
     if _relay_only(c):
         from .control_center import CLIENT_ACTIONS
         a = cc.action_view(action_id, with_log=False)

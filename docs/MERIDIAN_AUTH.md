@@ -62,7 +62,10 @@ writes a systemd unit and starts it):
 curl -fsSL https://raw.githubusercontent.com/Vipast82/foundry-router/main/contrib/meridian-auth-service/install.sh | bash
 ```
 
-It prints the **URL + token** to paste below. (Manual alternative — run it in the
+It prints the **URL + token** to paste below. Since v0.181.376 a new install listens on `127.0.0.1`
+unless you give another address. When Foundry runs in Docker, or on another machine, it cannot reach
+that: answer the question with this machine's LAN address, or set `MERIDIAN_AUTH_BIND` to it. An
+install from before keeps its address and token. (Without the installer: run it in the
 foreground to try it: `MERIDIAN_AUTH_TOKEN=$(openssl rand -hex 16)
 MERIDIAN_AUTH_BIND=0.0.0.0 python3 contrib/meridian-auth-service/meridian_auth_service.py`.) Same trust model as the gateway inspect companion: it
 runs host commands **and touches live Claude credentials**, so keep it

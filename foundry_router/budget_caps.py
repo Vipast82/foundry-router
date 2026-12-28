@@ -16,6 +16,10 @@ values back with nothing remembered and nothing to restore. Only backends that h
 entry in the Router settings document are written; one without an entry is named in the
 notes and left alone (its value in config.yaml may be a hand-set one).
 
+v0.181.403: a cutoff of a subscription goes above what its owner set last only when the owner
+proves it (usage_stop.the_owner) and deploys the Router settings. Whoever ends a saving mode, the owner's own
+value comes back.
+
 A cutoff here is router-wide: chat is held to it too, as it is to the Router settings value.
 """
 
@@ -36,9 +40,10 @@ def _pct(v) -> Optional[float]:
     return f if 1.0 <= f <= 100.0 else None
 
 
-def modes(store) -> dict:
+def modes(store, unread: Optional[list] = None) -> dict:
     """{project: {"mode", "claude", "other"}} for each deployed project document that is in
-    a saving mode (cutoffs None where the mode sets none)."""
+    a saving mode (cutoffs None where the mode sets none). A document that cannot be read
+    is named in `unread`."""
     out: dict = {}
     for row in store.projects():
         p = row["project"]
@@ -47,7 +52,9 @@ def modes(store) -> dict:
         try:
             a = (((store.deployed(p) or {}).get("doc") or {}).get("settings") or {}).get(
                 "automation") or {}
-        except Exception:                                        # noqa: BLE001
+        except Exception as e:                                   # noqa: BLE001
+            if unread is not None:
+                unread.append(f"{p}: {type(e).__name__}: {e}"[:200])
             continue
         mode = str(a.get("budget_mode") or "normal")
         if mode not in MODES or mode == "normal":
@@ -59,14 +66,51 @@ def modes(store) -> dict:
 
 def caps(store) -> dict:
     """The lowest cutoff any project's mode asks for: {"claude": pct|None, "other": pct|None,
-    "by": {project: mode}}."""
-    ms = modes(store)
+    "by": {project: mode}}, and "unread" when a project's document could not be read."""
+    unread: list = []
+    ms = modes(store, unread)
 
     def low(key):
         vals = [m[key] for m in ms.values() if m[key] is not None]
         return min(vals) if vals else None
     return {"claude": low("claude"), "other": low("other"),
-            "by": {p: m["mode"] for p, m in ms.items()}}
+            "by": {p: m["mode"] for p, m in ms.items()}, **({"unread": unread} if unread else {})}
+
+
+def _plan_of(b: dict) -> str:
+    """usage_stop.takes_plan for a backend as it is written in the file."""
+    from types import SimpleNamespace
+
+    from .usage_stop import takes_plan
+    return takes_plan(SimpleNamespace(
+        type=b.get("type") or "", url=b.get("url") or "", effective_flavor=b.get("flavor"),
+        is_subscription=bool(b.get("subscription")) or b.get("flavor") == "cliproxyapi"))
+
+
+def _default(config, b: dict) -> float:
+    """What applies when no cutoff is set (guardrails.effective_cutoff)."""
+    try:
+        return (float(config.meridian.conserve_strong_at) * 100.0 if _plan_of(b) == "meridian"
+                else float(config.subscription_usage.limit_pct))
+    except Exception:                                            # noqa: BLE001
+        return 100.0
+
+
+def _no_higher(svc, config, raw_backends: list, values: dict, notes: list) -> dict:
+    """Hold `values` to what the owner set last: {backend: the most it may be}."""
+    guard, most = getattr(svc, "usage_guard", None), {}
+    for b in raw_backends:
+        name = b.get("name") if isinstance(b, dict) else None
+        if guard is None or name not in values or not _plan_of(b):
+            continue
+        default = _default(config, b)
+        most[name] = max(guard.owner_cutoff(name), float(b.get("usage_limit_pct") or default))
+        want = values[name] if values[name] is not None else default
+        if want > most[name]:
+            values[name] = most[name]
+            notes.append(f"{name}: the cutoff stays at {most[name]:g}% and not {want:g}%: only its "
+                         "owner can raise it, at the usage cutoffs on the router's own page")
+    return most
 
 
 def plan(config, raw_backends: list, want: dict, cap: dict) -> tuple:
@@ -83,7 +127,7 @@ def plan(config, raw_backends: list, want: dict, cap: dict) -> tuple:
         if not isinstance(b, dict) or not b.get("name"):
             continue
         name = b["name"]
-        claude = b.get("type") == "anthropic-compatible"
+        claude = _plan_of(b) == "meridian"
         limit = cap.get("claude") if claude else cap.get("other")
         if name not in want:
             if limit is not None and b.get("type") != "ollama":
@@ -94,12 +138,7 @@ def plan(config, raw_backends: list, want: dict, cap: dict) -> tuple:
         if limit is None:
             out[name] = base
             continue
-        try:                             # what applies when the document sets no cutoff
-            default = (float(config.meridian.conserve_strong_at) * 100.0 if claude
-                       else float(config.subscription_usage.limit_pct))
-        except Exception:                                        # noqa: BLE001
-            default = 100.0
-        now = base if base is not None else default
+        now = base if base is not None else _default(config, b)
         if limit < now:
             out[name] = limit
             notes.append(f"{name}: cutoff {limit:g}% (budget mode of {who}; Router settings "
@@ -113,7 +152,9 @@ async def apply(svc, doc: Optional[dict] = None) -> list:
     """Write the cutoffs in force (Router settings, lowered by a project's budget mode) to
     config.yaml and rebuild the pool when one changed. `doc` = the Router settings document
     when the caller has it. The notes say what was lowered and what could not be."""
+    from .usage_stop import RESTORES, the_owner
     store = svc.automation
+    own = bool(doc) and bool(the_owner())      # the owner deploys the Router settings
     if doc is None:
         doc = (store.deployed(ROUTER_DOC) or {}).get("doc") or {}
     want = ((doc or {}).get("settings") or {}).get("backends") or {}
@@ -121,17 +162,29 @@ async def apply(svc, doc: Optional[dict] = None) -> list:
         cap = caps(store)
     except Exception as e:                                       # noqa: BLE001
         cap = {"claude": None, "other": None, "by": {}}
-        extra = [f"budget modes not read: {type(e).__name__}: {e}"]
+        extra = [f"budget modes not read, so no cutoff is lowered: {type(e).__name__}: {e}"]
     else:
-        extra = []
+        extra = [f"budget mode not read, so it lowers no cutoff: {x}"
+                 for x in cap.get("unread") or []]
+    if extra:
+        svc.db.log_event("warning", "budget", "; ".join(extra))
     notes: list = []
     changed: list = []
+    most: dict = {}
 
     def mutate(raw: dict) -> None:
         backends = (((raw.get("backend_pool") or {}).get("internal") or {}).get("backends")
                     or [])
-        values, ns = plan(svc.config_store.config, backends, want, cap)
+        cfg = svc.config_store.config
+        values, ns = plan(cfg, backends, want, cap)
         notes.extend(ns)
+        most.clear()
+        if own:
+            most.update({b["name"]: _pct((want[b["name"]] or {}).get("cutoff_pct"))
+                         or _default(cfg, b) for b in backends
+                         if isinstance(b, dict) and b.get("name") in values and _plan_of(b)})
+        else:
+            most.update(_no_higher(svc, cfg, backends, values, notes))
         for b in backends:
             if not isinstance(b, dict) or b.get("name") not in values:
                 continue
@@ -145,15 +198,24 @@ async def apply(svc, doc: Optional[dict] = None) -> list:
 
     # look first: a settings revision that changes no cutoff must not rewrite config.yaml
     probe = {"backend_pool": {"internal": {"backends": [
-        {"name": b.name, "type": b.type, **({"usage_limit_pct": b.usage_limit_pct}
+        {"name": b.name, "type": b.type, "url": b.url, "flavor": b.flavor,
+         "subscription": b.subscription, **({"usage_limit_pct": b.usage_limit_pct}
                                            if b.usage_limit_pct else {})}
         for b in svc.config_store.config.backend_pool.internal.backends]}}}
     mutate(probe)
+    guard = getattr(svc, "usage_guard", None)
+    if own and guard is not None:
+        for name, pct in most.items():
+            guard.set_owner_cutoff(name, pct)
     if not changed:
         return notes + extra
     notes.clear()
     changed.clear()
-    svc.config_store.save(mutate)
+    token = RESTORES.set(dict(most))
+    try:
+        svc.config_store.save(mutate)
+    finally:
+        RESTORES.reset(token)
     try:
         await svc.rebuild_pool()
     except Exception as e:                                       # noqa: BLE001

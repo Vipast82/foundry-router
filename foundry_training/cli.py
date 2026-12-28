@@ -25,7 +25,9 @@ as the coordinator (only their [training] section and workspace are used);
   validate DATASET_DIR --target T
   status [--json]   inspect EPISODE   gaps [--project P]
   prefer --project P --chosen EVENT --rejected EVENT --by NAME --note TEXT
-  forget EPISODE --reason TEXT [--sources]   retention   push --foundry-url U [--id NAME]
+  forget EPISODE --reason TEXT [--sources]   push --foundry-url U [--id NAME]
+  retention [--archive DIR]                      old records: what there is, or delete the
+                                                 ones DIR (a copy of the store) holds too
   recover                                        report interrupted ingestion runs
 """
 
@@ -110,7 +112,11 @@ def main(argv=None) -> int:
     fg.add_argument("episode")
     fg.add_argument("--reason", required=True)
     fg.add_argument("--sources", action="store_true")
-    sub.add_parser("retention")
+    rt = sub.add_parser("retention")
+    rt.add_argument("--archive", default="",
+                    help="folder with a copy of this store (raw/raw.sqlite, normalized.sqlite, "
+                         "blobs.sqlite): old records found in it are deleted here. Without it "
+                         "nothing is deleted, only counted")
     sub.add_parser("recover")
     au = sub.add_parser("auto", help="post-sprint: queue + export + library + upload")
     au.add_argument("--spool", required=True)
@@ -299,7 +305,8 @@ def _run(a, p: Pipeline) -> int:
         res = {}
         for pid, cfg in p.projects.items():
             res[pid] = p.store.retention(int(cfg.retention.get("raw_days", 30)),
-                                         int(cfg.retention.get("normalized_days", 180)))
+                                         int(cfg.retention.get("normalized_days", 180)),
+                                         a.archive)
         out = res
     elif a.cmd == "recover":
         out = {"interrupted_runs": p.store.interrupted_runs(),

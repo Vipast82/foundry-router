@@ -14,6 +14,7 @@ import pytest
 from foundry_client import lane as L
 from foundry_coordinator.adapters.git import GitError, Workspace
 from foundry_coordinator.adapters.remote_git import LaneAgent, LaneUnreachable, RemoteWorkspace
+from tests.stand_in import stand_in
 
 
 def git(cwd, *args, env=None):
@@ -135,9 +136,7 @@ def test_a_refused_commit_unstages_its_paths(setup):
     hooks = os.path.join(rem.path, ".githooks")
     os.makedirs(hooks)
     hook = os.path.join(hooks, "pre-commit")
-    with open(hook, "w", encoding="utf-8", newline="\n") as f:
-        f.write("#!/bin/sh\necho refused >&2\nexit 1\n")
-    os.chmod(hook, 0o755)
+    stand_in(hook, "#!/bin/sh\necho refused >&2\nexit 1\n")
     git(rem.path, "config", "core.hooksPath", hooks)
     rem.write("y.txt", b"y\n")
     with pytest.raises(GitError, match="unstaged the 1 path"):

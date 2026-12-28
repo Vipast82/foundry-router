@@ -211,9 +211,11 @@ def test_a_remote_lane_needs_both_switches(monkeypatch):
 
 
 @pytest.mark.parametrize("needs,slot,why", [
-    # phase c lifted the adapter and Studio refusals; Blender, and Studio on Windows, remain
+    # phase c lifted the adapter and Studio refusals; Blender remains. v0.181.345 (D49 W2):
+    # Studio on a Windows slot is refused only while its installer ran without -StudioUser
     (["blender", "code"], {"id": "slot-4"}, "no blender yet"),
     (["studio"], {"id": "slot-w", "os": "windows"}, "no studio yet"),
+    (["blender"], {"id": "slot-w", "os": "windows", "studio_gate": True}, "no blender yet"),
 ])
 def test_what_a_remote_lane_cannot_do_yet_is_refused(needs, slot, why):
     from foundry_coordinator.tracks import manager as M
@@ -234,12 +236,14 @@ def test_a_remote_lane_brought_home_merges_as_a_local_track():
     mm.tm = types.SimpleNamespace(main_of=lambda P: P,
                                   bring_home=lambda P, name, actor, why: homed.append(why)
                                   or {"ok": True, "detail": "home"},
+                                  setting=lambda P, key: False,
                                   main_quiescent=lambda P: (False, "the main sprint is busy"))
     mm.store = types.SimpleNamespace(track=lambda pid, name: home)
     mm._wait = lambda P, row, why: waits.append(why)
     row = {"name": "l1", "state": "merging", "branch": "track/l1",
            "data": {"host": "slot-4", "merge_stage": "wait"}}
-    mm.step(types.SimpleNamespace(id="pilot"), row)
+    mm._other_checks = lambda P, row: False
+    mm._step(types.SimpleNamespace(id="pilot"), row)
     assert homed == ["merge"] and waits == ["the main sprint is busy"]
 
 

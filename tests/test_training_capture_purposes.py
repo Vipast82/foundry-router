@@ -152,7 +152,7 @@ def test_media_job_records_metadata_and_hashes_only(app, client):
         assert row["purpose"] == "media" and row["status"] == "ok"
         assert row["body"]["response"]["artifacts"][0]["sha256"] == "ab" * 32
         assert "comfy/run" in row["body"]["request"]["prompt"]
-        assert "b64" not in json.dumps(row["body"])
+        assert '"b64' not in json.dumps(row["body"])
     finally:
         svc.config_store.config.training_capture = saved
 

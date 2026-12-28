@@ -236,18 +236,99 @@ Settings: dashboard → Monitor → **Alerts & digest** (stored under `alerts:` 
   `alert_class`, `decision_class`); a coordinator without classes falls back to the kind
   (recovery/no-progress/review-access/lead escalations are automation: digest only).
   Coordinator events raise the last three when their kind, or `detail.alert_class`, names
-  the class (or a `self_heal` event has `exhausted: true`).
-- **Webhook.** `webhook_url` empty = page only. An ntfy URL gets the text body with
-  `Title`, `Priority` and `Tags` headers; anything else gets JSON `{title, text, class,
-  severity, ts, source}`. Optional bearer `webhook_token` (write-only in the UI). Sends go
-  through an outbox: retries after 30 s, 1, 2, 4, 8 min; a 4xx other than 408/429 is
-  final. Log lines name the host only, never the URL or token.
+  the class (or a `self_heal` event has `exhausted: true`). `storage` (since v0.181.411):
+  a disk that is nearly full or will be soon, or a thing over its limit (docs/STORAGE.md).
+  `goal` (since v0.181.413): a standing goal is reached (docs/OWNER.md); not sent until ticked.
+- **Places** (`alerts.ways`, since v0.181.407). Any number of them: a phone through ntfy
+  (`Title`, `Priority`, `Tags` and a link to this page as headers), a JSON address (`{title,
+  text, class, severity, ts, source, link}`) or an e-mail. Each has its own classes, "only
+  critical ones" and "the daily digest too". The one address of earlier versions becomes the
+  first place, `phone`. Without a place the page says so on top: "No alert leaves this page".
+  A token is kept in `provider-keys.env`, a mail password in the secret store; both are
+  write-only here and belong to the server they were typed for: another server or user needs
+  them typed again. While the Owner seat is on, only the owner changes the places, switches
+  alerts off or changes the link in them.
+- **Sending.** Through an outbox per place: retries after 30 s, 1, 2, 4, 8 min, then every
+  15 min for a day (a critical alert for a week); a 4xx other than 408/429 is final, but a
+  critical alert is tried again after `repeat_minutes`. Log lines name the host only, never the URL or token. A critical
+  alert nobody has read comes again (`repeat_minutes` 30, `repeat_times` 3). In the quiet hours
+  (off at first) all but critical ones wait and come as one message.
+- **E-mail** leaves your network, so it says less: the kind of alert, the provider or
+  connection, figures, the time, what to do and the link. Never the alert's own text. Always
+  encrypted (TLS or STARTTLS) with the certificate checked, at most `max_per_hour` (6) mails.
+  Use an app password of your mail provider, not your account's own. At many providers an app
+  password can also read the mailbox (Gmail is one): a mailbox used for nothing else is safest.
+- **Your own ntfy.** On the router's machine, as root: `bash <router>/app/install/ntfy.sh`. It
+  starts one small container (version pinned in `install/pins.env`) that answers on the
+  machine's home address only and is closed to everybody without a sign-in, shows the phone's
+  password once, and leaves the rest for "Connect it" on this page. `--again` makes new
+  passwords, `--remove` takes it away. Messages wait three days for a phone that is away. An
+  iPhone shows them late: only a server on the internet can wake an app there.
+- **The phone away from home** (`alerts.ways[].outside_url`, since v0.181.409; optional). With a
+  name and a proxy with a certificate of your own, run the script once more with `--outside
+  https://ntfy.example.com`, then "Take it over" on this page. Topic, user and password stay, and
+  so do the tokens: the router and the Client go on using the home address. The QR code and the
+  steps for the phone then name the outside address. `--no-outside` forgets it.
+  - *Proxy* (Nginx Proxy Manager): forward to the machine's home address and port over http,
+    "Websockets Support" and "Force SSL" on, "Cache Assets" off, no access list (ntfy asks for
+    the sign-in itself, and the app cannot answer a second one), and the text that the script and
+    the page show under Advanced. After `--no-outside` delete the proxy host too. Do not forward ntfy's own port in the internet router.
+  - *What that text is for.* ntfy counts wrong passwords per address and refuses an address that
+    had too many, whatever it sends next. Behind a proxy all callers have the proxy's address, so
+    the proxy has to name the real one in a header (`behind-proxy`). ntfy believes that header
+    from any caller; `proxy-trusted-hosts` only leaves addresses out of a list of several. So the
+    script gives the header a long random name (`proxy-forwarded-header`), and the proxy sets it
+    anew on every call. It writes `$realip_remote_addr` into it, the address that really called:
+    in Nginx Proxy Manager `$remote_addr` can be one that a caller from a private network or a
+    listed CDN names itself. So nobody can count under somebody else's address. Behind a CDN or a
+    tunnel in front of the proxy, callers share the address of that one. The address is used for nothing but these limits: who may read and write is
+    decided by user and topic alone.
+  - *`base-url`* is the outside address when there is one: ntfy's documentation defines it as the
+    address seen from outside, and builds links to attachments, in e-mails and for Matrix from
+    it. Foundry uses none of them, so nothing changes for the router and the Client.
+- **"WebSocket not supported" in the ntfy app** usually means that ntfy refused the sign-in: the
+  server's address under "Manage users" is not exactly the one shown (no slash at the end), the
+  user or password is wrong, or the app follows another topic of this server, which this user
+  may not read.
+- **Answer from the phone** (`alerts.ways[].buttons`, since v0.181.413; off at first; ntfy only).
+  A message about an open question then has a button for each of its answers.
+  - *Which questions.* One to three fixed answers, none of which wants words or work by hand with
+    it, and all of it fits in the message: the question, and every answer in full under its number.
+    The button has the number and the answer's first words. A picture request, a permission, an approval with evidence,
+    an Owner card, a usage stop or anything about money has no button: a tap opens this page.
+    Messages that waited through the quiet hours and come as one have none either.
+  - *What a press is.* Your answer, without a sign-in, so whoever holds the phone can give it. It
+    goes the way the page's own answer goes: a question that changed, was answered or is no longer
+    open is refused, and there is never a second answer. The history names "phone button" and the
+    place.
+  - *What a button holds.* A random code for this one answer to this one question. It opens
+    nothing else, works once and ends after `button_hours` (24, at most 72) or with the question's
+    own deadline. The router keeps only its hash. Whoever may read the topic can use it, so the
+    topic needs its access token (another token or topic ends the buttons already sent), and
+    ntfy.sh is not accepted: use your own ntfy.
+  - *What it needs.* "This page's address" below: the phone answers there
+    (`POST /hooks/alert-answer`). The page says what is missing.
+  - *At home only.* The router takes a press from a private address, directly or through a trusted
+    proxy, which must say for whom it asks (`X-Forwarded-For`). A VPN counts when it gives the phone a private address. Away from home the message comes,
+    the app says that the button failed, and the message stays. Nothing new is reachable from the
+    internet.
+  - *Answered somewhere else:* the message is taken off the phone (ntfy's `clear`; three tries, then
+    it stays, and its buttons answer nothing).
+  - *To try it:* "Send a test" brings the button "It reached me". The page then shows the last press,
+    and why one was refused.
+- **"Send a test"**, then "Did it reach you?": a place counts as connected only after a Yes.
+- **When this router is down** it can send nothing. The Foundry Client on a workstation does:
+  see [CLIENT_MANAGER.md](CLIENT_MANAGER.md), "When the router is down". Your own ntfy runs on
+  the router's machine: when all of that is off, only an e-mail from the Client reaches you.
+- **Calls paid per use** (`money`): the first one of a day, and 50, 80 and 100 % of the daily
+  and weekly limit; without a daily limit at `money_steps` dollars. A model whose price is not
+  known is counted as `claude-opus-5-5` on Anthropic's own API and named on the page.
 - **Daily digest** at `digest_hour` (8, router local time; caught up later the same day if
   the router was down): completed sprints, transitions, self-heal actions with reasons,
   parked tasks, decisions by class, stops avoided (automation decisions resolved without
   you), time per state and Foundry-measured tokens per sprint. The **Digest** button here
-  shows the last 7 and builds one on demand; the webhook gets it when
-  `digest_to_webhook` is on. The coordinator forwards the events the digest needs
+  shows the last 7 and builds one on demand; a place gets it when
+  "the daily digest too" is ticked there. The coordinator forwards the events the digest needs
   (`self_heal`, `operator_notice`, decision outcomes, `prep_*`, and any event whose detail
   has `alert_class` or `digest: true`) as `coord_event` observations.
 

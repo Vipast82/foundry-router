@@ -140,13 +140,16 @@ def test_strict_agent_mode_persona_is_served_direct_without_brain(strict, client
     assert HITS == ["llm-host"]
 
 
-def test_flexible_persona_behaviour_unchanged(strict, client):
-    # Old behaviour stays for non-strict personas: unreachable allowlist falls
-    # through to an available model (documented, opt-out via routing=strict).
+def test_a_flexible_persona_with_a_list_does_not_leave_it_either(strict, client):
+    # v0.181.387: a persona with a model list never answers from outside it, strict or
+    # not (it used to fall through to an available model). What stays different for a
+    # flexible persona: failover between its own models, and the busy-model settings.
     strict.personas.upsert("Old-Act", execution_mode="direct",
                            model_allowlist=["missing-model"], pinned_models=[])
     r = _ask(client, "Old-Act")
-    assert r.status_code == 200
+    assert r.status_code == 503 and r.json()["code"] == "list_unavailable" and HITS == []
+    strict.personas.upsert("No-List", execution_mode="direct", model_allowlist=[], pinned_models=[])
+    assert _ask(client, "No-List").status_code == 200           # no list: unchanged
 
 
 def test_response_headers_name_persona_and_served_model(strict, client):

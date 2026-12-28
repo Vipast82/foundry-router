@@ -1,0 +1,11 @@
+{
+  "_what": "Template for tools/blender/fbx_settings.json (PB4 §0). export_fbx.py REFUSES to run while 'calibrated' is false. Do not edit values by hand: run tools/blender/calibrate_export.py, let the owner import the cubes, copy the winning tmp/fbx_calibration/fbx_settings.candidate_<X>.json over fbx_settings.json, then set calibrated to the date and evidence to the log line that shows Studio Size 4, 4, 4.",
+  "global_scale": 1.0,
+  "apply_unit_scale": true,
+  "apply_scale_options": "FBX_SCALE_NONE",
+  "axis_forward": "-Z",
+  "axis_up": "Y",
+  "turn_z_180": false,
+  "calibrated": false,
+  "evidence": ""
+}

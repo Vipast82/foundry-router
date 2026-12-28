@@ -4,7 +4,7 @@ Starts an MCP server command, speaks newline-delimited JSON-RPC 2.0 over its
 stdin/stdout, and calls tools. Verified shapes (2026-10-19/20, this PC):
   official Studio MCP  cmd.exe /d /c %LOCALAPPDATA%\\Roblox\\mcp.bat
                        every tool takes studio_id (from list_roblox_studios)
-  community MCP        cmd.exe /d /c "C:\\Program Files\\nodejs\\npx.cmd" -y @chrrxs/robloxstudio-mcp@3.4.2
+  community MCP        cmd.exe /d /c "C:\\Program Files\\nodejs\\npx.cmd" -y @chrrxs/robloxstudio-mcp@3.6.0
                        one Studio -> no studio_id
 
     with McpClient(argv, name="official") as c:     # start + initialize
@@ -35,7 +35,9 @@ PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO = {"name": "foundry-studio-gate", "version": "1"}
 CREATE_NO_WINDOW = _plat.CREATE_NO_WINDOW
 _NO_WINDOW = _plat.no_window_kw()
-COMMUNITY_PACKAGE = "@chrrxs/robloxstudio-mcp@3.4.2"
+# v0.181.303: = install/pins.env MCP_VERSION (tests/test_pins_agree_v303.py). Every
+# robloxstudio-mcp on one Studio port must be this version (HTTP 426 otherwise)
+COMMUNITY_PACKAGE = "@chrrxs/robloxstudio-mcp@3.6.0"
 CONNECT_WAIT_S = 30.0          # how long a fresh community server waits for the Studio plugin
 NPX = r"C:\Program Files\nodejs\npx.cmd"     # Windows default when npx.cmd is not on PATH
 
@@ -311,6 +313,130 @@ def parse_tool_result(res) -> dict:
             "raw": res}
 
 
+# ---- robloxstudio-mcp 3.6.0 pending replies ---------------------------------------
+PENDING_STEP_MS = 20000         # one get_request_status wait (the server caps wait_ms at 300 s)
+PENDING_MIN_S = 30.0            # a pending reply is waited for at least this long
+_SETTLED_FAIL = ("failed", "error", "tool_failed", "cancelled", "canceled", "rejected",
+                 "timed_out", "timeout")
+
+
+def _reply_json(r: dict):
+    raw = (r or {}).get("raw") or {}
+    sc = raw.get("structuredContent") if isinstance(raw, dict) else None
+    if isinstance(sc, dict):
+        return sc
+    try:
+        data = json.loads((r or {}).get("text") or "")
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def pending_request_id(r: dict) -> str:
+    """The requestId of a 3.6.0 `state: "pending"` reply ('' for any other reply)."""
+    if not r or r.get("is_error"):
+        return ""
+    data = _reply_json(r)
+    if not isinstance(data, dict) or str(data.get("state") or "").lower() != "pending":
+        return ""
+    return str(data.get("requestId") or data.get("request_id") or "")
+
+
+def late_request_id(r: dict) -> str:
+    """The requestId of an eval whose waiter ended while it still ran ('' for any other reply).
+    robloxstudio-mcp ends an eval's wait after 30 s with {error: "request_timeout", requestId,
+    outcome: "unknown", stage: queued | dispatched | executing}: the call goes on in Studio and
+    get_request_status hands out its result later."""
+    if not r or not r.get("is_error"):
+        return ""
+    data = _reply_json(r)
+    if not isinstance(data, dict) or data.get("error") != "request_timeout" or \
+            str(data.get("outcome") or "unknown").lower() != "unknown" or \
+            str(data.get("stage") or "").lower() not in ("queued", "dispatched", "executing"):
+        return ""
+    return str(data.get("requestId") or "")
+
+
+def settle_late(client, r: dict, timeout: float) -> dict:
+    """`r` itself unless it is a request_timeout of an eval still running; then the eval's own
+    reply, polled until it settles or `timeout` runs out (no minimum: the caller's limit
+    holds). Only a settled success with a reply counts; anything else keeps `r`, the timeout
+    error, so a lost or unfinished call is never read as a result. The eval is not sent again."""
+    rid = late_request_id(r)
+    if not rid:
+        return r
+    deadline = time.monotonic() + float(timeout or 0)
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return r
+        wait_ms = int(min(left, PENDING_STEP_MS / 1000.0) * 1000)
+        try:
+            st = client.call_tool("get_request_status", {"request_id": rid, "wait_ms": wait_ms},
+                                  timeout=wait_ms / 1000.0 + 15.0)
+        except McpError:
+            return r
+        data = _reply_json(st) or {}
+        if st.get("is_error") or not data:
+            return r
+        state = str(data.get("state") or "").lower()
+        if state == "settled":
+            resp = data.get("response")
+            if not isinstance(resp, dict) or any(
+                    str(data.get(k) or "").lower() != "success"
+                    for k in ("outcome", "executionOutcome")):
+                return r
+            return {"text": json.dumps(resp), "images": [], "is_error": False,
+                    "raw": {"structuredContent": resp}, "request_id": rid}
+        if state != "pending" and str(data.get("stage") or "").lower() not in (
+                "queued", "dispatched", "executing"):
+            return r
+        if wait_ms < 1000:
+            time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+
+
+def settle_pending(client, r: dict, timeout: float) -> dict:
+    """`r` itself unless it is a pending reply; then the settled outcome from
+    get_request_status {request_id, wait_ms}, polled until it is no longer pending or
+    `timeout` (at least PENDING_MIN_S) runs out. A failed outcome comes back as is_error; a
+    reply still pending at the end is is_error too (never reported as done)."""
+    rid = pending_request_id(r)
+    if not rid:
+        return r
+    deadline = time.monotonic() + max(float(timeout or 0), PENDING_MIN_S)
+    last = r
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        wait_ms = int(max(0.0, min(left - 2.0, PENDING_STEP_MS / 1000.0)) * 1000)
+        try:
+            st = client.call_tool("get_request_status", {"request_id": rid, "wait_ms": wait_ms},
+                                  timeout=wait_ms / 1000.0 + 15.0)
+        except McpError as e:
+            return {"text": f"get_request_status {rid}: {e}", "images": [], "is_error": True,
+                    "raw": {}, "request_id": rid}
+        last = st
+        if st.get("is_error"):
+            return {**st, "request_id": rid}
+        data = _reply_json(st) or {}
+        state = str(data.get("state") or data.get("status") or "").lower()
+        stage = str(data.get("stage") or "").lower()
+        if state in ("pending", "queued", "dispatched", "executing", "running") or (
+                not state and stage in ("queued", "dispatched", "executing")):
+            if wait_ms < 1000:
+                time.sleep(1.0)
+            continue
+        failed = state in _SETTLED_FAIL or any(
+            str(data.get(k) or "").lower() in _SETTLED_FAIL
+            for k in ("executionOutcome", "outcome", "result_state")) \
+            or "tool_failed" in (st.get("text") or "")
+        return {**st, "is_error": bool(failed), "request_id": rid}
+    return {"text": f"still pending after {max(float(timeout or 0), PENDING_MIN_S):.0f}s "
+                    f"(requestId {rid}): " + str((last or {}).get("text") or "")[:300],
+            "images": [], "is_error": True, "raw": {}, "request_id": rid}
+
+
 # ---- the two known servers -------------------------------------------------------
 def _override(var: str) -> Optional[list]:
     v = os.environ.get(var)
@@ -423,6 +549,7 @@ class CommunityStudio:
         self.client, self.place = client, place
         self.instance_id: Optional[str] = None
         self.place_name: Optional[str] = None
+        self.place_id: Optional[int] = None      # None = the server does not say
         self._resolved = False
         self._accepts: dict = {}
 
@@ -461,11 +588,19 @@ class CommunityStudio:
             raise McpError(f"community: need exactly one Studio instance{want}, found {len(pick)} "
                            f"(connected: {open_})")
         self.place_name = str(pick[0].get("placeName") or "")
+        try:
+            self.place_id = int(pick[0]["placeId"])
+        except (KeyError, TypeError, ValueError):
+            self.place_id = None
         # bind explicitly only when it matters (several connected); one instance keeps
         # the unscoped calls that were verified live on 2026-10-20
         self.instance_id = str(pick[0].get("id")) if len(inst) > 1 else None
         self._resolved = True
         return self.instance_id
+
+    @property
+    def resolved(self) -> bool:
+        return self._resolved
 
     def _takes_instance(self, name: str) -> bool:
         if name not in self._accepts:
@@ -484,7 +619,14 @@ class CommunityStudio:
             if not self._takes_instance(name):
                 raise McpError(f"community tool {name} cannot be bound to instance {self.instance_id}")
             a.setdefault("instance_id", self.instance_id)
-        return self.client.call_tool(name, a, timeout=timeout)
+        start = time.monotonic()
+        r = self.client.call_tool(name, a, timeout=timeout)
+        # v0.181.298: robloxstudio-mcp 3.6.0 answers a playtest start/stop (and wait_until)
+        # still running after its response budget (25 s) with state "pending" + requestId:
+        # collect the outcome with get_request_status within the same timeout
+        r = settle_pending(self.client, r, timeout - (time.monotonic() - start))
+        # an eval still running after the server's own 30 s wait: its result, not the timeout
+        return settle_late(self.client, r, timeout - (time.monotonic() - start))
 
     def tool_names(self) -> list:
         return self.client.tool_names()

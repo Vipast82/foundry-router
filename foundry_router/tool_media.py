@@ -67,7 +67,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 from urllib.parse import parse_qsl, urlsplit
 
 log = logging.getLogger(__name__)
@@ -87,7 +87,9 @@ GLB_MIME = "model/gltf-binary"
 _FORMAT_ORDER = ("png", "jpg", "jpeg", "webp", "gif", "mp4", "m4v", "mov", "webm",
                  "mp3", "m4a", "ogg", "oga", "opus", "wav", "flac", "glb")
 # a side file that is still shown: the picture a 3D model was built from ("picture_png:")
-_SHOWN_SIDE = re.compile(r"^picture_(png|jpe?g|webp)$")
+# v0.181.278: also the framed sheet views (generate_3d_model views_png) and a preview picture
+# (build_vehicle, rig_3d_model, image_to_svg preview_png)
+_SHOWN_SIDE = re.compile(r"^(picture|views|preview)_(png|jpe?g|webp)$")
 # a model file that is only ever a link (Media_Gen "glb_detail:", <name>_detail.glb)
 _DETAIL = re.compile(r"_detail$")
 # Media_Gen 5.20.1: files deleted from the library since the job ran
@@ -146,10 +148,51 @@ class LinkOnly:
 
 
 @dataclass
+class FileLink:
+    """A result file that is not a picture, sound, video or GLB (build_vehicle's .lua
+    script and vehicle .json, an .fbx from rig_3d_model / convert_3d_model): shown under
+    the reply as a download link to the tool server's own file, never fetched into
+    Foundry or the model's context."""
+    url: str
+    label: str
+
+
+# files given to the user as download links (by extension, or by a structured mime)
+DOWNLOAD_EXT = {"lua", "luau", "json", "fbx", "obj", "usdz", "zip", "rbxm", "stl", "svg",
+                "txt", "md", "srt", "vtt", "ass", "html", "pdf"}
+
+
+@dataclass
 class PendingJob:
     """A long-running tool job still working when the reply went out."""
     job_id: str
     label: str
+
+
+@dataclass
+class ReadyJob:
+    """A Media_Gen job that ended after its chat stopped waiting, reported by the job
+    webhook (mg_hooks.py) and shown once at the top of the conversation's next reply.
+    Its stored files follow it in the sink as MediaItems; links are its other files."""
+    job_id: str
+    label: str
+    status: str
+    name: str = ""
+    warning: str = ""
+    error: str = ""
+    private: bool = False
+    links: list = field(default_factory=list)          # [(key, url)]
+
+
+def _pending(svc, sink: list, job_id: str, server: str, tool: str) -> None:
+    """A job this chat leaves running: shown as "still running", and watched so its
+    webhook can bring the "ready" notice back to this conversation."""
+    sink.append(PendingJob(job_id, f"{server}/{tool}"))
+    try:
+        from . import mg_hooks
+        mg_hooks.watch(svc, job_id, server, tool, f"{server}/{tool}")
+    except Exception:                                            # noqa: BLE001
+        log.exception("watching job %s failed", job_id)
 
 
 def job_ended(sink: Optional[list], job_ids) -> None:
@@ -231,6 +274,21 @@ def _size(n: int) -> str:
     return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(1, n // 1024)} KB"
 
 
+def _players(svc, kind: str) -> bool:
+    """Audio/video players for this request's client (ClientConfig.media_players), else the
+    media.audio_html / video_html switch (v0.181.279)."""
+    cfg = svc.config_store.config
+    try:
+        from .client_auth import current
+        cid = current().get("client_id")
+        c = next((c for c in cfg.clients or [] if c.name == cid), None)
+        if c is not None and getattr(c, "media_players", None) is not None:
+            return bool(c.media_players)
+    except Exception:                                            # noqa: BLE001
+        pass
+    return bool(getattr(cfg.media, f"{kind}_html", False))
+
+
 def render(svc, sink: list) -> str:
     """Markdown to append to the reply for everything in the sink ("" = none)."""
     if not sink:
@@ -256,24 +314,45 @@ def render(svc, sink: list) -> str:
                 ext = it.mime.split("/", 1)[1].replace("quicktime", "mov")
                 lines.append(f"🎬 [{_md(it.label)} ({ext}, {_size(it.bytes)})]({url}) · "
                              f"[download]({url}?download=1)")
-                if getattr(cfg.media, "video_html", False):
+                if _players(svc, "video"):
                     lines.append(f'<video controls preload="metadata" src="{url}"></video>')
             else:
                 ext = it.mime.split("/", 1)[1].replace("mpeg", "mp3")
                 lines.append(f"🔊 [{_md(it.label)} ({ext}, {_size(it.bytes)})]({url})")
-                if getattr(cfg.media, "audio_html", False):
+                if _players(svc, "audio"):
                     lines.append(f'<audio controls src="{url}"></audio>')
         elif isinstance(it, LinkOnly):
             if ("link", it.url) in seen:
                 continue
             seen.add(("link", it.url))
             lines.append(f"🧊 [{_md(it.label)} (large file, opens on your network)]({it.url})")
+        elif isinstance(it, FileLink):
+            if ("file", it.url) in seen:
+                continue
+            seen.add(("file", it.url))
+            lines.append(f"📎 [{_md(it.label)}]({it.url}) (download, opens on your network)")
         elif isinstance(it, PendingJob):
             if ("job", it.job_id) in seen:
                 continue
             seen.add(("job", it.job_id))
             lines.append(f"⏳ {it.label} is still running (job `{it.job_id}`) — ask me to "
                          f"check on it.")
+        elif isinstance(it, ReadyJob):
+            # mg_hooks: a job that ended after its chat stopped waiting
+            what = " ".join(p for p in (it.label, _md(it.name) if it.name else "") if p)
+            if it.status == "done":
+                line = f"✅ {what} is ready (job `{it.job_id}`)"
+                if it.private:
+                    line += " — it is in a private library; ask me to check it for the files"
+            else:
+                line = f"⚠️ {what} {it.status or 'ended'} (job `{it.job_id}`)"
+                if it.error:
+                    line += f": {_md(it.error)}"
+            if it.warning:
+                line += f". Note: {_md(it.warning)}"
+            lines.append(line + ".")
+            for key, url in it.links or []:
+                lines.append(f"📎 [{_md(key)}]({url})")
     return ("\n\n" + "\n\n".join(lines)) if lines else ""
 
 
@@ -289,14 +368,17 @@ def model_note(items: list, notes: list, links: Optional[list] = None) -> str:
         n_vid = sum(1 for i in items if i.kind == "video")
         n_mod = sum(1 for i in items if i.kind == "model")
         n_aud = len(items) - n_img - n_vid - n_mod
-        n_lnk = len(links or [])
+        n_file = sum(1 for x in (links or []) if isinstance(x, FileLink))
+        n_lnk = len(links or []) - n_file
         what = ", ".join(p for p in (f"{n_img} image(s)" if n_img else "",
                                      f"{n_vid} video(s)" if n_vid else "",
                                      f"{n_mod} 3D model(s) (a download link and a 3D view)"
                                      if n_mod else "",
                                      f"{n_aud} audio file(s)" if n_aud else "",
                                      f"{n_lnk} link(s) to a detailed mesh (large, link only)"
-                                     if n_lnk else "") if p)
+                                     if n_lnk else "",
+                                     f"{n_file} download link(s) (script, data or model files)"
+                                     if n_file else "") if p)
         out.append(f"[Foundry: {what} from this tool are shown to the user automatically "
                    f"under your reply. Don't repeat or invent links to them; just say what "
                    f"you made.]")
@@ -345,7 +427,24 @@ def _url_stem(url: str) -> str:
     return f"{(parts.hostname or '').lower()}{path}?{'&'.join(names)}"
 
 
-def pick_urls(texts: list, hosts: set) -> list[str]:
+def _mime_ext(mime: Optional[str]) -> str:
+    """The media extension a file type stands for ("" = not a shown media type)."""
+    m = (mime or "").lower().split(";")[0].strip()
+    return {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
+            "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/ogg": "ogg", "audio/flac": "flac",
+            "audio/x-flac": "flac", "audio/wav": "wav", "audio/x-wav": "wav",
+            "audio/mp4": "m4a", "audio/webm": "webm", "audio/opus": "opus",
+            "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm",
+            GLB_MIME: "glb"}.get(m, "")
+
+
+def _shown_type(mime: Optional[str]) -> bool:
+    """A file type the chat shows (picture, sound, video, binary glTF)."""
+    m = (mime or "").lower()
+    return m.startswith(("image/", "audio/", "video/", GLB_MIME))
+
+
+def pick_urls(texts: list, hosts: set, mimes: Optional[dict] = None) -> list[str]:
     """The media links of one tool result that are fetched and shown, in the
     order the tool listed them.
 
@@ -356,21 +455,30 @@ def pick_urls(texts: list, hosts: set) -> list[str]:
     * one link per result: of "x.ogg", "x.mp3" and "x.flac" the first format in
       _FORMAT_ORDER;
     * never a detailed 3D mesh (detail_links): it is hundreds of MB;
-    * the picture a 3D model was built from ("picture_png:") counts as a main file."""
+    * the picture a 3D model was built from ("picture_png:") counts as a main file;
+    * mimes ({url: type}, from a result's structuredContent files[]): a listed type
+      decides whether a link is media at all (a .lua, .json or .fbx never is) and its kind."""
+    mimes = mimes or {}
     cands: list[tuple[str, str, bool]] = []          # (url, ext, plain label)
     labels = url_labels(texts)
     for txt in texts:
         for u in _URL_RE.findall(txt or ""):
             u = u.rstrip(".,;:!?")
             ext = _url_ext(u)
+            if mimes.get(u):
+                ext = (_mime_ext(mimes[u]) or ext) if _shown_type(mimes[u]) else ""
             if not ext or any(c[0] == u for c in cands) \
                     or (urlsplit(u).hostname or "").lower() not in hosts \
                     or _is_detail(u, labels.get(u, "")):
                 continue
             lab = labels.get(u)
-            cands.append((u, ext, lab == ext or bool(_SHOWN_SIDE.match(lab or ""))))
+            cands.append((u, ext, lab == ext, bool(_SHOWN_SIDE.match(lab or ""))))
+    # a plain label ("glb:") makes the others side files; a shown side picture ("views_png:")
+    # stays beside it, but never makes the rest side files (rig_3d_model: rigged_glb, rigged_fbx,
+    # rig_json and preview_png have no plain label, so all of them count)
     if any(c[2] for c in cands):
-        cands = [c for c in cands if c[2]]
+        cands = [c for c in cands if c[2] or c[3]]
+    cands = [c[:3] for c in cands]
     best: dict[tuple, tuple[str, str, bool]] = {}
     rank = {e: i for i, e in enumerate(_FORMAT_ORDER)}
     for c in cands:
@@ -529,10 +637,38 @@ async def _collect(svc, server: str, tool: str, rich,
                  if b.get("type") == "text"]
         texts += [b.get("uri") or "" for b in getattr(rich, "blocks", None) or []
                   if b.get("type") == "resource_link"]
+        # Media_Gen 5.29 structuredContent: files[] with their type. Links the text lacks are
+        # added as "key: url" lines, so the text handling below sees every file
+        from . import mg_jobs
+        texts += mg_jobs.file_lines(rich)
+        mimes = mg_jobs.file_mimes(rich)
+        jobs_of = mg_jobs.file_jobs(rich)
         joined = "\n".join(texts)
         labels = url_labels(texts)
         links = [LinkOnly(u, f"{tool} {lab}") for u, lab in detail_links(texts, hosts)]
-        for u in pick_urls(texts, hosts)[:_MAX_URLS]:
+        # script, data and model files (build_vehicle's .lua and .json, an .fbx): a download
+        # link under the reply to the server's own file, never fetched
+        shown = pick_urls(texts, hosts, mimes)[:_MAX_URLS]
+        detail = {u for u, _ in detail_links(texts, hosts)}
+        unshown: list = []                # media side files: named for the model, not shown
+        for u in dict.fromkeys(x.rstrip(".,;:!?") for x in _URL_RE.findall(joined)):
+            if (urlsplit(u).hostname or "").lower() not in hosts or u in detail or u in shown:
+                continue
+            name = urlsplit(u).path.rsplit("/", 1)[-1]
+            ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+            m = mimes.get(u)
+            # a file type the chat does not show: by extension, or by a structured mime that is
+            # not a picture, sound, video or GLB (an .svg is an image type but never shown)
+            if (ext in DOWNLOAD_EXT and not _shown_type(m)) or (m and not _shown_type(m)) \
+                    or ext == "svg":
+                links.append(FileLink(u, f"{tool} {labels.get(u) or ext or 'file'}"))
+            elif _url_ext(u):
+                unshown.append(f"{labels.get(u) or ext}: {u}")
+        if unshown:
+            notes.append("[Foundry: these files of the result are NOT shown under your reply; give "
+                         "the user any of them they ask for as the link: " + "; ".join(unshown[:8])
+                         + (f" (and {len(unshown) - 8} more)" if len(unshown) > 8 else "") + "]")
+        for u in shown:
             raw, why = await _fetch(svc, u, cap)
             if raw is None and why == _NO_STORE:
                 notes.append(f"[Foundry: {u} is a private file ({server} marks it as not to be "
@@ -544,7 +680,7 @@ async def _collect(svc, server: str, tool: str, rich,
                 notes.append(f"[Foundry: couldn't fetch {u} to show the user ({why}); give the "
                              f"user that link instead.]")
                 continue
-            ext = _url_ext(u)
+            ext = (_mime_ext(mimes.get(u)) or _url_ext(u)) if mimes.get(u) else _url_ext(u)
             forced = _video_mime(raw, ext) or _model_mime(raw, ext)
             kind = ("video" if (forced or "").startswith("video/") else
                     "3D model" if forced else
@@ -552,16 +688,17 @@ async def _collect(svc, server: str, tool: str, rich,
             # where it came from: Media_Gen's delete notice names the job and the file's key
             add(raw, f"{tool} {kind}", forced,
                 {"source_url": u, "source_key": labels.get(u, ""),
-                 "source_job": _job_at(joined, max(0, joined.find(u)))})
+                 "source_job": jobs_of.get(u) or _job_at(joined, max(0, joined.find(u)))})
     return found, notes, links
 
 
-def forget_deleted(svc, text: str) -> list[str]:
+def forget_deleted(svc, text: str, server: Optional[str] = None) -> list[str]:
     """Media_Gen 5.20.1: a check reply says files of a job were deleted from its
     library ("Deleted from the library since this job ran ...: png, glb." or
     "FILES DELETED: every file of this job ..."). Foundry's copies of those files
     are deleted too, so a /media/a link given earlier stops working (bare 404),
     and the model gets a note not to show earlier links. Returns the notes.
+    With `server` (whose text it is): only the files that server made.
     Training-capture records hold hashes only and are kept."""
     if not text or "job_id" not in text:
         return []
@@ -579,8 +716,13 @@ def forget_deleted(svc, text: str) -> list[str]:
     if media is not None:
         try:
             rows = svc.db.query(
-                "SELECT id, artifacts FROM media_jobs WHERE op IN ('tool','tool_job') "
+                "SELECT id, artifacts, backend FROM media_jobs WHERE op IN ('tool','tool_job') "
                 "AND artifacts LIKE ?", (f'%"source_job": "{jid}"%',))
+            if server is not None:
+                own = [r for r in rows if r["backend"] == "mcp:" + server]
+                if rows and not own:
+                    return []                    # another server's job: not this one's to say
+                rows = own
             for row in rows:
                 for a in _jl(row.get("artifacts"), []):
                     if a.get("source_job") != jid or (
@@ -620,7 +762,7 @@ async def store_result(svc, server: str, tool: str, args: Optional[dict], rich, 
     if media is None:
         return out
     # before anything else, and also with tool_outputs off: copies made earlier go
-    gone = forget_deleted(svc, getattr(rich, "text", "") or "")
+    gone = forget_deleted(svc, getattr(rich, "text", "") or "", server)
     if not svc.config_store.config.media.tool_outputs:
         out.notes = gone
         return out
@@ -782,10 +924,16 @@ def _artifacts(media, jid: str) -> list:
 
 
 def _owned(row: dict) -> bool:
+    """Whose media or tool job: an admin's key sees every one; else the key that made it, and
+    for a call without a key while users are on also its address (v0.181.371)."""
     from . import client_auth
+    from .request_context import job_caller
     c = client_auth.current()
-    return "admin" in (c.get("scopes") or []) or row.get("client_id") == (
-        c.get("client_id") or "anonymous")
+    if "admin" in (c.get("scopes") or []):
+        return True
+    mine = job_caller()
+    return row.get("client_id") == (c.get("client_id") or "anonymous") and (
+        not mine or row.get("caller") == mine)
 
 
 def _job_text(row: dict, sink: Optional[list]) -> str:
@@ -832,6 +980,11 @@ async def run_tool(svc, mcp, server: str, tool: str, args: Optional[dict], *,
     tool job, every result's media is stored and queued in `sink` for the
     reply, and the returned ToolResult's text says what the model needs."""
     from .tools.mcp_client import ToolResult
+    from . import media_job_tool
+    if server == media_job_tool.SERVER:
+        # check_media_job: only a job this conversation got (media_job_tool.py)
+        return await media_job_tool.run(svc, mcp, args or {}, sink=sink, persona=persona,
+                                        progress=progress)
     if server == JOBS_SERVER:
         got: list = []
         res = ToolResult([{"type": "text", "text": await job_status(svc, args, got, progress)}])
@@ -871,6 +1024,7 @@ async def run_tool(svc, mcp, server: str, tool: str, args: Optional[dict], *,
         return res
     from .brain.agent import raw_call_tool_rich
     rich = await raw_call_tool_rich(mcp, server, tool, args or {})
+    media_job_tool.record(svc, server, tool, rich)       # the jobs this conversation got
     rich = await wait_for_queued(svc, mcp, server, tool, rich, sink, progress)
     cap = await store_result(svc, server, tool, args, rich, persona=persona,
                              fetch_urls=fetches_files(svc, tool))
@@ -980,9 +1134,11 @@ def note_done(rich):
     text = getattr(rich, "text", None)
     if not isinstance(text, str) or getattr(rich, "is_error", False) or _DONE_TIME_NOTE in text:
         return rich
-    from .media import _MG_JOB, _MG_STATUS
-    if not _MG_JOB.search(text) or not any(
-            s.lower() == "done" for s in _MG_STATUS.findall(text)):
+    from . import mg_jobs
+    from .media import _MG_STATUS
+    jobs = mg_jobs.job_info(rich)
+    if not jobs or not (any(j.get("status") == "done" for j in jobs)
+                        or any(s.lower() == "done" for s in _MG_STATUS.findall(text))):
         return rich
     lines = bool(re.search(r"\bspoken line|\bnarrat|\bvoice line", text, re.I))
     rich.text = f"{text}\n{_DONE_TIME_NOTE}{_DONE_LINES_NOTE if lines else ''}]"
@@ -995,6 +1151,29 @@ def _server_has_tool(svc, server: str, tool: str) -> bool:
                    for t in svc.tool_registry.enabled())
     except Exception:                                            # noqa: BLE001
         return False
+
+
+_LONG_POLL_MAX = 15.0       # one server-side wait: the stream still gets a line about every 15 s
+
+
+def _check_waits(svc, server: str, tool: str) -> bool:
+    """Media_Gen 5.29: the check tool takes wait_seconds and waits on the server for the
+    job to end. Read from the tool's input schema; a server without it is polled."""
+    try:
+        for t in svc.tool_registry.enabled():
+            if t.server == server and (t.mcp_tool or t.name) == tool:
+                return "wait_seconds" in ((t.parameters or {}).get("properties") or {})
+    except Exception:                                            # noqa: BLE001
+        pass
+    return False
+
+
+def _long_poll_seconds(svc, server: str, left: float) -> int:
+    """One long-poll's wait: at most 15 s, what is left of the chat's wait, and 10 s under
+    the server's own call timeout (whole seconds; 0 = too little left to long-poll)."""
+    cfg = (getattr(svc.mcp, "servers", {}) or {}).get(server)
+    budget = float(getattr(cfg, "timeout_seconds", 300) or 300) - 10
+    return max(0, int(min(_LONG_POLL_MAX, left, budget)))
 
 
 # v0.181.258: media-gen 5.27 words animate_3d_model's estimate "roughly 15-40 minutes"
@@ -1032,27 +1211,28 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
     running: the first reply is returned with a note for the model, and the
     reply to the user says the job is still being made. Nothing is ever
     submitted twice: only the check tool is called."""
-    from .media import _MG_JOB, _MG_STATUS
+    from . import mg_jobs
     mcfg = svc.config_store.config.media
     check = (getattr(mcfg, "job_check_tool", "") or "").strip()
     wait = float(getattr(mcfg, "job_wait_seconds", 0) or 0)
     text = getattr(rich, "text", "") or ""
     if check and tool == check and not getattr(rich, "is_error", False):
         # the model's own check of a job: a final status ends that job's "still running" line
-        st = ((_MG_STATUS.search(text) or [None, ""])[1]).lower()
-        if st in _JOB_FINAL:
-            job_ended(sink, _MG_JOB.findall(text))
+        if mg_jobs.first_status(rich) in _JOB_FINAL:
+            job_ended(sink, mg_jobs.job_ids(rich))
+        # Media_Gen 5.29's STOP line names a UTC clock time; the model gets "in about N minutes"
+        if isinstance(getattr(rich, "text", None), str) and "STOP:" in rich.text:
+            rich.text = mg_jobs.relative_stop(rich.text)
     if not check or wait <= 0 or tool == check or getattr(rich, "is_error", False):
         return rich
-    m = _MG_JOB.search(text)
-    if not m or ((_MG_STATUS.search(text) or [None, ""])[1]).lower() in _JOB_FINAL:
+    if not mg_jobs.job_ids(rich) or mg_jobs.first_status(rich) in _JOB_FINAL:
         return rich
     if not _server_has_tool(svc, server, check):
         return rich
     from .brain.agent import raw_call_tool_rich
     from .tools.mcp_client import ToolResult
     # one reply can queue several jobs (Media_Gen: variations=3 lists three job ids)
-    ids = list(dict.fromkeys(_MG_JOB.findall(text)))[:_MAX_JOBS]
+    ids = mg_jobs.job_ids(rich)[:_MAX_JOBS]
 
     def say(line: str) -> None:
         if progress is not None:
@@ -1063,12 +1243,26 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
 
     names = ", ".join(ids)
     takes = too_long_to_wait(mcfg, tool, text, wait)
+    # v0.181.278: a job queued behind others (a picture behind a 25-minute 3D model) is not
+    # waited for either: media.job_wait_max_queue is the deepest queue position still waited
+    # for (0 = the position is not looked at)
+    try:
+        qmax = int(getattr(mcfg, "job_wait_max_queue", 1) or 0)
+    except (TypeError, ValueError):
+        qmax = 0
+    jobs0 = mg_jobs.job_info(rich)
+    try:
+        qpos = int(jobs0[0].get("queue_position")) if jobs0 else None
+    except (TypeError, ValueError):
+        qpos = None
+    if not takes and qmax and qpos is not None and qpos > qmax:
+        takes = f"is number {qpos} in the media server's queue"
     if takes:
         # v0.181.249: a 3D model (10-25 min) or a finished video is never waited for:
         # the turn ends now and the user asks later
         say(f"⏳ {server} queued job {names} for {tool} — {takes}, so not waiting for it\n")
         for jid in ids:
-            sink.append(PendingJob(jid, f"{server}/{tool}"))
+            _pending(svc, sink, jid, server, tool)
         rich.text = (f"{text}\n[Foundry: {tool} {takes}, longer than a chat reply can wait, so "
                      f"Foundry did not wait for job {names}. Tell the user the job id and roughly "
                      f"how long it takes, and stop. When they ask later, call {check} once with "
@@ -1079,42 +1273,62 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
     # v0.181.258: media-gen asks for a check at most every 10-15 s (this used the 3 s
     # fallback_poll_seconds of the gpt-image fallback)
     poll = max(0.05, float(getattr(mcfg, "job_check_every_seconds", 10) or 10))
+    # Media_Gen 5.29: the check waits on the server (wait_seconds) for the job to end, so a job
+    # done after 20 s is reported after about 20 s with two calls instead of a 10 s poll
+    long_poll = _check_waits(svc, server, check) and _long_poll_seconds(svc, server, wait) > 0
+    early = 0
     t0 = said = time.monotonic()
     reports: dict = {}                    # job id -> the check result that ended it
     last: dict = {}
     broken = False
     while len(reports) < len(ids) and not broken:
         left = wait - (time.monotonic() - t0)
-        if left <= 0:
-            break
-        await asyncio.sleep(min(poll, left))
+        if left <= 0.02:                      # a sleep may end a moment early (uvloop): not a burst
+            break                             # of checks in the last milliseconds
+        if not long_poll or early:
+            # a long-poll that came back early with the job still running (a STOP line, or
+            # a server that ignores wait_seconds) is not repeated at once: never a tight loop
+            await asyncio.sleep(min(poll, left))
+        early = 0
         for jid in ids:
             if jid in reports:
                 continue
+            args = {"job_id": jid}
+            n = 0
+            if long_poll:
+                n = _long_poll_seconds(svc, server, wait - (time.monotonic() - t0))
+                if n <= 0:                       # under a second of the wait left
+                    broken = True
+                    break
+                args["wait_seconds"] = n
+            t_call = time.monotonic()
             try:
-                chk = await raw_call_tool_rich(mcp, server, check, {"job_id": jid})
+                chk = await raw_call_tool_rich(mcp, server, check, args)
             except Exception as e:                               # noqa: BLE001
                 from .errors import describe_exception
                 log.warning("%s/%s for job %s failed while waiting: %s", server, check, jid,
                             describe_exception(e))
                 broken = True
                 break
-            ctext = getattr(chk, "text", "") or ""
-            st = ((_MG_STATUS.search(ctext) or [None, ""])[1]).lower()
+            ctext = mg_jobs.text_of(chk)
+            cjobs = mg_jobs.job_info(chk)
+            st = mg_jobs.first_status(chk)
             if st in _JOB_FINAL:
                 reports[jid] = chk
                 say(f"{server} job {jid}: {st} after {int(time.monotonic() - t0)}s\n")
                 continue
-            pct = re.search(r"\b(\d{1,3}) ?%", ctext)
-            now = f"{st or 'working'}{' ' + pct.group(1) + '%' if pct else ''}"
+            pct = mg_jobs.percent(cjobs[0] if cjobs else None, ctext)
+            now = f"{st or 'working'}{' ' + pct + '%' if pct else ''}"
             # a line when the state changes, and one every 15 s so the stream is never silent
             if now != last.get(jid) or time.monotonic() - said >= 15:
                 say(f"⏳ {server} job {jid}: {now} ({int(time.monotonic() - t0)}s)\n")
                 last[jid], said = now, time.monotonic()
+            if long_poll and n and time.monotonic() - t_call < n / 2:
+                early += 1                       # still running, and back in under half its wait
     secs = int(time.monotonic() - t0)
     waiting = [j for j in ids if j not in reports]
     for jid in waiting:
-        sink.append(PendingJob(jid, f"{server}/{tool}"))
+        _pending(svc, sink, jid, server, tool)
     still = ""
     if waiting:
         still = (f"[Foundry: job {', '.join(waiting)} was still "
@@ -1126,10 +1340,13 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
         return rich
     # the finished jobs' reports stand in for the "queued" reply: their files are stored and shown
     done = [reports[j] for j in ids if j in reports]
-    out = ToolResult([blk for r in done for blk in (getattr(r, "blocks", None) or [])])
+    # the finished jobs' structuredContent goes along, so their files keep their types
+    sjobs = [j for r in done for j in mg_jobs.structured_jobs(r)]
+    out = ToolResult([blk for r in done for blk in (getattr(r, "blocks", None) or [])],
+                     structured=({"jobs": sjobs} if sjobs else None))
     out.text = "\n\n".join(p for p in (
         text, f"[Foundry waited {secs}s for job {', '.join(j for j in ids if j in reports)}; "
-              f"{check} now reports:]", *[(getattr(r, "text", "") or "") for r in done], still) if p)
+              f"{check} now reports:]", *[mg_jobs.text_of(r) for r in done], still) if p)
     return out
 
 

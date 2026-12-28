@@ -224,7 +224,7 @@ def test_helper_session_tree_model_and_helper_question(env):
     fake.set_status(sid, "busy")
     c.tick()                                              # engine binds the helper
     env["bridge"].step()
-    env["bridge"]._last["children"] = 0
+    env["bridge"]._last["children:game"] = 0
     env["bridge"].step()
     h = cc.session(kid, [])
     assert h["parent_id"] == sid and h["role"] == "helper"

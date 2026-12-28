@@ -1,6 +1,8 @@
 """foundry-client: run the workstation stack with a tray icon and settings page.
 
-  foundry-client run [--headless] [--no-start]   manager + local API + tray
+  foundry-client run [--headless] [--no-start] [--setup]
+                                                   manager + local API + tray (--setup: open
+                                                   the Setup wizard; the installers use it)
   foundry-client status                            component states (from the running client)
   foundry-client restart <component> [--force] [--wait]
   foundry-client install-autostart [--at-logon | --at-boot [--user DOMAIN\\name]]
@@ -10,6 +12,8 @@
   foundry-client doctor --platform [--json]        this machine's OS and tools (no client needed)
   foundry-client apply-kilo-config [--dry-run]     role rules -> kilo.jsonc, then reload Kilo
   foundry-client import-legacy-secrets             one-time: old PowerShell credential files
+  foundry-client provision [--plan|--apply|--uninstall] [--components ...]
+                                                   the workstation's tools (install/components.toml)
   foundry-client coordinator <args...>             the bundled coordinator CLI
   foundry-client supervisor <args...>              the bundled upgrade supervisor
 """
@@ -38,7 +42,11 @@ def _slot_ssh_line(cfg) -> str:
     age = max(0, int((time.time() - float(s.get("ts") or 0)) / 60))
     if s.get("ok"):
         return (f"{'ok':<10} key {s.get('fingerprint')} registered as {s.get('name')} "
-                f"{age} min ago; {s.get('host_keys', 0)} slot host key(s)")
+                f"{age} min ago; {s.get('host_keys', 0)} slot host key(s)"
+                + (" (a user's key: this user's slots, Foundry's commands only)" if s.get("limited") else "")
+                + "".join(f"; {k}: " + {"waiting": "its host allows the key within 5 minutes",
+                                        "old_host": "its host must be installed again with a new code"}[v]
+                          for k, v in sorted((s.get("access") or {}).items()) if v in ("waiting", "old_host")))
     return f"{'error':<10} {s.get('error', '')} ({age} min ago)"
 
 
@@ -61,24 +69,67 @@ def _running(cfg) -> bool:
         return False
 
 
-def _start_relay(mgr, cfg) -> None:
-    """The router claim loop lives in relay.py (added separately); it is optional here.
-    Contract: relay.start(mgr, cfg) starts its own daemon thread and returns at once; it
-    reads mgr.observation() for what to report and calls mgr.restart / mgr.apply_kilo_config
-    for what it is asked."""
-    if not cfg["client"].get("relay", True):
-        return
+def _set_rojo_project(cfg, project: str) -> int:
+    """`set-rojo-project <path>` (v0.181.346): components.rojo.project, through the running
+    client (its settings follow at once) or, when none runs, in the settings file. Rojo serves
+    it from its next (re)start."""
+    from . import config
+    project = str(project or "").strip()
+    if not project or "\n" in project or "\r" in project or not os.path.isabs(project):
+        print("set-rojo-project: give an absolute path")
+        return 2
+    body = {"settings": {"components": {"rojo": {"project": project}}}}
+    # the running client, else (only when nothing listens on its port) the settings file: a
+    # client that is slow, or refuses this caller's token, must not have its file changed under
+    # it (its next save would write its own settings back)
+    listening = True
     try:
-        from . import relay
-    except ImportError:
-        return
-    try:
-        relay.start(mgr, cfg)
-    except Exception as e:                                       # noqa: BLE001
-        mgr._event("client", f"router relay did not start: {type(e).__name__}: {e}")
+        _api(cfg, "/api/settings", "PUT", body, timeout=60)
+    except urllib.error.HTTPError as e:
+        try:
+            why = json.loads(e.read() or b"{}").get("error") or str(e)
+        except ValueError:
+            why = str(e)
+        print(f"set-rojo-project: the client refused it: {why}"[:400])
+        return 1
+    except (urllib.error.URLError, OSError) as e:
+        if not isinstance(getattr(e, "reason", e), ConnectionRefusedError):
+            print(f"set-rojo-project: the client did not answer ({e})"[:400])
+            return 1
+        listening = False
+    if not listening:
+        # the one key, in the file as it is (its other settings are not checked or filled in
+        # with defaults here: the client checks them when it starts)
+        import tomllib
+        import tomli_w
+        problems = config.check_input(body["settings"])
+        if problems:
+            print("set-rojo-project: " + "; ".join(problems)[:400])
+            return 1
+        p = config.config_path()
+        try:
+            raw: dict = {}
+            if p.is_file():
+                with open(p, "rb") as f:
+                    raw = tomllib.load(f)
+            comps = raw.setdefault("components", {})
+            if not isinstance(comps, dict) or not isinstance(comps.setdefault("rojo", {}), dict):
+                print(f"set-rojo-project: {p} has no components.rojo table to change")
+                return 1
+            comps["rojo"]["project"] = project
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_name(p.name + ".rojo.tmp")
+            with open(tmp, "wb") as f:
+                tomli_w.dump(raw, f)
+            os.replace(tmp, p)
+        except (OSError, ValueError) as e:
+            print(f"set-rojo-project: not saved: {e}"[:400])
+            return 1
+    print(f"Rojo serves {project} (from its next restart)")
+    return 0
 
 
-def cmd_run(cfg, headless: bool, no_start: bool) -> int:
+def cmd_run(cfg, headless: bool, no_start: bool, setup: bool = False) -> int:
     from . import api, config
     from .manager import Manager
     from .tray import run_tray
@@ -86,10 +137,19 @@ def cmd_run(cfg, headless: bool, no_start: bool) -> int:
 
     port = cfg["client"]["api_port"]
     url = f"http://127.0.0.1:{port}/#t={api.load_token()}"
+    first_run = not config.config_path().is_file()
+    if setup or first_run:                  # v0.181.300: the Setup wizard (the GUI installer)
+        url += "&v=setup"
     if _running(cfg):                       # single instance: show the running one
         webbrowser.open(url)
         return 0
-    first_run = not config.config_path().is_file()
+    from . import autostart
+    if autostart.hand_to_service():
+        return 0
+    try:
+        autostart.refresh_service()
+    except OSError as e:
+        print(f"could not renew the systemd unit: {e}", flush=True)
     if first_run:
         cfg["components"]["kilo"]["enabled"] = False      # nothing starts before setup
         cfg["components"]["coordinator"]["enabled"] = False
@@ -97,24 +157,45 @@ def cmd_run(cfg, headless: bool, no_start: bool) -> int:
         config.config_path().parent.mkdir(parents=True, exist_ok=True)
         import tomli_w
         config.config_path().write_bytes(tomli_w.dumps(cfg).encode())
+    lane, lane_token = _lane_host(cfg)
+    bind = ((cfg.get("lane") or {}).get("listen") or "127.0.0.1") if lane is not None else "127.0.0.1"
+    # v0.181.372: the port first. A second client that found it taken only after it had started
+    # its components supervised the same stack and ran the same update journal
+    sock = _take_port(bind, port)
+    if sock is None:
+        if _running(cfg):
+            webbrowser.open(url)
+            return 0
+        print(f"port {port} is in use by another program: the client did not start "
+              "(client.api_port in the settings file)", flush=True)
+        return 1
     mgr = Manager(cfg)
     if not no_start:
         mgr.start_all()
     mgr.start_thread()
-    _start_relay(mgr, cfg)
-    lane, lane_token = _lane_host(cfg)
-    bind = ((cfg.get("lane") or {}).get("listen") or "127.0.0.1") if lane is not None else "127.0.0.1"
     # bound to more than loopback (a slot's container), only the lane routes answer others
     app = api.create_app(mgr, api.load_token(), lane=lane, lane_token=lane_token, bind=bind)
     server = uvicorn.Server(uvicorn.Config(app, host=bind, port=port, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True).start()
-    if first_run or cfg["client"].get("open_settings_on_start"):
+    threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True).start()
+    if first_run or setup or cfg["client"].get("open_settings_on_start"):
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     stop = threading.Event()
     # router relay (client.relay_enabled, default true when a router key is set):
-    # the router sees the stack and the operator chat can restart its parts
+    # the router sees the stack and the operator chat can restart its parts. The only
+    # relay start (v0.181.295 removed a second one that called a missing relay.start and
+    # logged an AttributeError at every start); a settings save switches it on or off
+    # through relay.follow_setting, which starts one only with mgr.relay_stop set here
     from . import relay as _relay
+    mgr.relay_stop = stop
     mgr.relay = _relay.start_if_enabled(mgr, cfg, stop)
+    # v0.181.344 (D58): the Studio MCP relay (studio.mcp_relay, off by default); a settings
+    # save follows it through mcp_relay.follow_setting
+    from . import mcp_relay as _mcp_relay
+    _mcp_relay.follow_setting(mgr, cfg)
+    _mcp_relay.keep(mgr, stop)               # tried again while it is on and not running
+    stopped = []
+    if headless:
+        _on_sigterm(stopped)
     try:
         if headless or not run_tray(mgr, url, stop):
             print(f"Foundry Client running headless; settings: http://127.0.0.1:{port}/ "
@@ -126,8 +207,45 @@ def cmd_run(cfg, headless: bool, no_start: bool) -> int:
     finally:
         stop.set()
         server.should_exit = True
-        mgr.shutdown(stop_components=not getattr(mgr, "keep_components_on_exit", False))
+        _mcp_relay.shutdown(mgr)
+        unit = bool(stopped) and autostart.is_service()
+        mgr.shutdown(stop_components=not getattr(mgr, "keep_components_on_exit", False),
+                     **({"adopted": True} if unit else {}))
+        if unit:
+            autostart.end_the_rest()
     return 0
+
+
+def _take_port(host: str, port: int, wait: float = 20.0):
+    """The settings page's port, held from here on; None when another program has it."""
+    import socket
+    end = time.monotonic() + wait
+    while True:
+        s = socket.socket()
+        # Windows gives a second program the same port unless the first one refuses it; elsewhere
+        # the option lets a new client have the port while old connections of it end
+        s.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
+        try:
+            s.bind((host, int(port)))
+            # held only once it listens: on Linux two sockets with SO_REUSEADDR both bind a port
+            # nothing listens on yet, so a second client got it too (seen under systemd)
+            s.listen(128)
+            return s
+        except OSError:
+            s.close()
+            if time.monotonic() >= end:
+                return None
+            time.sleep(0.5)
+
+
+def _on_sigterm(stopped: list) -> None:
+    """`systemctl stop` (and a container's stop): end like Ctrl+C, with the components."""
+    import signal
+
+    def end(*_):
+        stopped.append(1)
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, end)
 
 
 def _windowless_streams() -> None:
@@ -175,9 +293,49 @@ def _doctor_platform(as_json: bool) -> int:
     return 0 if d["ok"] else 1
 
 
+def cmd_owner_agent(cfg: dict, a, out=print) -> int:
+    """v0.181.383: edits the files itself, so it needs no running client."""
+    from foundry_automation import owner_agent as OA
+    kinds = [k for k in OA.KINDS if getattr(a, k)] or list(OA.KINDS)
+    router = a.router or str(cfg["client"].get("backend_url") or "")
+    res = OA.run("remove" if a.remove else "write", kinds, router, a.path, dry_run=a.dry_run)
+    for r in res.get("results") or []:
+        name = OA.LABEL[r["kind"]]
+        if r.get("error"):
+            out(f"{name}: {r['error']}")
+            if r.get("backup"):
+                out(f"  the copy of before: {r['backup']}")
+            continue
+        verb = ("would change" if a.dry_run else "changed") if r["changed"] else "is already as wanted"
+        out(f"{name}: {r['file']} {verb}")
+        if r.get("backup"):
+            out(f"  backup: {r['backup']}")
+        for n in r.get("notes") or []:
+            out(f"  note: {n}")
+        if a.dry_run and r.get("diff"):
+            out(r["diff"].rstrip("\n"))
+    if res.get("error") and not res.get("results"):
+        out(res["error"])
+    if not a.remove and res.get("ok"):
+        out(f"The key: set the variable {OA.KEY_ENV} yourself (docs/OWNER.md). It is "
+            + ("set" if res.get("key_set") else "not set") + " in this window.")
+    return 0 if res.get("ok") else 1
+
+
 def main(argv=None) -> int:
     _windowless_streams()
+    if getattr(sys, "frozen", False) and not __import__("foundry_platform").is_windows():
+        # PyInstaller's LD_LIBRARY_PATH is for this bundle only: every program it starts gets
+        # the original (components.restore_library_path)
+        orig = os.environ.get("LD_LIBRARY_PATH_ORIG")
+        if orig:
+            os.environ["LD_LIBRARY_PATH"] = orig
+        else:
+            os.environ.pop("LD_LIBRARY_PATH", None)
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "provision":                   # v0.181.300: standard library only
+        from .provision.cli import main as prov_main      # (workstation.sh runs it pre-venv)
+        return prov_main(argv[1:])
     if argv and argv[0] == "coordinator":
         from foundry_coordinator.cli import main as coord_main
         return coord_main(argv[1:])
@@ -193,12 +351,26 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd")
     r = sub.add_parser("run")
     r.add_argument("--headless", action="store_true")
+    r.add_argument("--setup", action="store_true", help="open the Setup wizard")
     r.add_argument("--no-start", action="store_true", help="start the manager with nothing running")
     sub.add_parser("status")
     x = sub.add_parser("restart")
     x.add_argument("component", choices=config.COMPONENTS)
     x.add_argument("--force", action="store_true", help="don't wait for a safe point")
     x.add_argument("--wait", action="store_true", help="return once it is running again")
+    # v0.181.345 (D49 W2): a Windows slot's checkout stops the client's Rojo for a game that
+    # pushes its scripts (studio_sync mcp_push) and starts it for one that serves Rojo
+    for verb, what in (("start", "start a component (until the client restarts or it is "
+                                 "stopped)"),
+                       ("stop", "stop a component (until the client restarts or it is "
+                                "started)")):
+        y = sub.add_parser(verb, help=what)
+        y.add_argument("component", choices=config.COMPONENTS)
+    # v0.181.346 (D49 W3): a Windows slot's reseed to another game points the client's Rojo at
+    # that game's copy (C:/Foundry/studio-slot/work/<Game>); the next restart of rojo serves it
+    rp = sub.add_parser("set-rojo-project",
+                        help="the folder (or project file) the client's Rojo serves")
+    rp.add_argument("project", help="an absolute path")
     ia = sub.add_parser("install-autostart",
                         help="start the client at sign-in (default) or at boot")
     g = ia.add_mutually_exclusive_group()
@@ -211,6 +383,7 @@ def main(argv=None) -> int:
                     help="account the boot task runs as (default: you, DOMAIN\\name)")
     sub.add_parser("remove-autostart", help="remove the sign-in entry and the boot task")
     sub.add_parser("install-service")
+    sub.add_parser("refresh-service", help="renew an installed systemd unit's restart rules")
     sub.add_parser("remove-service")
     dr = sub.add_parser("doctor")
     dr.add_argument("--platform", action="store_true",
@@ -220,6 +393,15 @@ def main(argv=None) -> int:
     k.add_argument("--dry-run", action="store_true")
     k.add_argument("--project", default="")
     k.add_argument("--no-reload", action="store_true", help="do not reload Kilo afterwards")
+    oa = sub.add_parser("owner-agent",
+                        help="write the Owner agent into your own Kilo and OpenCode config "
+                             "(docs/OWNER.md); works without a running client")
+    oa.add_argument("--dry-run", action="store_true", help="show what would change, write nothing")
+    oa.add_argument("--remove", action="store_true", help="take Foundry's own entries out again")
+    oa.add_argument("--kilo", action="store_true", help="only Kilo (default: both)")
+    oa.add_argument("--opencode", action="store_true", help="only OpenCode (default: both)")
+    oa.add_argument("--router", default="", help="the router's address (default: client.backend_url)")
+    oa.add_argument("--path", default="", help="the Owner tools' path on the router (default /mcp/owner)")
     sub.add_parser("import-legacy-secrets")
     a = ap.parse_args(argv or ["run"])
     if a.cmd == "doctor" and getattr(a, "platform", False):
@@ -228,7 +410,8 @@ def main(argv=None) -> int:
     cfg = config.load()
     secrets.configure(cfg)
     if a.cmd in (None, "run"):
-        return cmd_run(cfg, getattr(a, "headless", False), getattr(a, "no_start", False))
+        return cmd_run(cfg, getattr(a, "headless", False), getattr(a, "no_start", False),
+                       getattr(a, "setup", False))
     if a.cmd == "status":
         am = autostart.mode()
         print(f"{'Autostart':<20} {am:<10} {autostart.MODE_TEXT.get(am, '')}")
@@ -245,6 +428,16 @@ def main(argv=None) -> int:
         print(f"{'Foundry router':<20} " + (f"{'reachable':<10} v{r.get('version')}"
               if r.get("reachable") else f"{'unreachable':<10} {r.get('error', '')}"))
         print(f"{'Slot ssh':<20} " + _slot_ssh_line(cfg))
+        try:                                              # v0.181.312: the spec check again
+            from .specs import text_lines
+            sp = _api(cfg, "/api/specs?fresh=true", timeout=60)
+            if sp.get("rows"):
+                print(f"{'Recommended specs':<20} {sp.get('level')}"
+                      + (" (accepted at install)" if sp.get("accepted") else ""))
+                for line in text_lines(sp):
+                    print("  " + line)
+        except Exception:                                 # noqa: BLE001
+            print(f"{'Recommended specs':<20} not checked")
         for al in st.get("alerts") or []:
             print(f"! {al['text']}")
         u = st.get("update") or {}
@@ -276,6 +469,16 @@ def main(argv=None) -> int:
                   + (f" (restart pending: {c['pending_reason']})" if c["pending_restart"] else ""))
             return 1
         return 0
+    if a.cmd in ("start", "stop"):
+        try:
+            st = _api(cfg, f"/api/components/{a.component}/{a.cmd}", "POST", {}, timeout=60)
+        except (urllib.error.URLError, OSError):
+            print("the Foundry Client is not running")
+            return 1
+        print(f"{st['label']}: {st['state']} {st['detail']}")
+        return 1 if st.get("state") == "error" else 0
+    if a.cmd == "set-rojo-project":
+        return _set_rojo_project(cfg, a.project)
     if a.cmd == "doctor":
         try:
             d = _api(cfg, "/api/doctor", timeout=60)
@@ -285,6 +488,8 @@ def main(argv=None) -> int:
         for c in d["checks"]:
             print(f"{c['status'].upper():<5} {c['label']:<30} {c['detail']}")
         return 0 if d["ok"] else 1
+    if a.cmd == "owner-agent":
+        return cmd_owner_agent(cfg, a)
     if a.cmd == "apply-kilo-config":
         try:
             r = _api(cfg, "/api/kilo-config/apply", "POST",
@@ -303,6 +508,9 @@ def main(argv=None) -> int:
         except RuntimeError as e:
             print(e)
             return 2
+        return 0
+    if a.cmd == "refresh-service":
+        print("systemd unit " + ("renewed" if autostart.refresh_service() else "unchanged"))
         return 0
     if a.cmd == "remove-service":
         autostart.remove_service()

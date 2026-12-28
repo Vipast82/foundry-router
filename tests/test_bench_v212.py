@@ -119,6 +119,7 @@ def test_the_card_leaves_out_the_smaller_hits_already_recorded():
 def _svc(tmp_path):
     cfg = type("C", (), {"bench": type("B", (), {"suite_weights": {}})()})()
     return type("S", (), {"db": Database(tmp_path / "b.sqlite"),
+                          "capture": type("Cap", (), {"data_dir": str(tmp_path)})(),
                           "config_store": type("CS", (), {"config": cfg})()})()
 
 

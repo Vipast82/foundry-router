@@ -30,6 +30,7 @@ import re
 import time
 
 from . import lanes as L
+from .store import fit_json
 
 OFFICIAL = ("https://create.roblox.com/", "https://luau.org/", "https://luau-lang.org/",
             "https://www.luau.org/", "https://rfcs.luau.org/")
@@ -50,12 +51,14 @@ class AdvisoryMixin:
     # ------------------------------------------------------------------ preflight
 
     def _preflight(self, P, t, spec, ls, ev):
-        if P.profile.roles.get("planner") and "au-planner" in (
+        from . import agent_names
+        planner = agent_names.agent(P, "planner")       # au-planner for AU (v0.181.304)
+        if P.profile.roles.get("planner") and planner in (
                 P.adapter.implement_prompt(spec, {"run_id": t["run_id"], "attempt": t["attempt"],
                                                   "base": t.get("base_sha")}) or ""):
             self.store.event(P.id, t["task_id"], "lane_reused", detail={
                 "lane": "preflight", "reason": "the approved implement prompt already runs the "
-                                               "au-planner subagent; no duplicate preflight"})
+                                               f"{planner} subagent; no duplicate preflight"})
             return None
         snap = self._snap(P, t, spec)
         uid, how = self.add(P, t, "preflight", f"run:{t['run_id']}", {
@@ -73,8 +76,9 @@ class AdvisoryMixin:
             return self._set_event(ev["event_key"], "ignored")
         sym = ev["signature"]
         hours = float(ls["lanes"]["research"].get("cache_hours") or 168)
-        hit = self.store.q("SELECT * FROM lane_cache WHERE cache_key=? AND project_id=? AND ts >= ?",
-                           (f"research:{sym}", P.id, self.clock() - hours * 3600))
+        hit = self.store.q("SELECT * FROM lane_cache WHERE cache_key IN (?,?) AND project_id=? AND "
+                           "ts >= ? ORDER BY ts DESC",      # (the second key: older rows)
+                           (f"research:{P.id}:{sym}", f"research:{sym}", P.id, self.clock() - hours * 3600))
         if hit:
             uid, how = self.add(P, t, "research", sym, {"symbol": sym, "cached_from": hit[0]["unit_id"],
                                                          "question": ev["detail"].get("line")}, ls)
@@ -110,13 +114,13 @@ class AdvisoryMixin:
             cur["limitations"] = ((cur.get("limitations") or "") + " No official Roblox/Luau "
                                   "documentation source was cited: treat as unverified.").strip()
         self.store.x("UPDATE helper_units SET envelope=? WHERE unit_id=?",
-                     (json.dumps(cur, default=str)[:80000], u["unit_id"]))
+                     (fit_json(json.dumps(cur, default=str), 80000), u["unit_id"]))
         if official:
             sym = json.loads(u.get("packet") or "{}").get("symbol") or ""
             self.store.x("INSERT INTO lane_cache (cache_key, project_id, lane, unit_id, result, ts) "
                          "VALUES (?,?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET "
                          "unit_id=excluded.unit_id, result=excluded.result, ts=excluded.ts",
-                         (f"research:{sym}", P.id, "research", u["unit_id"],
+                         (f"research:{P.id}:{sym}", P.id, "research", u["unit_id"],
                           json.dumps({k: cur.get(k) for k in ("summary", "findings", "sources",
                                                               "next_action", "limitations",
                                                               "structured")}), self.clock()))
@@ -152,7 +156,7 @@ class AdvisoryMixin:
         claimed = (gate_line.split()[2:3] == ["PASS"]) or verdicts[-1:] == ["PASS"]
         if claimed and open_items:
             problems.append(f"gate PASS while {len(open_items)} checklist item(s) are unticked")
-        if "visual" in spec.tags and not [f for f in files if f.lower().endswith((".png", ".jpg"))
+        if "visual" in spec.tags and not [f for f in files if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
                                           and "_INVALID" not in f]:
             problems.append("visual task without a valid evidence image")
         return {"head": head, "checklist": items, "evidence_files": files[:60],

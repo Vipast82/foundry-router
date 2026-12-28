@@ -91,7 +91,7 @@ def test_research_provenance_and_cache(mk):
                           {"sources": ["https://create.roblox.com/docs/reference/engine/classes/"
                                        "ScreenGui#ScreenInsets"]})
     assert c.store.q("SELECT cache_key FROM lane_cache")[0]["cache_key"] == \
-        "research:ScreenGui.SafeAreaCompat"
+        "research:game:ScreenGui.SafeAreaCompat"
     P = list(c.projects.values())[0]
     from foundry_coordinator import lanes as L
     t3 = {"task_id": "T3", "run_id": "r3", "session_id": env["primary"]}

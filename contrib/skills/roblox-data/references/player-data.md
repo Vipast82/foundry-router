@@ -215,10 +215,10 @@ Do not perform network calls, yield, or mutate external state inside the transfo
 
 The guarantees above are per profile. One `UpdateAsync` either commits its whole transform or none of it, and one session owner serializes writes to one key. None of that extends across profiles, across keys, or across services. Name the boundary in any design that crosses it:
 
-- **Atomic receipt recording for one profile is not an atomic exchange between two profiles.** A receipt ID and its grant can be one durable write for one key. There is no DataStore primitive that debits one profile and credits another in a single commit, so any transfer is two or more independent writes with a crash window between them. The same limit applies to a profile paired with any other durable record, such as a shared guild store or global counter (see `roblox-server-data`).
+- **Atomic receipt recording for one profile is not an atomic exchange between two profiles.** A receipt ID and its grant can be one durable write for one key. There is no DataStore primitive that debits one profile and credits another in a single commit, so any transfer is two or more independent writes with a crash window between them. The same limit applies to a profile paired with any other durable record, such as a shared guild store or global counter (see `server-data.md`).
 - **A proposed multi-owner transfer must either explicitly exclude the guarantee or show a durable operation identity plus recovery state.** Excluding it means the design states that a crash between the two writes loses or duplicates value. Supporting it means writing a transfer record with a stable operation ID, both owners, the amount, and a state field before the first mutation, so recovery can find half-completed transfers and finish or reverse them. A small idempotent operation record like this is enough; no generic transaction framework is required or assumed.
-- **Administrative or external mutation must coordinate with the active owner.** An Open Cloud write, backend script, or manual editor fix applied while a live server still owns the session will be overwritten by that owner's next save. Either route the change through the active owner, or use a documented quiescence protocol: confirm the session is released and cannot be re-acquired mid-repair, mutate, then let the next owner load the repaired data (see `roblox-cloud` for the API-key side).
-- **Webhook acceptance is not completion.** For Roblox webhooks received off-platform, durable acceptance and deduplication must not acknowledge away an event before its work is recoverable. If the dedup marker is durable but the grant or enqueue behind it is not, the success response converts a retryable delivery into silent loss (see `roblox-cloud`).
+- **Administrative or external mutation must coordinate with the active owner.** An Open Cloud write, backend script, or manual editor fix applied while a live server still owns the session will be overwritten by that owner's next save. Either route the change through the active owner, or use a documented quiescence protocol: confirm the session is released and cannot be re-acquired mid-repair, mutate, then let the next owner load the repaired data (see `roblox-open-cloud` (`open-cloud.md`) for the API-key side).
+- **Webhook acceptance is not completion.** For Roblox webhooks received off-platform, durable acceptance and deduplication must not acknowledge away an event before its work is recoverable. If the dedup marker is durable but the grant or enqueue behind it is not, the success response converts a retryable delivery into silent loss (see `roblox-open-cloud` (`open-cloud.md`)).
 
 ### Worked failure sequence
 
@@ -332,7 +332,7 @@ local function releasePlayer(player: Player)
     local profile = active[player]
     active[player] = nil
     if profile then
-        profile:Release() -- wrapper-specific; use the project's actual API
+        profile:EndSession() -- ProfileStore: saves and gives the lock back (another wrapper has its own name)
     end
 end
 
@@ -340,7 +340,7 @@ Players.PlayerRemoving:Connect(releasePlayer)
 
 game:BindToClose(function()
     closing = true
-    for player in Players:GetPlayers() do
+    for _, player in Players:GetPlayers() do
         releasePlayer(player)
     end
 end)
@@ -375,7 +375,7 @@ end)
 -- end
 ```
 
-Treat the restart hop as any other teleport: opaque ticket, `pcall`, and the durable-session flush order from `roblox-cloud` §8.6 apply unchanged.
+Treat the restart hop as any other teleport: opaque ticket, `pcall`, and the durable-session flush order from `roblox-open-cloud` (`open-cloud.md`) §8.6 apply unchanged.
 
 ## 8. ProfileStore integration (optional)
 
@@ -395,7 +395,7 @@ local ACQUISITION_TIMEOUT = 30
 
 local function loadPlayer(player: Player)
     local startedAt = os.clock()
-    local profile = PlayerStore:StartSessionAsync(tostring(player.UserId), {
+    local profile = PlayerStore:StartSessionAsync("player_" .. tostring(player.UserId), {
         Cancel = function()
             -- Called repeatedly while the session waits to acquire the lock.
             -- `closing` is a shutdown flag set inside BindToClose (see the
@@ -418,14 +418,19 @@ local function loadPlayer(player: Player)
 
     profile:AddUserId(player.UserId)
     profile:Reconcile()
-    Profiles[player] = profile
-
     profile.OnSessionEnd:Connect(function()
         Profiles[player] = nil
         if player:IsDescendantOf(Players) then
             player:Kick("Your data session ended. Please rejoin.")
         end
     end)
+
+    if player:IsDescendantOf(Players) then
+        Profiles[player] = profile
+    else
+        -- Left while loading: PlayerRemoving already ran and found no profile.
+        profile:EndSession()
+    end
 end
 
 local function releasePlayer(player: Player)
@@ -485,7 +490,7 @@ Interaction with soft delete: `RemoveAsync` does not erase anything by itself. I
 - [ ] No client-provided value bypasses server validation before persistence.
 - [ ] Persisted numbers are checked for NaN/infinity; persisted strings pass `utf8.len`.
 - [ ] Client-supplied nested tables are re-validated field by field before saving.
-- [ ] Player keys embed the user ID as a static string (for example `player_<UserId>`) so RTBF deletion templates can match them.
+- [ ] Every player key of a new store is `player_<UserId>`: one format, so RTBF deletion templates can match it. Never change the key of a store that has live saves: every player would start empty. In a Foundry game each store has its row in `Environment.StoreKeys` and `StoreKinds` (the erase-user tool refuses without them); check each row against the key the save code uses, because a wrong one finds nothing.
 - [ ] Verify-after-write reads use `DataStoreGetOptions.UseCache = false` so recovery decisions use backend state, not the 4-second cache.
 - [ ] Request bursts are gated on `GetRequestBudgetForRequestType` headroom instead of assumed quota.
 
@@ -536,7 +541,7 @@ Top-sorted DevForum canon for datastore libraries. Verify current status in-thre
 - Lineage: [DataStore2](https://devforum.roblox.com/t/how-to-use-datastore2-data-store-caching-and-data-loss-prevention/136317) (2018, historical) → [ProfileService](https://devforum.roblox.com/t/save-your-player-data-with-profileservice-datastore-module/667805) (2020) → [ProfileStore](https://devforum.roblox.com/t/profilestore-save-your-player-data-easy-datastore-module/3190543) (2024, current standard; already integrated above).
 - [Stop using SetAsync()](https://devforum.roblox.com/t/stop-using-setasync-to-save-player-data/276457): the canonical anti-pattern post; session-locking rationale.
 - [Suphi's DataStore Module](https://devforum.roblox.com/t/suphis-datastore-module/2425597): lighter alternative; [DataDelve](https://devforum.roblox.com/t/datadelve-%E2%80%94-easy-free-datastore-editor/3067950): free datastore editor for debugging live data.
-- [DataPredict](https://devforum.roblox.com/t/datapredict%E2%84%A2-3-years-release-242-revenue-game-optimization-using-machine-learning-deep-learning-and-reinforcement-learning-100-models/2196446): ML toolkit on datastore analytics, relevant to `roblox-analytics`/growth work.
+- [DataPredict](https://devforum.roblox.com/t/datapredict%E2%84%A2-3-years-release-242-revenue-game-optimization-using-machine-learning-deep-learning-and-reinforcement-learning-100-models/2196446): ML toolkit on datastore analytics, relevant to `roblox-analytics-liveops` (`analytics.md`)/growth work.
 
 ## Grant provenance and recovery-record compatibility
 

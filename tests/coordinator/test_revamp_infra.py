@@ -83,10 +83,18 @@ def test_the_operator_hears_once_when_infra_stays_down(tmp_path):
 
 
 def test_endpoints_are_probed(tmp_path):
-    srv = socket.socket()
-    srv.bind(("127.0.0.1", 0))
+    from tests.conftest import _USUAL_PORTS
+    spare = []                  # v0.181.392: not one of Foundry's usual ports, which the
+    while True:                 # suite never asks (the system may hand one out)
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        if port not in _USUAL_PORTS:
+            break
+        spare.append(srv)
+    for s in spare:
+        s.close()
     srv.listen(1)
-    port = srv.getsockname()[1]
     try:
         assert infra.check_endpoint(f"tcp://127.0.0.1:{port}") == ""
     finally:

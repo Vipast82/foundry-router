@@ -57,6 +57,9 @@ class ChatResult:
     # then asks to "continue"), "tool_calls", etc. Normalized across backends
     # (Ollama done_reason / OpenAI finish_reason / Anthropic stop_reason).
     finish_reason: str = ""
+    # v0.181.372: the reply ended inside a tool call (at the token limit, or the stream broke
+    # off): that tool's name. The call is not in tool_calls, so nothing runs half of it.
+    cut_call: str = ""
     # Speculative-decoding acceptance (llama.cpp with a draft model): draft_n
     # tokens were proposed by the draft model, draft_n_accepted were verified
     # and kept by the target. accepted/proposed is the acceptance rate — THE
@@ -71,6 +74,18 @@ class ChatResult:
     # prompt_tokens is the cache-hit rate — a direct read on whether the chat
     # template is keeping the prefix cache warm across turns. 0 when unavailable.
     cached_tokens: int = 0
+    # v0.181.403: tokens this call WROTE to the prompt cache (Anthropic's
+    # cache_creation_input_tokens). They are part of prompt_tokens and not of cached_tokens:
+    # a conversation that writes its whole history on every call reads nothing back.
+    # 0 when the backend does not say.
+    cache_write_tokens: int = 0
+    # which conversation the call belongs to (a hash, conversation_id below; set by the pool)
+    conversation: str = ""
+    # v0.181.406: how big the conversation is, where that is not prompt_tokens: a server that
+    # makes several calls inside one may answer with their sum (caching.context_size; 0 = the same)
+    context_tokens: int = 0
+    # did the answer come as a stream (None = not said)
+    streamed: Optional[bool] = None
     # Prompt tokens the server actually PREFILLED this call (i.e. excluding the
     # ones served from the KV prefix cache). llama.cpp reports this separately
     # as timings.prompt_n; usage.prompt_tokens is the FULL prompt. Prefill tok/s
@@ -85,7 +100,8 @@ class ChatResult:
     # Where the duration fields came from: "server" (the backend measured them —
     # Ollama ns timings, llama.cpp `timings`), "estimated" (the router timed the
     # stream itself because the server reports nothing — vLLM/OpenRouter; the
-    # prefill figure then includes network + queue time), or "" (no timing).
+    # prefill figure then includes network + queue time), "burst" (such an estimate that gives no
+    # writing speed; set by the pool, livecount.py), or "" (no timing).
     timing_source: str = ""
     # Where the time before the first token went (streaming llama.cpp only;
     # 0 = unknown). headers_ms: request sent -> HTTP response headers back.
@@ -117,6 +133,10 @@ class ChatResult:
                 "draft_n": self.draft_n,
                 "draft_n_accepted": self.draft_n_accepted,
                 "cached_tokens": self.cached_tokens,
+                "cache_write_tokens": self.cache_write_tokens,
+                "conversation": self.conversation,
+                "context_tokens": self.context_tokens,
+                "streamed": self.streamed,
                 "prefill_tokens": self.prefill_tokens,
                 "reasoning_tokens": self.reasoning_tokens,
                 "timing_source": self.timing_source,
@@ -124,6 +144,7 @@ class ChatResult:
                 "start_ms": self.start_ms,
                 "tcp_retrans": self.tcp_retrans,
                 "tcp_rwnd_ms": self.tcp_rwnd_ms,
+                "cut_call": self.cut_call,
                 "finish_reason": self.finish_reason}
 
     @classmethod
@@ -142,9 +163,14 @@ class ChatResult:
                    load_duration_ns=int(c.get("load_duration_ns") or 0),
                    prompt_eval_duration_ns=int(c.get("prompt_eval_duration_ns") or 0),
                    finish_reason=c.get("finish_reason") or "",
+                   cut_call=c.get("cut_call") or "",
                    draft_n=int(c.get("draft_n") or 0),
                    draft_n_accepted=int(c.get("draft_n_accepted") or 0),
                    cached_tokens=int(c.get("cached_tokens") or 0),
+                   cache_write_tokens=int(c.get("cache_write_tokens") or 0),
+                   conversation=str(c.get("conversation") or ""),
+                   context_tokens=int(c.get("context_tokens") or 0),
+                   streamed=c.get("streamed"),
                    prefill_tokens=int(c.get("prefill_tokens") or 0),
                    reasoning_tokens=int(c.get("reasoning_tokens") or 0),
                    timing_source=c.get("timing_source") or "",
@@ -194,6 +220,18 @@ def _tool_call(id_: Any, name: str, raw: Any) -> dict:
         except (json.JSONDecodeError, ValueError):
             tc["arguments_error"] = raw[:500]
     return tc
+
+
+def _whole_calls(calls: Optional[list], cut: bool, empty=()) -> tuple[list, str]:
+    """(the calls that are complete, the name of one that was cut off). Only a reply that was
+    `cut` can hold half a call: its arguments are no JSON, or (its place is in `empty`) it had
+    no arguments yet."""
+    calls = list(calls or [])
+    if not cut:
+        return calls, ""
+    half = [i for i, c in enumerate(calls) if c.get("arguments_error") or i in empty]
+    return ([c for i, c in enumerate(calls) if i not in half],
+            str(calls[half[0]].get("name") or "a tool") if half else "")
 
 
 def _new_id() -> str:
@@ -289,6 +327,7 @@ def pair_tool_call_ids(messages: list[dict]) -> list[dict]:
                 fn = tc.get("function") or {}
                 if not tc.get("id"):
                     raw = f"{i}:{j}:{fn.get('name')}:{json.dumps(fn.get('arguments'), sort_keys=True, default=str)}"
+                    # this shape is mixed_rounds._FILLED_ID: keep the two the same
                     tc["id"] = "call_" + hashlib.sha1(raw.encode()).hexdigest()[:16]
                 calls.append(tc)
             m["tool_calls"] = calls
@@ -379,8 +418,7 @@ class BaseProtocol:
 
     def __init__(self, url: str, api_key: Optional[str], client: httpx.AsyncClient,
                  flavor: Optional[str] = None, meridian_profile: Optional[str] = None,
-                 meridian_agent: Optional[str] = None,
-                 meridian_session_affinity: bool = False):
+                 meridian_agent: Optional[str] = None):
         self.url = url.rstrip("/")
         self.api_key = api_key or None
         self.client = client
@@ -393,7 +431,6 @@ class BaseProtocol:
         # pin its calls to a specific Claude account (anthropic path only).
         self.meridian_profile = meridian_profile or None
         self.meridian_agent = meridian_agent or None
-        self.meridian_session_affinity = bool(meridian_session_affinity)
 
     async def list_models(self) -> list[str]:
         raise NotImplementedError
@@ -625,6 +662,11 @@ class OllamaProtocol(BaseProtocol):
                     data = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if isinstance(data, dict) and data.get("error"):
+                    # Ollama's mid-stream failure line (after the 200): a failed
+                    # generation, not progress (v0.181.294; the plain path raises too)
+                    raise ProtocolError(f"ollama {self.url} stream error: "
+                                        f"{str(data.get('error'))[:300]}")
                 msg = data.get("message") or {}
                 tool_calls = [
                     {"id": tc.get("id") or _new_id(), "name": tc["function"]["name"],
@@ -714,14 +756,14 @@ class OpenAIProtocol(BaseProtocol):
     # llama-server's full /v1/chat/completions extension set (tools/server
     # README): DRY + XTC anti-repetition samplers, top-n-sigma, dynamic
     # temperature, sampler ordering, grammar / json_schema constraints, slot
-    # pinning, prompt caching and per-request timings.
+    # pinning and per-request timings. (cache_prompt is always on: caching.py)
     _LLAMACPP_SAMPLING = (
         "top_k", "min_p", "typical_p", "repeat_penalty", "repeat_last_n",
         "tfs_z", "mirostat", "mirostat_tau", "mirostat_eta",
         "dry_multiplier", "dry_base", "dry_allowed_length", "dry_penalty_last_n",
         "dry_sequence_breakers", "xtc_probability", "xtc_threshold",
         "top_n_sigma", "dynatemp_range", "dynatemp_exponent", "min_keep",
-        "n_keep", "n_probs", "samplers", "cache_prompt", "id_slot", "ignore_eos",
+        "n_keep", "n_probs", "samplers", "id_slot", "ignore_eos",
         "t_max_predict_ms", "grammar", "json_schema", "reasoning_format",
         "post_sampling_probs", "n_indent", "timings_per_token", "lora")
     # vLLM's extra sampling / generation params (OpenAI server "extra
@@ -1129,11 +1171,18 @@ class OpenAIProtocol(BaseProtocol):
             payload["response_format"] = {"type": "json_schema", "json_schema": js}
         return payload
 
-    async def _post_chat(self, payload: dict) -> httpx.Response:
+    def _sealed(self, payload: dict, model: str, messages: list) -> dict:
+        """The headers of a chat call; what keeps its prompt in the cache is put on last."""
+        from . import caching
+        h = self._headers()
+        caching.seal_openai(payload, h, self.flavor, self.url, caching.name_of(model, messages))
+        return h
+
+    async def _post_chat(self, payload: dict, headers: dict) -> httpx.Response:
         """POST /chat/completions, retrying ONCE with a fitted max_tokens when the
         server rejects the output budget as overflowing its context (vLLM)."""
         r = await self.client.post(f"{self._base()}/chat/completions",
-                                   json=payload, headers=self._headers())
+                                   json=payload, headers=headers)
         if r.status_code == 400:
             fitted = _fit_max_tokens(r.text, payload.get("max_tokens") or 0)
             if fitted:
@@ -1141,13 +1190,13 @@ class OpenAIProtocol(BaseProtocol):
                          "retrying with %s", self.url, payload.get("max_tokens"), fitted)
                 payload["max_tokens"] = fitted
                 r = await self.client.post(f"{self._base()}/chat/completions",
-                                           json=payload, headers=self._headers())
+                                           json=payload, headers=headers)
         return r
 
     async def chat(self, model, messages, tools=None, options=None,
                    keep_alive=None, max_tokens=4096, think=None, fmt=None) -> ChatResult:
         payload = self._payload(model, messages, tools, options, max_tokens, think, fmt)
-        r = await self._post_chat(payload)
+        r = await self._post_chat(payload, self._sealed(payload, model, messages))
         if r.status_code >= 400:
             raise ProtocolError(f"openai-compat {self.url} HTTP {r.status_code}: {r.text[:300]}")
         data = r.json()
@@ -1156,18 +1205,23 @@ class OpenAIProtocol(BaseProtocol):
         tool_calls = [_tool_call(tc.get("id"), tc["function"]["name"],
                                  tc["function"].get("arguments"))
                       for tc in (msg.get("tool_calls") or [])]
+        cut = (choice.get("finish_reason") or "") in ("length", "max_tokens")
+        tool_calls, cut_call = _whole_calls(
+            tool_calls, cut, {i for i, tc in enumerate(msg.get("tool_calls") or [])
+                              if not tc["function"].get("arguments")})
         usage = data.get("usage") or {}
         tm = _llamacpp_timings(data.get("timings"))
         _c, _t = ThinkSplitter.split(msg.get("content") or "",
                                      msg.get("reasoning_content") or msg.get("reasoning") or "")
         finish = choice.get("finish_reason") or ""
-        if not tool_calls and tools and toolcall_text.has_marker(_c):
+        if not tool_calls and not cut_call and tools and toolcall_text.has_marker(_c):
             # the model wrote its calls as text and the server left them there
             # (toolcall_text.py): read them, or the text goes out as the answer
-            found, rest = toolcall_text.extract(_c, tools)
+            found, rest = toolcall_text.extract(_c, tools, cut)
+            cut_call = toolcall_text.cut_name(_c, tools) if cut else ""
             if found:
                 tool_calls = [_tool_call(None, c["name"], c["arguments"]) for c in found]
-                _c, finish = rest, "tool_calls"
+                _c, finish = rest, finish if cut else "tool_calls"
                 log.info("openai-compat %s: %s wrote %d tool call(s) as text (%s); recovered",
                          self.url, model, len(found), ", ".join(c["name"] for c in found))
             else:
@@ -1195,6 +1249,7 @@ class OpenAIProtocol(BaseProtocol):
             eval_duration_ns=tm["eval_duration_ns"],
             prompt_eval_duration_ns=tm["prompt_eval_duration_ns"],
             finish_reason=finish,
+            cut_call=cut_call,
             draft_n=tm["draft_n"],
             draft_n_accepted=tm["draft_n_accepted"],
             cached_tokens=_cached_tokens(usage) or tm["cache_n"],
@@ -1224,6 +1279,7 @@ class OpenAIProtocol(BaseProtocol):
             # Ask llama.cpp to stream prompt-processing progress (ignored by
             # builds that don't support it).
             payload.setdefault("return_progress", True)
+        sealed = self._sealed(payload, model, messages)
         # perf_counter_ns, not monotonic_ns: on Windows before Python 3.13 the
         # monotonic clock ticks every ~15.6ms, which zeroes headers_ms and the
         # estimated decode timings for fast responses.
@@ -1233,7 +1289,7 @@ class OpenAIProtocol(BaseProtocol):
         tcp: dict = {}
         for attempt in (0, 1):
             async with self.client.stream("POST", f"{self._base()}/chat/completions",
-                                          json=payload, headers=self._headers()) as r:
+                                          json=payload, headers=sealed) as r:
                 headers_ms = (time.perf_counter_ns() - t_start) / 1e6
                 if r.status_code >= 400:
                     body = (await r.aread()).decode("utf-8", "replace")
@@ -1253,18 +1309,34 @@ class OpenAIProtocol(BaseProtocol):
                 pt = ct = 0
                 cached = reasoning_tok = 0
                 finish = ""
+                ended = False
                 tm = _llamacpp_timings(None)
                 async for line in r.aiter_lines():
                     line = line.strip()
+                    if line.startswith("error:"):
+                        # llama.cpp's SSE error line after the 200 (v0.181.294)
+                        raise ProtocolError(f"openai-compat {self.url} stream error: "
+                                            f"{line[6:].strip()[:300]}")
                     if not line or not line.startswith("data:"):
                         continue
                     body = line[5:].strip()
                     if body == "[DONE]":
+                        ended = True
                         break
                     try:
                         obj = json.loads(body)
                     except json.JSONDecodeError:
                         continue
+                    if not isinstance(obj, dict):
+                        continue
+                    if obj.get("error"):
+                        # an error frame mid-stream (OpenRouter, vLLM, LiteLLM): the
+                        # generation failed; it used to end as an empty "done" reply
+                        # that also reset the backend's failure count (v0.181.294)
+                        err = obj.get("error")
+                        msg = err.get("message") if isinstance(err, dict) else err
+                        raise ProtocolError(f"openai-compat {self.url} stream error: "
+                                            f"{str(msg)[:300]}")
                     # llama.cpp attaches its `timings` to the stream tail — keep
                     # the last one seen so decode/prefill tok/s work streaming too.
                     if obj.get("timings"):
@@ -1300,6 +1372,9 @@ class OpenAIProtocol(BaseProtocol):
                         continue
                     if choices[0].get("finish_reason"):
                         finish = choices[0]["finish_reason"]
+                        if finish == "error":
+                            raise ProtocolError(f"openai-compat {self.url} stream ended "
+                                                "with finish_reason error")
                     delta = choices[0].get("delta") or {}
                     for tc in (delta.get("tool_calls") or []):
                         idx = tc.get("index", 0)
@@ -1344,12 +1419,21 @@ class OpenAIProtocol(BaseProtocol):
             fc = gate.feed(fc)
         if fc or ft:
             yield {"content": fc, "done": False, "thinking": ft}
-        tool_calls = [_tool_call(f["id"], f["name"], f["arguments"])
-                      for f in frags.values() if f["name"]] or None
-        found, owed = gate.finish(tools)
+        # v0.181.372: at the token limit, or when the stream broke off, a call can be half
+        # written. Half a call is never handed on as a call
+        cut = finish in ("length", "max_tokens") or (not finish and not ended)
+        named = [f for f in frags.values() if f["name"]]
+        tool_calls, cut_call = _whole_calls(
+            [_tool_call(f["id"], f["name"], f["arguments"]) for f in named], cut,
+            {i for i, f in enumerate(named) if not f["arguments"].strip()})
+        tool_calls = tool_calls or None
+        found, owed = gate.finish(tools, cut)
+        cut_call = cut_call or (gate.cut_name if cut and not tool_calls else "")
+        if cut_call and not finish:
+            finish = "length"
         if found and not tool_calls:
             tool_calls = [_tool_call(None, c["name"], c["arguments"]) for c in found]
-            finish = "tool_calls"
+            finish = finish if cut and finish else "tool_calls"
             log.info("openai-compat %s: %s wrote %d tool call(s) as text (%s); recovered",
                      self.url, model, len(found), ", ".join(c["name"] for c in found))
         if owed:                      # held text that was not a call after all
@@ -1382,6 +1466,7 @@ class OpenAIProtocol(BaseProtocol):
                "start_ms": round(start_ms, 1),
                "tcp_retrans": tcp.get("retrans"),
                "tcp_rwnd_ms": tcp.get("rwnd_ms"),
+               "cut_call": cut_call,
                "finish_reason": finish}
 
 
@@ -1429,6 +1514,18 @@ def _anthropic_usage(u: Any) -> tuple[int, int, int]:
     return int(u.get("input_tokens") or 0) + cr + cc, cr, int(u.get("output_tokens") or 0)
 
 
+def _cache_write(u: Any) -> int:
+    """Tokens an Anthropic call wrote to the prompt cache."""
+    return int((u if isinstance(u, dict) else {}).get("cache_creation_input_tokens") or 0)
+
+
+def _last_inner_call(u: Any) -> int:
+    """The prompt of the last call a server made inside this one, when it lists them (0 = not)."""
+    inner = [i for i in ((u if isinstance(u, dict) else {}).get("iterations") or [])
+             if isinstance(i, dict) and i.get("type") in (None, "message")]
+    return _anthropic_usage(inner[-1])[0] if len(inner) > 1 else 0
+
+
 def _merge_turns(msgs: list[dict]) -> list[dict]:
     """Anthropic wants alternating turns, and every tool_result for one
     assistant turn in the SINGLE user message that follows it. Merge
@@ -1473,11 +1570,12 @@ class AnthropicProtocol(BaseProtocol):
       * x-meridian-profile pins an account; x-meridian-agent picks its adapter.
       * x-meridian-source + x-request-id attribute every call to Foundry in
         Meridian's own request log / dashboard.
-      * Session identity: a client's own session header is forwarded, or (opt-
-        in) a derived x-session-affinity, so Meridian resumes the same Claude
+      * Session identity: a client's own session header is forwarded, and every call has a
+        name in the header Meridian reads (caching.py), so Meridian resumes the same Claude
         session — warm prompt cache and the model's own previous turns.
       * Effort goes out as output_config.effort (Meridian maps it onto the
-        SDK's --effort), next to the budgeted `thinking` block.
+        SDK's --effort) to every model that takes it, next to the `thinking` block the
+        model takes (thinking.claude_thinking_for: adaptive, or a budget up to 4.5).
       * Refusals / exhausted accounts arrive as an `event: error` frame INSIDE
         an HTTP-200 stream — raised as ProtocolError so failover, exhaustion
         detection and the client all see it instead of an empty reply.
@@ -1502,11 +1600,15 @@ class AnthropicProtocol(BaseProtocol):
             h["x-request-id"] = rid
         fwd = request_context.client_headers()
         h.update(fwd)
-        if (self.meridian_session_affinity and messages is not None
-                and not any(k in fwd for k in ("x-session-affinity", "x-opencode-session"))):
-            key = _conversation_key(model, messages)
-            if key:
-                h["x-session-affinity"] = key
+        if messages is not None:
+            from . import caching
+            named = caching.meridian_headers(caching.name_of(model, messages), self.meridian_agent)
+            if caching.one_time():
+                h.pop("x-opencode-session", None)
+            for k, v in named.items():
+                if k == "x-session-affinity" and h.get("x-opencode-session"):
+                    continue             # OpenCode's own header names it already
+                h[k] = v
         return h
 
     async def list_models(self) -> list[str]:
@@ -1638,15 +1740,18 @@ class AnthropicProtocol(BaseProtocol):
         if opts.get("stop"):
             stops = opts["stop"] if isinstance(opts["stop"], list) else [opts["stop"]]
             payload["stop_sequences"] = [str(x) for x in stops][:4]
-        # Extended thinking (Claude via Meridian): a level -> budget_tokens block.
+        # Thinking (Claude via Meridian). v0.181.389: the block is the one the MODEL takes:
+        # adaptive for every current model, a budget only for the models up to 4.5 (a budget
+        # sent to a current model is refused by it with a 400).
+        # Extended thinking: a level -> budget_tokens block.
         # Anthropic forbids a custom temperature/top_k while thinking is enabled
         # and requires max_tokens > budget_tokens, so this both raises max_tokens
         # and skips the sampling overrides below. The same level also goes out
         # as output_config.effort — the control current Claude models (and
         # Meridian's SDK --effort) actually use.
         from .. import thinking as _thinking
-        think_block = _thinking.claude_thinking(think, max_tokens)
-        effort = _thinking.claude_effort(think)
+        think_block = _thinking.claude_thinking_for(model, think, max_tokens)
+        effort = _thinking.claude_effort(think) if _thinking.claude_takes_effort(model) else None
         if effort:
             payload["output_config"] = {"effort": effort}
         if think_block is not None:
@@ -1692,6 +1797,13 @@ class AnthropicProtocol(BaseProtocol):
                 tool_calls.append({"id": block.get("id") or _new_id(),
                                    "name": block.get("name"),
                                    "arguments": block.get("input") or {}})
+        # at the token limit a tool call that comes last was cut off: the API gives it with
+        # the input it had so far
+        blocks = [b for b in data.get("content") or [] if isinstance(b, dict)]
+        cut_call = ""
+        if (data.get("stop_reason") == "max_tokens" and tool_calls
+                and blocks[-1].get("type") == "tool_use"):
+            cut_call = str(tool_calls.pop()["name"] or "a tool")
         pt, cache_read, ct = _anthropic_usage(data.get("usage"))
         if fmt and not tool_calls:
             content_text = unfence_json(content_text)
@@ -1702,6 +1814,9 @@ class AnthropicProtocol(BaseProtocol):
             prompt_tokens=pt,
             completion_tokens=ct,
             cached_tokens=cache_read,
+            cache_write_tokens=_cache_write(data.get("usage")),
+            context_tokens=_last_inner_call(data.get("usage")),
+            cut_call=cut_call,
             # Normalize Anthropic's "max_tokens" onto "length" so a truncated
             # reply reads the same across every backend.
             finish_reason=("length" if data.get("stop_reason") == "max_tokens"
@@ -1722,7 +1837,7 @@ class AnthropicProtocol(BaseProtocol):
                                 max_tokens or 4096, think, fmt)
         payload["stream"] = True
         blocks: dict = {}         # content-block index -> {type,name,id,json(str)}
-        pt = ct = cached = 0
+        pt = ct = cached = written = inner = 0
         finish = ""
         t_start = time.perf_counter_ns()   # not monotonic_ns: see OpenAI chat_stream
         t_first = t_last = 0
@@ -1747,9 +1862,12 @@ class AnthropicProtocol(BaseProtocol):
                     raise ProtocolError(
                         f"anthropic-compat {self.url} stream error: {_anthropic_error_text(ev)}")
                 if etype == "message_start":
-                    p, cr, _ = _anthropic_usage((ev.get("message") or {}).get("usage"))
+                    u = (ev.get("message") or {}).get("usage")
+                    p, cr, _ = _anthropic_usage(u)
                     pt = p or pt
                     cached = cr or cached
+                    written = _cache_write(u) or written
+                    inner = _last_inner_call(u) or inner
                 elif etype == "content_block_start":
                     cb = ev.get("content_block") or {}
                     blocks[ev.get("index")] = {"type": cb.get("type"),
@@ -1781,6 +1899,9 @@ class AnthropicProtocol(BaseProtocol):
                                 "tool_chars": sum(len(b.get("json") or "")
                                                   for b in blocks.values()),
                                 "tool": blk.get("name") or ""}}
+                elif etype == "content_block_stop":
+                    if ev.get("index") in blocks:
+                        blocks[ev["index"]]["closed"] = True
                 elif etype == "message_delta":
                     u = ev.get("usage") or {}
                     ct = u.get("output_tokens") or ct
@@ -1788,13 +1909,21 @@ class AnthropicProtocol(BaseProtocol):
                     p, cr, _ = _anthropic_usage(u)
                     if p:
                         pt, cached = p, cr or cached
+                        written = _cache_write(u) or written
+                    inner = _last_inner_call(u) or inner
                     sr = (ev.get("delta") or {}).get("stop_reason")
                     if sr:
                         finish = "length" if sr == "max_tokens" else sr
                 elif etype == "message_stop":
                     break
-        tool_calls = [_tool_call(b.get("id"), b.get("name"), b.get("json") or "{}")
-                      for b in blocks.values() if b.get("type") == "tool_use"] or None
+        uses = [b for b in blocks.values() if b.get("type") == "tool_use"]
+        tool_calls, cut_call = _whole_calls(
+            [_tool_call(b.get("id"), b.get("name"), b.get("json") or "{}") for b in uses],
+            finish == "length" or not finish,
+            {i for i, b in enumerate(uses) if not b.get("json") and not b.get("closed")})
+        tool_calls = tool_calls or None
+        if cut_call and not finish:
+            finish = "length"
         eval_ns = prompt_ns = 0
         source = ""
         if t_first and ct > 1 and t_last > t_first:
@@ -1803,9 +1932,26 @@ class AnthropicProtocol(BaseProtocol):
             source = "estimated"
         yield {"content": "", "done": True, "tool_calls": tool_calls,
                "prompt_tokens": pt, "completion_tokens": ct,
-               "cached_tokens": cached, "prefill_tokens": max(0, pt - cached),
+               "cached_tokens": cached, "cache_write_tokens": written, "context_tokens": inner,
+               "prefill_tokens": max(0, pt - cached),
                "eval_duration_ns": eval_ns, "prompt_eval_duration_ns": prompt_ns,
-               "timing_source": source, "finish_reason": finish}
+               "timing_source": source, "cut_call": cut_call, "finish_reason": finish}
+
+
+def conversation_id(model: str, messages: list) -> str:
+    """v0.181.403: which conversation a call belongs to, for the cache watch (usage_guard.py)."""
+    from .caching import watched
+    return watched(model, messages)
+
+
+def anthropic_address(url: str) -> bool:
+    """Is this Anthropic's own API (and not a proxy that speaks its dialect)?"""
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(str(url or "").strip()).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    return host == "anthropic.com" or host.endswith(".anthropic.com")
 
 
 def _conversation_key(model: str, messages: list) -> str:
@@ -1818,7 +1964,8 @@ def _conversation_key(model: str, messages: list) -> str:
     first = next((m.get("content") or "" for m in messages if m.get("role") == "user"), "")
     if not first:
         return ""
-    h = hashlib.sha256(f"{model}\0{system}\0{first}".encode("utf-8", "replace")).hexdigest()
+    from ..request_context import scoped
+    h = hashlib.sha256(scoped(f"{model}\0{system}\0{first}").encode("utf-8", "replace")).hexdigest()
     return f"foundry-{h[:32]}"
 
 
@@ -1828,12 +1975,16 @@ class AnthropicAPIProtocol(AnthropicProtocol):
     and what the current API requires:
 
       * auth is `x-api-key` only (a Bearer header would be read as an OAuth token);
-        no Meridian headers, no forwarded client headers;
+        no Meridian headers, no forwarded client headers. At any OTHER address (a proxy that
+        speaks this dialect) every call names its conversation in `x-session-affinity`
+        (v0.181.403): a proxy that keeps sessions, such as Meridian, takes a call without one
+        for a new conversation and writes the whole history to the cache again;
       * prompt caching: a breakpoint on the last system block (covers tools +
         system) and top-level automatic caching for the growing conversation,
         both with the backend's `cache_ttl` ("1h" survives a Studio gate wait);
-      * thinking is adaptive (the 5.5 models reject a budget_tokens block); depth
-        is `output_config.effort`;
+      * thinking is the block the model takes, as on the Meridian path (adaptive for
+        every current model; a budget for the models up to 4.5, which refuse adaptive);
+        depth is `output_config.effort` where the model takes it;
       * no temperature / top_p / top_k (rejected by the current API) and no forced
         tool_choice (rejected on the 5.5 models: degraded to auto).
     """
@@ -1844,19 +1995,25 @@ class AnthropicAPIProtocol(AnthropicProtocol):
         h = {"Content-Type": "application/json", "anthropic-version": "2023-06-01"}
         if self.api_key:
             h["x-api-key"] = self.api_key
+        if messages is not None and not anthropic_address(self.url):
+            import uuid
+            from . import caching
+            h.update(caching.meridian_headers(caching.name_of(model, messages)
+                                              or f"foundry-{uuid.uuid4().hex}", None))
         return h
 
     def _payload(self, model, messages, tools, options, max_tokens, think, fmt) -> dict:
         p = super()._payload(model, messages, tools, options, max_tokens, think, fmt)
-        if "thinking" in p:
-            p["thinking"] = {"type": "adaptive"}
         for k in ("temperature", "top_p", "top_k"):
             p.pop(k, None)
         tc = p.get("tool_choice")
         if tc and tc.get("type") in ("any", "tool"):
             p["tool_choice"] = {k: v for k, v in tc.items()
                                 if k == "disable_parallel_tool_use"} | {"type": "auto"}
+        from . import caching
         ttl = self.cache_ttl if self.cache_ttl in ("5m", "1h") else "1h"
+        if caching.one_time():
+            ttl = "5m"
         mark = {"type": "ephemeral", "ttl": ttl}
         if isinstance(p.get("system"), str) and p["system"].strip():
             p["system"] = [{"type": "text", "text": p["system"], "cache_control": dict(mark)}]
@@ -1888,12 +2045,10 @@ def make_protocol(backend_type: str, url: str, api_key: Optional[str],
                   client: httpx.AsyncClient,
                   flavor: Optional[str] = None,
                   meridian_profile: Optional[str] = None,
-                  meridian_agent: Optional[str] = None,
-                  meridian_session_affinity: bool = False) -> BaseProtocol:
+                  meridian_agent: Optional[str] = None) -> BaseProtocol:
     try:
         cls = PROTOCOLS[backend_type]
     except KeyError:
         raise ValueError(f"unknown backend type {backend_type!r}") from None
     return cls(url, api_key, client, flavor=flavor, meridian_profile=meridian_profile,
-               meridian_agent=meridian_agent,
-               meridian_session_affinity=meridian_session_affinity)
+               meridian_agent=meridian_agent)

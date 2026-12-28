@@ -72,7 +72,7 @@ def roblox_webhook():
 ## Handling events
 
 - **Right to erasure**: delete the user's data from every data store/key and any external storage; see
-  automated RTBF in `roblox-data-stores` (preferred when keys follow static patterns).
+  automated RTBF in `roblox-data` (preferred when keys follow static patterns).
 - **Transaction Refunded** (developer products, passes, private servers, Paid Access; fires immediately on
   a refund or chargeback): `EventPayload` carries the buyer's user ID, product type and ID, Robux amount
   (the product's original price, not what the buyer paid), universe and place, transaction/receipt ID,

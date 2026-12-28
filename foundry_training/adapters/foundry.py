@@ -42,11 +42,13 @@ def from_api(url: str, key: str, after_id: int = 0, project: str = "",
         with urllib.request.urlopen(req, timeout=60) as r:
             d = json.loads(r.read())
         rows = d.get("records") or []
-        if not rows:
-            return
         for row in rows:
             yield row
-        after_id = rows[-1]["id"]
+        # v0.181.326: the router skips rows it leaves out (D15) and says where it got to
+        nxt = max([int(d.get("next_after_id") or 0)] + [int(r["id"]) for r in rows[-1:]])
+        if nxt <= after_id:
+            return
+        after_id = nxt
 
 
 def outcomes_from_api(url: str, key: str, after_id: int = 0, page: int = 500) -> Iterator[dict]:
@@ -87,7 +89,7 @@ def normalize_outcome(r: dict, project_id: str, raw_ref: str, redaction: dict) -
                          "evidence": r.get("evidence")})]
 
 
-def from_db(path: str, after_id: int = 0) -> Iterator[dict]:
+def from_db(path: str, after_id: int = 0, unreadable=None) -> Iterator[dict]:
     c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
     unpack = lambda v: v                                          # noqa: E731
@@ -99,11 +101,20 @@ def from_db(path: str, after_id: int = 0) -> Iterator[dict]:
             def q(self, sql, args=()):
                 return [dict(x) for x in c.execute(sql, tuple(args)).fetchall()]
         unpack = BlobStore(_Ro()).unpack
+    from foundry_router.client_auth import private
     try:
         for r in c.execute("SELECT * FROM capture_records WHERE id > ? ORDER BY id", (after_id,)):
             d = dict(r)
-            d["body"] = unpack(json.loads(d["body"] or "{}"))
-            d["redaction"] = json.loads(d["redaction"] or "{}")
+            if private(d):               # the player walk's list is for nobody but the walk
+                continue
+            try:
+                d["body"] = unpack(json.loads(d["body"] or "{}"))
+                d["redaction"] = json.loads(d["redaction"] or "{}")
+            except Exception as e:                                # noqa: BLE001 (a damaged blob too)
+                # v0.181.372: counted and passed over, never the end of the read (05/T7)
+                if unreadable is not None:
+                    unreadable.append({"id": d["id"], "error": f"{type(e).__name__}: {e}"[:200]})
+                continue
             yield d
     finally:
         c.close()

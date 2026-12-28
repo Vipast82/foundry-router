@@ -1546,3 +1546,19 @@ def test_false_blocker_with_recovered_evidence_reverifies_before_a_case(tmp_path
     first_case = next(i for i, h in enumerate(tr) if h["evidence"].get("recovery_case"))
     assert rv[0] < first_case                       # re-verified before any case
     assert len(e["client"].lead_prompts()) <= 1
+
+
+def test_a_writing_leads_session_is_on_record_with_its_start_and_end(tmp_path):
+    """v0.181.368: what it commits is the sprint's (bookkeeping._Range)."""
+    client = _GameWriter(primary_script([]), lambda ctx: lead_reply(game_assignment()))
+    e = _game_with(tmp_path, client, write_access=True)
+    c = e["c"]
+    c.approve("game", TID, [], "victor")
+
+    def ended():
+        return [s for s in c.store.sessions("game", TID)
+                if s["role"] == "lead" and s.get("ended_ts")]
+    assert run_until(c, lambda: bool(ended()), limit=60), hist(e)
+    data = ended()[0]["data"]
+    assert len(data["prompt_head"]) == 40 and len(data["end_head"]) == 40
+    assert data["prompt_track"] == ""

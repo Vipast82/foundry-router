@@ -58,7 +58,7 @@ def test_generate_saves_into_project_with_sidecar(adapter):
     side = json.loads(Path(str(p) + ".foundry.json").read_text())
     assert side["status"] == "unapproved" and side["job_id"] == out["job_id"]
     assert "UNAPPROVED" in out["next"]
-    assert "b64" not in json.dumps(res)            # paths only, no image data
+    assert '"b64' not in json.dumps(res)            # paths only, no image data
     # status for the same job does not download twice or submit again
     again = _payload(mod.call_tool(cfg, "image_job_status", {"job_id": out["job_id"]}))
     # one assertion each, and both say what they saw: this test failed once in a

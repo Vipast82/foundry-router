@@ -110,7 +110,7 @@ end)
 - Good fits: raycast validation, procedural generation, pathfinding-adjacent math, large simulations.
   Bad fits: tiny tasks (sync overhead), instance-heavy work.
 
-Profiling walkthrough and memory-leak hunting: [references/profiling.md](references/profiling.md).
+Profiling walkthrough and memory-leak hunting: [performance-profiling.md](performance-profiling.md).
 
 ## Related skills
 

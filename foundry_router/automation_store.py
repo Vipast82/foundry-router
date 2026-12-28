@@ -66,6 +66,24 @@ def _uj(v: Optional[str], default: Any = None) -> Any:
         return default
 
 
+def slot_place_conflict(doc: dict, slot: str) -> str:
+    """v0.181.367: why this slot cannot have the place it is given ('' = it can): its gates use
+    that place as the TEST place, so it is never LIVE or on a never-sync or never-publish list."""
+    from foundry_automation import roblox_settings as RS
+    s = (doc or {}).get("settings") or {}
+    row = ((s.get("slots") or {}).get(slot)) or {}
+    if not RS.place_ids({}, row).get("test_place"):
+        return ""
+    ids = RS.place_ids(s, {**row, "id": slot})
+    if ids["test_place"] in (ids.get("never") or []):
+        return (f"{slot}: place {ids['test_place']} is on the never-publish list (the project's "
+                "or the slot's own): give the slot a place of its own")
+    if ids.get("test_universe") and ids["test_universe"] == ids.get("live_universe"):
+        return (f"{slot}: universe {ids['test_universe']} is the project's LIVE universe: give "
+                "the slot a private experience of its own")
+    return ""
+
+
 def check_project(project: str) -> str:
     p = str(project or "").strip()
     if not _PROJECT.match(p):
@@ -135,6 +153,18 @@ class AutomationStore:
                             "note, source, rollback_of) VALUES (?,?,?,?,?,?,?,?,?)",
                             (project, rev, _j(doc), h, ts, (actor or "")[:80], (note or "")[:500],
                              source, rollback_of))
+            try:
+                # v0.181.351 (C-3): who switched a slot off (or on again), kept on its machine
+                # for a Windows slot's /ready; every deployed revision comes through here
+                from .machines import note_slot_switches
+                note_slot_switches(self.db, project, last["doc"] if last else None, doc,
+                                   actor, rev, ts)
+            except Exception as e:                               # noqa: BLE001
+                # a store on its own has no machines table; anything else is logged
+                if "no such table" not in str(e):
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "slot switch-off marker not kept for %s rev %s: %s", project, rev, e)
         return {"rev": rev, "hash": h, "ts": ts}
 
     # -- drafts --------------------------------------------------------------------
@@ -189,7 +219,9 @@ class AutomationStore:
             doc.setdefault("role_rules", RR.all_defaults())
         return doc
 
-    def save_draft(self, project: str, doc: Any, etag: str, actor: str) -> dict:
+    def save_draft(self, project: str, doc: Any, etag: str, actor: str, guard=None) -> dict:
+        """guard(before, after), when given, runs under the store's lock once the etag
+        matched and may raise to refuse the save (v0.181.318: a project owner's limits)."""
         project = check_project(project)
         if isinstance(doc, dict):
             doc = self._normalise(project, doc)
@@ -202,21 +234,25 @@ class AutomationStore:
             if not etag or etag != cur["etag"]:
                 raise StoreError("the draft changed since you loaded it", "etag_mismatch", 409,
                                  current_etag=cur["etag"])
+            if guard is not None:
+                guard(cur["doc"], doc)
             new = self._write_draft(project, doc, cur["base_rev"], actor)
         val = self.validate(project, doc)
         self._audit(project, actor, "draft_saved", cur["base_rev"],
                     {"changes": len(D.diff(cur["doc"], doc)), "ok": val["ok"]})
         return {"etag": new, "validation": val}
 
-    def reset_draft(self, project: str, rev: Optional[int], actor: str) -> dict:
+    def reset_draft(self, project: str, rev: Optional[int], actor: str, guard=None) -> dict:
         project = check_project(project)
-        if rev is None:
-            dep = self._latest(project)
-            doc, base = (copy.deepcopy(dep["doc"]), dep["rev"]) if dep else (D.empty(project), None)
-        else:
-            r = self.revision(project, rev)
-            doc, base = r["doc"], r["rev"]
         with self._lock:
+            if rev is None:
+                dep = self._latest(project)
+                doc, base = (copy.deepcopy(dep["doc"]), dep["rev"]) if dep else (D.empty(project), None)
+            else:
+                r = self.revision(project, rev)
+                doc, base = self._slots_where_they_are(project, r["doc"])[0], r["rev"]
+            if guard is not None:
+                guard(self.draft(project, actor)["doc"], doc)
             self._write_draft(project, doc, base, actor)
         self._audit(project, actor, "draft_reset", base)
         return self.draft(project, actor)
@@ -267,13 +303,43 @@ class AutomationStore:
 
     # -- deploy / rollback ---------------------------------------------------------
 
-    def deploy(self, project: str, etag: str, note: str, actor: str) -> dict:
+    def _slots_where_they_are(self, project: str, doc: dict) -> tuple[dict, list]:
+        """An older document with the slots Access → Machines moved since then left where they are
+        (only Assign to moves a slot): (document, the slots kept)."""
+        try:
+            rows = self.db.query("SELECT slot, project FROM machines WHERE kind='slot' AND slot != ''")
+        except Exception as e:                                   # noqa: BLE001
+            if "no such table" not in str(e):     # a store on its own has no machines
+                raise
+            return doc, []
+        at: dict[str, set] = {}
+        for r in rows:
+            at.setdefault(r["slot"], set()).add(str(r["project"] or ""))
+        live = self._latest(project)
+        now = (((live or {}).get("doc") or {}).get("settings") or {}).get("slots") or {}
+        was = (doc.get("settings") or {}).get("slots") or {}
+        gone = [s for s in was if s not in now and s in at and project not in at[s]]
+        back = [s for s in now if s not in was and project in at.get(s, ())]
+        if not gone and not back:
+            return doc, []
+        doc = copy.deepcopy(doc)
+        slots = {**{s: v for s, v in was.items() if s not in gone},
+                 **{s: copy.deepcopy(now[s]) for s in back}}
+        doc.setdefault("settings", {})["slots"] = slots
+        if not slots:
+            doc["settings"].pop("slots")
+        return doc, sorted(gone + back)
+
+    def deploy(self, project: str, etag: str, note: str, actor: str, guard=None) -> dict:
         project = check_project(project)
         with self._lock:
             cur = self.draft(project, actor)
             if not etag or etag != cur["etag"]:
                 raise StoreError("the draft changed since you loaded it", "etag_mismatch", 409,
                                  current_etag=cur["etag"])
+            if guard is not None:
+                live = self._latest(project)
+                guard(live["doc"] if live else None, cur["doc"])
             val = self.validate(project, cur["doc"])
             if not val["ok"]:
                 self._audit(project, actor, "validate_failed", None,
@@ -294,10 +360,11 @@ class AutomationStore:
         return out
 
     def put_slot(self, project: str, slot: str, settings: Optional[dict], actor: str,
-                 note: str = "") -> dict:
+                 note: str = "", remove: tuple = (), undo: bool = False) -> dict:
         """Add, change (settings) or remove (None) one Studio slot as a new DEPLOYED revision,
         and the same in an open draft, so a later deploy of that draft keeps it (Access →
-        Machines, machines.py). Needs a deployed revision to build on."""
+        Machines, machines.py). Needs a deployed revision to build on. `undo`: settings the slot
+        had before are put back as they were (a failed move never leaves it nowhere)."""
         project = check_project(project)
         if project == ROUTER_DOC:
             raise StoreError("slots belong to a project", "bad_project")
@@ -317,10 +384,17 @@ class AutomationStore:
                         doc["settings"].pop("slots", None)
                 else:
                     slots[slot] = {**(slots.get(slot) or {}), **settings}
+                    for k in remove:          # v0.181.325: a key taken out again
+                        slots[slot].pop(k, None)
                 return doc
             new = apply(dep["doc"])
             if D.canonical(new) == D.canonical(dep["doc"]):
                 return {"rev": dep["rev"], "hash": dep["hash"], "unchanged": True}
+            if not undo and settings and any(k in settings for k in ("place_id", "universe_id",
+                                                        "rojo_never_place_ids")):
+                why = slot_place_conflict(new, slot)       # v0.181.367
+                if why:
+                    raise StoreError(why, "live_place", 409)
             val = D.validate(new, project)
             mine = [e for e in val["errors"] if e["path"].startswith("slots")]
             if mine:
@@ -335,18 +409,35 @@ class AutomationStore:
         return out
 
     def rollback(self, project: str, rev: int, note: str, actor: str,
-                 reset_draft: bool = True) -> dict:
+                 reset_draft: bool = True, guard=None) -> dict:
+        """guard(before, after) runs under the lock for the deployed document and, with
+        reset_draft, for the draft (v0.181.318)."""
         project = check_project(project)
         old = self.revision(project, rev)
-        val = D.validate(old["doc"], project)
-        if not val["ok"]:
-            raise StoreError(f"revision {rev} no longer validates", "invalid", 422,
-                             validation=val)
         with self._lock:
-            out = self._append(project, old["doc"], actor, note or f"rollback to {rev}",
-                               "rollback", rollback_of=int(rev))
+            doc, kept = self._slots_where_they_are(project, old["doc"])
+            val = D.validate(doc, project)
+            if not val["ok"]:
+                raise StoreError(f"revision {rev} no longer validates", "invalid", 422,
+                                 validation=val)
+            live = self._latest(project)
+            if guard is not None:
+                guard(live["doc"] if live else None, doc)
+                if reset_draft:
+                    guard(self.draft(project, actor)["doc"], doc)
+            if live and D.canonical(live["doc"]) == D.canonical(doc):
+                # already live: a new revision with the same hash would never be reported applied
+                if reset_draft:
+                    self._write_draft(project, doc, live["rev"], actor)
+                return {"rev": live["rev"], "hash": live["hash"], "ts": live["ts"],
+                        "unchanged": True, "slots_kept": kept}
+            note = note or f"rollback to {rev}"
+            if kept:
+                note += f" (slots kept as assigned now: {', '.join(kept)})"
+            out = self._append(project, doc, actor, note, "rollback", rollback_of=int(rev))
+            out["slots_kept"] = kept
             if reset_draft:
-                self._write_draft(project, old["doc"], out["rev"], actor)
+                self._write_draft(project, doc, out["rev"], actor)
         self._audit(project, actor, "rollback", out["rev"], {"rollback_of": int(rev),
                                                              "note": note})
         return out
@@ -400,6 +491,14 @@ class AutomationStore:
         return rows
 
     # -- overview ------------------------------------------------------------------
+
+    def project_names(self) -> list[str]:
+        """Every project's name (and the router's own document), nothing else read."""
+        names = {r["project"] for r in self.db.query(
+            "SELECT project FROM automation_drafts UNION SELECT project FROM "
+            "automation_revisions")}
+        names.add(ROUTER_DOC)
+        return sorted(names)
 
     def projects(self) -> list[dict]:
         names = {r["project"] for r in self.db.query(

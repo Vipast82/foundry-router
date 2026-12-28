@@ -22,19 +22,25 @@ snapshot taken here is immutable for the request's lifetime.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Optional, TypedDict
 
+from .. import persona_list
+
 from langgraph.graph import END, START, StateGraph
 
 from .. import request_context, telemetry
+from ..client_auth import private
+from ..connections import why_held
 from ..errors import describe_exception
 from ..guardrails import GuardrailEngine, RequestGuardState
 from ..pool.base import AllBackendsFailed, ContextTooLarge
-from ..usage import (MeridianUsage, RequestLogger, claude_premium_level,
-                     estimate_cost_usd, log_subscription_usage, spend_since)
+from ..usage import (MeridianUsage, RequestLogger, account_call, claude_premium_level,
+                     is_metered_call, spend_since)
 from . import prompts
 from .client import BrainClient, BrainUnreachable
 from .user_intent import detect_model_request
@@ -53,6 +59,13 @@ log = logging.getLogger(__name__)
 class AgentEvent:
     kind: str          # "think" | "think_raw" | "answer" | "ask_user" | "brain_down" | "error" | "keepalive"
     text: str = ""
+
+
+# v0.181.372 (11/R1): the persona's effort, sampling, format and output cap for the request
+# that is running. They were attributes of the one shared AgentRunner, set only by run(): a
+# main-mode request sent none of them, and took whatever the last routed request had left
+# there (two at once overwrote each other). A context variable belongs to the request's task.
+_REQ: contextvars.ContextVar = contextvars.ContextVar("foundry_agent_request", default={})
 
 
 @dataclass
@@ -120,7 +133,9 @@ async def _call_tool_rich(mcp, server: str, tool: str, args: dict, *, sink=None,
             return await call_tool_rich(mcp, td.server, td.mcp_tool or td.name, a, sink=sink,
                                         persona=persona, progress=progress, **kw)
         return await tool_finder.run(granted, tool, args, _inner)
-    if svc is not None and (sink is not None or server == tool_media.JOBS_SERVER):
+    from .. import media_job_tool
+    if svc is not None and (sink is not None or server in (tool_media.JOBS_SERVER,
+                                                           media_job_tool.SERVER)):
         return await tool_media.run_tool(svc, mcp, server, tool, args,
                                          sink=sink if sink is not None else [],
                                          persona=persona, progress=progress)
@@ -136,9 +151,25 @@ async def raw_call_tool_rich(mcp, server: str, tool: str, args: dict, **kw):
     return ToolResult([{"type": "text", "text": await mcp.call_tool(server, tool, args)}])
 
 
+def takes_pictures(meta: Optional[dict]) -> bool:
+    """Does this model take pictures? The one test for it, for a registry row or a ranked
+    candidate: what the backend itself reported (`capabilities`, the probe's word) or the
+    `vision` tag (the reference data's, or one set by hand). Every place that routes, steers
+    or attaches a picture asks here (v0.181.387: the steer and the worker's attachment read
+    the tag alone, so a model whose own backend says it sees was passed over when its tags
+    had been edited)."""
+    meta = meta or {}
+    said = [*_as_list(meta.get("capabilities")), *_as_list(meta.get("tags"))]
+    return "vision" in said
+
+
+def _as_list(value) -> list:
+    """A registry field as a list: stored as JSON text, or a list already."""
+    return list(value) if isinstance(value, (list, tuple, set)) else _json_list(value)
+
+
 def _model_has_vision(registry, model_id: str) -> bool:
-    meta = registry.get(model_id) or {}
-    return "vision" in _json_list(meta.get("capabilities")) or "vision" in _json_list(meta.get("tags"))
+    return takes_pictures(registry.get(model_id))
 
 
 def _json_list(value) -> list:
@@ -186,7 +217,9 @@ def _filter_required_tags(ranked: list[dict], persona: Optional[dict]) -> list[d
     if not required:
         return ranked
     def matches(row: dict) -> bool:
-        return any(t in _json_list(row.get("tags")) for t in required)
+        # the tag `vision` is also met by a model whose backend reports that it sees
+        return any(t in _json_list(row.get("tags")) or (t == "vision" and takes_pictures(row))
+                   for t in required)
     matching = [r for r in ranked if matches(r)]
     return matching or ranked
 
@@ -199,11 +232,10 @@ def _filter_model_allowlist(ranked: list[dict], persona: Optional[dict]) -> list
     OR by base name (id without the ':tag'), so 'qwen3.8:27b' in the list also
     admits a 'qwen3.8' row and vice-versa.
 
-    Safety valve (consistent with required_tags/vision/pins): if NONE of the
-    allow-listed models are reachable, the full list survives rather than
-    hard-failing the request — degrade with options, log the miss. This also
-    means a Claude-only plan persona keeps working locally if Meridian is
-    down/exhausted instead of erroring."""
+    v0.181.387: there is no way out of the list. When none of the allow-listed
+    models is among the candidates, the result is empty and the request fails
+    with a message that names the persona (persona_list.py); it used to go on
+    with every other model."""
     allow = _json_list((persona or {}).get("model_allowlist"))
     if not allow:
         return ranked
@@ -214,22 +246,27 @@ def _filter_model_allowlist(ranked: list[dict], persona: Optional[dict]) -> list
             a.split(":")[0] == rid.split(":")[0] for a in allowset)
     matching = [r for r in ranked if permitted(r)]
     if not matching:
-        log.warning("persona %s model_allowlist %s matched no reachable model — "
-                    "using the full candidate list", (persona or {}).get("virtual_name"),
-                    allow)
-    return matching or ranked
+        log.warning("persona %s model_allowlist %s matched no reachable model",
+                    (persona or {}).get("virtual_name"), allow)
+    return matching
 
 
-def _steer_vision_when_images(ranked: list[dict], messages: list[dict]) -> list[dict]:
+def _steer_vision_when_images(ranked: list[dict], messages: list[dict],
+                              persona: Optional[dict] = None) -> list[dict]:
     """When the request actually carries an image, ANY persona's candidates
-    are filtered to vision-tagged models (not just Foundry-Vision) — routing a
+    are filtered to models that take pictures (not just Foundry-Vision) — routing a
     photo to a text-only model is always wrong. Degrades to the full list if
-    no vision-tagged candidate is reachable (the brain's marker still tells it
+    no such candidate is reachable (the brain's marker still tells it
     images exist, so it can say so instead of hallucinating)."""
     if not any(m.get("images") for m in messages if m.get("role") == "user"):
         return ranked
-    matching = [r for r in ranked if "vision" in _json_list(r.get("tags"))]
-    return matching or ranked
+    matching = [r for r in ranked if takes_pictures(r)]
+    if matching or not persona_list.has_list(persona):
+        return matching or ranked
+    # a persona with a fixed list: its own models, or none. One whose backend reported
+    # what it can do, and not pictures, is known not to see; one that reported nothing is
+    # tried as before.
+    return [r for r in ranked if not _as_list(r.get("capabilities"))]
 
 
 def _json_obj(value) -> dict:
@@ -331,14 +368,15 @@ def _prefer_loaded(ranked: list[dict], loaded_ids: set[str]) -> list[dict]:
 
 
 def _mark_user_requested(ranked: list[dict], model_ids: list[str],
-                         registry) -> list[dict]:
+                         registry, persona: Optional[dict] = None) -> list[dict]:
     """Float the user's explicitly-requested models to the very front (above
     pins — the user's own words outrank persona defaults), marked
     _user_requested for the prompt's [REQUESTED BY THE USER] group. A
     requested model that ranking dropped (limit, vision steer, tag filter) is
     recovered from the registry — an explicit request must not vanish because
     a heuristic filtered it."""
-    wanted = [m for m in model_ids if m]
+    # (a persona with a fixed list: only its own models, whoever asks)
+    wanted = [m for m in model_ids if m and persona_list.on_list(persona, m)]
     if not wanted:
         return ranked
     by_id = {r["id"]: r for r in ranked}
@@ -348,6 +386,19 @@ def _mark_user_requested(ranked: list[dict], model_ids: list[str],
         front.append({**row, "_user_requested": True})
     wanted_set = set(wanted)
     return front + [r for r in ranked if r["id"] not in wanted_set]
+
+
+@contextlib.contextmanager
+def plain_replies():
+    """Calls made in here do not answer in the persona's output format: a judge, a check and a
+    prepared spec have a form of their own, and one forced into the persona's schema has no
+    verdict in it (which counted as "adequate")."""
+    before = _REQ.get() or {}
+    _REQ.set({**before, "format": None})
+    try:
+        yield
+    finally:
+        _REQ.set({**(_REQ.get() or {}), "format": before.get("format")})
 
 
 WORKER_TOOL_FAILURES = 3      # failed tool calls a worker may read before its tools are withdrawn
@@ -364,23 +415,65 @@ class AgentRunner:
         self.guardrails = guardrails
         self.meridian_usage = meridian_usage
         self.research = research
-        self._req_effort = None   # per-request reasoning_effort (persona override)
-        self._req_sampling = None  # per-request merged sampling options
-        self._req_format = None    # per-request structured-output format
+
+    # ------------------------------------------------- per-request settings --
+
+    def _set_request(self, persona: Optional[dict]) -> None:
+        """This request's persona settings for its worker calls: reasoning_effort over the
+        global default (see _think_for), sampling options (global < persona), structured-
+        output format, and the output cap (max_output_tokens, else worker_max_tokens)."""
+        from .. import sampling
+        p = persona or {}
+        try:
+            cap = int(p.get("max_output_tokens") or 0)
+        except (TypeError, ValueError):
+            cap = 0
+        _REQ.set({"effort": p.get("reasoning_effort"),
+                  "sampling": sampling.resolve_options(
+                      getattr(self.brain.cfg, "sampling_defaults", {}), persona, None),
+                  "format": sampling.resolve_format(persona),
+                  "cap": cap if cap > 0 else 0})
+
+    def _req_get(self, key: str):
+        return (_REQ.get() or {}).get(key)
+
+    def _req_put(self, key: str, value) -> None:
+        _REQ.set({**(_REQ.get() or {}), key: value})
+
+    _req_effort = property(lambda self: self._req_get("effort"),
+                           lambda self, v: self._req_put("effort", v))
+    _req_sampling = property(lambda self: self._req_get("sampling"),
+                             lambda self, v: self._req_put("sampling", v))
+    _req_format = property(lambda self: self._req_get("format"),
+                           lambda self, v: self._req_put("format", v))
+
+    @property
+    def _out_cap(self) -> int:
+        return int(self._req_get("cap") or self.brain.cfg.worker_max_tokens or 8192)
+
+    def _fit_cap(self, model_id: str, messages: list, tools=None,
+                 persona: Optional[dict] = None) -> int:
+        """The output cap, lowered so prompt + reply fit the model's window, as the direct
+        path does (facade _fit_output_cap): Strata and vLLM refuse a max_tokens that cannot
+        fit, and a persona's 32K-65K cap cannot near a full context. Never below 1024."""
+        cap = self._out_cap
+        try:
+            from .. import context_guard
+            window = self._num_ctx_for(persona, model_id) or \
+                (self.model_registry.get(model_id) or {}).get("context_length")
+            if not window:
+                return cap
+            est = context_guard.estimate(messages, tools, model_id)
+        except Exception:                                         # noqa: BLE001
+            return cap
+        room = int((window - est) * 0.95) - 256
+        return cap if room >= cap or room < 1024 else room
 
     # ------------------------------------------------------------------ run --
 
     async def run(self, ctx: RequestContext) -> AsyncIterator[AgentEvent]:
         queue: asyncio.Queue[Optional[AgentEvent]] = asyncio.Queue()
-        # Persona-level reasoning_effort overrides the global default for this
-        # request's workers (see _think_for). Raw string; None falls through.
-        self._req_effort = (ctx.persona or {}).get("reasoning_effort")
-        # Merged sampling options (global < persona) + structured-output format
-        # for this request's workers.
-        from .. import sampling
-        self._req_sampling = sampling.resolve_options(
-            getattr(self.brain.cfg, "sampling_defaults", {}), ctx.persona, None)
-        self._req_format = sampling.resolve_format(ctx.persona)
+        self._set_request(ctx.persona)
 
         def emit(kind: str, text: str = "") -> None:
             queue.put_nowait(AgentEvent(kind, text))
@@ -389,6 +482,14 @@ class AgentRunner:
         # <think> line for every wait point and decision — routed requests take
         # longer than a direct model call, and the narration is simultaneously
         # the user's progress indicator and the first debugging artifact.
+        if persona_list.has_list(ctx.persona) and not persona_list.keep(
+                ctx.persona, self.pool.available_models()):
+            # its own models or none (persona_list.py): with none of them reachable there is
+            # nothing for the router model to ask, and its own words are not this persona's
+            msg = persona_list.message(ctx.persona, persona_list.unreachable(self.pool, ctx.persona))
+            persona_list.record(self.model_registry.db, ctx.persona, msg)
+            yield AgentEvent("error", msg)
+            return
         emit("think", "Analyzing request and checking available backends...")
         system, specs, info = await self._build_context(ctx)
         attached = self._attached_images(ctx)
@@ -537,7 +638,7 @@ class AgentRunner:
                             for m in ctx.messages) // 4
         min_context = approx_tokens + 1024 if approx_tokens > 2000 else None
         ranked = self.model_registry.ranked_for_category(
-            category, list(available.keys()), limit=12,
+            category, **self._own(persona, available),
             blend_tool_calling=has_tools, weights=overrides or None,
             permissive_mode=permissive_mode, min_context=min_context)
         tool_name_for = {t.model_id: t.name for t in self.tool_registry.enabled()
@@ -547,8 +648,9 @@ class AgentRunner:
         # usage pressure into tier choice (§4.7) — the guardrail check at
         # dispatch remains the hard stop.
         meridian_note = "no Claude/subscription backend configured"
+        from ..pool.internal import usable
         for s in getattr(self.pool, "backends_of_type", lambda t: [])("anthropic-compatible"):
-            if s.healthy:
+            if usable(s):
                 snap = await self.meridian_usage.snapshot(s.config.url, s.config.api_key)
                 meridian_note = (snap["note"] if snap["available"]
                                  else f"EXHAUSTED — do not route to Claude ({snap['note']})")
@@ -559,7 +661,7 @@ class AgentRunner:
         # attached image beats any persona default), required-tag filter
         # (Vision), then pins on top. Permissive preference/avoidance is handled
         # inside ranked_for_category (within-tier) so it respects tier order.
-        ranked = _steer_vision_when_images(ranked, ctx.messages)
+        ranked = _steer_vision_when_images(ranked, ctx.messages, persona)
         ranked = _filter_required_tags(ranked, persona)
         ranked = _filter_model_allowlist(ranked, persona)
         ranked = _apply_pins(ranked, persona)
@@ -585,7 +687,7 @@ class AgentRunner:
         if ctx.user_model_request:
             ranked = _mark_user_requested(
                 ranked, ctx.user_model_request.get("model_ids") or [],
-                self.model_registry)
+                self.model_registry, persona)
 
         # Metered spend vs caps rides into the prompt too — without it the
         # brain knows window pressure but not dollar pressure.
@@ -611,7 +713,15 @@ class AgentRunner:
             user_request=ctx.user_model_request, spend_note=spend_note)
         # Snapshot: core tools + this persona's view of the dynamic set. Tool
         # Sync may swap the registry mid-request; this request keeps its list.
-        specs = prompts.CORE_TOOL_SPECS + self.tool_registry.specs_for_persona(persona)
+        core = prompts.CORE_TOOL_SPECS
+        if self._not_its_own_words(ctx):
+            # its own question would not be sent (see ask_user below): it is not offered one,
+            # so an unclear request goes to one of the persona's models instead
+            core = [sp for sp in core
+                    if ((sp.get("function") or sp).get("name") if isinstance(sp, dict) else "")
+                    != "ask_user"]
+        specs = core + self._own_specs(
+            persona, self.tool_registry.specs_for_persona(persona))
         info = {
             "persona_name": (persona or {}).get("virtual_name", "(none)"),
             "category": category,
@@ -659,8 +769,7 @@ class AgentRunner:
                 return True
             meta = self.model_registry.get(mid) or {}
             return (meta.get("relative_cost_tier") not in (None, "free")
-                    or (meta.get("cost_per_1k_input") or 0) > 0
-                    or (meta.get("cost_per_1k_output") or 0) > 0)
+                    or is_metered_call(self.pool.backend_info(mid), meta))
 
         kind = req.get("kind")
         if kind == "model":
@@ -818,6 +927,20 @@ class AgentRunner:
             # answer bypassed the worker-model path — that transparency is the
             # difference between a quiet lie and a flagged degradation.
             content = (last.get("content") or "").strip()
+            if self._not_its_own_words(ctx):
+                # a persona with a fixed list is answered by its own models: what one of them
+                # said, when one was asked; never the router model's own words
+                own = flags.get("last_model_result") or flags["last_tool_result"]
+                if own:
+                    emit("think", "The router model answered in its own words; the last result "
+                                  "is sent, as this persona's model list asks.")
+                    ctx.logger.record_guardrail("the router model's own words were not sent: the "
+                                                "last result of the persona's own model is")
+                    emit("answer", own)
+                else:
+                    self._router_words_refused(ctx, emit)
+                flags["finalized"] = True
+                return "end"
             if content:
                 emit("think", "Brain insisted on answering directly — forwarding its "
                               "answer. Note: NOT produced or verified by a worker model.")
@@ -881,6 +1004,27 @@ class AgentRunner:
                 emit("think", f"Outcome judge ({judge_desc}): adequate — "
                               f"delivering the local answer. {reasoning}")
             answer = str(args.get("answer") or "")
+            if self._not_its_own_words(ctx):
+                # a persona with a fixed list (persona_list.py): the answer is what one of its
+                # own models said, else what a tool returned; never the router model's own text
+                # (asked to forward the last result: that one, also when it is a tool's and a
+                # model spoke before it; else the model's words come first)
+                forward = bool(args.get("use_last_result")) and bool(flags["last_tool_result"])
+                own = ((flags["last_tool_result"] if forward else "")
+                       or flags.get("last_model_result") or flags["last_tool_result"])
+                if not own:
+                    self._router_words_refused(ctx, emit)
+                    flags["finalized"] = True
+                    return "", True
+                if forward:
+                    emit("think", f"Forwarding the worker's full output verbatim "
+                                  f"({len(own)} chars).")
+                if answer.strip() and not args.get("use_last_result"):
+                    emit("think", "The router model wrote an answer of its own. This persona has a "
+                                  "model list, so what its own model (or a tool) returned is sent.")
+                    ctx.logger.record_guardrail("the router model's own answer was not sent: the "
+                                                "last result of the persona's own model is")
+                answer, args = own, {**args, "use_last_result": False}
             if args.get("use_last_result") or not answer.strip():
                 if flags["last_tool_result"]:
                     emit("think", f"Forwarding the worker's full output verbatim "
@@ -895,6 +1039,25 @@ class AgentRunner:
             return "", True
 
         if name == "ask_user":
+            if self._not_its_own_words(ctx):
+                # a question to the user is the router model's own text too: what one of the
+                # persona's models said (else what a tool returned) is the answer, and only
+                # with neither does the request fail
+                own = flags.get("last_model_result") or flags["last_tool_result"]
+                if not own:
+                    self._router_words_refused(ctx, emit)
+                    flags["finalized"] = True
+                    return "", True
+                emit("think", "The router model asked a question of its own. This persona has a "
+                              "model list, so what its own model (or a tool) returned is sent.")
+                ctx.logger.record_guardrail("the router model's own question was not sent: the "
+                                            "last result of the persona's own model is")
+                final = str(own).strip() or "(empty answer)"
+                if (ctx.persona or {}).get("expose_tool_trail"):
+                    final += _tool_trail_footer(flags["tool_trail"])
+                emit("answer", final)
+                flags["finalized"] = True
+                return "", True
             question = str(args.get("question") or "Could you clarify what you need?")
             emit("ask_user", question)
             flags["finalized"] = True
@@ -943,6 +1106,13 @@ class AgentRunner:
             return (f"ERROR: tool {name} is no longer available — its backend went "
                     f"offline or the model was removed. Choose a different model."), False
 
+        if tool.kind == "model" and not persona_list.on_list(ctx.persona, tool.model_id):
+            own = ", ".join(persona_list.fixed(ctx.persona))[:300]
+            emit("think", f"{tool.model_id} is not one of this persona's own models; not asked.")
+            ctx.logger.record_guardrail(f"not on the persona's model list: {tool.model_id}")
+            return (f"DENIED: {tool.model_id} is not on this persona's model list ({own}). "
+                    f"Ask one of its own models."), False
+
         if tool.kind == "model":
             model_id = tool.model_id
             meta = self.model_registry.get(model_id)
@@ -981,6 +1151,10 @@ class AgentRunner:
 
             verdict = await self.guardrails.check_paid_call(
                 model_id, backend_info, meta, ctx.guard, effective)
+            if getattr(verdict, "code", "") == "usage_hold":     # v0.181.403: it goes to no other model
+                emit("error", verdict.reason)
+                flags["finalized"] = True
+                return "", True
             if not verdict.allowed:
                 emit("think", f"Guardrail blocked {model_id}: {verdict.reason}")
                 ctx.logger.record_guardrail(f"denied {model_id}: {verdict.reason}")
@@ -1005,7 +1179,7 @@ class AgentRunner:
             # forgets the flag must not strand the photo.
             images = self._attached_images(ctx)
             if images:
-                is_vision = "vision" in _json_list((meta or {}).get("tags"))
+                is_vision = takes_pictures(meta)
                 if args.get("include_images") or is_vision:
                     emit("think", f"Attaching the user's {len(images)} image(s) "
                                   f"to the worker call.")
@@ -1045,7 +1219,7 @@ class AgentRunner:
             if (_looks_like_refusal(result.content)
                     and (meta or {}).get("content_policy") != "permissive"):
                 category = (ctx.persona or {}).get("benchmark_category") or "general_chat"
-                alt = self._best_permissive(category, exclude=model_id)
+                alt = self._best_permissive(category, exclude=model_id, persona=ctx.persona)
                 if alt is None:
                     emit("think", f"{model_id} declined this request and no permissive "
                                   f"model is reachable — returning its response.")
@@ -1082,17 +1256,9 @@ class AgentRunner:
                 # narration for the user's thought panel, never answer content.
                 emit("think", f"[{model_id} reasoning] {result.thinking[:2000]}"
                               + ("…" if len(result.thinking) > 2000 else ""))
-            cost = estimate_cost_usd(meta, result.prompt_tokens, result.completion_tokens)
-            ctx.logger.record_model_call(model_id, backend_name,
-                                         result.prompt_tokens, result.completion_tokens, cost)
-            if backend_info and (backend_info.get("type") == "anthropic-compatible"
-                                 or backend_info.get("subscription")):
-                # Subscription consumption is measured in tokens, not dollars
-                # — our own historical record alongside Meridian's snapshot.
-                log_subscription_usage(self.model_registry.db, model_id,
-                                       backend_name, result.prompt_tokens,
-                                       result.completion_tokens)
+            cost = self._account(ctx, model_id, backend_name, result)
             flags["last_tool_result"] = result.content
+            flags["last_model_result"] = result.content       # what a model said (not a tool's output)
             # Tracked for the outcome judge: only LOCAL answers get judged
             # (escalated answers already cost paid budget — judging them again
             # would spend more to second-guess the expensive tier).
@@ -1191,13 +1357,18 @@ class AgentRunner:
         hb = float(self.brain.cfg.heartbeat_seconds or 0)
         t0 = time.monotonic()
         pacer = keepalive.Pacer(keepalive.visible_every(self.brain.cfg))
-        while True:
-            done, _ = await asyncio.wait({task}, timeout=hb if hb > 0 else None)
-            if done:
-                return
-            line = pacer.line(label, time.monotonic() - t0)
-            yield (AgentEvent("think", line.rstrip("\n")) if line
-                   else AgentEvent("keepalive", ""))
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=hb if hb > 0 else None)
+                if done:
+                    return
+                line = pacer.line(label, time.monotonic() - t0)
+                yield (AgentEvent("think", line.rstrip("\n")) if line
+                       else AgentEvent("keepalive", ""))
+        finally:
+            # v0.181.372: the client went away: the call went on to its end for nobody
+            if not task.done():
+                task.cancel()
 
     # ------------------------------------------------- canonical dispatch --
 
@@ -1238,6 +1409,25 @@ class AgentRunner:
             btype = ""
         return thinking.think_value(eff, model_id, meta.get("capabilities"), btype)
 
+    def _think_with_tools(self, model_id: str, offer) -> Any:
+        """_think_for, but off on a turn that offers tools for a model listed in
+        agent_brain.no_think_with_tools (Qwen3.5 on llama.cpp writes tool calls inside
+        its thinking block, where they never run; llama.cpp issue 20837)."""
+        think = self._think_for(model_id)
+        if not offer:
+            return think
+        pats = [str(p).strip().lower() for p in
+                (getattr(self.brain.cfg, "no_think_with_tools", None) or []) if str(p).strip()]
+        if not any(p in (model_id or "").lower() for p in pats):
+            return think
+        from .. import thinking
+        meta = self.model_registry.get(model_id) or {}
+        try:
+            btype = (self.pool.backend_info(model_id) or {}).get("type", "") if self.pool else ""
+        except Exception:                                        # noqa: BLE001
+            btype = ""
+        return thinking.think_value("off", model_id, meta.get("capabilities"), btype)
+
     async def _dispatch_worker(self, model_id: str, prompt: str,
                                max_tokens: Optional[int] = None,
                                images: Optional[list] = None,
@@ -1271,7 +1461,8 @@ class AgentRunner:
         # the backend default we can't see). Raises ContextTooLarge (an
         # AllBackendsFailed) so every existing degrade path reroutes to a model
         # that fits, instead of the backend silently dropping tokens.
-        reserve = max_tokens or self.brain.cfg.worker_max_tokens
+        reserve = max_tokens = max_tokens or self._fit_cap(
+            model_id, [{"role": "user", "content": prompt}], None, persona)
         ctx_limit = (self.model_registry.get(model_id) or {}).get("context_length")
         effective_ctx = num_ctx or ctx_limit
         if effective_ctx:
@@ -1335,7 +1526,7 @@ class AgentRunner:
             else:
                 result, backend = await self.pool.chat(
                     model_id, [message], options=options,
-                    max_tokens=max_tokens or self.brain.cfg.worker_max_tokens,
+                    max_tokens=max_tokens,
                     think=self._think_for(model_id), fmt=self._req_format)
         except AllBackendsFailed as e:
             # Reliability signal: a failed/timed-out dispatch marks the model
@@ -1358,7 +1549,7 @@ class AgentRunner:
             backend=backend, result=result,
             persona=(persona or {}).get("name") or "", mode="agent",
             ttft_ms=ttft_ms, wall_ms=(time.monotonic() - t_call) * 1000.0,
-            max_tokens=max_tokens or self.brain.cfg.worker_max_tokens)
+            max_tokens=max_tokens)
         # Scrub literal <think> tags out of the answer text — they ride to the
         # user verbatim via use_last_result otherwise (found live: a stray
         # ", etc. </think>" rendered as visible content in AnythingLLM). The
@@ -1408,8 +1599,7 @@ class AgentRunner:
                 return (f"the Claude usage window is {worst:.0%} used "
                         f"({snap['note']}).")
             return None
-        if meta and ((meta.get("cost_per_1k_input") or 0) > 0
-                     or (meta.get("cost_per_1k_output") or 0) > 0):
+        if is_metered_call(backend_info, meta):
             for cap_key, modifier, label in (
                     ("daily_spend_cap_usd", "-1 day", "daily"),
                     ("weekly_spend_cap_usd", "-7 days", "weekly")):
@@ -1423,13 +1613,14 @@ class AgentRunner:
 
     # ------------------------------------------------------ model pickers --
 
-    def _cheapest_claude(self, exclude_level_above: int = 4) -> Optional[str]:
+    def _cheapest_claude(self, exclude_level_above: int = 4,
+                         persona: Optional[dict] = None) -> Optional[str]:
         """Lowest-tier Claude model currently reachable (Haiku first) — the
         'cheapest adequate paid tier' used by Prepare/Check and the paid
         judge. Conservation guardrails still apply at call time."""
         from ..usage import claude_premium_level
         best, best_level = None, 99
-        for model_id in self.pool.available_models():
+        for model_id in persona_list.keep(persona, self.pool.available_models()):
             info = self.pool.backend_info(model_id)
             if not info or info.get("type") != "anthropic-compatible":
                 continue
@@ -1439,12 +1630,12 @@ class AgentRunner:
         return best
 
     def _best_local(self, category: str, exclude: Optional[str] = None,
-                    prefer_measured: bool = False) -> Optional[str]:
+                    prefer_measured: bool = False, persona: Optional[dict] = None) -> Optional[str]:
         """Best local model for a category by registry score. With
         prefer_measured, rows backed by real benchmark numbers outrank
         estimates (pipeline spec: 'real measured coding benchmark score,
         not just tag presence')."""
-        local = [m for m in self.pool.available_models()
+        local = [m for m in persona_list.keep(persona, self.pool.available_models())
                  if m != exclude
                  and (self.pool.backend_info(m) or {}).get("type") == "ollama"]
         if not local:
@@ -1458,13 +1649,15 @@ class AgentRunner:
         ranked.sort(key=key)
         return ranked[0]["id"] if ranked else local[0]
 
-    def _best_permissive(self, category: str, exclude: Optional[str] = None) -> Optional[str]:
+    def _best_permissive(self, category: str, exclude: Optional[str] = None,
+                         persona: Optional[dict] = None) -> Optional[str]:
         """Best-ranked reachable permissive model for the request-level refusal
         fallback — content_policy=permissive, ranked on merit (neutral mode)
-        like everything else, excluding the model that just refused."""
-        available = self.pool.available_models()
+        like everything else, excluding the model that just refused. For a
+        persona with a fixed list: among its own models only."""
+        available = persona_list.keep(persona, self.pool.available_models())
         ranked = self.model_registry.ranked_for_category(
-            category, list(available.keys()), limit=50, per_tier=50)
+            category, list(available), limit=50, per_tier=50)
         for r in ranked:
             if r["id"] != exclude and r.get("content_policy") == "permissive":
                 return r["id"]
@@ -1503,7 +1696,7 @@ class AgentRunner:
                     "review_model, corrected, verdict, duration_ms) "
                     "VALUES (?,?,?,?,?,?,?)",
                     (utcnow(), persona.get("virtual_name"), trigger, model,
-                     int(corrected), verdict[:500],
+                     int(corrected), "" if private() else verdict[:500],
                      int((time.monotonic() - t0) * 1000)))
             except Exception:
                 log.exception("failed to write review_log row")
@@ -1548,9 +1741,10 @@ class AgentRunner:
 
         info = self.pool.backend_info(model)
         if info is None:
-            emit("think", f"Review model {model} is not reachable — delivering "
+            why = why_held(self.pool, model)
+            emit("think", f"Review model {model} is not reachable{why} — delivering "
                           f"the unreviewed answer.")
-            log_review(False, "review model unreachable", "model_unreachable")
+            log_review(False, f"review model unreachable{why}", "model_unreachable")
             return answer
         meta = self.model_registry.get(model)
         verdict = await self.guardrails.check_paid_call(
@@ -1563,22 +1757,18 @@ class AgentRunner:
 
         emit("think", f"Review pass: {model} checking the answer...")
         try:
-            result, backend = await self._with_heartbeat(
-                self._dispatch_worker(model, prompts.REVIEW_PASS_PROMPT.format(
-                    request=request, answer=answer), persona=ctx.persona),
-                emit, f"review pass {model}")
+            with plain_replies():
+                result, backend = await self._with_heartbeat(
+                    self._dispatch_worker(model, prompts.REVIEW_PASS_PROMPT.format(
+                        request=request, answer=answer), persona=ctx.persona),
+                    emit, f"review pass {model}")
         except Exception as e:
             emit("think", f"Review pass failed ({describe_exception(e)}) — "
                           f"delivering the unreviewed answer.")
             log_review(False, f"review call failed: {describe_exception(e)}",
                        "review_failed")
             return answer
-        cost = estimate_cost_usd(meta, result.prompt_tokens, result.completion_tokens)
-        ctx.logger.record_model_call(model, backend, result.prompt_tokens,
-                                     result.completion_tokens, cost)
-        if info.get("type") == "anthropic-compatible" or info.get("subscription"):
-            log_subscription_usage(db, model, backend,
-                                   result.prompt_tokens, result.completion_tokens)
+        self._account(ctx, model, backend, result)
         data = extract_json(result.content) or {}
         corrected = str(data.get("corrected_answer") or "").strip()
         if data and not data.get("adequate", True) and corrected:
@@ -1611,6 +1801,9 @@ class AgentRunner:
                 verdict = await self.guardrails.check_paid_call(
                     judge_model, self.pool.backend_info(judge_model),
                     self.model_registry.get(judge_model), ctx.guard, effective)
+                if getattr(verdict, "code", "") == "usage_hold":     # nobody judges it instead
+                    emit("think", f"Outcome check skipped: {verdict.reason}")
+                    return True, "", ""
                 if not verdict.allowed:
                     emit("think", f"Paid judge unavailable ({verdict.reason}) — "
                                   f"falling back to a large local judge.")
@@ -1623,21 +1816,14 @@ class AgentRunner:
         db = self.model_registry.db
         try:
             if judge_model:
-                result, backend = await self._with_heartbeat(
-                    self._dispatch_worker(judge_model, prompt, max_tokens=1024,
-                                          persona=ctx.persona),
-                    emit, f"outcome judge {judge_model}")
+                with plain_replies():
+                    result, backend = await self._with_heartbeat(
+                        self._dispatch_worker(judge_model, prompt, max_tokens=1024,
+                                              persona=ctx.persona),
+                        emit, f"outcome judge {judge_model}")
                 text = result.content
                 desc = judge_model
-                info = self.pool.backend_info(judge_model)
-                ctx.logger.record_model_call(judge_model, backend,
-                                             result.prompt_tokens,
-                                             result.completion_tokens, 0.0)
-                if info and (info.get("type") == "anthropic-compatible"
-                             or info.get("subscription")):
-                    log_subscription_usage(db, judge_model, backend,
-                                           result.prompt_tokens,
-                                           result.completion_tokens)
+                self._account(ctx, judge_model, backend, result)
             else:
                 text = await self.brain.complete(prompt)
                 desc = f"brain:{self.brain.cfg.model}"
@@ -1660,10 +1846,50 @@ class AgentRunner:
         db.log_event("info", "outcome_judge",
                      f"verdict={'adequate' if adequate else 'INADEQUATE'} "
                      f"judge={desc} persona={(ctx.persona or {}).get('virtual_name')}",
-                     reasoning[:500])
+                     "" if private() else reasoning[:500])
         return adequate, reasoning, desc
 
     # -------------------------------------- worker-side tool calling --
+
+    @staticmethod
+    def _own(persona: Optional[dict], available) -> dict:
+        """What is ranked for a persona, as arguments of `ranked_for_category`: every
+        reachable model and the first twelve of them, or, for a persona with a fixed list
+        (persona_list.py), its own reachable models and all of them: the cut to twelve, five
+        to a tier, must never be what takes a persona's own model off its route."""
+        ids = list(available)
+        if not persona_list.has_list(persona):
+            return {"model_ids": ids, "limit": 12}
+        own = persona_list.keep(persona, ids)
+        return {"model_ids": own, "limit": max(12, len(own)), "per_tier": max(5, len(own))}
+
+    def _not_its_own_words(self, ctx: RequestContext) -> bool:
+        """Is the router model's own text NOT an answer of this persona? True for a persona
+        with a fixed model list that the router model is not on."""
+        return (persona_list.has_list(ctx.persona)
+                and not persona_list.on_list(ctx.persona, getattr(self.brain.cfg, "model", "")))
+
+    def _router_words_refused(self, ctx: RequestContext, emit) -> None:
+        msg = persona_list.message(ctx.persona, "none of them answered (the router model replied in "
+                                   "its own words, and it is not one of them)")
+        ctx.logger.record_guardrail("the router model's own words were not sent: not on the "
+                                    "persona's model list")
+        persona_list.record(self.model_registry.db, ctx.persona, msg)
+        emit("error", msg)
+
+    def _own_specs(self, persona: Optional[dict], specs: list) -> list:
+        """The tool specs without the `ask_<model>` tools of models that are not the
+        persona's own (every spec for a persona with no list)."""
+        if not persona_list.has_list(persona):
+            return specs
+        out = []
+        for sp in specs:
+            name = ((sp.get("function") or sp).get("name") if isinstance(sp, dict) else "") or ""
+            tool = self.tool_registry.get(name)
+            if tool is not None and tool.kind == "model" and not persona_list.on_list(persona, tool.model_id):
+                continue
+            out.append(sp)
+        return out
 
     async def _select_tool_worker(self, ctx: RequestContext, persona: dict,
                                   effective: dict):
@@ -1677,9 +1903,9 @@ class AgentRunner:
         overrides = _json_obj(persona.get("selection_weights"))
         permissive_mode = "prefer" if persona.get("prefer_permissive") else "neutral"
         ranked = self.model_registry.ranked_for_category(
-            category, list(available.keys()), limit=12, blend_tool_calling=True,
+            category, **self._own(persona, available), blend_tool_calling=True,
             weights=overrides or None, permissive_mode=permissive_mode)
-        ranked = _steer_vision_when_images(ranked, ctx.messages)
+        ranked = _steer_vision_when_images(ranked, ctx.messages, persona)
         ranked = _filter_required_tags(ranked, persona)
         ranked = _filter_model_allowlist(ranked, persona)
         ranked = _apply_pins(ranked, persona)
@@ -1697,6 +1923,8 @@ class AgentRunner:
                 mid, info, meta, ctx.guard, effective)
             if verdict.allowed:
                 return mid, meta, info
+            if getattr(verdict, "code", "") == "usage_hold":     # it waits; no other model is taken instead
+                return None, {"held": verdict.reason}, None
             ctx.logger.record_guardrail(f"worker-tools: {mid} denied ({verdict.reason})")
         return None, None, None
 
@@ -1733,6 +1961,7 @@ class AgentRunner:
         produces the final answer. Rationale: workers are bigger, longer-context,
         and better-reasoning than the 6GB brain, so they should own the loop.
         Any failure hands the request to the brain-mediated path (self.run)."""
+        self._set_request(ctx.persona)
         persona = ctx.persona or {}
         if getattr(self.brain, "skip_reason", None) and self.brain.skip_reason():
             # v0.181.140: no router model (switched off, not configured, or down). The
@@ -1743,7 +1972,10 @@ class AgentRunner:
         effective = self.guardrails.effective(persona)
         yield AgentEvent("think", "Worker-side tool mode: selecting a worker to "
                                   "own the tool loop for this request...")
-        worker, meta, info = await self._select_tool_worker(ctx, persona, effective)
+        worker, why, _ = await self._select_tool_worker(ctx, persona, effective)
+        if worker is None and why:
+            yield AgentEvent("error", why["held"])
+            return
         if worker is None:
             yield AgentEvent("think", "No worker cleared selection — handing to the "
                                       "brain to handle tools itself.")
@@ -1791,10 +2023,10 @@ class AgentRunner:
         available = self.pool.available_models()
         overrides = _json_obj(persona.get("selection_weights"))
         ranked = self.model_registry.ranked_for_category(
-            category, list(available.keys()), limit=12, blend_tool_calling=True,
+            category, **self._own(persona, available), blend_tool_calling=True,
             weights=overrides or None,
             permissive_mode="prefer" if persona.get("prefer_permissive") else "neutral")
-        ranked = _steer_vision_when_images(ranked, ctx.messages)
+        ranked = _steer_vision_when_images(ranked, ctx.messages, persona)
         ranked = _filter_required_tags(ranked, persona)
         ranked = _filter_model_allowlist(ranked, persona)
         ranked = _apply_pins(ranked, persona)
@@ -1825,6 +2057,7 @@ class AgentRunner:
         route that may take the request reads it, runs the tools and answers; a
         model that fails hands the request to the next one on the route."""
         from .. import main_route
+        self._set_request(ctx.persona)
         persona = ctx.persona or {}
         effective = self.guardrails.effective(persona)
         ladder, notes = await self._main_ladder(ctx, persona)
@@ -1845,6 +2078,9 @@ class AgentRunner:
                 continue
             verdict = await self.guardrails.check_paid_call(
                 mid, info, self.model_registry.get(mid), ctx.guard, effective)
+            if not verdict.allowed and getattr(verdict, "code", "") == "usage_hold":
+                yield AgentEvent("error", verdict.reason)
+                return                           # it waits; no other model is taken instead
             if not verdict.allowed:
                 ctx.logger.record_guardrail(f"main: {mid} denied ({verdict.reason})")
                 last_why = f"{mid} is not allowed right now ({verdict.reason})"
@@ -1865,6 +2101,14 @@ class AgentRunner:
                 break
             yield AgentEvent("think", f"{last_why} — the next model on this persona's "
                                       f"route takes over.")
+        if persona_list.has_list(persona):
+            # its own models or none (persona_list.py): say which persona, and why
+            why = (f"none of them is allowed or working right now ({last_why})" if last_why else
+                   persona_list.why_none(self.pool, self.model_registry, persona, ctx.messages))
+            msg = persona_list.message(persona, why)
+            persona_list.record(self.model_registry.db, persona, msg)
+            yield AgentEvent("error", msg)
+            return
         yield AgentEvent("error", "no model on this persona's route could answer"
                          + (f": {last_why}" if last_why else " (none is reachable)"))
 
@@ -1880,7 +2124,7 @@ class AgentRunner:
         for m in row["models"]:
             info = self.pool.backend_info(m)
             if info is None:
-                skipped.append(f"{m} is not reachable")
+                skipped.append(f"{m} is not reachable{why_held(self.pool, m)}")
                 continue
             paid = _is_paid_backend(info)
             if paid and row.get("paid") is False:
@@ -1896,9 +2140,17 @@ class AgentRunner:
                 m, info, self.model_registry.get(m), ctx.guard, effective)
             if not verdict.allowed:
                 skipped.append(f"{m} is not allowed right now ({verdict.reason})")
+                if getattr(verdict, "code", "") == "usage_hold":
+                    break                # nobody else helps instead
                 continue
             return m, skipped
         return None, skipped
+
+    def _account(self, ctx: RequestContext, model: str, backend: str, result) -> float:
+        """This call's cost and tokens (usage.account_call): the caps and budgets see it.
+        Returns the estimated cost."""
+        return account_call(ctx.logger, self.model_registry, self.pool, model, backend, result,
+                            self.meridian_usage) or 0.0
 
     async def _helper_chat(self, ctx: RequestContext, model: str, system: str, user: str,
                            label: str, hold: dict):
@@ -1907,7 +2159,9 @@ class AgentRunner:
         task = asyncio.create_task(self.pool.chat(
             model, [{"role": "system", "content": system}, {"role": "user", "content": user}],
             tools=None, options=dict(self._req_sampling or {}) or None,
-            max_tokens=self.brain.cfg.worker_max_tokens, think=self._think_for(model)))
+            max_tokens=self._fit_cap(model, [{"role": "system", "content": system},
+                                             {"role": "user", "content": user}]),
+            think=self._think_for(model)))
         async for hb in self._heartbeat_events(task, label):
             yield hb
         try:
@@ -1918,8 +2172,7 @@ class AgentRunner:
             return
         _, text = prompts.split_think(result.content)
         self.model_registry.record_call_outcome(model, ok=bool(text.strip()))
-        ctx.logger.record_model_call(model, backend, result.prompt_tokens,
-                                     result.completion_tokens, 0.0)
+        self._account(ctx, model, backend, result)
         hold["text"] = text.strip()
 
     async def _run_helper(self, ctx: RequestContext, worker: str, args: dict,
@@ -2145,6 +2398,7 @@ class AgentRunner:
         expose_trail = bool((ctx.persona or {}).get("expose_tool_trail"))
         trail: list = []            # (label, result excerpt) for the answer footer
         seen_calls: dict = {}       # tool_call_key -> result, for the poll guard
+        repeated: Optional[str] = None  # main mode: the result an identical re-call repeated
 
         async def hand_to_brain(reason: str):
             if on_fail is not None:
@@ -2228,13 +2482,14 @@ class AgentRunner:
                     prog: dict = {}
                     if tick:
                         hb = min(hb, tick) if hb else tick
+                    out_cap = self._fit_cap(worker, messages, offer, ctx.persona)
                     src = (self.pool.chat_stream(
                         worker, messages, tools=offer, options=wt_options,
-                        think=self._think_for(worker),
-                        max_tokens=self.brain.cfg.worker_max_tokens) if stream_answer
+                        think=self._think_with_tools(worker, offer),
+                        max_tokens=out_cap) if stream_answer
                         else self.pool.chat_stream(
                             worker, messages, tools=offer, options=wt_options,
-                            think=self._think_for(worker)))
+                            think=self._think_with_tools(worker, offer), max_tokens=out_cap))
                     async for kind, chunk in keepalive.stream_with_heartbeat(
                             src, hb, t_hb, progress=prog if tick else None):
                         if kind == "beat" and tick:
@@ -2269,16 +2524,20 @@ class AgentRunner:
                     # must fall back to the brain, not abort the response.
                     err = e
             else:
+                out_cap = self._fit_cap(worker, messages, offer, ctx.persona)
                 task = asyncio.create_task(self.pool.chat(
                     worker, messages, tools=offer, options=wt_options,
-                    max_tokens=self.brain.cfg.worker_max_tokens,
-                    think=self._think_for(worker)))
+                    max_tokens=out_cap,
+                    think=self._think_with_tools(worker, offer)))
                 async for hb in self._heartbeat_events(task, f"{worker} (tool step {step}/{cap})"):
                     yield hb
                 try:
                     result, backend = await task
                 except AllBackendsFailed as e:
                     err = e
+            if getattr(err, "code", "") == "usage_hold":     # it waits, and moves to no other model
+                yield AgentEvent("error", str(err))
+                return
             if err is not None:
                 self.model_registry.record_call_outcome(worker, ok=False)
                 if _flag_if_not_chat(self.model_registry, worker, err):
@@ -2298,11 +2557,26 @@ class AgentRunner:
                 backend=backend or "", result=result,
                 persona=(ctx.persona or {}).get("name") or "", mode="worker-tools",
                 wall_ms=(time.monotonic() - t_step) * 1000.0,
-                max_tokens=self.brain.cfg.worker_max_tokens)
+                max_tokens=out_cap)
+            # each step is a call of its own, also the ones before the answer (v0.181.371)
+            self._account(ctx, worker, backend or "", result)
 
             if not result.tool_calls:
                 # No tool call => the worker produced its final answer.
                 reasoning, clean = prompts.split_think(result.content)
+                if result.cut_call and not asked_again and step < cap:
+                    # v0.181.372: the reply ended in the middle of a call; nothing ran
+                    asked_again = True
+                    ctx.logger.record_guardrail(
+                        f"{worker}'s call to {result.cut_call} was cut off at the output limit "
+                        f"at step {step}; nothing ran, asked again")
+                    yield AgentEvent("think", f"{worker}'s call to {result.cut_call} was cut off "
+                                              f"at the output limit. Nothing ran; asking again.")
+                    messages.append({"role": "user", "content":
+                                     f"Your call to {result.cut_call} was cut off at the output "
+                                     f"limit, so it did not run. Make it again with less in it: "
+                                     f"split long content over several calls."})
+                    continue
                 if not clean.strip() and not step_said and not asked_again and step < cap:
                     # v0.181.262: the step came back with neither text nor a tool call.
                     # Media_Gen chat test round 7: the local model found create_comic
@@ -2330,7 +2604,8 @@ class AgentRunner:
                         self.svc.db.log_event(
                             "warning", "tools",
                             f"{worker} wrote tool calls that could not be read",
-                            f"{_why}\n--- the text ---\n{clean.strip()[:600]}")
+                            f"{_why}\n--- the text ---\n"
+                            f"{'(private)' if private() else clean.strip()[:600]}")
                     except Exception:               # never fail the turn to log it
                         log.exception("could not record an unreadable tool call")
                     self.model_registry.record_tool_call(worker, ok=False)
@@ -2341,8 +2616,6 @@ class AgentRunner:
                 if reasoning.strip():
                     emit_txt = reasoning[:2000] + ("…" if len(reasoning) > 2000 else "")
                     yield AgentEvent("think", f"[{worker} reasoning] {emit_txt}")
-                ctx.logger.record_model_call(worker, backend, result.prompt_tokens,
-                                             result.completion_tokens, 0.0)
                 yield AgentEvent("think", f"{worker} finished after {step - 1} tool "
                                           f"call(s).")
                 if step_said and clean.strip():
@@ -2417,6 +2690,20 @@ class AgentRunner:
                 # burning steps toward the cap (which would hand off to the brain
                 # and risk a duplicate job). The user re-checks in a NEXT turn.
                 key = _tool_call_key(tc["name"], tc.get("arguments") or {})
+                if key in seen_calls and tc["name"] != tool_finder.FIND_TOOL and on_fail is not None:
+                    # main-model mode: the model answers from what it has. Round 18 of the
+                    # Media_Gen chat test: a fresh chat re-ran a media_check_job and the
+                    # user got that check's raw report as the whole reply, with no answer
+                    yield AgentEvent("think",
+                                     f"{worker} re-called {tc['name']} with identical "
+                                     f"arguments — no more tools; asking it for its answer.")
+                    ctx.logger.record_guardrail(f"poll guard: {tc['name']} repeated")
+                    messages.append({"role": "tool", "name": tc["name"],
+                                     "tool_call_id": tc.get("id"),
+                                     "content": "Not run again: you already made this exact call "
+                                                "in this turn and its result is above."})
+                    repeated = seen_calls[key] or ""
+                    continue
                 if key in seen_calls and tc["name"] != tool_finder.FIND_TOOL:
                     yield AgentEvent("think",
                                      f"{worker} re-called {tc['name']} with identical "
@@ -2535,36 +2822,49 @@ class AgentRunner:
                 if rich.images() and _model_has_vision(self.model_registry, worker):
                     tool_msg["images"] = rich.images()[:4]
                 messages.append(tool_msg)
+            if repeated is not None:
+                break                                  # the poll guard: answer now
             if result.tool_calls and free_finds < tool_finder.FREE_FINDS and all(
                     tc["name"] == tool_finder.FIND_TOOL for tc in result.tool_calls):
                 # v0.181.111: a turn that only looked tools up is not a task step
                 free_finds += 1
                 step -= 1
 
-        # Step cap hit without a final answer.
+        # Step cap hit (or, in main-model mode, an identical call repeated) without a final answer.
         if on_fail is not None:
             # main-model mode: the work is done, so the same model answers from it
             # (another model would start the whole loop again)
-            yield AgentEvent("think", f"{worker} used all {cap} tool steps — asking it for "
-                                      f"its answer from what it has.")
+            if repeated is None:
+                yield AgentEvent("think", f"{worker} used all {cap} tool steps — asking it for "
+                                          f"its answer from what it has.")
             messages.append({"role": "user", "content":
-                             "You have used every tool step for this request. Do not call "
-                             "more tools. Answer now from what you already have, and say "
-                             "plainly what is still missing."})
+                             ("You repeated a tool call you had already made. "
+                              if repeated is not None else
+                              "You have used every tool step for this request. ")
+                             + "Do not call more tools. Answer the user now from what you "
+                               "already have, and say plainly what is still missing."})
             task = asyncio.create_task(self.pool.chat(
                 worker, messages, tools=None, options=wt_options,
-                max_tokens=self.brain.cfg.worker_max_tokens, think=self._think_for(worker)))
+                max_tokens=self._fit_cap(worker, messages, None, ctx.persona),
+                think=self._think_for(worker)))
             async for hb in self._heartbeat_events(task, f"{worker} (final answer)"):
                 yield hb
             try:
                 result, backend = await task
             except AllBackendsFailed as e:
+                if getattr(e, "code", "") == "usage_hold":
+                    yield AgentEvent("error", str(e))
+                    return
                 on_fail(f"{worker} dispatch failed ({describe_exception(e)})")
                 return
             _, clean = prompts.split_think(result.content)
-            ctx.logger.record_model_call(worker, backend, result.prompt_tokens,
-                                         result.completion_tokens, 0.0)
-            final = clean.strip() or "(the model returned no answer)"
+            self._account(ctx, worker, backend, result)
+            final = clean.strip()
+            if not final and repeated:
+                # still no answer: the last result, and a line saying what it is
+                final = ("I stopped checking because the same check came back twice; this is "
+                         "what it last said:\n\n" + repeated.strip())
+            final = final or "(the model returned no answer)"
             if expose_trail:
                 final += _tool_trail_footer(trail)
             yield AgentEvent("answer", final)
@@ -2582,6 +2882,7 @@ class AgentRunner:
         retry on real problems, never a loop."""
         from ..registry.research_agent import extract_json
 
+        self._set_request(ctx.persona)
         persona = ctx.persona or {}
         effective = self.guardrails.effective(persona)
         user_text = self._full_last_user_message(ctx)
@@ -2597,17 +2898,17 @@ class AgentRunner:
                 ctx.logger.record_guardrail(f"pipeline {purpose}: {verdict.reason}")
                 return None, f"{purpose} skipped — {verdict.reason}"
             t0 = time.monotonic()
-            result, backend = await self._dispatch_worker(
-                model_id, prompt, max_tokens=4096, persona=ctx.persona)
-            ctx.logger.record_model_call(model_id, backend, result.prompt_tokens,
-                                         result.completion_tokens, 0.0)
-            log_subscription_usage(db, model_id, backend,
-                                   result.prompt_tokens, result.completion_tokens)
+            # only the answer itself has the persona's output format
+            with (contextlib.nullcontext() if purpose.startswith("execute") else
+                  plain_replies()):
+                result, backend = await self._dispatch_worker(
+                    model_id, prompt, max_tokens=4096, persona=ctx.persona)
+            self._account(ctx, model_id, backend, result)
             return result.content, f"{purpose} done in {time.monotonic() - t0:.0f}s"
 
         # -- Prepare ---------------------------------------------------------
         spec = user_text
-        claude = self._cheapest_claude()
+        claude = self._cheapest_claude(persona=ctx.persona)
         if claude:
             yield AgentEvent("think", f"Prepare: structuring the request via {claude}...")
             try:
@@ -2646,11 +2947,16 @@ class AgentRunner:
                                  "paid execute fallback failed too", str(e))
                     yield_events.append(AgentEvent("answer", UNREACHABLE))
                 return yield_events
+            if persona_list.has_list(ctx.persona):
+                msg = persona_list.message(ctx.persona, persona_list.why_none(
+                    self.pool, self.model_registry, ctx.persona, ctx.messages))
+                persona_list.record(db, ctx.persona, msg)
+                return [AgentEvent("error", msg)]
             db.log_event("error", "pipeline",
                          "no local coder and no Claude tier reachable")
             return [AgentEvent("answer", UNREACHABLE)]
 
-        executor = self._best_local("coding", prefer_measured=True)
+        executor = self._best_local("coding", prefer_measured=True, persona=ctx.persona)
         if executor is None:
             yield AgentEvent("think", "No local coding model reachable — "
                                       "executing on the paid tier directly.")
@@ -2687,8 +2993,7 @@ class AgentRunner:
                     yield ev
                 return
             code = result.content
-            ctx.logger.record_model_call(executor, backend, result.prompt_tokens,
-                                         result.completion_tokens, 0.0)
+            self._account(ctx, executor, backend, result)
             if result.thinking:
                 yield AgentEvent("think", f"[{executor} reasoning] "
                                           f"{result.thinking[:2000]}"
@@ -2721,9 +3026,7 @@ class AgentRunner:
                             executor, prompts.PIPELINE_REVISE.format(
                                 spec=spec[:6000], code=code[:12000],
                                 feedback=feedback[:4000]), persona=ctx.persona)
-                        ctx.logger.record_model_call(
-                            executor, backend, retry.prompt_tokens,
-                            retry.completion_tokens, 0.0)
+                        self._account(ctx, executor, backend, retry)
                         if retry.content.strip():
                             final = retry.content
                             yield AgentEvent("think", "Retry complete — delivering "

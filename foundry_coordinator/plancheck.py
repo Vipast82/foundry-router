@@ -17,6 +17,11 @@ Before a sprint's first session the plan is read once (again when the plan chang
              (737125272)") and with JSON blocks that name the id: a step or block that
              states another value than its row is reported.
 
+  models     v0.181.337 (gap audit): the plan's `Models: <what changes in the place>` line
+             (the kit's STUDIO_SYNC.md) is noted with the check and shown as one event; a
+             plan whose file list has tests/place_instances.json and no Models: line gets a
+             warning (never a hold, even in `block`).
+
 `[automation] plan_check`: `warn` (default) writes the findings as an event and one notice,
 and the sprint starts; `block` stops the sprint with the findings as its blocker, once per
 version of the plan (fix the plan, or unblock to go on as it is); `off` skips it. It warns first because a plan may name a path on purpose
@@ -228,11 +233,45 @@ def check_runs(text: str) -> list:
 
 # ---------------------------------------------------------------------------- the hook
 
+MODELS_RE = re.compile(r"^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?Models(?:\*\*)?[ \t]*:[ \t]*(?:\*\*)?[ \t]*"
+                       r"(\S.*?)[ \t]*$",
+                       re.M | re.I)
+PLACE_INSTANCES = "tests/place_instances.json"
+
+
+def models_line(text: str) -> str:
+    """The plan's `Models:` line (what the sprint changes in the place), '' when none."""
+    m = MODELS_RE.search(text or "")
+    return m.group(1).strip()[:300] if m else ""
+
+
+def check_models(text: str, own_files: list) -> list:
+    """A warning (warn_only: never a blocker) when the plan's files name
+    tests/place_instances.json but the plan has no Models: line."""
+    files = {str(f).replace("\\", "/").strip("/") for f in own_files or []}
+    if PLACE_INSTANCES in files and not models_line(text):
+        return [{"kind": "models", "warn_only": True,
+                 "text": f"the plan changes {PLACE_INSTANCES} but has no `Models:` line "
+                         "(say what changes in the place, for the owner and the review)"}]
+    return []
+
+
+def _models_apply(P) -> bool:
+    """v0.181.337: the Models: line matters only to a game whose models live in the place
+    (studio_sync mcp_push or manual); a Rojo game (AU) builds its models from files."""
+    try:
+        from foundry_automation.studio_sync import mode_of
+        return mode_of(getattr(P, "profile", None)) in ("mcp_push", "manual")
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
 def check(c, P, task_id: str, text: str, own_files: Optional[list] = None) -> list:
     """Every finding for one plan text. Never raises."""
     out = []
     for fn in (lambda: check_paths(text, task_id, P.profile.workspace, own_files or []),
-               lambda: check_sprints(c, P, text, task_id), lambda: check_runs(text)):
+               lambda: check_sprints(c, P, text, task_id), lambda: check_runs(text),
+               lambda: check_models(text, own_files or []) if _models_apply(P) else []):
         try:
             out += fn()
         except Exception as e:                                   # noqa: BLE001
@@ -268,18 +307,29 @@ def at_start(c, P, t: dict, spec=None) -> str:
         seen = (t.get("data") or {}).get("plan_check") or {}
         if seen.get("hash") == digest:
             found = seen.get("findings") or []
-            if mode != "block" or not found or seen.get("blocked"):
+            hold = [x for x in found if x not in (seen.get("warn_only") or [])]
+            if mode != "block" or not hold or seen.get("blocked"):
                 return ""            # nothing found, or it was stopped once and unblocked
             c.store.merge_data(P.id, tid, plan_check={**seen, "blocked": True})
-            return _blocker(tid, rel, found)
+            return _blocker(tid, rel, hold)
         files = list(getattr(spec, "scope", None) or [])
         if not files:
             from .tracks import analysis as AN
             files = AN.plan_files(text)
         found = check(c, P, tid, text, files)
-        c.store.merge_data(P.id, tid, plan_check={
-            "hash": digest, "ts": c.clock(), "blocked": bool(found) and mode == "block",
-            "findings": [f["text"] for f in found][:MAX_FINDINGS]})
+        hold = [f["text"] for f in found if not f.get("warn_only")]
+        models = models_line(text) if _models_apply(P) else ""
+        pc = {"hash": digest, "ts": c.clock(), "blocked": bool(hold) and mode == "block",
+              "findings": [f["text"] for f in found][:MAX_FINDINGS]}
+        if models or any(f.get("warn_only") for f in found):
+            # v0.181.337 (only then: a Rojo game's record keeps its old shape)
+            pc.update(warn_only=[f["text"] for f in found if f.get("warn_only")][:MAX_FINDINGS],
+                      models=models)
+        c.store.merge_data(P.id, tid, plan_check=pc)
+        if models and models != str(seen.get("models") or ""):
+            c.store.event(P.id, tid, "plan_models", detail={
+                "plan": rel, "models": models, "digest": True,
+                "text": f"{tid} changes models in the place: {models}"})
         if not found:
             return ""
         texts = [f["text"] for f in found]
@@ -287,7 +337,7 @@ def at_start(c, P, t: dict, spec=None) -> str:
             "plan": rel, "mode": mode, "findings": texts[:MAX_FINDINGS], "count": len(texts),
             "digest": True,
             "text": f"{rel}: {len(texts)} thing(s) to check: " + "; ".join(texts[:4])})
-        return _blocker(tid, rel, texts) if mode == "block" else ""
+        return _blocker(tid, rel, hold) if mode == "block" and hold else ""
     except Exception as e:                                       # noqa: BLE001
         try:
             c.log(f"{P.id}/{tid}: plan check failed: {type(e).__name__}: {e}")

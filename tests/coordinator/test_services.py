@@ -136,8 +136,11 @@ def kilo_files(tmp_path):
 
 def fake_fs():
     present = {"cmd.exe", "uvx.exe", "powershell.exe"}
-    return dict(which=lambda n: n if os.path.basename(n).lower() in present else None,
-                isfile=lambda p: os.path.basename(p).lower() in present or os.path.exists(p))
+
+    def name(p):                                 # a Windows path, on any OS
+        return p.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return dict(which=lambda n: n if name(n) in present else None,
+                isfile=lambda p: name(p) in present or os.path.exists(p))
 
 
 def test_make_probe_resolves_stubs_against_the_global_config(kilo_files):

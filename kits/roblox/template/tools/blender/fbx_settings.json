@@ -1,0 +1,10 @@
+{
+ "axis_forward": "-Z",
+ "axis_up": "Y",
+ "apply_unit_scale": true,
+ "global_scale": 0.01,
+ "apply_scale_options": "FBX_SCALE_NONE",
+ "turn_z_180": true,
+ "calibrated": "2026-10-22",
+ "evidence": "Measured once on the Open Cloud importer (InsertService:LoadAsset), not the Studio File > Import dialog: candidate B cube_B.fbx -> Studio MeshPart Size 4, 4, 4; the probe nose landed on the Back face with axis_forward -Z and again with Z (the importer honours the FBX axis header), so turn_z_180 = true; with these settings the nose is on Front (-Z), fin up. Re-run tools/blender/calibrate_export.py if a Studio update changes import sizes."
+}

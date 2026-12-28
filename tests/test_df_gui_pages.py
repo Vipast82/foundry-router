@@ -163,14 +163,16 @@ def test_install_commands_pick_windows_or_linux_in_the_page(tmp_path):
     """Run the page's own installHtml in node: a Windows machine gets the "windows" command
     (a string or a table of them), and a router without one says what to run instead."""
     s = _read(STATIC / "index.html")
-    fn = _between(s, "function installHtml(r, os)", "function showInstallCode(")
+    fn = _between(s, "function installWays(i, one)", "function showInstallCode(")
     js = ("const esc = s => String(s ?? '').replace(/[&<>\"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));\n"
           "const _tsText = v => String(v);\nconst copyBtn = t => '[copy]';\n" + fn +
           "\nconst base = {code: 'FNDR-AAAA-BBBB-CCCC', code_expires: 1, machine: {kind: 'slot'}, install: {router_url: 'http://r:8000', proxmox_host: 'bash create-slot-lxc.sh', inside_lxc: 'bash setup-host.sh'}};\n"
           "const out = {linux: installHtml(base, 'linux'),"
           " win: installHtml({...base, install: {...base.install, windows: 'pwsh slot.ps1 -Code X'}}, 'windows'),"
           " wintab: installHtml({...base, install: {...base.install, windows: {slot_ps1: 'pwsh a.ps1'}}}, 'windows'),"
-          " winnone: installHtml(base, 'windows')};\nconsole.log(JSON.stringify(out));\n")
+          " winnone: installHtml(base, 'windows'),"
+          " both: ['', 1].map(first => installHtml({...base, install: {...base.install, router_fingerprint: 'AA:BB',"
+          " public: {router_url: 'https://foundry.example.com', proxmox_host: 'x', inside_lxc: 'bash dns.sh', first}}}, 'linux'))};\nconsole.log(JSON.stringify(out));\n")
     p = tmp_path / "inst.js"
     p.write_text(js, encoding="utf-8")
     r = subprocess.run(["node", str(p)], capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -180,6 +182,12 @@ def test_install_commands_pick_windows_or_linux_in_the_page(tmp_path):
     assert "pwsh slot.ps1 -Code X" in out["win"] and "setup-host.sh" not in out["win"]
     assert "pwsh a.ps1" in out["wintab"] and "slot ps1" in out["wintab"]
     assert "install\\slot.ps1" in out["winnone"] and "setup-host.sh" not in out["winnone"]
+    # v0.181.379: both ways, the DNS name first only when the page is open through it
+    assert "DNS name" not in out["linux"]
+    for html, first in zip(out["both"], (False, True)):
+        a, b = html.index("Through your DNS name"), html.index("In your own network")
+        assert (a < b) is first and (html.index("dns.sh") < html.index("setup-host.sh")) is first
+        assert "AA:BB" not in (html[a:b] if first else html[a:])
 
 
 NODE_STUBS = r"""
@@ -254,6 +262,43 @@ async function api(path, opts = {{}}) {{
     l3 = out["lanes3"]
     assert "keys made" in l3 and 'id="ln-set-on"' in l3 and 'id="ln-keys-off"' in l3
     assert ["fleet", "GET"] in out["calls"] and ["machines", "GET"] in out["calls"]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_fleet_tab_renders_images_failed_tracks_and_both_versions(app, client, cc, tmp_path):  # noqa: F811
+    """v0.181.300 (B4, B5, B6, B10): the Fleet tab, run in node on what GET /admin/api/fleet
+    returns for slots with old / unlabelled images, a workstation with failed tracks whose
+    client and coordinator differ, and slots whose last secrets pull was refused."""
+    from tests.test_fleet import _fleet_env_300
+    _fleet_env_300(app, client)
+    fleet = client.get("/admin/api/fleet").json()
+    s = _read(STATIC / "index.html")
+    block = _between(s, "/* ------------------------------------------------------------ fleet -- */",
+                     "// Access → Secrets (secret_store.py")
+    js = NODE_STUBS + f"""
+const DATA = {{fleet: {json.dumps(fleet)}}};
+async function api(path) {{ if (path === "fleet") return DATA.fleet; throw new Error("unexpected " + path); }}
+{block}
+(async () => {{ await tabFleet(); console.log(JSON.stringify({{fleet: MAIN.innerHTML}})); }})()
+  .catch(e => {{ console.error(e.stack || e); process.exit(1); }});
+"""
+    f = _node(tmp_path, js)["fleet"]
+    # B6: both versions of the workstation, and that they differ
+    assert "client v0.181.275" in f and "coordinator v0.181.279" in f and "not the same release" in f
+    # the installed app itself, flagged older than the router (review 5)
+    assert '<span class="pill warn" title="the installed Foundry Client app is older than this router: install the new package">app v0.181.270</span>' in f
+    # B5: failed tracks on a red "needs attention" line, each with its state
+    assert '<span class="pill bad">needs attention: 2 failed</span>' in f
+    assert "broke-1" in f and '<span class="pill bad">failed</span>' in f
+    # B4: the image next to the Foundry version; old and unlabelled ones flagged
+    # slot-2 runs fleet.SLOT_IMAGE_RELEASE (v0.181.303 moved it: the slot image's pins changed)
+    from foundry_router.fleet import SLOT_IMAGE_RELEASE
+    assert f"image v{SLOT_IMAGE_RELEASE}" in f and "image v0.181.200" in f
+    assert "image: no release label" in f
+    assert "v0.181.300 built, switches at the next idle" in f
+    assert f"Foundry v{fleet['router_version']}" in f
+    # B10 and B9 in the warnings card
+    assert "secrets locked" in f and "Secret store locked" in f and "92% full" in f
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")

@@ -96,7 +96,7 @@ def rules(ids, index=INDEX, extra_off=(), extra_comm=(), verify=VERIFY_OK):
          "text": json.dumps({"ok": True, "bridge": "ok", "result": json.dumps(
              ["PASS: seed", json.dumps({"unitId": 77})]), "output": []})},
         {"tool": "eval_client_runtime", "match": "clientCorrections1", "text": "PASS: corr"},
-        {"tool": "execute_luau", "match": "GetAsync", "text": ENV_BRIDGE},
+        {"tool": "execute_luau", "match": "__GateBridge_", "text": ENV_BRIDGE},
     ]
     return official, community
 
@@ -168,13 +168,15 @@ def test_select_gate_ports_gate_ps1_d3_subset_and_suites():
     assert last == 9 and disp[("S46", 2)] == 5 and disp[("S04", 1)] == 9
 
 
-REAL_REPO = os.environ.get("AU_INDEX_REPO") or next(
-    (p for p in ("C:/Roblox/_scratch/lc-studio", "C:/Roblox/AnimalUprising")
-     if os.path.isdir(p)), "C:/Roblox/_scratch/lc-studio")
+# v0.181.392: only the checkout AU_INDEX_REPO (or AU_REPO) names; with neither the test is
+# skipped and no git runs at collection.
+REAL_REPO = os.environ.get("AU_INDEX_REPO") or os.environ.get("AU_REPO") or ""
 REAL_REV = "fec207b4"
 
 
 def _real_index():
+    if not REAL_REPO:
+        return None
     try:
         p = subprocess.run(["git", "-C", REAL_REPO, "show", f"{REAL_REV}:tests/RegressionIndex.lua"],
                            capture_output=True, timeout=30)
@@ -183,7 +185,8 @@ def _real_index():
     return p.stdout.decode("utf-8") if p.returncode == 0 else None
 
 
-@pytest.mark.skipif(_real_index() is None, reason="AU checkout at fec207b4 not available")
+@pytest.mark.skipif(_real_index() is None,
+                    reason="no AU checkout at fec207b4 named by AU_INDEX_REPO or AU_REPO")
 def test_real_index_full_is_69_rows_331_calls_like_gate_ps1():
     """gate.ps1's NEXT preview for GF-GATE1 full at fec207b4: 69 rows / 331 step CALLs
     (CALL 333 incl. boot); S17 (players = 2) is the one manual row."""
@@ -566,7 +569,7 @@ def test_a_bridge_the_runner_cannot_run_is_unknown_not_fail(fakes, repo, monkeyp
         "S46": "PASS", "S49": "PASS", "S45": "PASS", "S04": "SKIP"}
     chk = next(c for c in v["checks"] if c["id"] == "regression.call3")
     assert chk["result"] == "UNKNOWN" and why in chk["detail"]
-    assert not any("GetAsync" in c["args"].get("code", "") for c in calls())    # never sent
+    assert not any("__GateBridge_" in c["args"].get("code", "") for c in calls())    # never sent
     assert starts(calls) == 3                                                    # no retry
     assert re.search(r"^FAIL: GATE call 3 not runner-executable - .*" + re.escape(why[:20]),
                      lines_of(repo, "BL"), re.M)
@@ -579,7 +582,7 @@ def test_suite_fail_lines_that_only_say_the_session_shape_is_missing_are_unknown
     gap = json.dumps({"returnValue": "FAIL: c1 - Needs a 2-client playtest (got 1 player)\n"
                                      "FAIL: c2 - Needs a 2-client playtest (got 1 player)",
                       "success": True, "output": []})
-    off, comm = rules(UI, extra_comm=[{"tool": "execute_luau", "match": "GetAsync", "text": gap}])
+    off, comm = rules(UI, extra_comm=[{"tool": "execute_luau", "match": "__GateBridge_", "text": gap}])
     set_rules(off, comm)
     host_half(repo, "CG")
     rc, out = run_calls(repo, "CG", "--regression", "subset:ui")
@@ -588,7 +591,7 @@ def test_suite_fail_lines_that_only_say_the_session_shape_is_missing_are_unknown
     assert "session shape" in next(c for c in v["checks"] if c["id"] == "regression.call3")["detail"]
     real = json.dumps({"returnValue": "FAIL: c1 - Needs a 2-client playtest (got 1 player)\n"
                                       "FAIL: c2 - hp 0 want 5", "success": True, "output": []})
-    off, comm = rules(UI, extra_comm=[{"tool": "execute_luau", "match": "GetAsync", "text": real}])
+    off, comm = rules(UI, extra_comm=[{"tool": "execute_luau", "match": "__GateBridge_", "text": real}])
     set_rules(off, comm)
     host_half(repo, "CR")
     # --rerun all: CG's red S28 at this HEAD would make it PRE-EXISTING for CR (v0.157.40)
@@ -609,7 +612,7 @@ def test_session_shape_fail_lines_the_suite_pins_as_designed_fails_are_not_a_gap
                                      "FAIL: c2 - Needs a 2-client playtest (got 1 player)",
                       "success": True, "output": []})
     off, comm = rules(UI, index=index,
-                      extra_comm=[{"tool": "execute_luau", "match": "GetAsync", "text": gap}])
+                      extra_comm=[{"tool": "execute_luau", "match": "__GateBridge_", "text": gap}])
     set_rules(off, comm)
     host_half(repo, "DF")
     rc, out = run_calls(repo, "DF", "--regression", "subset:ui")
@@ -755,7 +758,7 @@ def test_another_sprints_red_row_is_pre_existing_and_never_fails_the_run(fakes, 
     PRE-EXISTING (a SKIP line, not run, not a failure) and its finish can pass."""
     set_rules, calls = fakes
     gap = json.dumps({"returnValue": "FAIL: c1 - hp 0 want 5", "success": True, "output": []})
-    off, comm = rules(UI, extra_comm=[{"tool": "execute_luau", "match": "GetAsync", "text": gap}])
+    off, comm = rules(UI, extra_comm=[{"tool": "execute_luau", "match": "__GateBridge_", "text": gap}])
     set_rules(off, comm)
     host_half(repo, "CG")
     run_calls(repo, "CG", "--regression", "subset:ui")
@@ -882,6 +885,111 @@ def test_capture_ready_never_writes_a_frame_of_the_wrong_size(tmp_path):
     assert (tmp_path / "docs/evidence/CS/plain.png").is_file() and len(sized) == 2
 
 
+MODAL = "Lighting Technology Migration"
+MODAL_FAIL = "Studio's Lighting Technology Migration window could not be hidden"
+
+
+class _Desktop:
+    """A slot's X desktop behind a fake xdotool: {window id: title} of the visible windows."""
+
+    def __init__(self, monkeypatch, windows, tool="/usr/bin/xdotool", platform="linux"):
+        self.windows, self.log, self.stuck, self.answer = dict(windows), [], False, {}
+        monkeypatch.setattr(G, "sys", type("S", (), {"platform": platform}))
+        monkeypatch.setattr(G.shutil, "which", lambda name: tool if name == "xdotool" else None)
+        monkeypatch.setattr(G.subprocess, "run", self.run)
+        monkeypatch.setattr(G.time, "sleep", lambda s: self.log.append("settle"))
+
+    def run(self, argv, **kw):
+        assert argv[0] == "/usr/bin/xdotool" and 0 < kw["timeout"] <= 10
+        self.log.append(" ".join(argv[1:]))
+        reply = self.answer.get(argv[1])
+        if isinstance(reply, Exception):
+            raise reply
+        if reply:
+            return subprocess.CompletedProcess(argv, *reply)
+        if argv[1] == "search":
+            assert argv[2:4] == ["--onlyvisible", "--name"] and len(argv) == 5
+            ids = [w for w, title in self.windows.items() if re.search(argv[4], title)]
+            return subprocess.CompletedProcess(argv, 0 if ids else 1, "".join(f"{i}\n" for i in ids), "")
+        assert argv[1] == "windowunmap" and len(argv) == 3, argv       # never close, kill or click
+        if not self.stuck:
+            del self.windows[argv[2]]
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def gate(self, tmp_path):
+        def shot(sized):
+            self.log.append("screenshot")
+            return _png(*((sized and sized[-1]) or (1920, 1080)))
+        return _capture_gate(tmp_path, shot)
+
+
+SEARCH = f"search --onlyvisible --name ^{MODAL}$"
+
+
+def test_capture_ready_hides_the_lighting_migration_window_before_the_screenshot(
+        tmp_path, monkeypatch):
+    """Studio's native "Lighting Technology Migration" window over the game view is put away
+    before the picture; when that fails, the picture fails."""
+    d = _Desktop(monkeypatch, {"41": MODAL, "42": MODAL})
+    g, sized = d.gate(tmp_path)
+    g.capture_ready("CAPTURE_READY docs/evidence/CS/a_390x844.png runtime=playtest")
+    assert d.log == [SEARCH, "windowunmap 41", "windowunmap 42", "settle", SEARCH, "screenshot"]
+    assert sized == [(390, 844), None]
+    assert (tmp_path / "docs/evidence/CS/a_390x844.png").is_file()
+    assert any(ln.startswith("NOTE: CAPTURE docs/evidence/CS/a_390x844.png - hid Studio's " + MODAL)
+               for ln in g.capture_log)
+    assert any(ln.startswith("PASS: CAPTURE") for ln in g.capture_log)
+
+
+@pytest.mark.parametrize("stuck, answer", [
+    (True, {}),
+    (False, {"search": (1, "", "Error: Can't open display: :1")}),
+    (False, {"search": (2, "", "")}),
+    (False, {"search": (0, "not-an-id\n", "")}),
+    (False, {"search": subprocess.TimeoutExpired("xdotool", 5)}),
+    (False, {"search": OSError("exec failed")}),
+    (False, {"windowunmap": (1, "", "BadWindow")}),
+    (False, {"windowunmap": subprocess.TimeoutExpired("xdotool", 5)}),
+])
+def test_a_modal_that_cannot_be_hidden_fails_the_capture_and_restores_the_viewport(
+        tmp_path, monkeypatch, stuck, answer):
+    d = _Desktop(monkeypatch, {"41": MODAL})
+    d.stuck, d.answer = stuck, answer
+    g, sized = d.gate(tmp_path)
+    rel = "docs/evidence/CS/a_390x844.png"
+    g.capture_ready(f"CAPTURE_READY {rel} runtime=playtest")
+    assert [ln for ln in g.capture_log if ln.startswith("FAIL:")] == [f"FAIL: CAPTURE {rel} - {MODAL_FAIL}"]
+    assert not any(ln.startswith("PASS:") for ln in g.capture_log)
+    assert "screenshot" not in d.log and not (tmp_path / rel).exists()
+    assert sized == [(390, 844), None]
+
+
+def test_only_the_exact_modal_title_is_touched_and_no_window_captures_as_before(
+        tmp_path, monkeypatch):
+    others = {"1": "[SLOT-A] Game - Roblox Studio", "2": f"{MODAL} Guide", "3": f"About {MODAL}"}
+    d = _Desktop(monkeypatch, others)
+    g, _ = d.gate(tmp_path)
+    g.capture_ready("CAPTURE_READY docs/evidence/CS/a.png runtime=playtest")
+    assert d.log == [SEARCH, "screenshot"] and d.windows == others
+    assert g.capture_log == [
+        "CAPTURE docs/evidence/CS/a.png runtime=playtest",
+        "PASS: CAPTURE docs/evidence/CS/a.png 1920x1080 written by the runner at CAPTURE_READY"]
+    d.windows["4"] = MODAL
+    g.capture_ready("CAPTURE_READY docs/evidence/CS/b.png runtime=playtest")
+    assert d.windows == others and "windowunmap 4" in d.log
+
+
+@pytest.mark.parametrize("tool, platform", [(None, "linux"), ("/usr/bin/xdotool", "win32")])
+def test_hiding_the_modal_is_a_no_op_without_xdotool_or_off_linux(
+        tmp_path, monkeypatch, tool, platform):
+    d = _Desktop(monkeypatch, {"41": MODAL}, tool=tool, platform=platform)
+    g, _ = d.gate(tmp_path)
+    g.capture_ready("CAPTURE_READY docs/evidence/CS/a.png runtime=playtest")
+    assert d.log == ["screenshot"] and d.windows == {"41": MODAL}
+    assert (tmp_path / "docs/evidence/CS/a.png").is_file()
+    assert not any(ln.startswith(("NOTE:", "FAIL:")) for ln in g.capture_log)
+
+
 
 def test_a_regression_suites_own_frame_is_skipped_not_failed(tmp_path):
     """2026-11-02 AS-AI1: its merge gate re-ran AS_P5 as regression; AS_P5's check staged its
@@ -904,6 +1012,98 @@ def test_a_regression_suites_own_frame_is_skipped_not_failed(tmp_path):
         g.capture_log.clear()
         g.capture_ready(f"CAPTURE_READY {bad} runtime=playtest", suite=suite)
         assert any(ln.startswith(f"FAIL: CAPTURE {bad}") for ln in g.capture_log), (bad, suite)
+
+_PLAN_6S2 = """# FIN-6s2
+
+## Files this sprint may change
+- `docs/progress/CS_PLAN.md`
+- `docs/evidence/VIS-1a/**/*.png`, `docs/evidence/VIS-1b/**/*.png` (the re-shot frames)
+- `docs/evidence/VIS-9/**` (no image glob)
+- `docs/evidence/VIS-8/**/*.lua`
+- `src/x/**/*.png`
+
+## Acceptance
+- `docs/evidence/VIS-7/**/*.png` (outside the section)
+"""
+
+
+def _plan_gate(tmp_path):
+    g, sized = _capture_gate(tmp_path, lambda s: _png(1920, 1080))
+    (tmp_path / "docs/progress").mkdir(parents=True)
+    (tmp_path / "docs/progress/CS_PLAN.md").write_text(_PLAN_6S2, encoding="utf-8")
+    return g, sized
+
+
+def test_a_capture_the_sprints_plan_lists_by_image_glob_is_taken(tmp_path):
+    """2026-11-30 FIN-6s2: the sprint re-shoots VIS-1a's frames, whose paths the test library
+    fixes under docs/evidence/VIS-1a/; its plan lists docs/evidence/VIS-1a/**/*.png, yet every
+    capture was refused as "not under docs/evidence/FIN-6s2/"."""
+    g, _ = _plan_gate(tmp_path)
+    rel = "docs/evidence/VIS-1a/inv_shop/INV.open__1_before_1920x1080.png"
+    g.capture_ready(f"CAPTURE_READY {rel} runtime=playtest", suite="VIS_1a_s0")
+    assert (tmp_path / rel).is_file(), g.capture_log
+    assert f"CAPTURE {rel} allowed by plan glob docs/evidence/VIS-1a/**/*.png "         "(docs/progress/CS_PLAN.md)" in g.capture_log
+    assert f"PASS: CAPTURE {rel} 1920x1080 written by the runner at CAPTURE_READY" in g.capture_log
+    g.capture_log.clear()                                  # `**` is any depth, none too
+    g.capture_ready("CAPTURE_READY docs/evidence/VIS-1b/a/b/c_1920x1080.png runtime=playtest")
+    g.capture_ready("CAPTURE_READY docs/evidence/VIS-1b/top_1920x1080.png runtime=playtest")
+    assert not any(ln.startswith("FAIL:") for ln in g.capture_log), g.capture_log
+    # the sprint's own folder needs no plan line, as before
+    g.capture_log.clear()
+    g.capture_ready("CAPTURE_READY docs/evidence/CS/own_1920x1080.png runtime=playtest")
+    assert not any("plan glob" in ln for ln in g.capture_log)
+    assert (tmp_path / "docs/evidence/CS/own_1920x1080.png").is_file()
+
+
+def test_a_plan_glob_wins_over_the_other_sprints_regression_skip(tmp_path):
+    """2026-11-30 FIN-6s2: run as VIS-1a's own suite (VIS_1a), the frame was skipped as "another
+    sprint's frame" before the plan glob was looked at; a frame the plan does not list still is."""
+    g, _ = _plan_gate(tmp_path)
+    rel = "docs/evidence/VIS-1a/inv_shop/INV.open__1_before_1920x1080.png"
+    g.capture_ready(f"CAPTURE_READY {rel} runtime=playtest", suite="VIS_1a")
+    assert (tmp_path / rel).is_file(), g.capture_log
+    assert not any("skipped" in ln for ln in g.capture_log), g.capture_log
+    g.capture_log.clear()
+    g.capture_ready("CAPTURE_READY docs/evidence/VIS-1c/a_1920x1080.png runtime=playtest", suite="VIS_1c")
+    assert any("skipped: another sprint's frame" in ln for ln in g.capture_log), g.capture_log
+    assert not (tmp_path / "docs/evidence/VIS-1c/a_1920x1080.png").exists()
+
+
+def test_a_capture_the_plan_does_not_list_is_still_refused(tmp_path):
+    g, sized = _plan_gate(tmp_path)
+    for bad in ("docs/evidence/VIS-1c/x/a_1920x1080.png",        # not listed
+                "docs/evidence/VIS-7/a_1920x1080.png",           # listed outside the section
+                "docs/evidence/VIS-1a/a_1920x1080.jpg",          # listed glob is .png only
+                "src/x/a.png"):                                  # listed, not under docs/evidence/
+        g.capture_log.clear()
+        g.capture_ready(f"CAPTURE_READY {bad} runtime=playtest", suite="VIS_1c_s0")
+        assert any(ln.startswith(f"FAIL: CAPTURE {bad} - refused") for ln in g.capture_log), bad
+        assert not (tmp_path / bad).exists()
+    assert not sized
+
+
+def test_a_plan_glob_never_lets_dotdot_out(tmp_path):
+    g, _ = _plan_gate(tmp_path)
+    for bad in ("docs/evidence/VIS-1a/../../../src/a.png",
+                "docs/evidence/VIS-1a/../VIS-1c/a.png",
+                "docs/evidence/VIS-1a/x/../../../../outside.png"):
+        g.capture_log.clear()
+        g.capture_ready(f"CAPTURE_READY {bad} runtime=playtest")
+        assert any(ln.startswith(f"FAIL: CAPTURE {bad} - refused") for ln in g.capture_log), bad
+    assert not (tmp_path / "src").exists() and not (tmp_path.parent / "outside.png").exists()
+
+
+def test_a_listed_glob_that_is_not_an_image_glob_lets_nothing_in(tmp_path):
+    from foundry_coordinator.projects.animaluprising.studio_gate import plan_capture_glob
+    g, _ = _plan_gate(tmp_path)
+    for bad in ("docs/evidence/VIS-9/a_1920x1080.png",            # `docs/evidence/VIS-9/**`
+                "docs/evidence/VIS-8/a.png"):                    # `.../**/*.lua`
+        g.capture_log.clear()
+        g.capture_ready(f"CAPTURE_READY {bad} runtime=playtest")
+        assert any(ln.startswith(f"FAIL: CAPTURE {bad} - refused") for ln in g.capture_log), bad
+    assert plan_capture_glob(_PLAN_6S2, "docs/evidence/VIS-9/a.png") is None
+    assert plan_capture_glob(_PLAN_6S2, "docs/evidence/VIS-1a/q/a.png") ==         "docs/evidence/VIS-1a/**/*.png"
+
 
 def test_a_red_run_on_code_the_sprints_base_never_had_is_not_a_baseline(tmp_path, monkeypatch):
     """2026-10-31 MV2-V1: MV2-11's UseV2-on run was red on S15/UI_02a..05a/UI_POLISH1, MV2-11
@@ -1173,7 +1373,9 @@ def test_a_bots_block_never_starts_on_a_busy_or_stale_studio(fakes, repo, lock_d
     set_rules(off, comm)
     rc, out = run_bots(repo, "B7", BOT_RUNS)
     v = json.load(open(gate_file(repo, "B7", G.BOTS_FILE)))
-    assert rc == 2 and "sources are not verified at HEAD" in v["error"]
+    # v0.181.370: in the words of every other stale stop (Rojo's restart, or you), not the Lead's
+    from foundry_coordinator import autoheal as AH
+    assert rc == 2 and "no match ran" in v["error"] and AH.infra_signature(v["error"]) == "rojo_stale"
     assert tool_calls(calls, "solo_playtest") == []
     rc, out = run_bots(repo, "B8", [{"persona": "Builder", "length": "Full", "wave": 3}])
     assert rc == 2 and "NOT READY" in out[-1] and "unknown keys ['wave']" in out[-1]

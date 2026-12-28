@@ -5,7 +5,8 @@
 # homelab hosts sit entirely on a LAN. If this host has ANY internet-facing
 # interface, pin the mapping to the LAN IP instead, e.g.:
 #     - "192.168.1.50:11435:11435"
-# There is no auth on the API or admin UI — do not expose it to the internet.
+# The admin UI is open until an admin key is set (Access), and the API is made for a LAN:
+# do not expose it to the internet.
 
 services:
   foundry-router:
@@ -33,6 +34,14 @@ services:
       - MERIDIAN_API_KEY=${MERIDIAN_API_KEY:-}
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - LITELLM_KEY=${LITELLM_KEY:-}
+    # v0.181.368: "docker ps" shows the router as unhealthy when it no longer answers. Docker
+    # does not restart an unhealthy container by itself: docker restart foundry-router
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:11435/health', timeout=8).read()"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
     # The container needs LAN access to your Ollama instances and Meridian;
     # default bridge networking is fine as long as those are reachable by IP
     # or resolvable hostname from inside the container.

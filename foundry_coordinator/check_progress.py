@@ -9,32 +9,51 @@ the task note and the coordinator heartbeat (the control center's activity graph
 
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 from typing import Callable, Optional
 
 _lock = threading.Lock()
+# (key, run) inside a background job: what a job of an earlier head still reports goes to its
+# own run, never to the one that took its place
+_mine: contextvars.ContextVar = contextvars.ContextVar("check_run", default=None)
 _runs: dict[tuple, dict] = {}            # (project, task) -> {"kind", "head", "checks": {name: row}}
 
 _ORDER = ("FAIL", "UNKNOWN", "PASS")
 
 
-def reset(project: str, task: str, kind: str = "", head: str = "") -> None:
+def reset(project: str, task: str, kind: str = "", head: str = "") -> dict:
     with _lock:
-        _runs[(project, task)] = {"kind": kind, "head": head, "start": time.time(),
-                                   "checks": {}}
+        run = _runs[(project, task)] = {"kind": kind, "head": head, "start": time.time(),
+                                        "checks": {}}
+    return run
+
+
+def inside(project: str, task: str, run: dict, fn: Callable[[], list]) -> list:
+    """`fn` as the job that `run` (from reset) was made for."""
+    _mine.set(((project, task), run))
+    try:
+        return fn()
+    finally:
+        _mine.set(None)
+
+
+def _run(project: str, task: str) -> Optional[dict]:
+    mine = _mine.get()
+    return mine[1] if mine and mine[0] == (project, task) else _runs.get((project, task))
 
 
 def start(project: str, task: str, name: str) -> None:
     with _lock:
-        run = _runs.setdefault((project, task), {"kind": "", "head": "", "start": time.time(),
-                                                 "checks": {}})
+        run = _run(project, task) or _runs.setdefault(
+            (project, task), {"kind": "", "head": "", "start": time.time(), "checks": {}})
         run["checks"][name] = {"state": "running", "start": time.time(), "end": None}
 
 
 def finish(project: str, task: str, name: str, result: str) -> None:
     with _lock:
-        row = ((_runs.get((project, task)) or {}).get("checks") or {}).get(name)
+        row = ((_run(project, task) or {}).get("checks") or {}).get(name)
         if row is not None:
             row.update(state=result or "done", end=time.time())
 
@@ -43,7 +62,7 @@ def counts(project: str, task: str, name: str, row: dict) -> None:
     """Live test counts of a running check ({done, total, pass, fail}, see
     live_tests.Counts.row), for the control center's progress bar."""
     with _lock:
-        r = ((_runs.get((project, task)) or {}).get("checks") or {}).get(name)
+        r = ((_run(project, task) or {}).get("checks") or {}).get(name)
         if r is not None:
             r["counts"] = {k: row.get(k) for k in ("done", "total", "pass", "fail", "estimated",
                                                     "cached")
@@ -73,7 +92,7 @@ def track(project: str, task: str, name: str, fn: Callable[[], list]) -> list:
         raise
     finish(project, task, name, _worst(rows))
     with _lock:
-        r = ((_runs.get((project, task)) or {}).get("checks") or {}).get(name)
+        r = ((_run(project, task) or {}).get("checks") or {}).get(name)
         if r is not None:
             r["rows"] = list(rows or [])
     return rows

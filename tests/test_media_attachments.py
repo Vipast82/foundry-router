@@ -140,7 +140,8 @@ class _Svc:
         from types import SimpleNamespace
         self.config_store = SimpleNamespace(config=SimpleNamespace(
             media=SimpleNamespace(attachments_upload_url=url,
-                                  attachments_fetch_hosts=list(hosts)),
+                                  attachments_fetch_hosts=list(hosts),
+                                  public_base_url="http://foundry:11435"),
             mcp_servers=[]))
 
 

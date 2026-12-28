@@ -14,8 +14,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         procps docker-cli tini \
     && rm -rf /var/lib/apt/lists/*
 COPY install/workstation.sh install/pins.env /opt/foundry-install/
-# the packages, the `foundry` user and every tool, at install/pins.env's pins (no router needed)
-RUN bash /opt/foundry-install/workstation.sh --tools-only \
+# the provisioner (foundry-client provision: the standard library and foundry_platform) and its manifest: the
+# tools come from install/components.toml (v0.181.300); workstation.sh --tools-only runs it from
+# /opt/foundry-install/src with the system Python
+COPY foundry_router/__init__.py /opt/foundry-install/src/foundry_router/__init__.py
+COPY foundry_client/__init__.py foundry_client/__main__.py /opt/foundry-install/src/foundry_client/
+COPY foundry_client/provision /opt/foundry-install/src/foundry_client/provision
+COPY foundry_platform /opt/foundry-install/src/foundry_platform
+COPY install/components.toml install/pins.env /opt/foundry-install/src/install/
+# the packages, the `foundry` user and every tool (both coding clients: an image serves any
+# project), at the manifest's pins (no router needed)
+RUN bash /opt/foundry-install/workstation.sh --tools-only --components default,+kilo,+opencode \
     && kilo --version && opencode --version && pwsh -NoLogo -NoProfile -Command 'exit 0'
 COPY install/junction/junction-entrypoint.sh /opt/foundry-install/junction-entrypoint.sh
 RUN chmod 755 /opt/foundry-install/junction-entrypoint.sh

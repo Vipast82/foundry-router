@@ -363,7 +363,7 @@ The Cloud v2 entries API lists keys without values: `GET
 filter to page through `trace_` keys. Fetch each value with `GET
 .../entries/{entry_id}` (scope `universe-datastores.objects:read`). Follow the
 returned resource paths and actual scope representation; do not assume every
-entry ID is just the key. Use `roblox-cloud` for least-privilege API keys and
+entry ID is just the key. Use `roblox-open-cloud` (`open-cloud.md`) for least-privilege API keys and
 request handling. Compute time-to-step distributions, inspect early leavers, and
 segment by build and population at join to test empty-server bounce hypotheses.
 Capped/completed traces do not establish total session duration. Missing saves

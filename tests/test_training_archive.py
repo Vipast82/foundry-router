@@ -38,6 +38,14 @@ def _fill(svc, tmp_path, n=5):
     media = tmp_path / "data" / "training" / "capture-media"
     media.mkdir(parents=True, exist_ok=True)
     (media / "abc.png").write_bytes(b"png")
+    _init(svc)
+
+
+def _init(svc):
+    """v0.181.297: copies go only to an initialised archive (.foundry-archive.json)."""
+    d = ta.destination(svc)
+    if d is not None and not d.check():
+        assert ta.init(svc)["ok"]
 
 
 def test_off_without_a_folder(tmp_path):
@@ -104,6 +112,10 @@ def test_a_missing_or_full_folder_is_reported_and_nothing_is_lost(tmp_path, monk
     arc = tmp_path / "share"
     arc.mkdir()
     cfg.archive_dir = str(arc)
+    out = ta.run(svc)                                                 # v0.181.297: not initialised
+    assert out["ok"] is False and "not initialised" in out["errors"][0]
+    assert list(arc.iterdir()) == []                                  # nothing was written there
+    _init(svc)
     assert ta.run(svc)["ok"]
     before = (arc / "capture" / "capture.sqlite").read_bytes()
     monkeypatch.setattr(ta.Folder, "free", lambda self: 10)           # the share is full
@@ -145,8 +157,9 @@ def test_the_container_has_an_archive_mount():
 class FakeSmb:
     """smbclient's calls, on a local folder: \\\\server\\share\\... -> <root>/share/..."""
 
-    def __init__(self, root, deny=False):
+    def __init__(self, root, deny=False, samba=False):
         self.root, self.deny, self.sessions = root, deny, []
+        self.samba = samba          # Samba on a POSIX dataset: no replacing an existing file
 
     def _local(self, p):
         parts = [x for x in p.strip("\\").split("\\") if x]
@@ -168,9 +181,21 @@ class FakeSmb:
 
     def replace(self, a, b):
         import os as _os
+        if self.samba and self._local(b).exists():
+            raise OSError("[Error 0] [NtStatus 0xc0000022] Unknown NtStatus error returned "
+                          "'STATUS_ACCESS_DENIED': '" + b + "'")
         _os.replace(self._local(a), self._local(b))
 
+    def rename(self, a, b):
+        """smbclient.rename: refuses an existing target."""
+        import os as _os
+        if self._local(b).exists():
+            raise FileExistsError("STATUS_OBJECT_NAME_COLLISION: '" + b + "'")
+        _os.rename(self._local(a), self._local(b))
+
     def remove(self, p):
+        if getattr(self, "deny_remove", False):
+            raise OSError("[NtStatus 0xc0000022] STATUS_ACCESS_DENIED: '" + p + "'")
         self._local(p).unlink()
 
     def stat(self, p):
@@ -202,7 +227,7 @@ def test_an_smb_share_gets_the_same_copy_with_nothing_mounted(tmp_path, monkeypa
     t = ta.test(svc)
     assert t["ok"] and t["free_bytes"] == 50 * 1024 ** 3 and fake.sessions[-1] == ("192.168.0.206", "foundry", "pw")
     base = tmp_path / "nas" / "finetuning" / "foundry" / "archive"
-    assert list(base.iterdir()) == []                                 # the test file was removed
+    assert [p.name for p in base.iterdir()] == [".foundry-archive.json"]   # the test file was removed
     out = ta.run(svc)
     assert out["ok"], out["errors"]
     assert out["datasets"]["files"] == 2 and out["capture"]["media_files"] == 1
@@ -261,3 +286,74 @@ def test_smb_settings_route_and_page():
     import smbclient                                                 # the library is installed
     assert hasattr(smbclient, "register_session") and hasattr(smbclient, "stat_volume")
 
+
+
+def test_a_samba_share_that_refuses_replacing_a_file_still_gets_the_new_copy(tmp_path, monkeypatch):
+    """v0.181.280: TrueNAS Samba on a POSIX dataset refused renaming the finished .part over
+    the old copy (STATUS_ACCESS_DENIED), so the archive stayed at 2026-11-16 for weeks."""
+    svc, cfg, fake = _smb_svc(tmp_path, monkeypatch)
+    _fill(svc, tmp_path)
+    assert ta.run(svc)["ok"]
+    fake.samba = True
+    base = tmp_path / "nas" / "finetuning" / "foundry" / "archive"
+    body = json.dumps({"request": {"messages": [{"role": "user", "content": "y" * 900}]}})
+    svc.capture.store.insert({"record_uid": "u-new", "ts": time.time(), "kind": "backend_call",
+                              "project_id": "p", "body": body, "bytes": len(body), "truncated": 0,
+                              "redaction": "{}", "purpose": "agent_turn"})
+    ds = tmp_path / "data" / "training" / "datasets" / "p" / "all-sessions" / "train.jsonl"
+    ds.write_text('{"messages": []}\n{"messages": [{"role": "user", "content": "new"}]}\n')
+    out = ta.run(svc)
+    assert out["ok"], out["errors"]
+    assert not list(base.rglob("*.part"))                 # every copy renamed into place
+    copy = sqlite3.connect(base / "capture" / "capture.sqlite")
+    assert copy.execute("SELECT COUNT(*) FROM capture_records").fetchone()[0] == 6   # the new copy
+    copy.close()
+    # v0.181.297: a dataset file is never overwritten; the changed one goes beside it
+    first = (base / "datasets" / "p" / "all-sessions" / "train.jsonl").read_text()
+    assert first != ds.read_text()
+    beside = sorted((base / "datasets" / "p" / "all-sessions").glob("train.*.jsonl"))
+    assert len(beside) == 1 and beside[0].read_text() == ds.read_text()
+    fake.samba, fake.deny_remove = True, True             # a real denial is still reported
+    ds.write_text("changed again\n")
+    assert ta.run(svc)["ok"] is False
+
+
+def test_the_capture_copy_finishes_while_capture_keeps_writing(tmp_path):
+    """v0.181.281: in steps of 4096 pages the copy restarted on every write by capture and
+    the 3.8 GB store stayed at 2%; one step is one consistent snapshot."""
+    import threading
+    db = tmp_path / "busy.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, body BLOB)")
+    con.executemany("INSERT INTO t (body) VALUES (?)", [(b"x" * 4000,) for _ in range(6000)])
+    con.commit()
+    con.close()
+    stop = threading.Event()
+
+    def writer():
+        w = sqlite3.connect(db, timeout=30)
+        while not stop.is_set():
+            w.execute("INSERT INTO t (body) VALUES (?)", (b"y" * 4000,))
+            w.commit()
+            time.sleep(0.002)
+        w.close()
+    th = threading.Thread(target=writer)
+    th.start()
+    seen = []
+    try:
+        t0 = time.time()
+        ta._backup_to(SimpleNamespace(path=db), tmp_path / "copy.sqlite",
+                      lambda done, total: seen.append((done, total)))
+        took = time.time() - t0
+    finally:
+        stop.set()
+        th.join()
+    copy = sqlite3.connect(tmp_path / "copy.sqlite")
+    assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert copy.execute("SELECT COUNT(*) FROM t").fetchone()[0] >= 6000
+    copy.close()
+    assert took < 30 and seen[-1][0] == seen[-1][1]          # done, and reported as done
+    # one pass: the old 4096-page steps restarted on every write (92 steps for 6 of data
+    # here; a 3.8 GB store under live capture never got through)
+    assert len(seen) <= 3, seen

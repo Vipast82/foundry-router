@@ -23,7 +23,7 @@ def svc_with(tmp_path, weights=None):
     cfg = type("C", (), {"bench": type("B", (), {
         "suite_weights": dict(weights or {})})()})()
     db = Database(tmp_path / "p.sqlite")
-    return type("S", (), {"db": db,
+    return type("S", (), {"db": db, "capture": type("Cap", (), {"data_dir": str(tmp_path)})(),
                           "config_store": type("CS", (), {"config": cfg})()})()
 
 

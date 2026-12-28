@@ -6,8 +6,11 @@
 
 Reads (none of these is a secret):
     FOUNDRY_URL               http://192.168.0.112:11435, or https://...:11436 with the HTTPS
-                              listener (then FOUNDRY_TLS_FINGERPRINT is required)
-    FOUNDRY_TLS_FINGERPRINT   the router certificate's SHA-256 (Setup → Secrets), pinned
+                              listener (then with FOUNDRY_TLS_FINGERPRINT), or the router's DNS
+                              name with a normally trusted certificate
+    FOUNDRY_TLS_FINGERPRINT   the router certificate's SHA-256 (Setup → Secrets), pinned. Empty
+                              with https: the certificate must pass the normal check (chain,
+                              name, dates), else nothing is sent
     FOUNDRY_PROJECT           the game, e.g. animaluprising
     FOUNDRY_SLOT              this slot's id, e.g. slot-1
     FOUNDRY_SLOT_KEY_FILE     the slot's own client key (secrets scope), a mounted file
@@ -42,6 +45,9 @@ import urllib.parse
 
 MANIFEST = ".slot-secrets.json"
 UA = "foundry-slot-secrets/1"
+# the slot host's own CA list, mounted by proxmox/docker-compose.yml: a private CA the host
+# trusts counts here too
+HOST_CA = "/run/host-certs/ca-certificates.crt"
 
 
 def log(msg: str) -> None:
@@ -139,9 +145,14 @@ def fetch(url: str, key: str, project: str, slot: str, etag: str, fingerprint: s
     q = urllib.parse.urlencode({"project": project, "slot": slot})
     path = (u.path or "") + "/v1/foundry/secrets/bundle?" + q
     if u.scheme == "https":
-        if not fingerprint:
-            raise ValueError("an https FOUNDRY_URL needs FOUNDRY_TLS_FINGERPRINT (Setup → Secrets)")
-        conn = PinnedHTTPS(u.hostname, u.port or 443, fingerprint, timeout)
+        if fingerprint:
+            conn = PinnedHTTPS(u.hostname, u.port or 443, fingerprint, timeout)
+        else:                                    # the normal check, before the key is sent
+            ctx = ssl.create_default_context()
+            if os.path.isfile(HOST_CA):
+                ctx.load_verify_locations(cafile=HOST_CA)
+            conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout,
+                                               context=ctx)
     elif u.scheme == "http":
         conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
     else:

@@ -2,8 +2,9 @@
 export/import, and non-secret diagnostic bundles.
 
 History    every saved config.yaml state is a version (raw YAML, so ${VAR}
-           references stay as written), with the top-level sections it
-           changed. Restoring a version is itself a save (so it can be undone)
+           references stay as written; literal secrets are <redacted>, and a
+           restore takes them from the current config), with the top-level
+           sections it changed. Restoring a version is itself a save (so it can be undone)
            and applies what can change live; the rest is listed as "restart
            to apply".
 Snapshots  personas, pause switches, tool and model overrides aren't in
@@ -28,7 +29,6 @@ import os
 import platform
 import re
 import sys
-import time
 import zipfile
 from typing import Any, Optional
 
@@ -39,11 +39,24 @@ from .db import utcnow
 log = logging.getLogger(__name__)
 
 REDACTED = "<redacted>"
-_SECRET_KEY_RE = re.compile(r"(^|_)(api_?key|key|token|secret|password|passwd|credentials?)$", re.I)
+# webhook_url: who knows an ntfy topic's or a chat hook's address may use it
+_SECRET_KEY_RE = re.compile(r"(^|_)(api_?key|key|token|secret|password|passwd|credentials?|"
+                            r"webhook_url)$", re.I)
 _ENV_REF_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
 _SECRET_ENV_RE = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD)", re.I)
 _BEARER_RE = re.compile(r"(?i)(bearer\s+|x-api-key[\"':=\s]+)([A-Za-z0-9._\-]{8,})")
 _KEYLIKE_RE = re.compile(r"\b(sk-[A-Za-z0-9_\-]{12,}|sk-ant-[A-Za-z0-9_\-]{12,})\b")
+# secrets inside an address: user:password@, a token as the user of an http address, ?token=...
+# (a ${VAR} stays)
+_URL_SECRETS = (
+    re.compile(r"(://[^/@\s:\"']*:)(?!\$\{\w+\}@)([^/@\s\"']+)(?=@)"),
+    re.compile(r"(https?://)(?!\$\{\w+\}@)([^/@\s:\"']+)(?=@)", re.I),
+    re.compile(r"([?&](?:[\w.-]*[_.-])?(?:api_?key|auth_?key|key|access_?token|token|secret|"
+               r"password|passwd|auth|sig|signature)=)(?!\$\{)([^&#\s\"']+)", re.I))
+ACCESS_SECTIONS = ("clients", "client_auth", "users_auth")    # a restore never changes these
+# nor these, and neither does an import: whose word counts for an address and for https
+PROXY_KEYS = ("trusted_proxies", "public_url")                # under secrets:
+KEEP_VERSIONS = 500                     # saved config versions kept; older ones go
 
 
 # -- redaction -------------------------------------------------------------------
@@ -60,36 +73,103 @@ def redact(obj: Any) -> Any:
         for k, v in obj.items():
             if is_secret_key(k) and isinstance(v, str) and v and not _ENV_REF_RE.match(v):
                 out[k] = REDACTED
+            elif str(k).lower() == "headers" and isinstance(v, dict):
+                # v0.181.360: an MCP server's headers carry its key under any name
+                out[k] = {h: REDACTED if isinstance(x, str) and x and not _ENV_REF_RE.match(x)
+                          else x for h, x in v.items()}
             else:
                 out[k] = redact(v)
         return out
     if isinstance(obj, list):
         return [redact(v) for v in obj]
+    if isinstance(obj, str) and "://" in obj:
+        for rx in _URL_SECRETS:
+            obj = rx.sub(lambda m: m.group(1) + REDACTED, obj)
     return obj
 
 
-def merge_redacted(new: Any, current: Any) -> Any:
+# what a secret of an entry is sent to
+_ADDRESSES = ("url", "endpoint", "embed_url", "management_url", "webhook_url", "archive_smb_server")
+
+
+def _default(path: str, key: str) -> str:
+    """The address the router uses for an entry of the configuration that names none."""
+    from .config import AppConfig
+    cls: Any = AppConfig
+    for part in re.sub(r"\[[^\]]*\]", "", path).split(".") if path else ():
+        f = getattr(cls, "model_fields", {}).get(part)
+        cls = f.annotation if f else None
+        while cls is not None and not hasattr(cls, "model_fields"):     # list[X], Optional[X]
+            cls = next(iter(getattr(cls, "__args__", ())), None)
+    f = getattr(cls, "model_fields", {}).get(key)
+    return f.default if f is not None and isinstance(f.default, str) else ""
+
+
+def _other_address(new: dict, cur: dict, path: str) -> bool:
+    for k in _ADDRESSES:
+        if k not in new and k not in cur:
+            continue
+        a, c = (str(d[k] or "") if k in d else _default(path, k) for d in (new, cur))
+        if a != REDACTED and a.rstrip("/") not in (c.rstrip("/"), str(redact(c)).rstrip("/")):
+            return True
+    return False
+
+
+def places_kept(new: Any, current: Any) -> Any:
+    """`new`, a config from before v0.181.407 with one masked address for alerts, with the places
+    of now: that address cannot be read from it, and nothing of now would match it."""
+    a, c = ((d.get("alerts") if isinstance(d, dict) else None) or {} for d in (new, current))
+    if not (isinstance(a, dict) and isinstance(c, dict) and c.get("ways") and not a.get("ways")
+            and REDACTED in str(a.get("webhook_url") or "")):
+        return new
+    from .config import _OLD_ALERT_KEYS
+    return {**new, "alerts": {**{k: v for k, v in a.items() if k not in _OLD_ALERT_KEYS},
+                              "ways": copy.deepcopy(c["ways"])}}
+
+
+def merge_redacted(new: Any, current: Any, lost: Optional[list] = None, path: str = "") -> Any:
     """`new` with every <redacted> value replaced by the value at the same
     path in `current` (list items matched by `name` when they have one), or
-    dropped when there is none."""
+    dropped when there is none (its path is added to `lost`). An address with a
+    <redacted> part comes back only when the rest of it is unchanged; an entry of a
+    list whose own `url` cannot come back stays as it is now, or is left out. An entry with
+    another address than now gets none of the secrets: they were for the address of now."""
     if isinstance(new, dict):
         cur = current if isinstance(current, dict) else {}
+        if _other_address(new, cur, path):
+            cur = {}
         out = {}
         for k, v in new.items():
-            if v == REDACTED:
-                if k in cur and cur[k] != REDACTED:
-                    out[k] = cur[k]
+            at = f"{path}.{k}" if path else str(k)
+            if isinstance(v, str) and REDACTED in v:
+                c = cur.get(k)
+                if isinstance(c, str) and REDACTED not in c and v in (REDACTED, redact(c)):
+                    out[k] = c
+                elif lost is not None:
+                    lost.append(at)
                 continue
-            out[k] = merge_redacted(v, cur.get(k))
+            out[k] = merge_redacted(v, cur.get(k), lost, at)
         return out
     if isinstance(new, list):
         cur = current if isinstance(current, list) else []
         by_name = {c.get("name"): c for c in cur if isinstance(c, dict) and c.get("name")}
         out = []
         for i, v in enumerate(new):
+            if isinstance(v, str) and REDACTED in v:
+                same = [c for c in cur if isinstance(c, str) and REDACTED not in c and redact(c) == v]
+                out += same[:1]
+                if not same and lost is not None:
+                    lost.append(f"{path}[{i}]")
+                continue
             match = by_name.get(v.get("name")) if isinstance(v, dict) and v.get("name") else (
                 cur[i] if i < len(cur) else None)
-            out.append(merge_redacted(v, match))
+            name = v.get("name") if isinstance(v, dict) else None
+            got = merge_redacted(v, match, lost, f"{path}[{name or i}]")
+            if isinstance(got, dict) and "url" in v and "url" not in got:
+                if not (isinstance(match, dict) and match.get("url")):
+                    continue
+                got = copy.deepcopy(match)
+            out.append(got)
         return out
     return new
 
@@ -104,11 +184,20 @@ def secret_values(svc) -> set[str]:
             for k, v in o.items():
                 if is_secret_key(k) and isinstance(v, str) and len(v) >= 6:
                     vals.add(v)
+                elif str(k).lower() == "headers" and isinstance(v, dict):    # v0.181.360
+                    for x in v.values():
+                        x = x.split(" ", 1)[-1] if isinstance(x, str) else ""   # "Bearer <key>"
+                        if len(x) >= 12:          # shorter is "application/json", not a key
+                            vals.add(x)
                 else:
                     walk(v)
         elif isinstance(o, list):
             for v in o:
                 walk(v)
+        elif isinstance(o, str) and "://" in o:
+            # shorter ones are words that stand elsewhere too
+            vals.update(m.group(2) for rx in _URL_SECRETS for m in rx.finditer(o)
+                        if len(m.group(2)) >= 8)
     walk(svc.config_store.config.model_dump())
     for k, v in os.environ.items():
         if _SECRET_ENV_RE.search(k) and v and len(v) >= 6:
@@ -147,32 +236,58 @@ class ConfigHistory:
         self._source: Optional[str] = None
         svc.config_store.on_saved = getattr(svc.config_store, "on_saved", [])
         svc.config_store.on_saved.append(self._saved)
+        self._clean_old()
         self._record_startup()
 
     def _last(self) -> Optional[dict]:
         return self.db.query_one("SELECT * FROM config_versions ORDER BY id DESC LIMIT 1")
 
+    def _clean_old(self) -> None:
+        """Once: the versions that older releases saved hold their secrets in clear."""
+        if self.db.kv_get("config_versions_clean"):
+            return
+        for r in self.db.query("SELECT id, yaml FROM config_versions"):
+            try:
+                text = _dump(redact(yaml.safe_load(r["yaml"]) or {}))
+            except yaml.YAMLError:
+                continue
+            if text != r["yaml"]:
+                self.db.execute("UPDATE config_versions SET yaml=? WHERE id=?", (text, r["id"]))
+        self.db.kv_set("config_versions_clean", "1")
+
     def _record_startup(self) -> None:
-        raw = self.svc.config_store.raw
-        text = _dump(raw)
+        raw = redact(self.svc.config_store.raw)
         last = self._last()
-        if last is None or last["yaml"] != text:
-            before = yaml.safe_load(last["yaml"]) if last else {}
+        before = redact(yaml.safe_load(last["yaml"]) or {}) if last else {}
+        if last is None or before != raw:
             src = "startup" if last is None else "changed outside Foundry (file edited)"
+            self._found = (before, raw) if last is not None else None
             notes = getattr(self.svc.config_store, "migration_notes", None)
             if notes:
                 src += " · " + "; ".join(notes)
-            self._insert(src, changed_sections(before or {}, raw), text)
+            self._insert(src, changed_sections(before, raw), raw)
 
-    def _insert(self, source: str, sections: list, text: str) -> int:
-        return self.db.execute("INSERT INTO config_versions (ts, source, sections, yaml) "
-                               "VALUES (?,?,?,?)", (utcnow(), source, json.dumps(sections), text))
+    def tell_connections(self) -> None:
+        """A connection that was changed in the file itself is told like any other."""
+        found, self._found = getattr(self, "_found", None), None
+        if found:
+            from .connections import tell
+            tell(self.svc, *found, who="in the config file, not on a page")
+
+    def _insert(self, source: str, sections: list, raw: dict) -> int:
+        """A version holds no secret, only that one was set (restore() takes it from the config)."""
+        vid = self.db.execute("INSERT INTO config_versions (ts, source, sections, yaml) "
+                              "VALUES (?,?,?,?)", (utcnow(), source, json.dumps(sections),
+                                                   _dump(redact(raw))))
+        self.db.execute("DELETE FROM config_versions WHERE id <= (SELECT id FROM config_versions "
+                        "ORDER BY id DESC LIMIT 1 OFFSET ?)", (KEEP_VERSIONS,))
+        return vid
 
     def _saved(self, before: dict, after: dict) -> None:
         secs = changed_sections(before, after)
         if not secs:
             return
-        self._insert(self._source or "save", secs, _dump(after))
+        self._insert(self._source or "save", secs, after)
 
     def versions(self, limit: int = 50) -> list[dict]:
         rows = self.db.query("SELECT id, ts, source, sections FROM config_versions "
@@ -199,8 +314,23 @@ class ConfigHistory:
         row = self.get(vid)
         if row is None:
             raise KeyError(vid)
-        target = yaml.safe_load(row["yaml"]) or {}
-        return await apply_raw(self.svc, target, source=f"restore of version {vid}")
+        lost: list = []
+        now = self.svc.config_store.raw
+        target = merge_redacted(places_kept(redact(yaml.safe_load(row["yaml"]) or {}), now), now, lost)
+        kept = []                       # who may sign in stays as it is: a revoked key stays revoked
+        for k in ACCESS_SECTIONS:
+            if (target.get(k) or None) != (now.get(k) or None):
+                kept.append(k)
+            target.pop(k, None)
+            if k in now:
+                target[k] = copy.deepcopy(now[k])
+        lost = [p for p in lost if not p.startswith(ACCESS_SECTIONS)]
+        out = await apply_raw(self.svc, target, source=f"restore of version {vid}")
+        if kept:
+            out["access_kept"] = kept + out.get("access_kept", [])
+        if lost:                        # not in the config any more: to be entered again
+            out["secrets_missing"] = lost
+        return out
 
 
 async def apply_raw(svc, new_raw: dict, source: str) -> dict:
@@ -212,23 +342,67 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
     hist: Optional[ConfigHistory] = getattr(svc, "config_history", None)
     if hist:
         hist._source = source
+    # v0.181.357 (R1): a restore or an import never changes the release source (it decides what
+    # code every machine runs): the current releases: section is kept; change it on the card
+    kept = None
+    if (new_raw.get("releases") or None) != (before.get("releases") or None):
+        kept = ("releases: kept as it is (a restore or an import never changes the release "
+                "source; change it on Fleet → Setup → Releases)")
+    here = before.get("secrets") if isinstance(before.get("secrets"), dict) else {}
+    there = new_raw.get("secrets") if isinstance(new_raw.get("secrets"), dict) else {}
+    access_kept = [f"secrets.{k}" for k in PROXY_KEYS
+                   if (there.get(k) or None) != (here.get(k) or None)]
+    # v0.181.382: nor the Owner door's switch and its goals. They are changed in
+    # the drawer, by an admin who is asked; an older version must not open the door again.
+    door_kept = (new_raw.get("owner_tools") or None) != (before.get("owner_tools") or None)
     try:
         def mutate(raw):
             raw.clear()
             raw.update(copy.deepcopy(new_raw))
+            if access_kept:
+                sec = {k: v for k, v in there.items() if k not in PROXY_KEYS}
+                sec.update({k: copy.deepcopy(here[k]) for k in PROXY_KEYS if k in here})
+                raw["secrets"] = sec
+            if before.get("releases") is not None:
+                raw["releases"] = copy.deepcopy(before["releases"])
+            else:
+                raw.pop("releases", None)
+            if before.get("owner_tools") is not None:
+                raw["owner_tools"] = copy.deepcopy(before["owner_tools"])
+            else:
+                raw.pop("owner_tools", None)
         store.save(mutate)
     finally:
         if hist:
             hist._source = None
     secs = changed_sections(before, store.raw)
+    try:
+        # v0.181.357 (R1): kept above, so this logs only what changed some other way
+        from . import release_source as _rs
+        from .releases import note_change
+        note_change(svc, _rs.selected(old_cfg), _rs.selected(store.config), source)
+    except Exception:                                            # noqa: BLE001
+        log.exception("noting a release source change")
     applied, restart = await apply_live(svc, old_cfg, store.config, secs)
-    return {"sections": secs, "applied": applied, "restart_needed": restart}
+    out = {"sections": secs, "applied": applied, "restart_needed": restart}
+    if kept:
+        out["releases_kept"] = kept
+    if door_kept:
+        out["owner_tools_kept"] = ("owner_tools: kept as it is (a restore or an import never "
+                                   "changes the Owner door; change it on Automation → Chat → "
+                                   "Owner)")
+    if access_kept:
+        out["access_kept"] = access_kept
+    return out
 
 
 # Sections every component reads live from config_store.config (no action needed).
 _LIVE = {"budgets", "media", "health", "subscription_usage", "clients", "client_auth",
-         "persona_profiles", "data_retention", "config_version", "turn_assist",
-         "training_capture", "perf", "operator_chat", "helper_policy"}
+         "persona_profiles", "data_retention", "storage", "config_version", "turn_assist",
+         "training_capture", "perf", "operator_chat", "helper_policy",
+         "releases",               # v0.181.357 (R1): release_source.py reads it per call
+         "updates",                # v0.181.404: self_update.py reads it every 15 seconds
+         "owner_tools"}            # v0.181.382: owner_door.py reads it at every request
 _RESTART = {"server", "mcp_servers", "agents", "mcp_aggregator", "logging", "registry",
             "tool_sync", "semantic_cache"}
 
@@ -383,9 +557,12 @@ async def import_bundle(svc, bundle: dict, sections: list, persona_mode: str = "
     report: dict = {"snapshot": snapshot(svc, "before import")}
     if "config" in sections and isinstance(bundle.get("config"), dict):
         from .config import migrate_raw
-        new_raw, notes = migrate_raw(merge_redacted(copy.deepcopy(bundle["config"]),
-                                                    svc.config_store.raw))
+        lost: list = []
+        new_raw, notes = migrate_raw(merge_redacted(
+            places_kept(copy.deepcopy(bundle["config"]), svc.config_store.raw), svc.config_store.raw, lost))
         report["config"] = await apply_raw(svc, new_raw, source="import")
+        if lost:                        # masked in the bundle and not known here
+            report["config"]["secrets_missing"] = lost
         if notes:
             report["config"]["migrated"] = notes
     report.update(import_state(svc, bundle, sections, persona_mode))

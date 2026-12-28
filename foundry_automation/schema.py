@@ -23,6 +23,7 @@ A field:
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
@@ -46,6 +47,10 @@ KNOWN_LANES = ("failure_triage", "incremental_review", "test_design", "proposer"
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SECRETY_KEY = re.compile(r"(api_?key|token|secret|password|passwd)$", re.I)
+# v0.181.333: keys that hold the NAME of a secret on Access → Secrets, never its value (the
+# Git hosting card's deploy key and mirror token); only a secret's name passes there
+SECRET_NAME_KEYS = frozenset({"repo_key_secret", "mirror_key_secret"})
+SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}\Z")
 SECRETY_VAL = re.compile(r"^(sk-[A-Za-z0-9_-]{12,}|[A-Fa-f0-9]{40,}|ghp_[A-Za-z0-9]{20,}|"
                          r"eyJ[A-Za-z0-9_-]{20,}\.)")
 
@@ -64,7 +69,25 @@ class SettingsError(ValueError):
 LIFECYCLE_DEFAULTS = {"enabled": False, "evidence": True, "obligations": True, "recovery": True,
                       "readiness": True, "readiness_retry_seconds": 120,
                       "recover_max_parts": 400, "recover_max_seconds": 20,
-                      "prompt_cap": 6000}
+                      "prompt_cap": 6000,
+                      # v0.181.295: read by evidence.py since 0.147.0 but refused by this
+                      # strict table, so it could never be set
+                      "runtime_bind_window_s": 1800}
+_LC_DESC = {
+    "enabled": "The sprint lifecycle: evidence ledger, obligations, decisions, recovery and "
+               "readiness checks. Off = none of the parts below run.",
+    "evidence": "Keep the evidence ledger (each check's result bound to the revision it ran on).",
+    "obligations": "Track what a sprint still owes (checks, reviews, approvals) before it may close.",
+    "recovery": "Recover evidence from earlier sessions and build repair assignments from it.",
+    "readiness": "Check that the environment and tools are ready before a session starts.",
+    "readiness_retry_seconds": "Seconds before a sprint blocked on readiness is checked again.",
+    "recover_max_parts": "Most transcript parts one recovery scan reads.",
+    "recover_max_seconds": "Most seconds one recovery scan may take.",
+    "prompt_cap": "Most characters of lifecycle text (assignment, evidence) one prompt carries.",
+    "runtime_bind_window_s": "Seconds within which a Studio check with no runtime fingerprint "
+                             "may borrow the fingerprint of the same session's verifyLive pass "
+                             "(same dependencies, no failed verifyLive between). 0 = off.",
+}
 
 # [lead_manager] (v0.123): the last automated recovery tier (lead.py). Off by
 # default; disabled means the engine behaves exactly as without it.
@@ -141,6 +164,7 @@ LEAD_BROADER_SELECT_MODES = ("affected", "all")
 FAST_LANE_DEFAULTS = {
     "enabled": False,
     "tasks": [],                              # explicit task ids (no globs)
+    # v0.181.304: the Roblox kit's runner (an AU-adapter profile keeps the AU path, profile.py)
     "gate_module": "foundry_coordinator.projects.animaluprising.studio_gate",
     "gate_timeout_minutes": 45,               # a run still going after this = red gate
     "max_red_gates_before_handoff": 2,        # local-primary tasks then auto-request frontier_primary
@@ -161,7 +185,7 @@ FAST_LANE_DEFAULTS = {
     # the runner's capture files: still must be committed (the post-PASS capture commit),
     # but re-rendering or committing one that was dirty at run start is not "touching a
     # pre-existing change"
-    "runner_captures": ["docs/evidence/UI-v3/{task}/**"],
+    "runner_captures": ["docs/evidence/UI-v3/{task}/**"],   # a kit game: profile.py
 }
 
 # [studio_calls] (2026-10-27, reports/STUDIO_GATE_SCRIPTED_PLAN.md): the Studio half of a
@@ -216,6 +240,7 @@ HELPER_MODES = ("on_demand", "proactive")
 SCOPE_DEFAULTS = ("deny", "approve")
 BUDGET_MODES = ("normal", "save_claude", "save_all")
 PLAN_CHECK_MODES = ("warn", "block", "off")
+CHECKS_FIRST_MODES = ("off", "trial", "on")
 DEFAULT_SCOPE_RULES = [
     {"name": "gate_runner_boot_and_mounted_rows", "path": "tests/GateRunner.lua",
      "blocks": ["EXPECTED_BOOT", "MOUNTED_TESTS"]},
@@ -313,6 +338,63 @@ AUTOMATION_DEFAULTS: dict = {
     "kilo_restart_drain_minutes": 60,
     # modelwatch.py: which model serves the sprints, and the pause when the paid ones are out
     "served_model_alert": True,
+    # quality.py: per ended session the model that served it and its tokens; per review finding
+    # what became of it (Automation -> Quality). Off for a game that does not say so
+    "quality_records": False,
+    # second_look.py: an approved review whose sprint lowered what a test expects is judged once
+    # more, by a persona that is neither an author nor the Lead ("" = the deep reviewer's or the
+    # reviewer's)
+    "second_look": False,
+    "second_look_persona": "",
+    # review_rule.py: only product, scope and test findings send a sprint back; a share of the
+    # approvals gets a blind second review (0 = none; "" = the project's own reviewer)
+    "review_product_only": False,
+    "blind_review_percent": 0,
+    "blind_review_persona": "",
+    # replayset.py: past reviews with a known fault, asked again to compare two personas or two
+    # sets of rules before one is changed; nothing starts by itself
+    "replay_set": False,
+    "replay_cases": 30,
+    "replay_runs": 3,
+    # broken_lines.py: lines of a finished sprint broken on purpose in a scratch copy, to see whether
+    # a fast test notices (0 = off)
+    "broken_lines": 0,
+    # picture_labels.py: past judged pictures the owner labels, to learn how often the picture
+    # reviewer is right (0 = off)
+    "picture_labels": 0,
+    # the sessions read docs/rules/short/ where it has a file of the rules (the kit has one)
+    "short_rules": False,
+    # sizing.py: a sprint planned above this many source lines is split before its first session
+    # (0 = off; "" = the project's deep reviewer, else its reviewer)
+    "split_sprints_above": 0,
+    "split_sprints_persona": "",
+    # walk.py: a model plays the game at HEAD as a new player, every N finished sprints, before a
+    # milestone sprint and on request; its step list is on the router only (Player walk tab)
+    # pictures.py: a picture review that ends: the list first, two fix rounds, then the owner
+    "picture_review_ends": False,
+    # checks_first.py: a sprint's checks are written, read by someone else and recorded before
+    # its build. trial = every second sprint that could take part. "" = the project's reviewer
+    "checks_first": "off",
+    "checks_first_persona": "",
+    # for a project whose adapter does not know its own checks: which files are a sprint's checks
+    # ({task} / {task_} = the sprint's id), and the command that runs them (it must fail before
+    # the build)
+    "checks_first_files": [],
+    "checks_first_command": [],
+    # progress_limits.py: a sprint goes on while it moves; standing still, or at this many building
+    # sessions (0 = no ceiling), it asks the owner
+    "progress_limits": False,
+    "progress_ceiling_sessions": 60,
+    # gate_faults.py: a Studio sync fault is repaired and the gate asked again; red rows run once
+    # more, unchanged; a row that flips gets a label and an owner
+    "gate_faults": False,
+    "player_walk": False,
+    "player_walk_every": 25,
+    "player_walk_milestones": [],
+    "player_walk_reset": "",
+    "player_walk_minutes": 90,
+    "player_walk_persona": "",
+    "player_walk_reader": "",
     "pause_when_paid_models_out": False,
     # pushjob.py, tracks/pins.py, plancheck.py: the repository
     "push_chunk_mb": 1500,
@@ -321,6 +403,20 @@ AUTOMATION_DEFAULTS: dict = {
     # slotkeep.py: the slots' copies, disks and versions
     "slot_keep_fresh_hours": 4,
     "slot_disk_alert_pct": 80,
+    # v0.181.378 (slot_clean.py): an idle slot's old files, branches and history
+    "slot_cleanup": True,
+    "slot_history_days": 21,
+    # v0.181.389: the clean-up leaves finished sprints' evidence files out of a slot's checkout
+    "slot_cleanup_evidence": False,
+    # v0.181.388 (slot-checkout): tool sources the owner allows on the slots
+    "slot_tool_sources": [],
+    # v0.181.379 (full_copy.py): the machine with the whole history has git read it again
+    "full_copy_check_days": 7,
+    # v0.181.414 (tracks/folders.py): the folders of finished sprints that stayed; ships off
+    "clean_sprint_folders": False,
+    # v0.181.355 (slot upgrade): an idle Windows slot whose scripts are behind runs its
+    # installer's -Repair itself (foundry-slot upgrade); ships off
+    "slot_auto_upgrade": False,
     # slotfill.py: a free slot starts ready work by itself (both switches ship off)
     "slot_auto_fill": False,
     "slot_auto_fill_minutes": 5,
@@ -372,6 +468,13 @@ AUTOMATION_DEFAULTS: dict = {
     "opencode_mcp_blender": False,
     "opencode_mcp_studio": False,
     "opencode_mcp_foundry_media": False,
+    # v0.181.298: the OpenCode server port the coordinator connects to when the project's
+    # [client] / [clients.*] url is empty (Kilo uses 4096). v0.181.303: 0 (the default) = the
+    # Foundry Client's OpenCode server port, which the client passes to the coordinator it
+    # starts (4120 on a new install, outside the 4097..4116 a `kilo daemon` / `kilo console`
+    # with --port 0 scans; 4097 on a setup made before), else this machine's client.toml,
+    # else 4097 (agent_backends.opencode_fallback_port). A project that set a port keeps it.
+    "opencode_port": 0,
     # TURNAROUND_RECIPE_PLAN (D3): reference views drawn from an approved 3D sheet skip the
     # 2D decision only when the plan declares `ref_views` and this is "allow"
     "ref_views_images": "ask",
@@ -381,6 +484,8 @@ AUTOMATION_DEFAULTS: dict = {
     "review_beside_checks": True,
     # Team Lead tracks (2026-10-22): parallel sprints on git worktrees
     "max_agents": 1,
+    # v0.181.395: a sprint that waits for its own Studio run is not counted against max_agents
+    "max_agents_skip_gate_waits": False,
     "studio_idle_minutes": 10,
     "studio_track_max_minutes": 45,
     # 2026-11-13 BOT-1 / TT-1: a studio.lock whose task no longer needs it is kept while the
@@ -396,6 +501,9 @@ AUTOMATION_DEFAULTS: dict = {
     # 2026-10-30: a red merge Studio batch reopens each red sprint on the main checkout as
     # a Lead repair ([lead_manager] on); off = the track only fails (the old behaviour)
     "merge_red_repair": True,
+    # v0.181.373: a finished track is tested together with main before main moves (off = main
+    # moves first and is checked afterwards)
+    "merge_test_first": False,
     # 2026-11-02 Victor: the Studio slots are slow (software rendering, ~36 fps); sprints
     # whose Studio checks measure frames or performance run their Studio work on the
     # workstation (main, or an unbound track whose merge runs the Studio batch)
@@ -431,6 +539,9 @@ AUTOMATION_DEFAULTS: dict = {
     "self_heal_unowned_pause_hours": 12,
     "self_heal_reverify_fixed": True,
     "self_heal_rerun_after_upgrade": True,
+    # v0.181.391 (lead.py retry_after_upgrade, selfheal.holds): what a new release does by
+    # itself to sprints that were stopped under the old one
+    "retry_after_upgrade": True,
 }
 _SCOPE_RULE_KEYS = {"name", "path", "lines", "blocks", "json_paths_in_plan", "reason"}
 
@@ -496,12 +607,25 @@ def automation_table(path: str, raw) -> dict:
                              any(not isinstance(x, str) or not x.strip() for x in v)):
             raise SettingsError(f"{path}: {where} must be a list of non-empty strings", where)
         out[k] = list(v) if isinstance(v, list) else v
+    if out["opencode_port"] > 65535:                    # v0.181.303: a port, 0 = not set
+        raise SettingsError(f"{path}: automation.opencode_port must be 0 or a port number "
+                            f"(1-65535)", "automation.opencode_port")
     if out["helpers"] not in HELPER_MODES:
         raise SettingsError(f"{path}: automation.helpers must be one of {HELPER_MODES}",
                             "automation.helpers")
     if out["plan_check"] not in PLAN_CHECK_MODES:
         raise SettingsError(f"{path}: automation.plan_check must be one of {PLAN_CHECK_MODES}",
                             "automation.plan_check")
+    if out["checks_first"] not in CHECKS_FIRST_MODES:
+        raise SettingsError(f"{path}: automation.checks_first must be one of "
+                            f"{CHECKS_FIRST_MODES}", "automation.checks_first")
+    for pat in out["checks_first_files"]:
+        p = str(pat).replace("\\", "/")
+        if not p.strip() or p.startswith("/") or ":" in p or ".." in p.split("/") \
+                or any(ord(ch) < 32 for ch in p):
+            raise SettingsError(f"{path}: automation.checks_first_files holds paths inside the "
+                                f"checkout (no drive, no leading /, no ..): {pat!r}",
+                                "automation.checks_first_files")
     for line in out["count_pins"]:
         parts = [p.strip() for p in line.split("::")]
         bad = len(parts) not in (3, 4) or not all(parts[:3])
@@ -660,7 +784,11 @@ SLOT_FIELDS = [
      "Community Studio MCP server command in the slot.", None, None),
     ("checkout_timeout_s", "int", 600, "Seconds slot-checkout may take.", None, 30),
     ("au_push_url", "str", "", "Remote slot: the host's bare game mirror the track commit is "
-     "pushed to (empty = ssh://<host>/srv/studio-slot/AnimalUprising.git).", None, None),
+     "pushed to (empty = ssh://<host>/srv/studio-slot/<Game>.git, AnimalUprising for AU). The "
+     "old name of game_push_url; either works.", None, None),
+    ("game_push_url", "str", "", "Remote slot: the host's bare game mirror the track commit is "
+     "pushed to (v0.181.306; set, it wins over au_push_url). Empty = au_push_url, else "
+     "ssh://<host>/srv/studio-slot/<Game>.git.", None, None),
     ("foundry_push_url", "str", "", "Remote slot: the host's Foundry mirror (empty = "
      "ssh://<host>/srv/studio-slot/foundry.git).", None, None),
     ("foundry_host_dir", "str", "", "Remote slot: the host folder mounted at `foundry` (empty "
@@ -677,6 +805,11 @@ SLOT_FIELDS = [
      "(Access → Secrets). Applies when the slot's installer runs again (New code).", None, None),
     ("vnc_port", "int", 6080, "The slot host's port for noVNC. Applies when the slot's installer "
      "runs again.", None, 1),
+    # v0.181.325 (plan 8.2, D30): optional, off by default (the desktop stays open)
+    ("vnc_password", "bool", False, "Require a VNC password on the slot's desktop: noVNC opens "
+     "only with the SLOT_VNC_PASSWORD secret of the slot's project, and with none set the "
+     "desktop stays closed. Off (the default): the desktop asks for the password only when the "
+     "secret is set. Applies when the slot's installer runs again.", None, None),
     ("cpu_limit", "int", 0, "Cores the slot's container may use (0 = automatic: all but 2 with "
      "the GPU in use, else a third of the host's; at least 4). Without a GPU, Studio redraws its view in software on every core it gets, even "
      "when idle. Applied within 5 minutes by the slot host's timer; its renderer threads "
@@ -688,6 +821,16 @@ SLOT_FIELDS = [
     ("desktop_size", "str", "", "The slot desktop's size, e.g. 1920x1080 (empty = 2560x1440). "
      "Smaller means less software drawing; gate screenshots get this size. Applies when the "
      "slot's installer runs again.", None, None),
+    # v0.181.345 (D49 W2): set by a Windows slot's installer at ready, or on Access → Machines
+    ("studio_gate", "bool", False, "Windows slots: Studio gates run here, because the slot's "
+     "installer ran with -StudioUser (a second, non-admin account runs Studio and its Foundry "
+     "Client). Off = the slot holds lanes but gets no Studio work. A Linux slot ignores it.",
+     None, None),
+    # v0.181.347 (D60): set by a Windows slot's installer at ready, or on Access → Machines
+    ("lanes_user", "str", "", "Windows slots: the non-admin Windows account the slot's lanes "
+     "and its gate's pipeline run as (the installer's -LanesUser). The coordinator reaches it "
+     "over ssh at the slot's address; the account in host is for upkeep only. Empty = the slot "
+     "gets no work. A Linux slot ignores it.", None, None),
     # Distributed Foundry phase b (docs/plans/DISTRIBUTED_FOUNDRY_PHASE_B.md) ----------------
     ("lanes", "bool", False, "Lanes on this slot (Distributed Foundry, being built): the slot "
      "runs its own lane agent, Kilo and OpenCode, and the coordinator keeps one ssh tunnel to "
@@ -705,6 +848,14 @@ SLOT_FIELDS = [
      None, 1),
     ("opencode_port", "int", 4097, "The slot's OpenCode server port on the slot host's "
      "127.0.0.1.", None, 1),
+    # v0.181.324 (plan 8.2, D23): written by the router's slot pool, never by hand
+    ("signin_id", "str", "", "Set by the router when Assign to moved the slot to another "
+     "user's project: the slot is signed out and not used until the doctor sees "
+     "signin_owner's Roblox account. Empty = no sign-in needed.", None, None),
+    ("signin_owner", "str", "", "Set by the router: the user whose Roblox account the slot "
+     "must be signed in to while signin_id is set.", None, None),
+    ("roblox_user", "int", 0, "Set by the router: signin_owner's Roblox user id (0 = none "
+     "set yet: the slot waits for it).", None, 0),
     ("os", "enum", "linux", "The slot machine's system: linux (Studio under Vinegar/Wine in a "
      "Docker container; setup-host.sh) or windows (Roblox's own Studio, no Docker; "
      "install/slot.ps1).", None, None),
@@ -741,6 +892,11 @@ def slots_table(path: str, raw) -> dict:
             raise SettingsError(f"{path}: {where}.os: linux or windows", where + ".os")
         if "studio" in s and s["studio"] not in ("container", "native"):
             raise SettingsError(f"{path}: {where}.studio: container or native", where + ".studio")
+        if s.get("lanes_user") and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,19}",
+                                                    str(s["lanes_user"])):
+            # v0.181.347 (D60): a local Windows account name (it goes into an ssh target)
+            raise SettingsError(f"{path}: {where}.lanes_user: a local Windows account name "
+                                "(letters, digits, _ . -; at most 20)", where + ".lanes_user")
         if "vnc_port" in s and not (isinstance(s["vnc_port"], int) and 1 <= s["vnc_port"] <= 65535):
             raise SettingsError(f"{path}: {where}.vnc_port: a port number (1-65535)",
                                 where + ".vnc_port")
@@ -748,6 +904,10 @@ def slots_table(path: str, raw) -> dict:
                 and s.get("os") != "windows":
             raise SettingsError(f"{path}: {where}.container is required for an enabled slot",
                                 where + ".container")
+        if str(s.get("container") or "").strip() and not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", str(s["container"]).strip()):
+            raise SettingsError(f"{path}: {where}.container: a Docker container name (letters, "
+                                "digits, _ . -)", where + ".container")
         key = (str(s.get("host") or ""), str(s.get("container") or ""))
         if key[1] and key in containers:
             raise SettingsError(f"{path}: {where} and slots.{containers[key]} use the same "
@@ -794,7 +954,12 @@ def walk_secrets(d: Any, where: str = "") -> list[str]:
     if isinstance(d, dict):
         for k, v in d.items():
             loc = f"{where}.{k}" if where else str(k)
-            if isinstance(v, str) and SECRETY_KEY.search(str(k)) and v and \
+            if isinstance(v, str) and str(k) in SECRET_NAME_KEYS and \
+                    where.rsplit(".", 1)[-1] == "workspace":
+                if v and not SECRET_NAME_RE.match(v):
+                    bad.append(f"{loc} (the name of a secret on Access → Secrets, e.g. "
+                               "GIT_DEPLOY_KEY, never its value)")
+            elif isinstance(v, str) and SECRETY_KEY.search(str(k)) and v and \
                     not str(k).endswith("_env"):
                 bad.append(f"{loc} (put the value in an environment variable and use {k}_env)")
             bad += walk_secrets(v, loc)
@@ -826,6 +991,12 @@ class Field:
     role_binding: Optional[str] = None
     locked: bool = False
     since: str = ""
+    # v0.181.304: an old key read as another one ([animaluprising] studio_sync is [roblox]
+    # studio_sync for AnimalUprising): still valid in a document, drawn once as `alias_of`
+    alias_of: str = ""
+    # v0.181.318 (plan 6, D17): only an admin changes it; a project's owner who is not an
+    # admin sees it read-only (set below from ADMIN_ONLY_KEYS / ADMIN_ONLY_TABLES)
+    admin_only: bool = False
 
     @property
     def table(self) -> str:
@@ -852,6 +1023,7 @@ class Table:
     description: str = ""
     strict: bool = False           # unknown keys are an error (else a warning)
     scope: str = "project"
+    admin_only: bool = False       # v0.181.318: every key of the table (D17)
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -860,6 +1032,7 @@ class Table:
 GROUPS = [
     {"id": "identity", "label": "Project", "order": 10},
     {"id": "workspace", "label": "Workspace & scope", "order": 20},
+    {"id": "git_hosting", "label": "Git hosting", "order": 25},
     {"id": "client", "label": "Coding client (Kilo / OpenCode)", "order": 30},
     {"id": "roles", "label": "Roles & personas", "order": 40},
     {"id": "review", "label": "Review & approval", "order": 50},
@@ -878,7 +1051,13 @@ GROUPS = [
 TABLES = [
     Table("workspace", "Workspace", "workspace", "Where sessions may write at all."),
     Table("adapter", "Project adapter", "identity", scope="local"),
-    Table("animaluprising", "Animal Uprising adapter", "identity"),
+    Table("roblox", "Roblox game", "identity",
+          "The Roblox kit's settings for this game (Roblox game factory plan 3.4). Empty values "
+          "mean the game adapter's own default: a new game gets GAME_* names and "
+          "docs/evidence/{task}; AnimalUprising keeps AU's values. AnimalUprising's old "
+          "[animaluprising] keys are read as these keys."),
+    Table("animaluprising", "AnimalUprising only (its AGENT_RULES.md)", "identity",
+          "Kept for AnimalUprising. Its other old keys are shown under Roblox game."),
     Table("client", "Coding client", "client",
           "The agent CLI the project's sessions run on: Kilo Code (kilo serve) or OpenCode "
           "(opencode serve). More servers and per-role choice: [clients] and [client_roles]."),
@@ -926,6 +1105,10 @@ TABLES = [
     Table("auto_queue_followups", "Auto-queued follow-ups", "limits"),
     Table("tasks", "Task source", "identity"),
     Table("config_pull", "Config pull", "identity", scope="local"),
+    Table("assistant", "Operator assistant", "decisions"),
+    Table("services", "Service checks", "workspace",
+          "Per service-catalog entry: turn a check off, or (in project.toml, per machine) "
+          "point it at another URL, host or port."),
     Table("backends", "Backend cutoffs", "router", scope="router"),
 ]
 TABLES_BY_NAME = {t.table: t for t in TABLES}
@@ -1027,8 +1210,8 @@ _SC_DESC = {
 
 _AUTO_ENUMS = {"helpers": HELPER_MODES, "scope_unlisted_default": SCOPE_DEFAULTS,
                "ref_views_images": ("ask", "allow"), "budget_mode": BUDGET_MODES,
-               "media_gen_3d": ("allow", "deny"),
-               "plan_check": PLAN_CHECK_MODES}
+               "media_gen_3d": ("allow", "all", "deny"),
+               "plan_check": PLAN_CHECK_MODES, "checks_first": CHECKS_FIRST_MODES}
 _AUTO_DESC = {
     "helpers": "on_demand: proactive helper lanes are off; a helper starts only when the "
                "primary asks for one and that primary consumes it. proactive: [lanes] apply.",
@@ -1039,6 +1222,127 @@ _AUTO_DESC = {
     "scope_auto_approve": "Scope allow-list: harness lines the coordinator adds to a sprint's "
                           "file list itself. Each entry {name, path (glob, {task}), blocks[], "
                           "lines[] (regexes), json_paths_in_plan, reason}.",
+    "quality_records": "Keep, per ended agent session, the model that really served it and its "
+                       "tokens, and per review finding what became of it: fixed, asked again, "
+                       "only documents changed, or dropped. The Quality tab shows the measures. "
+                       "It changes no decision. The router is asked once per ended session.",
+    "second_look": "A second reviewer judges every changed test expectation before a sprint is "
+                   "approved: a lowered expected count, a removed check, another sprint's check "
+                   "or shared test code changed, and each test the Lead changed or allowed. It "
+                   "sees old beside new and the reason in the commit message. What it does not "
+                   "accept goes back to the sprint. One model call for each such change list.",
+    "second_look_persona": "The second reviewer's persona. Empty: the project's deep reviewer, "
+                           "else its reviewer. Never one that wrote the sprint, and never the "
+                           "Lead's; when none is left the sprint stops and asks.",
+    "review_product_only": "A code review sends a sprint back only for a fault of the product, a "
+                           "change outside the task or a test that proves nothing. What it says "
+                           "about ticks, log lines and documents goes to the closing step as "
+                           "notes. Scripts check those already.",
+    "blind_review_percent": "Of 100 approved reviews, how many are reviewed once more by a "
+                            "reviewer that is not told of the approval. A blocker or major "
+                            "finding goes back to the sprint. The Quality tab shows how often "
+                            "that happened. 0 = none.",
+    "blind_review_persona": "The blind reviewer's persona. Empty: the project's own reviewer. "
+                            "Never one that wrote the sprint.",
+    "replay_set": "Keeps past sprints of this game whose review found a real fault, and some that "
+                  "were clean, as the reviewer gets them. Automation -> Quality can then "
+                  "ask two personas (or two sets of rules) the same cases and show which does "
+                  "better, before you change one. Nothing starts by itself. Comparing reviewers "
+                  "costs cases x times x 2 model calls, comparing builders twice that.",
+    "replay_cases": "How many cases the replay set holds (3 to 100): two thirds with a known "
+                    "fault, one third without.",
+    "replay_runs": "How often each side answers each case in one comparison (1 to 10). One answer "
+                   "says little: a model does not answer twice the same.",
+    "broken_lines": "After a sprint is done, this many of the lines it changed (0 = off, at most 10) "
+                    "are broken one after the other in a copy, and the fast tests run on each. The "
+                    "Quality tab shows how many a test noticed and lists those none did. No sprint "
+                    "waits for it. It uses the coordinator's computer, only while no check runs.",
+    "picture_labels": "How many past pictures you want to label (0 = off, at most 300; 100 gives a "
+                      "useful number). Automation -> Pictures shows them without the picture "
+                      "reviewer's answer; you say whether each looks right. The Quality tab then "
+                      "shows how often the reviewer was right, per model.",
+    "short_rules": "The sessions read the short rules in docs/rules/short/ in place of the long "
+                   "files of the same name. A game made from kit 1.7.0 or newer has them. Compare "
+                   "both with the replay set first.",
+    "split_sprints_above": "Source lines (0 = off; 1000 is a good limit). Before a sprint's first "
+                           "session a model reads its plan and estimates the source lines it will "
+                           "add or change. Above this number the first parts become sprints of "
+                           "their own (<ID>-P1, <ID>-P2, ...) and run before it; the sprint keeps "
+                           "its whole plan and runs last. A plan with the line `Split: no` is "
+                           "never split.",
+    "split_sprints_persona": "The persona that estimates and splits. Empty: the project's deep "
+                             "reviewer, else its reviewer.",
+    "checks_first": "Before a code sprint is built, its first session writes the sprint's checks: "
+                    "one for each acceptance line of the plan, and nothing else. The coordinator "
+                    "looks whether every line has a check and a negative control is there; the "
+                    "reviewer reads them once against the plan, and what it finds goes back once. "
+                    "Then the build starts, told where the checks are. on: every sprint of tier A "
+                    "or B (every tier but C) that has acceptance lines and has not started (not fast-lane sprints, not "
+                    "sprints with a picture approval; a plan line 'Checks first: no' takes one "
+                    "sprint out). trial: every second such sprint, so the two groups can be "
+                    "compared later. off: as before. One more session and one more model call for "
+                    "each sprint that takes part. After the checks are agreed the building session "
+                    "cannot edit them with its edit tools, they are compared with the agreed text "
+                    "when a session's work is verified (adding is allowed), and a session that finds one wrong asks for "
+                    "a change: one more model call for each request, and for one that is "
+                    "agreed a short checks session and one more building session.",
+    "checks_first_persona": "Who reads a sprint's checks before the build. Empty: the project's "
+                            "reviewer. Never the persona that wrote them.",
+    "checks_first_files": "For 'Checks first': the files that are a sprint's checks, as patterns; "
+                          "{task} is the sprint's id, {task_} the id with _ in place of every "
+                          "character that is not a letter or a digit. The checks session may edit "
+                          "these and nothing else, and they count as the sprint's own files for "
+                          "the rest of the sprint. A Roblox game knows its own (the sprint's check "
+                          "file, the Lune specs its plan lists by name, the test index); what you "
+                          "put here is added.",
+    "checks_first_command": "For 'Checks first' in a project that is not a Roblox game: the command "
+                            "that runs a sprint's new checks, one argument per line ({python}, "
+                            "{task}). It is run before the build, once for each commit of the checks "
+                            "session that the coordinator's own look found in order, and must "
+                            "fail then: any exit code but 0 counts as failing. "
+                            "It has 15 minutes. Empty: the new checks are not run before the "
+                            "build.",
+    "picture_review_ends": "Before a sprint with a picture approval starts, the reviewer writes what "
+                           "the pictures must show. Round 1 fixes that list and what it finds; the "
+                           "next look checks only the list and what the fix broke. After two fix "
+                           "rounds the rest goes to you as pictures with yes or no, and the sprint "
+                           "closes meanwhile. A sprint of several models has its first one looked at "
+                           "before the others are made. It replaces visual_rounds_max and "
+                           "max_vision_rounds.",
+    "progress_limits": "A sprint goes on while it makes progress: a new commit, a plan step, a gate row "
+                       "that passes now, a closed review finding. When nothing moves, the self-repair "
+                       "and the Lead get it first, then it asks you to let it go on or to stop it. "
+                       "At progress_ceiling_sessions it asks you at once. Only you can answer. When "
+                       "the same gate row fails twice, its session is told what was tried and to "
+                       "prove the cause first. It replaces budget_renewals_per_day and the daily limit on extra minutes. It needs "
+                       "[lifecycle] obligations.",
+    "progress_ceiling_sessions": "Building sessions after which a sprint asks you even when it still "
+                                 "makes progress, with progress_limits on. \"Go on\" gives it that many "
+                                 "again. 0 = no such limit.",
+    "gate_faults": "A fault of the tools is not a fault of the game. When Studio's scripts were not "
+                   "the sprint's, it is repaired and the gate starts again, twice at most, before the "
+                   "sprint stops. A Studio gate with one to 8 red rows runs those rows once more, "
+                   "unchanged, before anyone works on them; the second result counts. A row that was "
+                   "red and passes at the same code is labelled with the sprint it belongs to and "
+                   "listed under Quality until it passed ten runs in a row (three after its check "
+                   "was changed).",
+    "player_walk": "A model plays the game like a new player, from an empty profile, on a desktop and "
+                   "on a phone-sized screen, one step of a list after the other. A step works only "
+                   "when a second reader of the pictures agrees. The list is on the Player walk tab; "
+                   "building sessions never see it. A walk uses Studio and the main checkout, so "
+                   "main sprints and merges wait for it. It needs player_walk_reset.",
+    "player_walk_every": "Finished sprints between two walks (0 = only before a milestone and when "
+                         "asked for).",
+    "player_walk_milestones": "Sprints (ids, or patterns such as REL-*) that start only after a "
+                              "walk that left no Critical or High step broken or not reached.",
+    "player_walk_reset": "The game's Luau file, in its repository, that empties the test player's "
+                         "saved profile. It runs in Studio's Edit mode before each play session and "
+                         "answers PROFILE EMPTY. Without it no walk runs.",
+    "player_walk_minutes": "Play time of one walk at most; steps left over count as not reached.",
+    "player_walk_persona": "The persona that plays. Empty: the visual reviewer's. Every model behind "
+                           "it must see pictures.",
+    "player_walk_reader": "The second reader's persona. Empty: another persona of the project that "
+                          "sees pictures, else the player's.",
     "auto_commit_task_files": "Tool-written task files ({task} = sprint id) the coordinator "
                               "commits itself when a sprint reaches verification.",
     "merge_window": "A lane merge waiting for a quiet main checkout is timed from when it "
@@ -1142,6 +1446,54 @@ _AUTO_DESC = {
                              "lane added. 0 = never.",
     "slot_disk_alert_pct": "Alert (once a day per slot) when a Studio slot's disk is this "
                            "full. Read every ten minutes in the background. 0 = no alert.",
+    "slot_cleanup": "An idle remote Studio slot is cleaned up by itself, once a day and after a "
+                    "sprint on it ended: its changed files and its own commits are saved on "
+                    "this machine and checked there, then finished branches, old evidence, "
+                    "scratch files and history older than slot_history_days are removed from "
+                    "the slot. Nothing is removed from this machine or from the project's git server. A step that fails ends "
+                    "it, leaves the slot usable and is told on the status board. Off = nothing "
+                    "is removed.",
+    "slot_tool_sources": "Tool sources (owner/repo, as rokit.toml writes them, e.g. "
+                         "lune-org/lune) a slot may install from beside the ones it has used. A "
+                         "slot installs the tools the game's rokit.toml pins by itself, at any "
+                         "version, when it has installed from that source before or the commit "
+                         "it stands on names it. A tool from a new source stops the slot's "
+                         "checkout (the gate says which source) until you add the source here. "
+                         "An entry that is not owner/repo is ignored.",
+    "slot_cleanup_evidence": "On: the slot clean-up also leaves the files under docs/evidence "
+                             "of finished sprints out of a slot's checkout (they stay in git; an "
+                             "open sprint's own folder stays on the disk). This saves the most "
+                             "disk, and a check that reads another sprint's evidence, or a "
+                             "shared folder under docs/evidence, does not find it on the slot. "
+                             "Off (the default): every file stays, and a checkout that was "
+                             "thinned before is made whole again at the next gate or clean-up.",
+    "slot_history_days": "How many days of history a slot keeps when slot_cleanup shortens it "
+                         "(at least 1), and how much a new slot starts with. Never less than "
+                         "back to the start of every open sprint. The slot's disk needs room for the new copy beside the old "
+                         "one; with less, the history stays and the board says so.",
+    "full_copy_check_days": "Every so many days git reads the whole history of the game on a "
+                            "workstation that holds all of it (the one that runs the project, or "
+                            "one on standby) and checks every file in it, in the background at "
+                            "the lowest priority. Fleet shows the result. Other machines may hold "
+                            "recent history only, so such a copy must be sound. 0 = never, except "
+                            "the one check that makes a copy count as whole after it was fetched "
+                            "whole later.",
+    "clean_sprint_folders": "Remove the folders of finished sprints that stayed in the game's .tracks folder on "
+                            "this machine (a sprint that is merged loses its folder at once; this is for one that was "
+                            "stopped, or whose folder could not be removed then; a failed one stays). Only when the sprint is complete and "
+                            "the main branch holds all of its commits, git finds nothing in the folder that it does "
+                            "not hold, no link in it leads outside and no program uses it. One at a time, never "
+                            "during a merge. The branch stays. The router lists them first (Logs, Storage): which "
+                            "would go, and why the others stay. Empty folders there go too. Off = nothing is removed.",
+    "slot_auto_upgrade": "A remote Windows slot whose scripts are older than this "
+                         "coordinator needs upgrades itself while it is idle: the upkeep runs "
+                         "`foundry-slot upgrade` as its administrator, which runs the slot's "
+                         "own install\\slot.ps1 -Repair as a task there (the router's release). "
+                         "At most once in 6 hours per slot and release (24 hours after a failed "
+                         "one); a failure is a notice to the Lead. Never while a track, a lock, "
+                         "a reseed or lane-keys holds the slot. Only slots whose scripts are "
+                         "v0.181.355 or newer can. Off = the board and Fleet only say to run "
+                         "install\\slot.ps1 -Repair by hand.",
     "slot_auto_fill": "A free Studio slot starts work by itself: the next approved sprint "
                       "that never started and whose dependencies are complete, or a "
                       "started sprint that waits READY behind the main checkout, on a lane "
@@ -1242,6 +1594,18 @@ _AUTO_DESC = {
                            "servers (Roblox_Studio, robloxstudio-mcp). Off (default): listed "
                            "switched off, so Kilo keeps the only Studio client. Kilo projects "
                            "are not affected.",
+    "opencode_port": "OpenCode projects: the OpenCode server port the coordinator connects "
+                     "to (http://127.0.0.1:<port>) when the project's client url is empty. "
+                     "0 (default) = the Foundry Client's OpenCode server port, which the "
+                     "client hands to the coordinator it starts: 4120 on a new install, 4097 "
+                     "on one set up before v0.181.303 (a coordinator not started by the "
+                     "Foundry Client reads this machine's client settings file, and uses 4097 "
+                     "only without one). Set a port only when the OpenCode server is not the "
+                     "Foundry Client's. Read when the coordinator starts: a change here, or to "
+                     "the client's OpenCode port, takes effect after the coordinator restarts. "
+                     "A Kilo "
+                     "daemon or Kilo console started with --port 0 takes the first free port "
+                     "of 4097-4116, so a port outside that range avoids the clash.",
     "opencode_mcp_foundry_media": "OpenCode projects: let OpenCode sessions start the "
                                   "foundry-media MCP server (ChatGPT images through the "
                                   "router). Off (default): listed switched off. Kilo projects "
@@ -1249,8 +1613,10 @@ _AUTO_DESC = {
     "media_gen_3d": "A sprint that needs `blender` (3D assets): 'allow' (default) gives its "
                     "implementer Media_Gen's generate_3d_model (one picture of one object or "
                     "character -> a textured GLB, library 'game', 10-25 min a model) and the "
-                    "job tools, with a brief on saving the GLB and its provenance; 'deny' "
-                    "starts it without them.",
+                    "job tools, with a brief on saving the GLB and its provenance; 'all' "
+                    "also gives check_3d_model, preview_3d_model, convert_3d_model (FBX, quad "
+                    "remesh), rig_3d_model (auto or R15), build_vehicle and generate_texture; "
+                    "'deny' starts it without them.",
     "ref_views_images": "Reference views drawn from an already-approved 3D concept sheet (the foundry-images turnaround recipe; the plan lists `ref_views` in its ## Needs): 'ask' (default) holds the sprint for the 2D decision like any images; 'allow' is the owner's standing OK (D3): such a sprint starts with the image tools, for reference views only (icons, UI art and textures still ask). media_gen_images = 'deny' still wins.",
     "max_parallel_checks": "Verify / closeout check runs (done_check, Lune, project suites) "
                            "that run at once in the background; the coordinator keeps "
@@ -1267,6 +1633,18 @@ _AUTO_DESC = {
                   "beside the main sprint; its Studio checks run at merge time in the "
                   "main checkout. Live; a profile value wins over an older chat/CLI value "
                   "set while the profile said something else.",
+    "max_agents_skip_gate_waits": "How sprints are counted against max_agents. Off: a sprint "
+                                  "that waits for the Studio run it asked for is counted like "
+                                  "any other, so its seat stays taken while it waits. On: "
+                                  "it is not counted while it waits, and another sprint may "
+                                  "start in the meantime. When the run is back the first "
+                                  "sprint goes on at once, so for a while more sprints than "
+                                  "max_agents can be at work. Changing this stops nothing that "
+                                  "is at work, but no sprint's session takes a new seat, neither "
+                                  "a new sprint's nor the next one of a sprint already begun, until the count "
+                                  "is under max_agents again. The limits on Claude sessions, "
+                                  "on the GPU and of the router's agent assignments are the "
+                                  "same either way.",
     "studio_idle_minutes": "A track's merge gate may take Studio only after the main sprint "
                            "has not used it for this long.",
     "studio_track_max_minutes": "Longest Studio lease of a track's merge gate (one run; never "
@@ -1291,6 +1669,12 @@ _AUTO_DESC = {
                                      "Studio goes before pending main-checkout sprints.",
     "merge_red_repair": "When a track merge's Studio check is red, the Lead reopens each red "
                         "sprint on the main checkout with the failing rows as its assignment.",
+    "merge_test_first": "A finished track is tested before the main branch moves: the main "
+                        "checkout holds the merged code on a branch merge-check/<track> while "
+                        "the merge gate and the Studio batch run, and main moves to it when they "
+                        "are green. A red check never reaches main: its sprints are opened again "
+                        "on the track (merge_red_repair), three rounds at most. Main sprints wait "
+                        "while a check runs, as they do now.",
     "slot_away_minutes": "A lane on a slot whose slot has not answered for this many minutes "
                          "gets one notice naming its last commit here. Nothing is moved by "
                          "itself (0 = no notice).",
@@ -1337,6 +1721,15 @@ _AUTO_DESC = {
     "self_heal_reverify_fixed": "A BLOCKED task whose blocker a newer running release fixes "
                                 "(selfheal.FIXED_SIGNATURES) is re-verified once, with no "
                                 "attempt charged.",
+    "retry_after_upgrade": "When a new release starts running: a blocked sprint whose open "
+                           "Lead case is of the class coordinator has that case cancelled and "
+                           "is tried once on the new code, and a sprint the crash guard held "
+                           "under the old release goes on. Off: neither is done; the case "
+                           "takes its usual route, and the held sprint waits until you resume "
+                           "it. Neither is done while the project is paused; both are when it "
+                           "goes on. self_heal_rerun_after_upgrade and "
+                           "self_heal_reverify_fixed are other rules with switches of their "
+                           "own.",
     "self_heal_rerun_after_upgrade": "When a new release starts running, a sprint that was "
                                      "stopped by tooling under the older one (a tooling stop "
                                      "class, or the review refusing a diff it could not fit) "
@@ -1363,17 +1756,164 @@ FIELDS: list[Field] = [
       "restart"),
     F("animaluprising.require_rule_amendment", "bool", True,
       "Refuse to start a sprint until AGENT_RULES.md carries the coordinator amendment.",
-      "identity", "coordinator.au_adapter"),
+      "identity", "coordinator.au_adapter", alias_of="roblox.require_rule_amendment"),
     F("animaluprising.python", "list", [], "Python command for AU tools (default: the "
       "coordinator's own).", "identity", "coordinator.au_adapter", "restart", "local",
-      item_type="str"),
+      item_type="str", alias_of="roblox.python"),
     F("animaluprising.lune", "str", "", "lune.exe path when not on PATH.", "identity",
-      "coordinator.au_adapter", "restart", "local"),
+      "coordinator.au_adapter", "restart", "local", alias_of="roblox.lune"),
     F("animaluprising.runtime_fingerprint", "str", "", "Runtime-vs-revision fingerprint "
-      "mode (e.g. fnv1a32-blob); empty = off.", "identity", "coordinator.au_adapter"),
+      "mode (e.g. fnv1a32-blob); empty = off.", "identity", "coordinator.au_adapter", alias_of="roblox.runtime_fingerprint"),
     F("animaluprising.infra_checks", "list", ["rojo"], "Live checks before a session: rojo "
-      "(Rojo's HTTP API), studio (the live Studio probe when configured).", "identity",
-      "coordinator.au_adapter", item_type="str"),
+      "(Rojo's HTTP API), studio (the live Studio probe when configured). Left unset, it "
+      "follows studio_sync: [rojo] with Rojo, nothing otherwise.", "identity",
+      "coordinator.au_adapter", item_type="str", alias_of="roblox.infra_checks"),
+    # v0.181.299 (Rojo optional): one switch every part of Foundry reads
+    # (foundry_automation/studio_sync.py)
+    F("animaluprising.studio_sync", "enum", "rojo", "How committed code gets into Studio: "
+      "rojo (rojo serve + the Studio plugin sync the checkout), mcp_push (no Rojo: the gate "
+      "pushes the scripts committed at HEAD through the Studio MCP before each run, only "
+      "changed files), manual (no Rojo: the implementer copies the committed scripts into "
+      "Studio by hand; the Studio script tools are allowed for the implementer only). In "
+      "every mode the gate's pre-play check proves Studio holds HEAD. Linux Studio "
+      "slots follow it too (Windows slots keep Rojo).", "identity", "coordinator.au_adapter",
+      enum=["rojo", "mcp_push", "manual"], since="0.181.299", alias_of="roblox.studio_sync"),
+    # v0.181.295: read by the AU adapter but missing here (TOML only)
+    F("animaluprising.intermediate_outputs", "list", [], "Extra gate output files a sprint "
+      "rewrites on every gate run (exact paths with {task}, no globs), beside the built-in "
+      "ones; never a hygiene failure.", "identity", "coordinator.au_adapter", item_type="str", alias_of="roblox.intermediate_outputs"),
+    F("animaluprising.live_test_sources", "list",
+      ["tmp/guard/cmd/*.log", "tmp/guard/lune/*.log", "docs/progress/{task}_studio_lines.txt"],
+      "Where the coordinator reads a sprint's live test output ({task} = sprint id).",
+      "identity", "coordinator.au_adapter", item_type="str", alias_of="roblox.live_test_sources"),
+    F("animaluprising.lune_reuse", "bool", True, "Carry a Lune pass over to a later revision "
+      "whose Lune inputs are byte-identical (no re-run).", "identity",
+      "coordinator.au_adapter", alias_of="roblox.lune_reuse"),
+    F("animaluprising.lune_timeout_s", "int", 1800, "Seconds a Lune run may take (at least "
+      "60).", "identity", "coordinator.au_adapter", min=60, alias_of="roblox.lune_timeout_s"),
+    F("animaluprising.lune_workers", "int", 0, "Parallel Lune workers (AU_LUNE_WORKERS for "
+      "run.luau). 0 = leave the environment alone.", "identity", "coordinator.au_adapter",
+      min=0, alias_of="roblox.lune_workers"),
+    F("animaluprising.review_evidence_item_chars", "int", 12000, "Most characters of one "
+      "evidence item in a review packet.", "identity", "coordinator.au_adapter", min=1,
+      alias_of="roblox.review_evidence_item_chars"),
+    F("animaluprising.review_suite_lines", "int", 400, "Most suite verdict lines quoted in a "
+      "review packet (the newest are kept).", "identity", "coordinator.au_adapter", min=1,
+      alias_of="roblox.review_suite_lines"),
+    F("animaluprising.stylua", "str", "", "stylua.exe path when not on PATH.", "identity",
+      "coordinator.au_adapter", "restart", "local", alias_of="roblox.stylua"),
+    # [roblox] (v0.181.304, Roblox game factory plan 3.4): every Roblox game's kit settings.
+    # Empty = the game adapter's default (a new game: GAME_*; AnimalUprising: AU's values).
+    F("roblox.studio_sync", "enum", "rojo", "How committed code gets into Studio: rojo (rojo "
+      "serve + the Studio plugin sync the checkout), mcp_push (no Rojo: the gate pushes the "
+      "scripts committed at HEAD through the Studio MCP before each run, only changed files), "
+      "manual (no Rojo: the implementer copies the committed scripts into Studio by hand). In "
+      "every mode the gate's pre-play check proves Studio holds HEAD. Linux Studio slots "
+      "follow it too (Windows slots keep Rojo).", "identity", "coordinator.roblox_adapter", enum=["rojo", "mcp_push", "manual"],
+      since="0.181.304"),
+    F("roblox.infra_checks", "list", ["rojo"], "Live checks before a session: rojo (Rojo's HTTP "
+      "API), studio (the live Studio probe when configured). Left unset, it follows "
+      "studio_sync: [rojo] with Rojo, nothing otherwise.", "identity",
+      "coordinator.roblox_adapter", item_type="str", since="0.181.304"),
+    F("roblox.python", "list", [], "Python command for the game's tools (default: the "
+      "coordinator's own).", "identity", "coordinator.roblox_adapter", "restart", "local",
+      item_type="str"),
+    F("roblox.lune", "str", "", "lune.exe path when not on PATH.", "identity",
+      "coordinator.roblox_adapter", "restart", "local"),
+    F("roblox.stylua", "str", "", "stylua.exe path when not on PATH.", "identity",
+      "coordinator.roblox_adapter", "restart", "local"),
+    # v0.181.335: the kit adapter reads these from [roblox] for every game; only AU's
+    # [animaluprising] names had a control
+    F("roblox.require_rule_amendment", "bool", True, "Refuse to start a sprint until the game's "
+      "AGENT_RULES.md carries the coordinator amendment.", "identity",
+      "coordinator.roblox_adapter", since="0.181.335"),
+    F("roblox.review_evidence_item_chars", "int", 12000, "Most characters of one evidence item "
+      "in a review packet.", "identity", "coordinator.roblox_adapter", min=1,
+      since="0.181.335"),
+    F("roblox.review_suite_lines", "int", 400, "Most suite verdict lines quoted in a review "
+      "packet (the newest are kept).", "identity", "coordinator.roblox_adapter", min=1,
+      since="0.181.335"),
+    F("roblox.lune_reuse", "bool", True, "Carry a Lune pass over to a later revision whose Lune "
+      "inputs are byte-identical (no re-run).", "identity", "coordinator.roblox_adapter",
+      since="0.181.304"),
+    F("roblox.lune_timeout_s", "int", 1800, "Seconds a Lune run may take (at least 60).",
+      "identity", "coordinator.roblox_adapter", min=60, since="0.181.304"),
+    F("roblox.lune_workers", "int", 0, "Parallel Lune workers (<PREFIX>_LUNE_WORKERS for "
+      "run.luau). 0 = leave the environment alone.", "identity", "coordinator.roblox_adapter",
+      min=0, since="0.181.304"),
+    F("roblox.live_test_sources", "list",
+      ["tmp/guard/cmd/*.log", "tmp/guard/lune/*.log", "docs/progress/{task}_studio_lines.txt"],
+      "Where the coordinator reads a sprint's live test output ({task} = sprint id).",
+      "identity", "coordinator.roblox_adapter", item_type="str", since="0.181.304"),
+    F("roblox.intermediate_outputs", "list", [], "Extra gate output files a sprint rewrites on "
+      "every gate run (exact paths with {task}, no globs), beside the built-in ones; never a "
+      "hygiene failure.", "identity", "coordinator.roblox_adapter", item_type="str",
+      since="0.181.304"),
+    F("roblox.runtime_fingerprint", "str", "", "Runtime-vs-revision fingerprint mode (e.g. "
+      "fnv1a32-blob); empty = off.", "identity", "coordinator.roblox_adapter",
+      since="0.181.304"),
+    F("roblox.env_prefix", "str", "", "The game's environment and device prefix: "
+      "<PREFIX>_ALLOW_SCOPE for its commit hooks, <PREFIX>_LUNE_WORKERS, the device names "
+      "<PREFIX>_1920x1080 ... Upper-case letters, digits and _. Empty = GAME (AnimalUprising: "
+      "AU). Keep it equal to env_prefix in the game's game.toml.", "identity",
+      "coordinator.roblox_adapter", since="0.181.304"),
+    F("roblox.devices", "list", [], "The Studio Device Emulator devices the gate captures on, "
+      "named <ANY>_<W>x<H> (e.g. GAME_1920x1080). Empty = the five default sizes (1920x1080, "
+      "1366x768, 1024x768, 844x390, 390x844) named with env_prefix. Set, it is passed to the "
+      "gate runner.", "identity",
+      "coordinator.roblox_adapter", item_type="str", since="0.181.304"),
+    F("roblox.run_last_suites", "list", [], "Regression suite ids the gate always runs last "
+      "(a suite with no teardown). Empty = the runner's own (none; AnimalUprising: S46). Set, "
+      "it is passed to the gate runner.", "identity",
+      "coordinator.roblox_adapter", item_type="str", since="0.181.304"),
+    F("roblox.evidence_folder", "str", "", "Where the gate writes a sprint's captures, repo "
+      "relative, with {task}. Empty = docs/evidence/{task} (AnimalUprising: "
+      "docs/evidence/UI-v3/{task}).", "identity", "coordinator.roblox_adapter",
+      since="0.181.304"),
+    F("roblox.lock_dir", "str", "", "The folder of the game's shared studio.lock. Empty = "
+      "<PREFIX>_LOCK_DIR, else C:/Roblox/_scratch/<project id> on Windows, "
+      "~/.foundry/_scratch/<project id> elsewhere (AnimalUprising: AU_LOCK_DIR or "
+      "C:/Roblox/_scratch).", "identity", "coordinator.roblox_adapter", since="0.181.304"),
+    F("roblox.secrets_dir_deny", "str", "", "A folder of secret files no session may read "
+      "(a glob). Empty = C:/Roblox/_secrets/* on Windows, ~/.foundry/_secrets/* elsewhere.",
+      "identity", "coordinator.roblox_adapter", since="0.181.304"),
+    F("roblox.agent_prefix", "str", "", "Prefix of the game's own Kilo agents and skills "
+      "(e.g. au- gives au-builder, au-helper). Empty = the adapter's own (a kit game: plain "
+      "names, AnimalUprising: au-); \"-\" = plain names.",
+      "identity", "coordinator.roblox_adapter", since="0.181.304"),
+    F("roblox.rojo_port", "int", 34872, "Rojo's port (game.toml [ports] rojo; "
+      "tools/rojo_serve.ps1 serves on it); Rojo runs only when studio_sync is rojo. Two games "
+      "on one machine need two ports. The New Roblox game page picks a free pair and writes it "
+      "here and in the game's game.toml; the doctor warns when the two differ.",
+      "identity", "coordinator.roblox_adapter", min=1, max=65535, since="0.181.304"),
+    F("roblox.push_bridge_port", "int", 34873, "The gate's local push bridge port (mcp_push "
+      "fetches from 127.0.0.1:<port>). Two games on one machine need two ports. The New "
+      "Roblox game page picks a free pair and writes it here and in the game's game.toml; the "
+      "doctor warns when the two differ.", "identity",
+      "coordinator.roblox_adapter", min=1, max=65535, since="0.181.304"),
+    F("roblox.asset_pipeline", "bool", True, "The game's 3D assets, all three parts: Blender "
+      "(local or pool, with the asset skill and the Blender notices in prompts), Media_Gen's 3D "
+      "models (automation.media_gen_3d) and the asset judge (approval.asset_judge). Off = none "
+      "of the three, whatever those two say. On = each of those two still has its own switch. "
+      "2D pictures from Media_Gen are not part of it (automation.media_gen_images).", "identity",
+      "coordinator.roblox_adapter", since="0.181.304"),
+    F("roblox.studio_import", "bool", False, "The game lives in Studio first (D24): no sprint "
+      "starts until its Studio import has landed. The owner runs `studio_gate import` with "
+      "the place open in Studio and approves the import in the Inbox (it lands through Repo "
+      "changes). New Roblox game sets it for a game that lives only in Studio.", "identity",
+      "coordinator.roblox_adapter", since="0.181.328"),
+    F("roblox.test_universe_id", "int", 0, "The TEST experience's universe id (0 = not set)."
+      " The Studio gate refuses a place of another universe. game.toml [ids] has it too; this value wins.",
+      "identity", "coordinator.roblox_adapter", min=0, since="0.181.304"),
+    F("roblox.test_place_id", "int", 0, "The TEST place id (0 = not set)."
+      " The only place the Studio gate pushes to and plays; any other place, a local file or 0 is refused (a Studio slot uses its own place, Access -> Machines). game.toml [ids] has it too; this value wins. AnimalUprising's gate does not use it.", "identity", "coordinator.roblox_adapter", min=0, since="0.181.304"),
+    F("roblox.live_universe_id", "int", 0, "The LIVE experience's universe id (0 = not set)."
+      " The Studio gate never pushes to, gates or plays a place of this universe. A LIVE id in game.toml [ids] counts too.", "identity", "coordinator.roblox_adapter", min=0,
+      since="0.181.304"),
+    F("roblox.never_publish_place_ids", "list", [], "Place ids nothing may ever publish to "
+      "(the LIVE places)."
+      " The Studio gate never pushes to, gates or plays these. A LIVE place in game.toml [ids] counts too.", "identity", "coordinator.roblox_adapter",
+      item_type="int", since="0.181.304"),
     F("foundry.url", "str", "", "Foundry router URL.", "identity", "coordinator.foundry",
       "restart", "local"),
     F("foundry.key_env", "str", "", "Env var holding the orchestration key.", "identity",
@@ -1384,6 +1924,13 @@ FIELDS: list[Field] = [
       "coordinator.config_pull", "restart", "local"),
     F("config_pull.interval_seconds", "int", 60, "Seconds between pulls.", "identity",
       "coordinator.config_pull", "restart", "local", min=10),
+    # v0.181.295: behaviour, so a project setting in a local-only table
+    F("config_pull.kilo_config_apply", "bool", True, "When deployed role rules change, the "
+      "coordinator rewrites the agent blocks of kilo.jsonc / opencode.jsonc to match. Off = "
+      "the file is left as it is.", "identity", "coordinator.config_pull"),
+    F("config_pull.kilo_config", "str", "", "The agent config file the coordinator edits "
+      "(empty = kilo.jsonc, or opencode.jsonc for an OpenCode project, in the game checkout).",
+      "identity", "coordinator.config_pull", "restart", "local"),
     # workspace ------------------------------------------------------------------
     F("workspace.path", "str", "", "Game repository checkout.", "workspace",
       "coordinator.profile", "restart", "local"),
@@ -1395,12 +1942,58 @@ FIELDS: list[Field] = [
     F("workspace.remote", "str", "origin", "Git remote.", "workspace", "coordinator.git",
       "restart"),
     # a new workstation's installer clones the game from these (LINUX_WORKSTATION_PLAN W3)
+    # v0.181.305 (Roblox game factory plan 12.2): the Git hosting card. Game repos are plain
+    # git: GitHub, a LAN Forgejo / Gitea, or any git server; nothing here calls a host's API.
+    F("workspace.git_hosting", "enum", "github", "Where the game repo lives: github, lan (a git "
+      "server on the LAN, e.g. Forgejo) or both (one primary plus a mirror the git server "
+      "keeps; the coordinator only ever pushes to the primary).", "git_hosting",
+      "coordinator.profile", enum=["github", "lan", "both"], since="0.181.305"),
+    F("workspace.git_primary", "enum", "github", "In both mode: the primary remote (github or "
+      "lan), the one the coordinator pushes to and the closeout waits for. clone_url and "
+      "push_url are the primary's.", "git_hosting", "coordinator.profile",
+      enum=["github", "lan"], since="0.181.305"),
+    F("workspace.git_provider", "enum", "github", "The primary's software: github, forgejo "
+      "(Forgejo or Gitea) or plain (any other git server). It changes help texts, web links and "
+      "the push size when push_chunk_mb is -1 (forgejo: never in chunks); pushes are plain git "
+      "on every host.", "git_hosting", "coordinator.profile",
+      enum=["github", "forgejo", "plain"], since="0.181.305"),
     F("workspace.clone_url", "str", "", "Where a new workstation clones the game from (e.g. "
-      "git@github.com:you/game.git or an https URL). Used once, by install/workstation.sh.",
-      "workspace", "coordinator.profile"),
+      "git@github.com:you/game.git, ssh://git@forgejo.lan:2222/you/game.git or an https URL). "
+      "Used once, by the workstation installer.", "git_hosting", "coordinator.profile"),
+    F("workspace.push_url", "str", "", "Where pushes go when that is not clone_url (the "
+      "installer sets it as the remote's push URL after the clone). Empty = clone_url.",
+      "git_hosting", "coordinator.profile", since="0.181.305"),
     F("workspace.repo_key_secret", "str", "", "A secret in this game's group on Access → "
       "Secrets that lets a new workstation clone the game: an ssh private key (deploy key) or an "
-      "https token. Empty = the clone needs no key.", "workspace", "coordinator.profile"),
+      "https token. Empty = the clone needs no key.", "git_hosting", "coordinator.profile"),
+    F("workspace.ssh_host_key", "list", [], "The git server's ssh host keys, pinned (one line "
+      "per key, as ssh-keyscan prints them: `host type key`; a bare `type key` line is for "
+      "clone_url's host and push_url's host). Set = the installer trusts only these keys for "
+      "the clone and later pushes; a different key stops them. Empty = trust on first use, as "
+      "before.", "git_hosting", "coordinator.profile", item_type="str", since="0.181.305"),
+    F("workspace.web_url", "str", "", "The repo's web page (e.g. https://github.com/you/game), "
+      "for commit and branch links (the Control Center's commits and Studio import "
+      "branches, and the Automation page's landed prep commits, v0.181.341; http(s) only).",
+      "git_hosting", "coordinator.profile", since="0.181.305"),
+    F("workspace.push_chunk_mb", "int", -1, "A closeout push bigger than this (MB on disk) "
+      "goes in chunks. -1 = by git_provider: forgejo never, any other [automation] "
+      "push_chunk_mb (1500, sized for GitHub's 2 GB per-push limit); 0 = never chunk (a LAN "
+      "server with no limit).", "git_hosting",
+      "coordinator.engine", min=-1, since="0.181.305"),
+    F("workspace.mirror_url", "str", "", "In both mode: the mirror's repo URL. Foundry sets "
+      "up the mirror on the git server (Access → Git servers, or the New Roblox game page: a "
+      "push mirror to GitHub, or a pull mirror of GitHub) and fills this in a draft it made. "
+      "The coordinator never pushes to it.",
+      "git_hosting", "coordinator.profile", since="0.181.305"),
+    F("workspace.mirror_key_secret", "str", "", "In both mode: the secret (in this game's "
+      "group) the git server uses to reach the mirror (a push mirror's GitHub token). A "
+      "record: the git server keeps its own copy.", "git_hosting", "coordinator.profile", since="0.181.305"),
+    F("workspace.mirror_ssh_host_key", "list", [], "In both mode: the mirror server's pinned ssh "
+      "host keys (one line per key): the LAN server's, when the mirror is on the LAN.", "git_hosting",
+      "coordinator.profile", item_type="str", since="0.181.305"),
+    F("workspace.mirror_web_url", "str", "", "In both mode: the mirror's web page. A "
+      "record.", "git_hosting", "coordinator.profile",
+      since="0.181.305"),
     F("workspace.single_workstation", "bool", True, "Only one workstation runs this project's "
       "sprints: the router keeps the active one (Access → Machines → Make active); another "
       "coordinator stays on standby. Fails open when the router can't answer.", "workspace",
@@ -1436,8 +2029,10 @@ FIELDS: list[Field] = [
     F("client.api", "enum", "auto", "OpenCode only: its server API line. auto = ask the server "
       "(2.x answers /api/info); oc2 = OpenCode 2.x; oc1 = OpenCode 1.x (Kilo's API).", "client",
       "coordinator.adapters", "restart", enum=["auto", "oc1", "oc2"]),
-    F("client.url", "str", "", "Agent server URL (Kilo default http://127.0.0.1:4096, OpenCode "
-      "http://127.0.0.1:4097).", "client", "coordinator.kilo", "restart", "local"),
+    F("client.url", "str", "", "Agent server URL (Kilo default http://127.0.0.1:4096; OpenCode "
+      "default: [automation] opencode_port, else the Foundry Client's OpenCode server port, "
+      "4120 on a new install and 4097 on one set up before v0.181.303).", "client",
+      "coordinator.kilo", "restart", "local"),
     F("client.password_env", "str", "", "Env var holding the agent server password "
       "(KILO_SERVER_PASSWORD / OPENCODE_SERVER_PASSWORD).", "client",
       "coordinator.kilo", "restart", "local"),
@@ -1472,6 +2067,10 @@ FIELDS: list[Field] = [
       "compaction.", "client", "coordinator.engine", min=0),
     F("client.max_compaction_nudges", "int", 2, "Continue prompts after compaction.",
       "client", "coordinator.engine", min=0),
+    F("client.prompt_admission_timeout_seconds", "int", 180, "A session the agent server "
+      "reports idle with no answer to its prompt this many seconds after it was sent is "
+      "treated as never started (instead of waiting for the session timeout).", "client",
+      "coordinator.engine", min=1),
     F("client.permissions", "table", {}, "Legacy per-session Kilo permission rules "
       "(perm -> action or {pattern: action}). Prefer role_rules; kept for compatibility.",
       "client", "coordinator.adapters", "next_session"),
@@ -1495,6 +2094,17 @@ FIELDS: list[Field] = [
       "coordinator.review", min=256),
     F("review.max_packet_chars", "int", 200000, "Review packet budget fallback.", "review",
       "coordinator.review", min=1000),
+    F("review.incremental", "bool", True, "A re-review after changes-required looks at what "
+      "changed since the reviewed commit, with the earlier findings; off = every review sees "
+      "the whole sprint again.", "review", "coordinator.engine"),
+    F("review.split_when_too_big", "bool", True, "A sprint whose source and test diff does not "
+      "fit one review packet is reviewed in parts by file, approved only when every part is; "
+      "off = the sprint is blocked as too big to review.", "review", "coordinator.engine"),
+    F("review.max_evidence_items", "int", 24, "Most evidence items one review packet carries "
+      "(the essential ones are always kept, then by priority).", "review",
+      "coordinator.engine", min=1),
+    F("review.question", "str", "", "An extra question every review is asked to answer "
+      "(empty = none).", "review", "coordinator.engine"),
     F("approval.deps_accept_pending", "list", [], "Pending approval kinds a dependency may "
       "still have.", "review", "coordinator.engine", item_type="str"),
     F("approval.visual_model", "bool", False, "Model-judged visual approval (vision persona).",
@@ -1504,6 +2114,28 @@ FIELDS: list[Field] = [
       "complete list of findings, and the fix session is told to re-capture and check every "
       "frame on it before it ends. 0 = from the first review on.", "review",
       "coordinator.visual_approval", min=0),
+    # v0.181.295: read from the profile since 2026-11-04 but missing here (TOML only)
+    F("approval.visual_rounds_max", "int", 0, "Review until clean: visual fix rounds a sprint "
+      "may take before the rest of the findings are accepted with notes for the operator. "
+      "Not set = off: the older one-round rule ([fast_lane] max_vision_rounds) holds. To turn "
+      "it off again, use the reset button (a stored value is always at least 1).", "review",
+      "coordinator.visual_approval", min=1),
+    F("approval.visual_rounds_before_judge", "int", 2, "Review until clean: from this visual "
+      "round on, a second vision model (roles.visual_judge) rules on each finding before it "
+      "goes back to the sprint. Only with visual_rounds_max set; never above it.", "review",
+      "coordinator.visual_approval", min=1),
+    F("approval.visual_inconclusive_retries", "int", 6, "Review until clean: times an "
+      "inconclusive visual review is tried again later before the sprint is accepted with "
+      "notes. 0 = accept with notes after the one structured retry. Only with "
+      "visual_rounds_max set.", "review", "coordinator.visual_approval", min=0),
+    F("approval.visual_inconclusive_wait_s", "int", 1800, "Review until clean: seconds between "
+      "those retries (at least 60). Only with visual_rounds_max set.", "review",
+      "coordinator.visual_approval", min=60),
+    F("approval.visual_batch_frames", "int", 10, "Most frames one visual review call looks at; "
+      "more frames are sent in further calls.", "review", "coordinator.visual_approval",
+      min=1),
+    F("approval.visual_batch_mb", "float", 18.0, "Most image megabytes one visual review call "
+      "sends (always at least one frame).", "review", "coordinator.visual_approval", min=0.1),
     F("approval.asset_judge", "bool", False, "Asset judge for 3D model sprints: a fresh "
       "vision session writes its own checklist from the reference images, then scores the "
       "model's renders shown under shuffled letters. Uses the approval rules with rubric "
@@ -1609,15 +2241,27 @@ FIELDS: list[Field] = [
       "run on this PC.", "fast_lane", "coordinator.slot_blender", item_type="str"),
     # one fresh builder per model (docs/plans/BUILDER_PER_MODEL_PLAN.md, gap 9) ------------
     F("builder.enabled", "bool", False, "Builder per model (trial): Foundry writes the Kilo "
-      "subagent au-builder into kilo.jsonc, and the sprints matching builder.tasks build each "
-      "3D model in its own fresh au-builder session (it stops at mesh_report, side_check, "
+      "builder subagent into kilo.jsonc, and the sprints matching builder.tasks build each "
+      "3D model in its own fresh builder session (it stops at mesh_report, side_check, "
       "ref_iou and renders; the sprint exports, uploads and commits). Off until the pilot "
       "shows a gain.", "fast_lane", "coordinator.builder", "next_session"),
     F("builder.tasks", "list", ["AS-*"], "Builder per model: the task ids (globs, e.g. AS-J03R) "
       "whose sprints use it. For the two-asset trial, name the two tasks.", "fast_lane",
       "coordinator.builder", "next_session", item_type="str"),
-    F("builder.agent", "str", "au-builder", "Builder per model: the subagent's name in "
-      "kilo.jsonc.", "fast_lane", "coordinator.builder", "next_session"),
+    F("builder.agent", "str", "", "Builder per model: the subagent's name in "
+      "kilo.jsonc. Empty = <agent_prefix>builder (AnimalUprising: au-builder, a kit game: "
+      "builder).", "fast_lane", "coordinator.builder", "next_session"),
+    F("builder.game", "str", "", "Builder per model: the game named in the builder's prompt. "
+      "Empty = the project name (AnimalUprising: Animal Uprising).", "fast_lane",
+      "coordinator.builder", "next_session", since="0.181.304"),
+    F("builder.skill", "str", "", "Builder per model: the asset skill the builder loads and "
+      "may use. Empty = the project's asset skill (AnimalUprising: au-blender-asset, a kit "
+      "game: roblox-blender-asset).", "fast_lane", "coordinator.builder", "next_session",
+      since="0.181.304"),
+    F("builder.secrets_deny", "str", "", "Builder per model: the secrets folder pattern the "
+      "builder may never read or edit. Empty = [roblox] secrets_dir_deny, else "
+      "C:/Roblox/_secrets/* on Windows (~/.foundry/_secrets/* elsewhere).", "fast_lane",
+      "coordinator.builder", "next_session", since="0.181.304"),
     F("builder.model", "str", "", "Builder per model: the model the builder runs on, e.g. "
       "foundry/Foundry-Kilo-Sonnet. Empty = the calling sprint session's model.", "fast_lane",
       "coordinator.builder", "next_session"),
@@ -1646,6 +2290,10 @@ FIELDS: list[Field] = [
     F("skills.preload_max_kb", "int", 24, "Most skill-page text one prompt carries; a skill "
       "past it is named for the session to load with the skill tool. 0 = name them all.",
       "fast_lane", "coordinator.skills_preload", "next_session", min=0, max=128),
+    F("skills.preload_by_task", "map", {}, "Skills put into the prompts of matching sprints: "
+      "sprint id glob -> list of skills, e.g. {\"AS-*\": [\"au-blender-asset\"]}. Every "
+      "matching pattern adds its skills, after skills.preload_always.", "fast_lane",
+      "coordinator.skills_preload", "next_session", item_type="list"),
     # the main checkout's Studio on a slot (docs/plans/LINUX_WORKSTATION_PLAN.md W2) ---------
     F("studio.main_slot", "str", "", "The MAIN sprints' Studio: empty = this PC's Studio (today); "
       "a slot id = that Studio slot, like a slot-bound track: the scripted gate runs there (its "
@@ -1665,15 +2313,16 @@ FIELDS: list[Field] = [
       "coordinator.helpers", item_type="str"),
     F("helpers.selective", "list", [], "Backends used only for high-value units.", "helpers",
       "coordinator.helpers", item_type="str"),
-    F("helpers.agent", "str", "au-helper", "Kilo agent of helper sessions.", "helpers",
+    F("helpers.agent", "str", "", "Kilo agent of helper sessions. Empty = "
+      "<agent_prefix>helper (AnimalUprising: au-helper, a kit game: helper).", "helpers",
       "coordinator.helpers", "next_session"),
-    F("helpers.worker_client", "str", "kilo", "Foundry client that runs helper sessions.",
+    F("helpers.worker_client", "str", "", "Foundry client that runs helper sessions.",
       "helpers", "coordinator.helpers"),
-    F("helpers.max_running", "int", 6, "Helpers running at once.", "helpers",
+    F("helpers.max_running", "int", 3, "Helpers running at once.", "helpers",
       "coordinator.helpers", min=0),
     F("helpers.backend_max_running", "map", {}, "Per-backend running cap.", "helpers",
       "coordinator.helpers", item_type="int"),
-    F("helpers.max_units_per_task", "int", 24, "Helper units per task.", "helpers",
+    F("helpers.max_units_per_task", "int", 8, "Helper units per task.", "helpers",
       "coordinator.helpers", min=0),
     F("helpers.poll_seconds", "int", 60, "Helper poll interval.", "helpers",
       "coordinator.helpers", min=1),
@@ -1691,12 +2340,20 @@ FIELDS: list[Field] = [
       "coordinator.helpers", "next_session", item_type="str"),
     F("helpers.personas.*", "str", "", "Helper persona per backend.", "helpers",
       "coordinator.helpers", "next_session", role_binding="helper"),
+    F("helpers.max_result_chars", "int", 20000, "Most characters of a helper's result kept "
+      "and passed on.", "helpers", "coordinator.helpers", min=1),
+    F("helpers.child_purposes", "map", {},
+      "Subagent (Kilo task tool) name -> what its session counts as (planning, review, ...). "
+      "An agent not listed counts as optional exploration. Setting it replaces the whole map. "
+      "Empty = the project's <agent_prefix>planner (planning), <agent_prefix>review, "
+      "deep-review and visual-review (review); AnimalUprising: au-planner, au-review ...",
+      "helpers", "coordinator.helpers", item_type="str"),
     F("lanes.enabled", "bool", False, "Proactive helper lanes.", "helpers", "coordinator.lanes"),
     F("lanes.transcript_poll_seconds", "int", 20, "Transcript poll interval.", "helpers",
       "coordinator.lanes", min=1),
-    F("lanes.max_lane_units_per_task", "int", 48, "Lane units per task.", "helpers",
+    F("lanes.max_lane_units_per_task", "int", 24, "Lane units per task.", "helpers",
       "coordinator.lanes", min=0),
-    F("lanes.max_dispatches_per_task", "int", 32, "Lane dispatches per task.", "helpers",
+    F("lanes.max_dispatches_per_task", "int", 16, "Lane dispatches per task.", "helpers",
       "coordinator.lanes", min=0),
     F("lanes.high_value_lanes", "list", [], "Lanes allowed on selective backends.", "helpers",
       "coordinator.lanes", item_type="str"),
@@ -1706,18 +2363,34 @@ FIELDS: list[Field] = [
       "coordinator.lanes", min=0),
     F("lanes.min_delivery_severity", "enum", "medium", "Lowest severity delivered.",
       "helpers", "coordinator.lanes", enum=["low", "medium", "high"]),
-    F("lanes.skill_dirs", "list", [], "Skill folders lanes may read.", "helpers",
+    F("lanes.skill_dirs", "list", [".kilo/skills"], "Skill folders lanes may read.", "helpers",
       "coordinator.lanes", item_type="str"),
     F("lanes.snapshot_max_bytes", "int", 400000, "Snapshot size cap.", "helpers",
       "coordinator.lanes", min=0),
-    F("lanes.*.enabled", "bool", True, "Lane switch.", "helpers", "coordinator.lanes"),
+    # v0.181.295: read by lanes.py / proactive.py but matched only by the lanes.* wildcard
+    F("lanes.max_lane_units_lifetime", "int", 96, "Lane units per task over all its runs "
+      "(runaway guard; when not set, 4 x max_lane_units_per_task).", "helpers",
+      "coordinator.lanes", min=0),
+    F("lanes.aging_seconds", "float", 900, "Queue aging: a waiting lane unit moves up one "
+      "priority step for each this many seconds it has waited.", "helpers",
+      "coordinator.lanes", min=1),
+    F("lanes.max_retries", "int", 1, "Times a failed lane unit is retried.", "helpers",
+      "coordinator.lanes", min=0),
+    F("lanes.failure_commands", "list", ["lune", "gate.ps1", "done_check", "pytest",
+                                         "rojo build", "selene", "luau-analyze", "stylua",
+                                         "run_regression", "GateRunner"],
+      "Command words whose failing output starts the failure-triage lane.", "helpers",
+      "coordinator.lanes", item_type="str"),
+    F("lanes.*.enabled", "bool", False, "Turns one lane on (with lanes.enabled on). A lane "
+      "not switched on here does not run.", "helpers", "coordinator.lanes"),
     F("lanes.visual.persona", "str", "", "Visual lane persona.", "helpers", "coordinator.lanes",
       "next_session", role_binding="visual_reviewer"),
     F("lanes.*", "table", {}, "Other per-lane settings (kept verbatim).", "helpers",
       "coordinator.lanes"),
     # recovery -------------------------------------------------------------------
-    *[F(f"lifecycle.{k}", "bool" if isinstance(v, bool) else "int", v, "", "recovery",
-        "coordinator.engine", min=None if isinstance(v, bool) else 0)
+    *[F(f"lifecycle.{k}", "bool" if isinstance(v, bool) else "int", v, _LC_DESC.get(k, ""),
+        "recovery", "coordinator.evidence" if k == "runtime_bind_window_s"
+        else "coordinator.engine", min=None if isinstance(v, bool) else 0)
       for k, v in LIFECYCLE_DEFAULTS.items()],
     F("frontier_primary.enabled", "bool", False, "Frontier primary handoff.", "recovery",
       "coordinator.frontier"),
@@ -1760,6 +2433,15 @@ FIELDS: list[Field] = [
       "limits", C, min=0),
     F("limits.question_withdrawn_grace_seconds", "int", 60, "Resume after a withdrawn "
       "question (0 = never).", "limits", C, min=0),
+    F("limits.context_guard_seconds", "int", 30, "How often a running session's context use "
+      "is measured, so it commits and hands off before the model's window overflows "
+      "(0 = never measured).", "limits", C, min=0),
+    F("limits.context_wrapup_margin_tokens", "int", 24000, "Tokens kept free below the model's "
+      "usable window when a session is told to wrap up (room for one large tool result).",
+      "limits", C, min=0),
+    F("limits.local_fallback_probe_seconds", "int", 600, "How often a sprint that fell back to "
+      "the local model checks whether its paid route answers again (0 = never).", "limits",
+      C, min=0),
     F("auto_queue_followups.*", "list", [], "Task -> follow-up tasks queued when it is "
       "approved.", "limits", C, item_type="str"),
     # [automation] (revamp B5-B13) ----------------------------------------------
@@ -1767,11 +2449,19 @@ FIELDS: list[Field] = [
         "enum" if k in _AUTO_ENUMS else
         {bool: "bool", int: "int", str: "str", list: "list"}[type(v)],
         v, _AUTO_DESC.get(k, ""), "decisions", "coordinator.automation",
-        "next_session" if k in ("subagents_allowed", "memory_delta") else "live",
+        "next_session" if k in ("subagents_allowed", "memory_delta") else
+        "restart" if k in ("opencode_port",) else "live",
         enum=list(_AUTO_ENUMS[k]) if k in _AUTO_ENUMS else None,
         item_type=("table" if k == "scope_auto_approve" else "str")
         if isinstance(v, list) else None,
-        min=0 if isinstance(v, int) and not isinstance(v, bool) else None, since="revamp")
+        min=0 if isinstance(v, int) and not isinstance(v, bool) else None,
+        max={"opencode_port": 65535, "blind_review_percent": 100, "broken_lines": 10,
+             "picture_labels": 300}.get(k),
+        since="revamp",
+        role_binding="deep_reviewer" if k in ("second_look_persona", "blind_review_persona",
+                                              "split_sprints_persona") else
+        "visual_reviewer" if k in ("player_walk_persona", "player_walk_reader") else
+        "reviewer" if k == "checks_first_persona" else None)
       for k, v in AUTOMATION_DEFAULTS.items()],
     # git ------------------------------------------------------------------------
     F("commit.prefix", "str", "{task}:", "Commit message prefix.", "git", "coordinator.git"),
@@ -1784,6 +2474,13 @@ FIELDS: list[Field] = [
     F("closeout.mode", "str", "session", "Closeout mode.", "git", "coordinator.engine"),
     F("closeout.exempt_paths", "list", [], "Files a CLOSE session writes; changing them after "
       "review doesn't void it.", "git", "coordinator.engine", item_type="str"),
+    F("closeout.template", "bool", True, "The coordinator writes and commits the closeout "
+      "documents itself from the project's template (when the adapter has one); a CLOSE "
+      "session runs only when that fails. Off = always a CLOSE session.", "git",
+      "coordinator.engine"),
+    F("closeout.steps_text", "str", "", "The closeout steps a CLOSE session is given (and a "
+      "build review must not ask for). Empty = \"Run the closeout steps.\"", "git",
+      "coordinator.adapters", "next_session"),
     # telemetry / training -------------------------------------------------------
     F("telemetry.context_checkpoints", "list", [], "Context checkpoint markers.", "telemetry",
       "coordinator.telemetry", "restart", item_type="int"),
@@ -1820,8 +2517,9 @@ FIELDS: list[Field] = [
          {"min": 1}),
         ("export.targets", "list", ["canonical", "chatml-tools"], "Export formats: canonical, "
          "chatml-tools.", {"item_type": "str"}),
-        ("export.allow_frontier_targets", "bool", False, "Let frontier-model text be a training "
-         "target (check the provider's terms first).", {}),
+        ("export.allow_frontier_targets", "bool", True, "Let frontier-model text be a training "
+         "target (the owner's keep-everything decision; the provider's terms apply). Only "
+         "read when the selection policy is on (training.exclude).", {}),
         ("export.include_reasoning", "bool", False, "Keep each turn's reasoning "
          "(reasoning_content) in exports.", {}),
         ("export.calls_quality", "enum", "verified", "Call-level dataset: verified = a positive "
@@ -1846,8 +2544,26 @@ FIELDS: list[Field] = [
       )],
     F("training.auto.key_env", "str", "", "Env var with the upload key.", "telemetry",
       "training.pipeline", "live", "local"),
+    F("training.spool", "str", "", "Folder for training manifests and the automatic run's log "
+      "(empty = training-spool in the coordinator state folder).", "telemetry",
+      "coordinator.training_hook", "live", "local"),
+    F("training.auto.store", "str", "", "The automatic run's store folder (empty = the "
+      "pipeline's default).", "telemetry", "coordinator.training_hook", "live", "local"),
     F("training.policy", "table", {}, "Per-dataset curation rules ({sft: {require: [...], "
       "max_tokens}, correction: {...}, ...}).", "telemetry", "training.pipeline"),
+    # operator assistant / service checks (v0.181.295: read, but missing here) ----------
+    F("assistant.persona", "str", "", "Persona the coordinator's assistant plans with (the "
+      "Ask view: what you want done -> queued work). Empty = roles.planner, else the reviewer "
+      "persona.", "decisions", "coordinator.assistant", role_binding="planner"),
+    F("services.*.enabled", "bool", True, "Per service-catalog entry (by name, e.g. router, "
+      "local-model): false = its check is skipped and it counts as unknown, never as down.",
+      "workspace", "coordinator.services"),
+    F("services.*.url", "str", "", "Where this machine reaches the service's health URL "
+      "(empty = the catalog's).", "workspace", "coordinator.services", "live", "local"),
+    F("services.*.host", "str", "", "Host of the service's port check (empty = 127.0.0.1).",
+      "workspace", "coordinator.services", "live", "local"),
+    F("services.*.port", "int", 0, "Port of the service's port check (0 = the catalog's).",
+      "workspace", "coordinator.services", "live", "local", min=0),
     # router-wide ----------------------------------------------------------------
     F("backends.*.cutoff_pct", "float", 95.0, "Stop using this backend's subscription at this "
       "usage % (writes the backend's usage_limit_pct).", "router", "router.quota_gate",
@@ -1912,6 +2628,88 @@ FIELDS.extend(
       min=1 if isinstance(v, int) and not isinstance(v, bool) else None)
     for k, v in PREP_QUEUE_DEFAULTS.items())
 
+# --------------------------------------------------------------------------- admin-only (D17)
+
+# Plan 6 / D17: a project's owner who is not an admin changes only these fields: the game's
+# own test place and the sprint flow (limits, review, approval rounds, commit and closeout
+# text, memory). Everything else is admin-only, also every key the schema does not describe:
+# slots, agent assignments, personas, agents, models and backends, router endpoints and URLs,
+# never-publish ids and publishing, commands and modules the coordinator runs, paths outside
+# the repo, secrets, and the role rules. An allow-list, so a new field is admin-only until
+# it is listed here.
+OWNER_EDITABLE_KEYS = frozenset((
+    "name", "version",
+    "roblox.devices", "roblox.run_last_suites",
+    "roblox.lune_timeout_s", "roblox.lune_workers",
+    "review.required", "review.deep_when", "review.max_diff_bytes", "review.max_tokens",
+    "review.max_packet_chars", "review.incremental", "review.split_when_too_big",
+    "review.max_evidence_items", "review.question",
+    "approval.deps_accept_pending", "approval.visual_full_list_after_rounds",
+    "approval.visual_rounds_max", "approval.visual_rounds_before_judge",
+    "approval.visual_inconclusive_retries", "approval.visual_inconclusive_wait_s",
+    "approval.visual_batch_frames", "approval.visual_batch_mb",
+    "limits.max_attempts", "limits.max_sessions_per_task", "limits.max_review_calls",
+    "limits.max_closeout_attempts", "limits.session_timeout_minutes", "limits.max_task_minutes",
+    "limits.infra_retry_abort_seconds", "limits.auto_resume_after_budget_reset",
+    "limits.live_checkpoint_seconds", "limits.question_withdrawn_grace_seconds",
+    "limits.context_guard_seconds", "limits.context_wrapup_margin_tokens",
+    "limits.local_fallback_probe_seconds",
+    "commit.prefix", "commit.require_prefix", "closeout.template", "closeout.steps_text",
+    "automation.decision_timeout_minutes", "automation.track_fixes_first",
+    "automation.main_one_sprint_at_a_time", "automation.reword_commits",
+    "automation.no_progress_sessions", "automation.memory_delta", "automation.project_memory",
+    "automation.memory_slice_tokens", "automation.memory_decisions",
+    "automation.memory_note_max_chars", "automation.playbook", "automation.task_minutes_auto_extend",
+    "automation.review_beside_checks", "automation.served_model_alert",
+    "automation.merge_red_repair",
+))
+
+
+def is_admin_only(path: str) -> bool:
+    """Whether a dotted settings path is one only an admin changes (D17): every path but the
+    owner-editable fields, matched exactly (no wildcard, alias or undescribed key)."""
+    return path not in OWNER_EDITABLE_KEYS
+
+
+OWNER_STR_MAX = 4000            # an owner's text field (review question, closeout text)
+OWNER_LIST_MAX = 50             # an owner's list (devices, last suites), items up to 200 chars
+
+
+def owner_value_problem(path: str, value: Any) -> Optional[str]:
+    """Why an owner may not store `value` at owner-editable `path` (None when it fits):
+    the field's own check, then bounds no owner goes past (shared capacity: one owner's
+    numbers must not hold the shared agents or the subscription). A number is at most ten
+    times the field's default, and never less than 1440."""
+    f = FIELDS_BY_KEY.get(path)
+    if f is None:
+        return "not a setting"
+    err = check_value(f, value)
+    if err:
+        return err
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        d = f.default if isinstance(f.default, (int, float)) and not isinstance(f.default, bool) else 0
+        cap = max(10 * abs(d), 1440)
+        if f.max is not None:
+            cap = min(cap, f.max)
+        return f"at most {cap}" if value > cap else None
+    if isinstance(value, str):
+        return f"at most {OWNER_STR_MAX} characters" if len(value) > OWNER_STR_MAX else None
+    if isinstance(value, list):
+        if len(value) > OWNER_LIST_MAX:
+            return f"at most {OWNER_LIST_MAX} items"
+        if any(not isinstance(x, str) or len(x) > 200 for x in value):
+            return "items are text of at most 200 characters"
+    return None
+
+
+for _f in FIELDS:
+    _f.admin_only = is_admin_only(_f.key)
+_owner_tables = {k.split(".", 1)[0] for k in OWNER_EDITABLE_KEYS}
+for _t in TABLES:
+    _t.admin_only = _t.table not in _owner_tables
+
 FIELDS_BY_KEY = {f.key: f for f in FIELDS}
 LOCAL_KEYS = tuple(f.key for f in FIELDS if f.scope == "local")
 
@@ -1973,7 +2771,9 @@ def check_value(f: Field, value: Any) -> Optional[str]:
     t = f.type
 
     def num_ok(v, kinds):
-        return isinstance(v, kinds) and not isinstance(v, bool)
+        # v0.181.318: NaN and infinities never fit (a stored NaN broke every later read)
+        return (isinstance(v, kinds) and not isinstance(v, bool)
+                and not (isinstance(v, float) and not math.isfinite(v)))
 
     if t == "bool":
         return None if isinstance(value, bool) else "must be true or false"

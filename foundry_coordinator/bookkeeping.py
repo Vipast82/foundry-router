@@ -12,10 +12,12 @@ which an agent could copy.
 
 from __future__ import annotations
 
+import collections
+import json
 import re
 from typing import Optional
 
-from .adapters.git import GitError
+from .adapters.git import GitError, git_env, parse_named
 from .profile import matches_any
 
 KEY = "coord_commits"            # task data: SHAs of commits the coordinator made
@@ -116,12 +118,345 @@ def prep_commit(subject: str, prep: tuple = ()) -> bool:
     return any(m and s.startswith(m) for m in prep)
 
 
-def agent_files(P, t: dict, base: str, head: str, prep: tuple = ()) -> Optional[set]:
-    """Files changed base..head by commits the coordinator did NOT make and no other
-    sprint made (nor a prep-queue landing, when `prep` lists entry messages), or None when
-    git can't say (callers then treat every changed file as the agent's)."""
-    mine = commits(t)
+# ---- whose commit is it (v0.181.368) ------------------------------------------------------
+# A subject's sprint id, a trailer and a prep entry's message are CLAIMS: whoever writes the
+# commit writes them, and a session writes its own. What decides is the coordinator's record of
+# HEAD at each session's start and end:
+#   * a commit from before this task's first session: a claim is believed;
+#   * one that appeared while its own session had the checkout: only a record speaks for it, its
+#     SHA on the coordinator's list, a landed prep entry, a track that landed on main, or another
+#     sprint's session whose start and end are both known and which holds the commit;
+#   * one from between its sessions: the same, and on the main checkout also the owner's chat
+#     (a trailer without a sprint id), a prep message, and the claimed sprint's own sessions.
+# What the records cannot say never counts for the claim.
+
+START_KEYS = ("prompt_head", "head_start")       # session data: HEAD when it started
+END_KEY = "end_head"                             # ... and when it ended ("" = git could not say)
+WHERE_KEY = "prompt_track"                       # ... and the track whose worktree it had ("" = main)
+_SHA = re.compile(r"^[0-9a-f]{40}$")
+_LOGS: "collections.OrderedDict" = collections.OrderedDict()      # what git said of a fixed range
+MAX_LOGS = 24
+
+
+def _mapped(t: dict, sha: str) -> str:
+    """`sha`, or what it became when the coordinator reworded commits (commits.py)."""
+    m = (t.get("data") or {}).get("commit_map") or {}
+    for _ in range(10):
+        new = m.get(str(sha or "")[:12])
+        if not new or new == sha:
+            break
+        sha = new
+    return str(sha or "")
+
+
+def _once(P, base: str, head: str, what: str, fn):
+    """fn() for a range of two full SHAs once: it cannot change, and one check asks many times."""
+    if not (_SHA.match(str(base)) and _SHA.match(str(head))):
+        return fn()
+    key = (type(P.ws).__name__, str(getattr(P.ws, "path", "")), base, head, what)
+    if key not in _LOGS:
+        _LOGS[key] = fn()
+        while len(_LOGS) > MAX_LOGS:
+            _LOGS.popitem(last=False)
+    else:
+        _LOGS.move_to_end(key)
+    return _LOGS[key]
+
+
+class _Range:
+    """The commits of base..head, and what the session records say about them."""
+
+    def __init__(self, store, P, t: dict, base: str, head: str):
+        self.store, self.P, self.t, self.head = store, P, t, head
+        self.tid = str(t.get("task_id") or "")
+        self.track = str(getattr(P.profile, "__dict__", {}).get("track") or "")
+        self.base = base
+        self.parents: dict = {}
+        self.when: dict = {}
+        text = _once(P, base, head, "graph", lambda: P.ws.run(
+            "log", "--format=%H %ct %P", f"{base}..{head}", "--"))
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                self.parents[parts[0]] = parts[2:]
+                self.when[parts[0]] = float(parts[1])
+        self._anc = _once(P, base, head, "ancestors", dict)
+        self._windows: dict = {}
+
+    def is_anc(self, a: str, b: str) -> bool:
+        if not a or not b:
+            return False
+        if (a, b) not in self._anc:
+            try:
+                self._anc[(a, b)] = bool(self.P.ws.is_ancestor(a, b))
+            except (GitError, OSError):
+                return False
+        return self._anc[(a, b)]
+
+    def closure(self, sha: str) -> set:
+        seen, todo = set(), [sha]
+        while todo:
+            x = todo.pop()
+            if x in self.parents and x not in seen:
+                seen.add(x)
+                todo.extend(self.parents[x])
+        return seen
+
+    def _met(self, a: str, b: str) -> set:
+        """The commits of this range that `a` and `b` have in common."""
+        try:
+            rc, out, _ = self.P.ws._proc(["merge-base", a, b], timeout=60, env=git_env())
+        except Exception:                                         # noqa: BLE001
+            return set()
+        return self.closure(out.strip()) if rc == 0 else set()
+
+    def _before(self, start: str, end: str) -> set:
+        """The commits that were there when a session began at `start`. A session that rewrote
+        history began at a commit this range does not hold: up to where the two still met."""
+        if start in self.parents:
+            return self.closure(start)
+        if start and not self.is_anc(start, self.base):
+            return self._met(start, end)
+        return set()
+
+    def chain(self, end: str, start: str = "") -> set:
+        """The commits a session in one checkout can have made between two points: from `end`
+        back by first parents. What a merge brought in is not among them."""
+        out: set = set()
+        while end in self.parents and end != start and end not in out:
+            out.add(end)
+            end = (self.parents[end] or [""])[0]
+        return out
+
+    def _sessions(self, t: dict) -> list:
+        """The task's sessions that may write the checkout, oldest first: the implementer's, and
+        the Lead's with write access (only those have a start on record)."""
+        rows = [s for s in self.store.sessions(self.P.id, str(t.get("task_id") or ""))
+                if s.get("role") == "implementer"
+                or (s.get("role") == "lead" and self._start(s))]
+        return sorted(rows, key=lambda s: float(s.get("created_ts") or 0))
+
+    def _times(self, s: dict) -> set:
+        lo = float(s.get("created_ts") or 0) - 5
+        hi = float(s.get("ended_ts") or 0) + 5
+        return {x for x, ts in self.when.items() if lo <= ts <= hi}
+
+    @staticmethod
+    def _start(s: dict) -> str:
+        data = s.get("data") or {}
+        return next((str(data[k]) for k in START_KEYS if data.get(k)), "")
+
+    def held(self, t: dict) -> set:
+        """The commits `t`'s sessions surely made: start and end known, the end in this range. A
+        session that still runs in this checkout has everything since its start. One in another
+        checkout has only what it committed there itself, not what it merged in, and nothing a
+        session of the judged task committed here."""
+        out: set = set()
+        for s in self._sessions(t):
+            data = s.get("data") or {}
+            start = _mapped(t, self._start(s))
+            here = WHERE_KEY in data and str(data.get(WHERE_KEY) or "") == self.track
+            if s.get("ended_ts"):
+                end = _mapped(t, str(data.get(END_KEY) or ""))
+                here = here or WHERE_KEY not in data        # recorded before v0.181.368
+            else:
+                end = self.head if here else ""
+            if start and end in self.parents and (start in self.parents
+                                                  or self.is_anc(start, self.base)):
+                if here:
+                    out |= self.closure(end) - self.closure(start)
+                else:
+                    out |= self.chain(end, start) - (self.chain(self.head) & self.window(self.t))
+        return out
+
+    def _older(self, t: dict) -> set:
+        """The commits made during `t`'s sessions of a coordinator before v0.181.368, which kept
+        no record of where a session ended: by the times."""
+        out: set = set()
+        for s in self._sessions(t):
+            if s.get("ended_ts") and END_KEY not in (s.get("data") or {}):
+                out |= self._times(s)
+        return out
+
+    def window(self, t: dict, role: str = "") -> set:
+        """The commits that may be `t`'s sessions' own (only those of `role` when given). What a
+        record leaves open counts."""
+        key = (str(t.get("task_id") or ""), role)
+        if key in self._windows:
+            return self._windows[key]
+        out: set = set()
+        rows = self._sessions(t)
+        for i, s in enumerate(rows):
+            if role and s.get("role") != role:
+                continue
+            data = s.get("data") or {}
+            start, ended = _mapped(t, self._start(s)), s.get("ended_ts")
+            # a session of a coordinator before v0.181.368, or one whose start git could not say
+            if ended and (not start or END_KEY not in data):
+                out |= self._times(s)
+                continue
+            end = _mapped(t, str(data.get(END_KEY) or "")) if ended else self.head
+            if start != self.head and start not in self.parents and self.is_anc(self.head, start):
+                continue                               # it began after this range
+            if end not in self.parents:
+                if end and end != self.head and self.is_anc(end, self.base):
+                    continue                           # it ended before this range
+                if str(data.get(WHERE_KEY) or "") != self.track and WHERE_KEY in data:
+                    # another worktree: its commits came here by a landing, which is on record
+                    continue
+                if end:
+                    # rewritten since (a track rebased for its merge, a session that took its
+                    # own commits back): by the commits' own times, and what is left of it
+                    out |= self._times(s) | (self._met(end, self.head)
+                                             - self._before(start, self.head))
+                    continue
+                # git could not say where it ended: before its next session's start at the latest
+                later = [_mapped(t, self._start(x)) for x in rows[i + 1:]]
+                end = next((x for x in later if x in self.parents), self.head)
+            out |= self.closure(end) - self._before(start, end)
+        self._windows[key] = out
+        return out
+
+    def before_first(self, t: dict) -> set:
+        """The commits that were there before `t`'s first session: it had no process yet."""
+        rows = self._sessions(t)
+        if not rows:
+            return set(self.parents)
+        start = _mapped(t, self._start(rows[0]))
+        if start in self.parents:
+            return self.closure(start)
+        if start:
+            return set()
+        lo = float(rows[0].get("created_ts") or 0) - 5
+        return {x for x, ts in self.when.items() if ts < lo}
+
+    def spoken_for(self) -> set:
+        """The commits a record of the coordinator's gives to someone else."""
+        return recorded(self.store, self.P) | self._landed() | cleared(self.store, self.P, self.t)
+
+    def foreign(self, claimed: dict) -> set:
+        """The commits of `claimed` ({sha: the sprint id it names, or ''}) that are not `t`'s."""
+        if not claimed:
+            return set()
+        ok = self.spoken_for()
+        inside, early = self.window(self.t), self.before_first(self.t)
+        out: set = set()
+        others: dict = {}
+        for sha, owner in claimed.items():
+            if sha in ok or (sha in early and sha not in inside):
+                out.add(sha)
+                continue
+            if owner and owner != self.tid and owner not in others:
+                other = self.store.task(self.P.id, owner)
+                others[owner] = (self.held(other), self._older(other)) if other else (set(), set())
+            held, older = others.get(owner) or (set(), set())
+            if sha in held:
+                out.add(sha)
+            elif sha in inside or self.track:
+                continue                                # on a track only a record counts
+            elif not owner or sha in older:
+                out.add(sha)
+        return out
+
+    def _landed(self) -> set:
+        """The commits of every track's steps into main (tracks/merge.py records each step)."""
+        out: set = set()
+        try:
+            rows = self.store.tracks(self.P.id)
+        except Exception:                                         # noqa: BLE001
+            return out                                  # a store without tracks
+        for row in rows:
+            if row.get("name") == self.track:
+                continue                                # its own work is what is being judged
+            for a, b in (row.get("data") or {}).get("ff_spans") or []:
+                if b in self.parents:
+                    out |= self.closure(b) - self.closure(a)
+        return out
+
+
+def recorded(store, P) -> set:
+    """Every commit the coordinator itself recorded in this project: its own ones for any task
+    (merges of tracks into main included) and the landed prep entries."""
+    out: set = set()
+    for x in store.tasks(P.id):
+        out |= commits(x)
+    try:
+        out |= {r["sha"] for r in store.q("SELECT sha FROM prep_queue WHERE project_id=? AND "
+                                          "status='landed' AND sha<>''", (P.id,))}
+    except Exception:                                             # noqa: BLE001
+        pass                                            # a store without a prep queue table
+    return out
+
+
+# the question a scope check asks when the only files outside the sprint's list are in commits
+# that say they are someone else's: made while the sprint's session ran, with no record
+OWNER_KIND = "commit_owner"
+NOT_OURS = "not this sprint's work: leave the commit and judge the sprint without it"
+OURS = "this sprint's work: the session takes the change out with a new commit"
+
+
+def owner_answer(answer) -> str:
+    """NOT_OURS, OURS or '' (the answer says neither). The option's words before its colon
+    count, or a plain yes or no to the question ("Is this T1's work?")."""
+    said = _said(answer)
+    for want, plain in ((NOT_OURS, ("no", "not ours")), (OURS, ("yes", "ours"))):
+        if said.startswith(want.partition(":")[0].lower()) or said.strip(" .!") in plain:
+            return want
+    return ""
+
+
+def _said(answer) -> str:
+    a = answer
+    if isinstance(a, dict):
+        a = next((a[k] for k in ("option", "choice", "answer", "decision", "resolution",
+                                 "strategy") if a.get(k)), "")
+    return " ".join(str(a or "").split()).lower()
+
+
+def cleared(store, P, t: dict, answer: str = NOT_OURS) -> set:
+    """The commits the owner or the Lead said are not this sprint's (OWNER_KIND decisions); with
+    `answer` OURS, those they said are."""
+    out: set = set()
+    try:
+        rows = store.q("SELECT evidence, answer FROM decisions WHERE project_id=? AND task_id=? "
+                       "AND kind=? AND status='answered'",
+                       (P.id, str(t.get("task_id") or ""), OWNER_KIND))
+    except Exception:                                             # noqa: BLE001
+        return out                                      # a store without decisions
+    for r in rows:
+        try:
+            said, evidence = json.loads(r["answer"] or "null"), json.loads(r["evidence"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if owner_answer(said) == answer:
+            out |= {str(x) for x in evidence.get("commits") or []}
+    return out
+
+
+def foreign(store, P, t: dict, base: str, head: str, claimed: dict) -> Optional[set]:
+    """The commits of `claimed` ({sha: the sprint id it names, or ''}) that are not this task's
+    work (see above); None when git or the store cannot say."""
+    if not claimed:
+        return set()
+    if store is None:
+        return None
+    try:
+        return _Range(store, P, t, base, head).foreign(claimed)
+    except Exception:                                             # noqa: BLE001
+        return None
+
+
+def other_sprints(store, P, t: dict, base: str, head: str, subjects) -> Optional[set]:
+    """The commits among `subjects` ([(sha, subject)]) that are another sprint's work: the
+    subject names it, and the records agree. None: the records cannot be read."""
     tid = str(t.get("task_id") or "")
+    return foreign(store, P, t, base, head, {
+        sha: sprint_owner(subj) for sha, subj in subjects if other_sprint(subj, tid)})
+
+
+def _claims(P, t: dict, base: str, head: str, prep: tuple = ()) -> dict:
+    """{sha: the sprint id it names, or ''} of the commits that say they are not this task's."""
+    mine, tid = commits(t), str(t.get("task_id") or "")
     # 2026-11-03 PT-3: the owner's concept-art chat committed docs/design files to master
     # mid-sprint ("docs: ...", "plans: MAP-5 ..."); scope blamed PT-3 twice and it went to a
     # decision. A commit from an operator's Claude Code chat (Co-Authored-By: Claude trailer)
@@ -132,11 +467,30 @@ def agent_files(P, t: dict, base: str, head: str, prep: tuple = ()) -> Optional[
     except Exception:                                             # noqa: BLE001
         operator = set()
     try:
-        others = {sha for sha, subj in P.ws.commits(base, head)
-                  if other_sprint(subj, tid) or prep_commit(subj, prep)
-                  or (sha in operator and sprint_owner(subj) != tid)}
+        return {sha: ("" if sha in operator else sprint_owner(subj))
+                for sha, subj in P.ws.commits(base, head)
+                if sha not in mine and (other_sprint(subj, tid) or prep_commit(subj, prep)
+                                        or (sha in operator and sprint_owner(subj) != tid))}
     except Exception:                                             # noqa: BLE001
-        others = set()
+        return {}
+
+
+def leads_own(store, P, t: dict, base: str, head: str, shas) -> bool:
+    """Whether one of `shas` may be the Lead's own commit (made while a Lead session of `t` that
+    may write had the checkout): the Lead does not answer for those. Unknown counts as yes."""
+    try:
+        return bool(set(shas) & _Range(store, P, t, base, head).window(t, "lead"))
+    except Exception:                                             # noqa: BLE001
+        return True
+
+
+def agent_files(P, t: dict, base: str, head: str, prep: tuple = (), store=None) -> Optional[set]:
+    """Files changed base..head by commits the coordinator did NOT make and no other
+    sprint made (nor a prep-queue landing, when `prep` lists entry messages), or None when
+    git can't say (callers then treat every changed file as the agent's). `store`: the
+    coordinator's store; without one a claim cannot be checked and is not believed."""
+    mine = commits(t)
+    others = foreign(store, P, t, base, head, _claims(P, t, base, head, prep)) or set()
     if not mine and not others:
         return None
     try:
@@ -147,12 +501,86 @@ def agent_files(P, t: dict, base: str, head: str, prep: tuple = ()) -> Optional[
     for sha, files in per:
         if sha not in mine and sha not in others:
             out.update(f.replace("\\", "/") for f in files)
+    edits = merge_edits(P, t, base, head, store, mine | others)
+    return None if edits is None else out | edits
+
+
+def disputed(store, P, t: dict, base: str, head: str, files: list, prep: tuple = ()) -> tuple:
+    """([(sha, subject, [files])], whole) for the commits that say they are someone else's, that
+    no record speaks for, and that changed one of `files`: what a scope failure is about when the
+    owner committed on main while the sprint's session ran. `whole`: nothing else of this
+    sprint's changed any of `files`."""
+    claims = _claims(P, t, base, head, prep)
+    theirs = foreign(store, P, t, base, head, claims) or set()
+    left, want = set(claims) - theirs, {str(f).replace("\\", "/") for f in files}
+    if not left:
+        return [], False
+    subjects, mine = dict(P.ws.commits(base, head)), commits(t)
+    out, own = [], set()
+    edits = _merge_edits(P, t, base, head, store, mine | theirs)
+    # a merge has no files of its own in commit_files: what was changed in it is its own
+    merged = {sha: fs for sha, fs in (edits or {}).items() if sha in left and fs}
+    for sha, fs in [*P.ws.commit_files(base, head), *merged.items()]:
+        hit = {f.replace("\\", "/") for f in fs} & want
+        if not hit or sha in theirs or sha in mine:
+            continue
+        if sha in left:
+            out.append((sha, subjects.get(sha, ""), sorted(hit)))
+        else:
+            own |= hit
+    rest = {f for sha, fs in (edits or {}).items() if sha not in merged for f in fs}
+    return out, bool(out) and edits is not None and not own and not (rest & want)
+
+
+def merge_edits(P, t: dict, base: str, head: str, store, skip: set) -> Optional[set]:
+    """Every file one of these merges changed (_merge_edits), or None."""
+    got = _merge_edits(P, t, base, head, store, skip)
+    return None if got is None else {f for fs in got.values() for f in fs}
+
+
+def _merge_edits(P, t: dict, base: str, head: str, store, skip: set) -> Optional[dict]:
+    """{merge commit: the files it changed itself}: what it holds differs from what git makes of its two
+    sides (commit_files lists none for a merge, so an edit made in one was nobody's; one that
+    puts an old version back is an edit too). A clean automatic merge has none. Merges from
+    outside this task's own sessions, and those of `skip`, are not its. None: git cannot say."""
+    def read() -> list:
+        def log(*flags: str) -> list:
+            return parse_named(P.ws.run("log", *flags, "--format=%x1e%H", "--name-only",
+                                        "--no-renames", f"{base}..{head}", "--"))
+        two = ("--min-parents=2", "--max-parents=2")
+        try:
+            got = log("--remerge-diff", *two)
+        except GitError:                                # git before 2.35
+            got = log("-c", *two)
+        # git cannot make a merge of three or more again: everything it changed on the first
+        # side counts. Foundry makes none
+        if any(len(ps) > 2 for ps in _Range(None, P, t, base, head).parents.values()):
+            try:
+                got += log("--diff-merges=first-parent", "--min-parents=3")
+            except GitError:                            # git before 2.31
+                got += log("-m", "--min-parents=3")
+        return got
+    try:
+        got = _once(P, base, head, "merges", read)
+        if not got:
+            return {}
+        own = None
+        if store is not None:
+            r = _Range(store, P, t, base, head)
+            own, skip = r.window(t), skip | r.spoken_for()
+    except Exception:                                             # noqa: BLE001
+        return None
+    out: dict = {}
+    for sha, files in got:
+        if sha not in skip and (own is None or sha in own):
+            out.setdefault(sha, set()).update(f.replace("\\", "/") for f in files)
     return out
 
 
-def only_coordinator(P, t: dict, base: str, head: str, files: list, prep: tuple = ()) -> list:
+def only_coordinator(P, t: dict, base: str, head: str, files: list, prep: tuple = (),
+                     store=None) -> list:
     """The subset of `files` that only coordinator commits touched in base..head."""
-    agent = agent_files(P, t, base, head, prep)
+    agent = agent_files(P, t, base, head, prep, store)
     if agent is None:
         return []
     return [f for f in files if f.replace("\\", "/") not in agent]

@@ -22,6 +22,7 @@ Capture failure policy (`[training.capture] on_failure`):
 
 from __future__ import annotations
 import foundry_platform as _plat
+from foundry_platform import keys as KEYS
 
 import json
 import os
@@ -48,6 +49,25 @@ NEGATIVE = ("BLOCKED", "FAILED", "CANCELLED")
 
 def manifest_key(t: dict, outcome: str) -> str:
     return f"{t.get('run_id') or ('attempt-' + str(t.get('attempt') or 0))}:{outcome}"
+
+
+def _claim_name(d: str, prefix: str) -> tuple:
+    """(manifest name, its temporary file) that no other end of a run has, in this process or in
+    another one (the CLI's cancel beside the service)."""
+    ms = int(time.time() * 1000)
+    while True:
+        name = f"{prefix}{ms}.json"
+        tmp = os.path.join(d, "." + name + ".tmp")
+        if not os.path.exists(os.path.join(d, name)):
+            try:
+                os.close(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            except FileExistsError:
+                pass
+            else:
+                if not os.path.exists(os.path.join(d, name)):       # not finished just before
+                    return name, tmp
+                os.remove(tmp)
+        ms += 1
 
 
 def finalize(store, P, t: dict, outcome: str, state_dir: str) -> dict:
@@ -89,7 +109,9 @@ def finalize(store, P, t: dict, outcome: str, state_dir: str) -> dict:
                           "reviews": len(reviews), "gaps": gaps}}
     d = spool_dir(P.profile, state_dir)
     os.makedirs(d, exist_ok=True)
-    name = f"{pid}__{tid}__{int(time.time() * 1000)}.json"
+    # v0.181.369: a run that ended twice in one millisecond (stopped, then cancelled) got one
+    # name for both, and the first manifest was lost
+    name, tmp = _claim_name(d, f"{pid}__{tid}__")
     # Distributed Foundry phase b (B7): a lane on a slot keeps its sessions on the slot's own
     # Kilo / OpenCode; they are read now through the lane tunnel into files beside the
     # manifest, which the pipeline ingests like `kilo export` files (nothing is dropped)
@@ -99,7 +121,6 @@ def finalize(store, P, t: dict, outcome: str, state_dir: str) -> dict:
         m["session_exports"] = exports
     if missing:
         m["completeness"]["gaps"] = gaps = gaps + missing
-    tmp = os.path.join(d, "." + name + ".tmp")
     with open(tmp, "w") as f:
         json.dump(m, f, indent=1, default=str)
     os.replace(tmp, os.path.join(d, name))
@@ -186,7 +207,6 @@ def auto_enabled(profile) -> bool:
 def _spawn(cmd: list, log_path: str, env: dict):
     """Start the pipeline detached from the engine (tests replace this)."""
     import subprocess
-    import sys
     kw = {}
     if _plat.is_windows():
         kw["creationflags"] = _plat.CREATE_NO_WINDOW
@@ -212,7 +232,7 @@ def launch_auto(store, P, t: dict, state_dir: str) -> bool:
     if a.get("store"):
         cmd += ["--store", os.path.expanduser(str(a["store"]))]
     cmd += ["auto", "--spool", spool]
-    env = dict(os.environ)
+    env = {**os.environ, **KEYS.held()}     # the import reads the sessions with the same keys
     try:
         _spawn(cmd, os.path.join(spool, "auto.log"), env)
     except Exception as e:                                        # noqa: BLE001

@@ -31,8 +31,9 @@ file = "foundry/tasks.toml"                  # EDIT: [[tasks]] id, title, spec |
 
 [client]
 # The coding client this project's sessions run on: "kilo" (kilo serve, port 4096) or
-# "opencode" (opencode serve, port 4097). The installers enable the matching server on the
-# workstation and write its config (kilo.jsonc; opencode.jsonc for OpenCode).
+# "opencode" (opencode serve, port 4120 on a new install; 4097 on one set up before
+# v0.181.303). The installers enable the matching server on the workstation and write its
+# config (kilo.jsonc; opencode.jsonc for OpenCode) and this url.
 kind = "kilo"
 url = "http://127.0.0.1:4096"
 password_env = "KILO_SERVER_PASSWORD"        # OpenCode: OPENCODE_SERVER_PASSWORD
@@ -44,7 +45,7 @@ session_timeout_minutes = 240
 # read sources the coding session may reach outside the workspace (the installer adds its root)
 
 [roles]
-# Foundry persona ids (Foundry → Setup → Personas). EDIT to the personas you have.
+# Foundry persona ids (the router's Routing → Personas). EDIT to the personas you have.
 implementer = "Foundry-Kilo-Local"
 reviewer = "Foundry-Kilo-Review"
 

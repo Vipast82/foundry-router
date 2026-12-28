@@ -6,7 +6,7 @@ the one backed-up pilot that review item A4 still requires.
 
 ## 0. Where the live config actually stands (found 2026-10-23, nothing changed)
 
-The deployed checkout (`C:\Users\shock\foundry-deploy`, v0.135.0) already has
+The deployed checkout (`C:\Users\owner\foundry-deploy`, v0.135.0) already has
 `[lead_manager] enabled = true` (since 2026-10-21) — the A4 review's "off by
 default, never piloted" is stale about enablement. It also diverges from the
 documented pilot preconditions:

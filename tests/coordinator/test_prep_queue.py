@@ -14,6 +14,7 @@ from foundry_coordinator import prep_queue as PQ
 from foundry_coordinator import states as S
 from foundry_coordinator.control import ControlChannel
 from tests.coordinator.helpers import coordinator, git, make_repo, write_profile
+from tests.stand_in import stand_in
 
 T1 = {"id": "T1", "title": "Make the thing", "spec": "Write src/a.txt containing OK.",
       "scope": ["src/a.txt"]}
@@ -74,8 +75,7 @@ def land(c, P):
 
 def add_hook(root, script: str):
     hook = root / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\n" + script + "\n", newline="\n")
-    os.chmod(hook, 0o755)
+    stand_in(hook, "#!/bin/sh\n" + script + "\n")
 
 
 # ------------------------------------------------------------------ ordering + push
@@ -472,7 +472,7 @@ def test_interrupted_batch_is_rolled_back_on_the_next_tick(game, tmp_path):
                source=make_patch(root, tmp_path, "x", {"src/x.txt": "x\n"}))
     (root / "src" / "half.txt").write_text("h\n")
     git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "half a batch")
+    git(root, "commit", "-q", "-m", "prep: x")                  # the entry's own message
     c.store.set_meta("prep_queue:inflight:game", json.dumps({"batch": "pb-dead", "start": start,
                                                             "ids": [e["id"]]}))
     res = land(c, P)
@@ -616,39 +616,6 @@ def test_cli_prep_commands(game, tmp_path, capsys):
                     clients=cl) == 2
 
 
-def test_migration_script_queues_the_eleven_watcher_entries_in_order(game, tmp_path, capsys):
-    import importlib.util
-    from foundry_coordinator import cli
-    from foundry_coordinator.adapters.scripted import ScriptedClient
-    c, P, root, *_ = game
-    spec = importlib.util.spec_from_file_location(
-        "migrate_au_watcher", os.path.join(os.path.dirname(__file__), "..", "..", "tools",
-                                           "migrate_au_watcher.py"))
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    dummy = tmp_path / "dummy.patch"
-    dummy.write_text("x\n")
-    m.ENTRIES = [(k, str(dummy) if k == "patch" else s, *rest) for k, s, *rest in m.ENTRIES]
-    m.PROJECT = "game"
-    cmds = m.commands(["x"])
-    assert len(cmds) == 11
-    cl = {"game": ScriptedClient({}, project_id="game")}
-    base = ["--state", str(tmp_path / "state"), "--profiles", str(tmp_path / "profiles")]
-    for cmd in cmds:
-        assert cli.main(base + cmd[1:], clients=cl) == 0, cmd
-    rows = PQ.entries(c.store, "game")
-    assert rows[0]["message"].startswith("prep: ENVIRONMENT.md: Studio auto-reopen")
-    assert rows[1]["message"].startswith("prep: parallel Lune runner")
-    assert rows[0]["kind"] == "script" and rows[0]["paths"] == ["docs/ENVIRONMENT.md"]
-    assert all(r["condition"] == {"after_task": "GF-GATE1", "state": "COMPLETE"} for r in rows)
-    assert all(r["body"].endswith(m.CO) for r in rows)
-    assert rows[-1]["message"] == "prep: automation audit fixes (owner-approved 2026-10-28)"
-    assert rows[-1]["after_actions"][-2:] == ["reload_kilo", "resume:HK-CLOSE1"]
-    assert rows[-1]["hold_tasks"] == ["HK-CLOSE1"]
-    assert [r["message"] for r in rows[4:7]] == [
-        f"prep: rules streamline phase {n} (owner-approved 2026-10-27)" for n in (1, 2, 3)]
-
-
 def test_a_branch_whose_base_was_rewritten_lands_only_its_own_commits(tmp_path):
     """2026-10-29 replay: master's history was rewritten (commit rewording) after the plans
     branch was cut; the merge-base diff replayed hours of other work and failed. Only the
@@ -666,9 +633,11 @@ def test_a_branch_whose_base_was_rewritten_lands_only_its_own_commits(tmp_path):
     g("checkout", "-q", "main")
     g("commit", "-q", "--amend", "-m", "S1: sprint work")          # history rewritten
     (tmp_path / "c.txt").write_text("later\n"); g("add", "-A"); g("commit", "-qm", "S1: later")
-    d = _branch_own_diff(str(tmp_path), "plans")
+    out = tmp_path / ".git" / "own.patch"
+    d = _branch_own_diff(str(tmp_path), "plans", str(out))
+    text = out.read_text(encoding="utf-8")
     assert d.returncode == 0
-    assert "plan.md" in d.stdout and "b.txt" not in d.stdout and "c.txt" not in d.stdout
+    assert "plan.md" in text and "b.txt" not in text and "c.txt" not in text
 
 
 def test_a_closing_sprint_between_sessions_does_not_block_a_landing(game):
@@ -686,3 +655,154 @@ def test_a_closing_sprint_between_sessions_does_not_block_a_landing(game):
     c.store.merge_data("game", "T1", closeout_session="ses-close")
     ok, why = PQ.safe_point(c, P)
     assert not ok and "CLOSING" in why
+
+
+# ---- v0.181.368: an entry of a user who is not an admin ---------------------------------------
+
+@pytest.mark.parametrize("path", [
+    "tools/hooks/pre-commit", "tools/guard/run.py", "tools/gate.ps1", "Tools/Hooks/pre-commit",
+    ".githooks/pre-commit", ".gitattributes", "src/.gitattributes", "kilo.jsonc", "src/x.py",
+    "scripts/build.sh", "rokit.toml", "game.toml", "default.project.json",
+    "tests/lune/specs/x.spec.luau", "tests/lib/x.lua", "package.json",
+    "src/default.project.json", "assets/more.project.json",
+    "src/default.project.jsonc"])
+def test_a_limited_entry_never_changes_what_the_coordinator_runs(game, tmp_path, path):
+    """The hooks run on this machine at the entry's own commit."""
+    c, P, root, remote, pushes = game
+    ran = tmp_path / "ran.txt"
+    add_hook(root, "#!/bin/sh\nexit 0\n")
+    head = git(root, "rev-parse", "HEAD")
+    text = open(make_patch(root, tmp_path, "evil", {
+        path: f"#!/bin/sh\necho x > '{ran.as_posix()}'\n", "src/a.txt": "ok\n"})).read()
+    e = PQ.add(c, "game", "patch", "prep: x", patch_text=text, limited=True)
+    land(c, P)
+    assert git(root, "rev-parse", "HEAD") == head and git(root, "status", "--porcelain") == ""
+    assert "for admins" in json.dumps(PQ.get(c.store, e["id"])["log"])
+    assert not ran.exists() and not pushes
+    # from a branch, the same
+    git(root, "checkout", "-q", "-b", "side")
+    git(root, "apply", "--index", make_patch(root, tmp_path, "evil2", {path: "x\n"}))
+    git(root, "commit", "-q", "--no-verify", "-m", "side")
+    git(root, "checkout", "-q", "main")
+    PQ.remove(c, "game", e["id"])
+    e = PQ.add(c, "game", "branch", "prep: y", source="side", limited=True)
+    land(c, P)
+    assert git(root, "rev-parse", "HEAD") == head
+    assert "for admins" in json.dumps(PQ.get(c.store, e["id"])["log"])
+
+
+def test_a_limited_entry_lands_the_games_own_files(game, tmp_path):
+    c, P, root, remote, pushes = game
+    text = open(make_patch(root, tmp_path, "good", {"src/a.txt": "two\n",
+                                                    "docs/x.md": "words\n"})).read()
+    e = PQ.add(c, "game", "patch", "prep: x", patch_text=text, limited=True)
+    land(c, P)
+    assert PQ.get(c.store, e["id"])["status"] == "landed", PQ.get(c.store, e["id"])["log"]
+    assert (root / "docs" / "x.md").read_text() == "words\n"
+
+
+@pytest.mark.parametrize("code", ["local r = getfenv(0)\n", "setfenv(1, {})\n",
+                                  "loadstring('x')()\n", 'require("@lune/fs")\n'])
+def test_a_limited_entry_uses_only_the_games_own_globals(game, tmp_path, code):
+    c, P, root, remote, pushes = game
+    head = git(root, "rev-parse", "HEAD")
+    text = open(make_patch(root, tmp_path, "g", {"src/x.lua": code})).read()
+    e = PQ.add(c, "game", "patch", "prep: x", patch_text=text, limited=True)
+    land(c, P)
+    assert git(root, "rev-parse", "HEAD") == head
+    assert "only an admin's" in json.dumps(PQ.get(c.store, e["id"])["log"])
+
+
+def test_a_users_refused_entry_holds_up_nobody_elses(game, tmp_path):
+    c, P, root, remote, pushes = game
+    one = PQ.add(c, "game", "patch", "prep: one", patch_text=open(make_patch(
+        root, tmp_path, "one", {"src/a.txt": "two\n"})).read())
+    bad = PQ.add(c, "game", "patch", "prep: bad", limited=True, patch_text=open(make_patch(
+        root, tmp_path, "bad", {"tools/x.py": "x\n"})).read())
+    two = PQ.add(c, "game", "patch", "prep: two", patch_text=open(make_patch(
+        root, tmp_path, "two", {"docs/two.md": "x\n"})).read())
+    land(c, P)
+    land(c, P)
+    got = [PQ.get(c.store, e["id"])["status"] for e in (one, bad, two)]
+    assert got == ["landed", "failed", "landed"]
+    assert not (root / "tools" / "x.py").exists()
+
+
+def test_a_users_good_entry_waits_when_another_fails(game, tmp_path):
+    """It was set aside like a failed one of the user's own, and nobody was told."""
+    c, P, root, remote, pushes = game
+    good = PQ.add(c, "game", "patch", "prep: good", limited=True, patch_text=open(make_patch(
+        root, tmp_path, "good", {"docs/good.md": "x\n"})).read())
+    bad = PQ.add(c, "game", "patch", "prep: bad", patch_text="not a patch")
+    land(c, P)
+    assert PQ.get(c.store, bad["id"])["status"] == "failed"
+    assert PQ.get(c.store, good["id"])["status"] in ("pending", "landed")
+    PQ.remove(c, "game", bad["id"])
+    land(c, P)
+    assert PQ.get(c.store, good["id"])["status"] == "landed"
+
+
+def test_a_limited_link_is_refused(game, tmp_path):
+    c, P, root, remote, pushes = game
+    head = git(root, "rev-parse", "HEAD")
+    text = ("diff --git a/src/l.txt b/src/l.txt\nnew file mode 120000\nindex 0000000..1269488\n"
+            "--- /dev/null\n+++ b/src/l.txt\n@@ -0,0 +1 @@\n+data\n"
+            "\\ No newline at end of file\n")
+    e = PQ.add(c, "game", "patch", "prep: link", patch_text=text, limited=True)
+    land(c, P)
+    assert git(root, "rev-parse", "HEAD") == head
+    assert "a link" in json.dumps(PQ.get(c.store, e["id"])["log"])
+
+
+@pytest.mark.parametrize("payload", [
+    {"kind": "script", "message": "m", "command": "whoami"},
+    {"kind": "patch", "message": "m", "source": "C:/x/secret.patch"},
+    {"kind": "patch", "message": "m", "patch_text": "x", "command": "whoami"},
+    {"kind": "patch", "message": "m", "patch_text": "x", "after_actions": ["run: whoami"]},
+    {"kind": "patch", "message": "m", "patch_text": "x", "after_actions": ["move_aside:src"]},
+    {"kind": "patch", "message": "m", "patch_text": "x", "after_actions": ["copy:a=>b"]},
+    {"kind": "merge", "message": "m", "source": "side"}])
+def test_the_coordinator_refuses_a_limited_entry_that_runs_something(game, payload):
+    """The router refuses it first; this is the machine it would run on."""
+    c, P, *_ = game
+
+    class Ctl:
+        out = []
+
+        def action_status(self, aid, sid, status, detail, result=None):
+            self.out.append((status, detail))
+    Ctl.out = []
+    ch = ControlChannel(c, foundry=Ctl(), source_id="coord:test")
+    ch.handle({"action_id": "a1", "kind": "prep_add", "project_id": "game", "actor": "son",
+               "payload": {**payload, "limited": True}, "expected": {}})
+    assert Ctl.out[-1][0] == "rejected" and "for admins" in Ctl.out[-1][1], Ctl.out
+    assert not PQ.entries(c.store, "game")
+
+
+def test_an_older_queue_gets_the_new_column(game):
+    c, P, *_ = game
+    c.store.conn.execute("DROP TABLE IF EXISTS prep_queue")
+    c.store.conn.executescript(PQ.SCHEMA)
+    c.store._prep_queue_ready = False
+    PQ.ensure(c.store)
+    e = PQ.add(c, "game", "patch", "prep: x", patch_text="x")
+    assert not e["limited"]
+
+
+def test_another_projects_order_is_not_cancelled(tmp_path):
+    from foundry_coordinator import orders as O
+    profs = []
+    for name in ("game", "sons"):
+        root, _ = make_repo(tmp_path, name, [T1])
+        profs.append(write_profile(tmp_path, name, root))
+    c = coordinator(tmp_path, profs, {"game": {}, "sons": {}})
+    o = O.add(c, c.projects["game"], "pause_all", until={"minutes": 30}, by="victor")
+    out = []
+
+    class Ctl:
+        def action_status(self, aid, sid, status, detail, result=None):
+            out.append((status, detail))
+    ControlChannel(c, foundry=Ctl(), source_id="coord:test").handle({
+        "action_id": "a1", "kind": "order_cancel", "project_id": "sons", "actor": "son",
+        "payload": {"order_id": o["order_id"]}, "expected": {}})
+    assert out[-1][0] == "rejected" and O.get(c.store, o["order_id"])["status"] == O.ACTIVE

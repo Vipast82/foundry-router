@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from typing import Callable, Optional
 
-from .git import GitError, Workspace
+from .git import GitError, Workspace, z_names
 
 HTTP_SLACK_S = 15          # the HTTP call may take this much longer than the git timeout
 
@@ -289,19 +289,21 @@ class RemoteWorkspace(Workspace):
         if not paths:
             return ""
         self._upload_mirror_changes(paths)
-        spec = "\n".join(paths) + "\n"
+        spec = "\0".join(paths) + "\0"           # names as they are, never read as quoted
         before = self.head()
-        self._run_in(["add", "-A", "--pathspec-from-file=-"], spec)
+        self._run_in(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], spec)
         want = {p.replace("\\", "/") for p in paths}
-        staged = [p for p in self.run("diff", "--cached", "--name-only",
-                                      "--no-renames").splitlines() if p.strip() in want]
+        staged = [p for p in z_names(self.run("diff", "--cached", "--name-only", "-z",
+                                              "--no-renames")) if p in want]
         if not staged:
             return ""
         try:
-            self._run_in(["commit", "-q", "-m", message, "--pathspec-from-file=-"], spec, env=env)
+            self._run_in(["commit", "-q", "-m", message, "--pathspec-from-file=-",
+                          "--pathspec-file-nul"], spec, env=env)
         except (GitError, OSError) as e:
             try:
-                self._run_in(["reset", "-q", "--pathspec-from-file=-"], spec, check=False)
+                self._run_in(["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                             spec, check=False)
             except (GitError, OSError):
                 pass
             raise GitError(f"{e} (the coordinator unstaged the {len(paths)} path(s) "

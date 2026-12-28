@@ -239,8 +239,7 @@ class ResourceManager:
         return float(v) if v else None
 
     def main_tasks(self, P) -> list[dict]:
-        return [t for t in self.store.tasks(P.id)
-                if not self.store.task_track(P.id, t["task_id"])]
+        return self.c.tracks.main_tasks(P)
 
     def studio_in_use(self, P) -> str:
         """Why Studio counts as in use by the main checkout ('' = idle)."""

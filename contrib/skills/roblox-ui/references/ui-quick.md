@@ -81,7 +81,7 @@ Roblox's engine-level styling replaces copy-pasted property values:
   (`StyleDerive`); swap themes by retargeting the `StyleDerive`.
 - A `StyleLink` under a `ScreenGui` applies one sheet to that tree. **Style queries** (`@Name`) switch
   styles by screen size, input type, or accessibility settings.
-- Edit visually in Studio's **Style Editor**. Details and a code example: [references/styling-and-frameworks.md](references/styling-and-frameworks.md).
+- Edit visually in Studio's **Style Editor**. Details and a code example: [ui-styling-and-frameworks.md](ui-styling-and-frameworks.md).
 
 ## Cross-platform input in UI
 

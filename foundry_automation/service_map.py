@@ -141,6 +141,10 @@ MEDIA_GEN_VIDEO = ("generate_video", "interpolate_video", "add_audio_to_video", 
 MEDIA_GEN_JOBS = ("media_check_job", "media_list_jobs", "media_cancel_job")
 # v0.181.249: one picture -> a GLB (TRELLIS.2 / Pixal3D + Hi3D 1.0, MIT: fine for 'game')
 MEDIA_GEN_3D = ("generate_3d_model",)
+# v0.181.279: the follow-up 3D tools, for [automation] media_gen_3d = "all": check a model
+# for Roblox, preview, convert (FBX/OBJ/STL, quad remesh), rig (auto or R15), cars, textures
+MEDIA_GEN_3D_MORE = ("check_3d_model", "preview_3d_model", "convert_3d_model", "rig_3d_model",
+                     "build_vehicle", "generate_texture")
 # personal-library only (LeVo 2, research licence) and the private-library tools: never
 # sprint (product) work
 MEDIA_GEN_NEVER = ("generate_song_personal", "create_private_image", "create_private_video")
@@ -155,6 +159,8 @@ def _media_gen_allowed(audio: bool, images: bool, models3d: bool = False) -> set
         allow |= set(MEDIA_GEN_IMAGES)
     if models3d:
         allow |= set(MEDIA_GEN_3D)
+    if models3d == "all":
+        allow |= set(MEDIA_GEN_3D_MORE)
     if allow:
         allow |= set(MEDIA_GEN_JOBS)
     return allow - set(MEDIA_GEN_NEVER)
@@ -169,7 +175,7 @@ def media_gen_denied(audio: bool, images: bool, models3d: bool = False) -> list[
     covers tools this list doesn't know yet."""
     allow = _media_gen_allowed(audio, images, models3d)
     every = (MEDIA_GEN_AUDIO + MEDIA_GEN_IMAGES + MEDIA_GEN_VIDEO + MEDIA_GEN_JOBS
-             + MEDIA_GEN_3D + MEDIA_GEN_NEVER)
+             + MEDIA_GEN_3D + MEDIA_GEN_3D_MORE + MEDIA_GEN_NEVER)
     return [f"{MEDIA_GEN_PREFIX}{t}" for t in dict.fromkeys(every) if t not in allow]
 
 
@@ -232,11 +238,24 @@ def normalize_needs(x) -> list[str]:
     return sorted(out)
 
 
-def services_for(needs) -> list[str]:
+def needs_services(profile=None) -> dict[str, list]:
+    """NEEDS_SERVICES for one project. v0.181.299 (Rojo optional): `studio` needs `rojo`
+    only when the project's [animaluprising] studio_sync is rojo (the default, so a profile
+    without the key, or no profile, is unchanged)."""
+    from .studio_sync import uses_rojo
+    if profile is None or uses_rojo(profile):
+        return NEEDS_SERVICES
+    out = dict(NEEDS_SERVICES)
+    out["studio"] = [s for s in NEEDS_SERVICES["studio"] if s != "rojo"]
+    return out
+
+
+def services_for(needs, profile=None) -> list[str]:
     """Flat service names for the needs (any-of groups listed in full)."""
+    table = needs_services(profile)
     out: list[str] = []
     for n in normalize_needs(needs):
-        for s in NEEDS_SERVICES.get(n, []):
+        for s in table.get(n, []):
             for name in (s if isinstance(s, tuple) else (s,)):
                 if name not in out:
                     out.append(name)
@@ -308,7 +327,9 @@ def command_target(command: list) -> tuple[str, str]:
     argv = [os.path.expandvars(str(a)) for a in command or []]
     if not argv:
         return "", ""
-    first = os.path.basename(argv[0]).lower()
+    # the last part on either separator: a Linux router reads a Windows workstation's kilo.jsonc
+    # (os.path.basename splits only on "/" there, so `C:\...\cmd.exe` was no wrapper)
+    first = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
     if first not in _WRAPPERS:
         return argv[0], argv[0]
     rest = argv[1:]
@@ -429,12 +450,14 @@ def _http_check(url: str, timeout: float = 3.0) -> str:
         return f"{type(e).__name__}: {e}"[:200]
 
 
-def evaluate(needs, results: dict) -> tuple[bool, list[str]]:
+def evaluate(needs, results: dict, profile=None) -> tuple[bool, list[str]]:
     """(ok, missing) for `needs` given {service: ok|None|False}. None counts as present.
-    An any-of group is missing only when every member is False (its first name is listed)."""
+    An any-of group is missing only when every member is False (its first name is listed).
+    `profile`: the project (its studio_sync decides whether `studio` needs Rojo)."""
+    table = needs_services(profile)
     missing: list[str] = []
     for n in normalize_needs(needs):
-        for g in NEEDS_SERVICES.get(n, []):
+        for g in table.get(n, []):
             names = g if isinstance(g, tuple) else (g,)
             if all(results.get(x) is False for x in names):
                 label = names[0] if len(names) == 1 else "/".join(names)

@@ -1,13 +1,14 @@
-# Pinned runtime dependencies. These exact versions were current when this
+# Pinned runtime dependencies. mcp 1.30 (protocol 2025-11-25, ResourceLink, structuredContent)
+# needs pydantic 2.11 or later; stay on the mcp 1.x line (2.x renames FastMCP). These exact versions were current when this
 # project was generated (July 2026); if pip cannot resolve one, relax it to the
 # range in pyproject.toml — the code only relies on long-stable APIs of each.
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
 httpx==0.28.1
-pydantic==2.10.4
+pydantic==2.11.10
 PyYAML==6.0.2
 langgraph==1.0.2
-mcp==1.9.4
+mcp>=1.30,<2
 # The central secret store (AES-256-GCM at rest) and the HTTPS listener's
 # self-signed certificate (secret_store.py, tls.py).
 cryptography==49.0.0

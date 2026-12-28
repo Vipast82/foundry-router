@@ -60,6 +60,7 @@ def ended_final(tool_calls) -> bool:
     names = {(t.get("name") or (t.get("function") or {}).get("name") or "")
              for t in (tool_calls or []) if isinstance(t, dict)}
     return names <= ENDING_TOOLS
+USAGE_HOLD_S = 120               # a session stopped by a usage alarm may ask again after this
 SLOT_EXEMPT_CLIENTS = ("foundry:health",)     # health probes never take a stream
 
 
@@ -136,7 +137,12 @@ _MATCH_ATTR = {"backend": "backend", "persona": "persona", "client": "client_id"
 
 def matches(match: dict, ctx: CallCtx) -> bool:
     for k, v in (match or {}).items():
-        if k == "paid":
+        if k == "any":
+            # v0.181.338: one of these matches (agent_guard's user rows: a user's bound
+            # sessions, or the calls their keys make with no bound session)
+            if not any(matches(m, ctx) for m in (v or []) if isinstance(m, dict)):
+                return False
+        elif k == "paid":
             if bool(v) != bool(ctx.paid):
                 return False
         elif k in _MATCH_ATTR:
@@ -175,7 +181,10 @@ def context_for(model: str, backend_cfg, est_tokens: int = 0) -> CallCtx:
     return CallCtx(model=model, backend=backend_cfg.name, account=account_of(backend_cfg, model),
                    paid=is_paid(backend_cfg), persona=r.get("persona") or "",
                    client_id=c.get("client_id") or "anonymous",
-                   session_id=c.get("session_id") or "", task_id=c.get("task_id") or "",
+                   # v0.181.338 (D46): a user's own session header with no binding
+                   # (user:<name>:<header>), so the ledger's rows key it as the call did
+                   session_id=c.get("session_id") or c.get("session_key") or "",
+                   task_id=c.get("task_id") or "",
                    parent_task_id=c.get("parent_task_id") or "",
                    request_id=request_context.request_id() or "", est_tokens=est_tokens,
                    project_id=c.get("project_id") or "", work_task_id=c.get("work_task_id") or "",
@@ -193,9 +202,11 @@ def context_from_info(model: str, info: dict, est_tokens: int = 0) -> CallCtx:
     return context_for(model, cfg, est_tokens)
 
 
-def estimate_tokens(messages) -> int:
+def estimate_tokens(messages, model: str = "") -> int:
+    """With the model's name by its family's characters a token, else four."""
+    from foundry_platform.tokens import family_chars
     try:
-        return len(json.dumps(messages, default=str)) // 4
+        return int(len(json.dumps(messages, default=str)) / (family_chars(model) if model else 4))
     except (TypeError, ValueError):
         return 0
 
@@ -216,6 +227,8 @@ class Ledger:
         # quota_gate.QuotaGate (helper policy): optional-purpose calls are
         # admitted only on fresh, below-cutoff quota. None = not wired (tests).
         self.gate = None
+        # usage_guard.UsageGuard.holds_call: why a usage alarm stops this call ("" = it does not)
+        self.usage_hold = None
         # finish anything a previous process left reserved
         db.execute("UPDATE usage_events SET status='error', detail='Foundry restarted during "
                    "the call', settled_ts=? WHERE status='reserved'", (time.time(),))
@@ -223,6 +236,32 @@ class Ledger:
     @property
     def cfg(self):
         return self.get_config()
+
+    # v0.181.310: rules derived elsewhere (agent_guard.backstop_rules: one per agent assignment
+    # while agent_leases.enforce is on), checked after the configured ones. None = none.
+    extra_rules = None
+
+    # v0.181.310: (rule, active key) -> does that key still count for the rule (agent_guard:
+    # an ended session, or one leased in another group, does not hold a backstop place)
+    active_filter = None
+
+    def _counts(self, rule, key: str) -> bool:
+        if self.active_filter is None:
+            return True
+        try:
+            return bool(self.active_filter(rule, key))
+        except Exception:                                        # noqa: BLE001
+            return True
+
+    def rules(self, cfg=None) -> list:
+        cfg = self.cfg if cfg is None else cfg
+        base = list(cfg.rules) if cfg else []
+        if self.extra_rules is None:
+            return base
+        try:
+            return base + list(self.extra_rules() or [])
+        except Exception:                                        # noqa: BLE001
+            return base
 
     # -- pauses -------------------------------------------------------------------
 
@@ -262,6 +301,9 @@ class Ledger:
         """The denial this call would get right now, or None. Observe-mode
         rules never deny (they're recorded as 'observed'). slots=False skips
         the backend session slots (waited for at reservation)."""
+        why = self.usage_hold(ctx) if self.usage_hold else ""
+        if why:                          # a safeguard of its own: also with the budgets off
+            return BudgetDenied(why, rule="usage_hold", code="usage_hold", reset_s=USAGE_HOLD_S)
         cfg = self.cfg
         if not cfg or not cfg.enabled:
             return None
@@ -281,7 +323,7 @@ class Ledger:
                 cache[key] = [(r, _row_ctx(r)) for r in self._rows(since)]
             return cache[key]
 
-        for rule in cfg.rules:
+        for rule in self.rules(cfg):
             if not rule.enabled or not matches(rule.match, ctx):
                 continue
             denial = self._check_rule(rule, ctx, now, rows_since)
@@ -337,7 +379,7 @@ class Ledger:
                     last[k] = max(last.get(k, 0), r.get("settled_ts") or r["ts"])
             for c in inflight:
                 last[c.key(rule.active_by)] = now
-            others = {k: t for k, t in last.items() if k != mine}
+            others = {k: t for k, t in last.items() if k != mine and self._counts(rule, k)}
             if len(others) >= rule.max_active:
                 k, t = max(others.items(), key=lambda kv: kv[1])
                 wait = max(0, t + rule.idle_seconds - now)
@@ -446,7 +488,7 @@ class Ledger:
         against the quota as it is when it actually starts."""
         import asyncio
         cfg = self.cfg
-        rule_wait = max([r.wait_seconds for r in (cfg.rules if cfg and cfg.enabled else [])
+        rule_wait = max([r.wait_seconds for r in (self.rules(cfg) if cfg and cfg.enabled else [])
                          if r.enabled and matches(r.match, ctx)] or [0])
         # v0.181.116: the backend's queue_timeout is how long a call waits for a STREAM slot
         # (backend-helpers). A rule's own denial waits only that rule's wait_seconds: a
@@ -484,7 +526,7 @@ class Ledger:
                         f"backend {ctx.backend!r}: {ahead} request(s) ahead in the queue for "
                         f"its stream (this request is class {cls}).", rule="backend-helpers")
                 limit = queue_wait if denial.rule == "backend-helpers" else rule_wait
-                slot = (denial.rule != "paused" and limit > 0
+                slot = (denial.rule not in ("paused", "usage_hold") and limit > 0
                         and (denial.reset_s is None or denial.reset_s <= limit))
                 if not slot or time.monotonic() >= min(deadline, start + limit):
                     self.record(ctx, "denied", denial.rule, denial.message)
@@ -648,23 +690,10 @@ def rule_usage(ledger: Ledger, rule, now: Optional[float] = None) -> dict:
             "window_note": None if window else "no window (totals shown for the last 7 days)"}
 
 
-async def monitor(svc) -> dict:
-    """Everything the Usage tab's budget monitor shows. Each figure says where
-    it comes from; values nobody reports are None ("unknown"), never 0."""
-    ledger: Ledger = svc.ledger
-    cfg = ledger.cfg
-    now = time.time()
-    # v0.181.138: a week of the ledger, read on a worker thread and the second
-    # connection (it held the one lock 2.6 s on the event loop each time the page asked)
-    import asyncio
-    read = getattr(ledger.db, "ro_query", None) or ledger.db.query
-    rows_7d = await asyncio.to_thread(read, "SELECT * FROM usage_events WHERE ts >= ?",
-                                      (now - 7 * 86400,))
-    calls = [r for r in rows_7d if r["status"] in COUNTED]
-    in5 = [r for r in calls if r["ts"] >= now - 5 * 3600]
-    in24 = [r for r in calls if r["ts"] >= now - 86400]
-
-    # accounts: every backend, plus provider accounts seen in the ledger
+async def provider_accounts(svc) -> tuple:
+    """(accounts, acct): every backend's account with what its provider says of its limits.
+    Reads nothing of the ledger; the dashboard asks for it every minute (v0.181.402).
+    acct(key, backend, kind) is the account of that key, made when it is new."""
     accounts: dict = {}
 
     def acct(key, backend, kind):
@@ -678,10 +707,11 @@ async def monitor(svc) -> dict:
         paid = is_paid(c)
         kind = "subscription" if (c.type == "anthropic-compatible" or c.is_subscription) \
             else "paid API" if paid else "local"
-        if c.type == "anthropic-compatible":
+        from .usage_stop import takes_plan, usage_root
+        if takes_plan(c) == "meridian":                          # v0.181.403: whatever its type
             a = acct(account_of(c, "claude"), c.name, kind)
             try:
-                snap = await svc.meridian_usage.snapshot(c.url, c.api_key)
+                snap = await svc.meridian_usage.snapshot(usage_root(c.url), c.api_key)
                 bk = [b for b in snap.get("buckets") or [] if b.get("used") is not None]
                 a["provider_windows"] = [{"name": b.get("label") or b.get("type"),
                                           "used_pct": round(b["used"] * 100, 1),
@@ -718,6 +748,27 @@ async def monitor(svc) -> dict:
         for a in accounts.values():
             if a["backend"] == c.name and caps:
                 a["foundry_caps"] = caps
+    return accounts, acct
+
+
+async def monitor(svc) -> dict:
+    """Everything the Usage tab's budget monitor shows. Each figure says where
+    it comes from; values nobody reports are None ("unknown"), never 0."""
+    ledger: Ledger = svc.ledger
+    cfg = ledger.cfg
+    now = time.time()
+    # v0.181.138: a week of the ledger, read on a worker thread and the second
+    # connection (it held the one lock 2.6 s on the event loop each time the page asked)
+    import asyncio
+    read = getattr(ledger.db, "ro_query", None) or ledger.db.query
+    rows_7d = await asyncio.to_thread(read, "SELECT * FROM usage_events WHERE ts >= ?",
+                                      (now - 7 * 86400,))
+    calls = [r for r in rows_7d if r["status"] in COUNTED]
+    in5 = [r for r in calls if r["ts"] >= now - 5 * 3600]
+    in24 = [r for r in calls if r["ts"] >= now - 86400]
+
+    # accounts: every backend, plus provider accounts seen in the ledger
+    accounts, acct = await provider_accounts(svc)
     for r in calls:
         if r["account"] and r["account"] not in accounts:
             acct(r["account"], r["backend"], "subscription" if r["paid"] else "local")
@@ -753,7 +804,7 @@ async def monitor(svc) -> dict:
         k = (r["rule"] or "?", r["status"])
         by_rule[k] = by_rule.get(k, 0) + 1
     rules = []
-    for rule in (cfg.rules if cfg else []):
+    for rule in (ledger.rules(cfg) if cfg else []):
         rules.append({**rule.model_dump(), "usage": rule_usage(ledger, rule, now)})
     # retries: requests that needed more than one attempt at the same model
     attempts: dict = {}

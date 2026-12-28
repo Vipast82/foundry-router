@@ -532,7 +532,7 @@ At minimum check:
 - localization expansion and bidirectional layout where relevant;
 - lower-end mobile memory, thermal load, frame rate, and network conditions.
 
-Cross-reference `roblox-input`, `roblox-gui`, `roblox-localization`, `roblox-performance`, `roblox-audio`, and `roblox-animation-vfx` for implementation.
+Cross-reference `roblox-input`, `roblox-ui` (`gui.md`), `roblox-localization`, `roblox-performance`, `roblox-audio`, and `roblox-animation-vfx` for implementation.
 
 ## 6. Packaging and Metadata
 
@@ -616,7 +616,7 @@ Design principles:
 
 Price optimization requires enough transactions for statistically useful data. Roblox says it usually needs at least 60,000 transactions over the preceding 30 days. Smaller games should use qualitative value research and carefully scoped experiments rather than pretending a tiny sample proves an optimal price.
 
-When the economy or monetization health is in question, load `roblox-analytics` for the telemetry-first decision layer: sink/source ratio, inflation, whale concentration, and the diagnose-with-telemetry workflow. Telemetry tells you what broke; the design fix is yours.
+When the economy or monetization health is in question, load `roblox-analytics-liveops` (`analytics.md`) for the telemetry-first decision layer: sink/source ratio, inflation, whale concentration, and the diagnose-with-telemetry workflow. Telemetry tells you what broke; the design fix is yours.
 
 Cross-reference `roblox-monetization`, `roblox-security`, and `roblox-data` before implementing purchases.
 

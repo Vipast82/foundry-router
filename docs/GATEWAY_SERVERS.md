@@ -124,7 +124,11 @@ GATEWAY_INSPECT_TOKEN=$(openssl rand -hex 16) \
   python3 gateway_inspect_service.py     # binds 127.0.0.1:8899
 ```
 
-Bind it to localhost and firewall it to Foundry Router's host — it can run
+To keep it running, use `install.sh` in the same folder: it makes a systemd service, and asks for the
+address. The default, `127.0.0.1`, is reached only by programs on that machine itself. When Foundry
+runs in Docker or on another machine, give this machine's LAN address (`GATEWAY_INSPECT_BIND`).
+
+Firewall it to Foundry Router's host — it can run
 docker commands on the host, so treat it as privileged (same trust tier as the
 secrets companion). Then in **MCP > Gateway Servers → Inspect companion
 service**, set its URL (e.g. `http://192.168.0.114:8899`) and token.

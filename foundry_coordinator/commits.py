@@ -40,9 +40,13 @@ def _subject_ok(subject: str, prefix: str) -> bool:
     return str(subject or "").startswith(prefix)
 
 
-def unprefixed(P, commits: list, prefix: str) -> tuple[list, list]:
+def unprefixed(P, commits: list, prefix: str,
+               theirs: Optional[set] = None) -> tuple[list, list]:
     """([(sha, subject)] lacking the prefix and not exempt, [(sha, subject)] exempt)
-    for a base..head commit list (newest first). Merge commits are exempt."""
+    for a base..head commit list (newest first). Merge commits are exempt.
+    `theirs`: more commits that are someone else's (an owner's chat, by its trailer). A subject
+    or a trailer is only a claim: here it saves the commit from being reworded, which would
+    write this sprint's name over it. The scope check and the review ask the records."""
     from .bookkeeping import other_sprint
     own = str(prefix or "").strip().rstrip(":").strip()
     bad, exempt = [], []
@@ -52,7 +56,7 @@ def unprefixed(P, commits: list, prefix: str) -> tuple[list, list]:
             continue
         # 2026-10-29: UI-SKIN2's verification reworded AS-P5's commits (shared checkout) to
         # "UI-SKIN2: AS-P5: ..."; another sprint's commit is that sprint's, never reworded
-        if EXEMPT.match(subject or "") or other_sprint(subject, own):
+        if EXEMPT.match(subject or "") or other_sprint(subject, own) or sha in (theirs or ()):
             exempt.append((sha, subject))
         else:
             left.append((sha, subject))
@@ -62,6 +66,15 @@ def unprefixed(P, commits: list, prefix: str) -> tuple[list, list]:
     for sha, subject in left:
         (exempt if sha in merges else bad).append((sha, subject))
     return bad, exempt
+
+
+def operator(P, base: str, head: str) -> set:
+    """The commits of an operator's chat in base..head (their trailer says so)."""
+    try:
+        fn = getattr(P.ws, "operator_commits", None)
+        return set(fn(base, head) or ()) if callable(fn) else set()
+    except (GitError, OSError):
+        return set()
 
 
 MERGE_BATCH = 200
@@ -170,7 +183,7 @@ def reword(c, P, t: dict, spec) -> dict:
         commits = P.ws.commits(own, head)
     except GitError:
         return {}
-    bad, _ = unprefixed(P, commits, prefix)
+    bad, _ = unprefixed(P, commits, prefix, operator(P, own, head))
     if not bad:
         return {}
     why = rewordable(P, t, [s for s, _ in bad])

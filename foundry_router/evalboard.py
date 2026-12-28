@@ -30,11 +30,13 @@ this router cannot know a subscription's marginal price (v0.181.190).
 from __future__ import annotations
 
 import json
+import logging
 import math
-import time
 from typing import Optional
 
-from .db import utcnow
+from .db import since, utcnow
+
+log = logging.getLogger(__name__)
 
 TIER_LETTERS = ["S", "A", "B", "C", "D", "E", "F"]
 # below this many scored prompts a tier letter is noise dressed as a grade
@@ -146,8 +148,9 @@ def scoreboard(db, campaign_id: Optional[int] = None, hours: float = 0) -> dict:
         clauses.append("campaign_id=?")
         args.append(int(campaign_id))
     elif hours:
-        clauses.append("ts >= datetime('now', ?)")
-        args.append(f"-{float(hours)} hours")
+        window, args_ = since(float(hours))
+        clauses.append(window)
+        args += args_
     runs = db.query("SELECT * FROM eval_runs WHERE " + " AND ".join(clauses), args)
     by: dict = {}
     for r in runs:
@@ -258,7 +261,7 @@ def scoreboard(db, campaign_id: Optional[int] = None, hours: float = 0) -> dict:
 # --------------------------------------------------------------------------- #
 
 _state: dict = {"state": "idle", "done": 0, "total": 0, "persona": "",
-                "campaign_id": None, "stop": False, "error": ""}
+                "campaign_id": None, "stop": False, "error": "", "skipped": []}
 
 
 def status() -> dict:
@@ -284,6 +287,8 @@ async def run_campaign(svc, personas: list, repeats: int = 3,
     does not hand all of that to whichever model happened to run then.
     """
     from .evalharness import EvalHarness
+    from .usage_stop import UNATTENDED
+    UNATTENDED.set(True)                 # v0.181.403: a usage stop stops it too
     reps = max(1, min(10, int(repeats or 1)))
     names = [p for p in personas if p]
     if not names:
@@ -294,7 +299,8 @@ async def run_campaign(svc, personas: list, repeats: int = 3,
         (utcnow(), name or f"{len(names)} persona(s)", json.dumps(names), reps,
          json.dumps(categories or []), judge_model))
     _state.update({"state": "running", "done": 0, "total": len(names) * reps,
-                   "campaign_id": cid, "stop": False, "error": "", "persona": ""})
+                   "campaign_id": cid, "stop": False, "error": "", "persona": "",
+                   "skipped": []})
     h = EvalHarness(svc)
     try:
         for rep in range(reps):
@@ -302,8 +308,18 @@ async def run_campaign(svc, personas: list, repeats: int = 3,
                 if _state["stop"]:
                     break
                 _state["persona"] = persona
-                await h.run(persona, judge_model=judge_model,
-                            categories=categories, campaign_id=cid)
+                # the same one-run-per-persona lock as a single run (v0.181.301): a
+                # persona already being evaluated is skipped for this round and named
+                start = getattr(h, "start", None)
+                step = (start(persona, judge_model, categories, wait=True, campaign_id=cid)
+                        if start else h.run(persona, judge_model=judge_model,
+                                            categories=categories, campaign_id=cid))
+                if step is None:
+                    _state["skipped"] = _state.get("skipped", []) + [persona]
+                    log.info("eval campaign %s: skipped %s, a run for it is already going",
+                             cid, persona)
+                else:
+                    await step
                 _state["done"] += 1
             if _state["stop"]:
                 break

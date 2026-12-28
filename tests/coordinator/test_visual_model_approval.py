@@ -76,6 +76,9 @@ def test_visual_model_approval_sends_frame_and_records_bound_verdict(tmp_path):
             self.ops = {}
             self.approvals = []
 
+        def task(self, pid, tid):
+            return {"task_id": tid, "data": {}}
+
         def update_task(self, *args, **kwargs):
             pass
 
@@ -146,6 +149,8 @@ def test_a_review_cut_off_by_a_coordinator_restart_is_made_once_more(tmp_path, m
     class Store:
         def __init__(self):
             self.ops, self.approvals = {}, []
+        def task(self, pid, tid):
+            return {"task_id": tid, "data": {}}
         def update_task(self, *a, **k):
             notes.append(k.get("next_action", ""))
         def op_begin(self, key, *a):
@@ -154,6 +159,7 @@ def test_a_review_cut_off_by_a_coordinator_restart_is_made_once_more(tmp_path, m
             self.ops[key] = {"status": "started", "created_ts": 50.0}
             return None
         def op_update(self, key, status, result):
+            self.__dict__.setdefault('wrote', []).append((status, dict(result or {})))
             self.ops[key] = {**self.ops.get(key, {}), "status": status, "result": result}
         def session(self, sid):
             return None
@@ -191,10 +197,12 @@ def test_a_review_cut_off_by_a_coordinator_restart_is_made_once_more(tmp_path, m
     step(c, project, task, spec, rule, "revision")
     assert len(calls) == 2 and "visual_approval_restart_retry" in events
     assert store.approvals
-    # cut off again after the retry: no third call
-    cut_off()
+    # cut off in the middle of the retry (what the store holds then is what it wrote before the
+    # call): no third call
+    was = [r for st, r in store.wrote if st == "calling"][-1]
+    assert was.get("session_id")
     for k in store.ops:
-        store.ops[k]["result"]["restart_retry"] = True
+        store.ops[k] = {"status": "calling", "created_ts": 50.0, "result": dict(was)}
     monkeypatch.setattr(L, "PROCESS_START", 70.0)
     step(c, project, task, spec, rule, "revision")
     assert len(calls) == 2

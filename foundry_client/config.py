@@ -7,14 +7,20 @@ import copy
 import os
 import re
 import shutil
-import sys
+import tempfile
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
 
 import tomli_w
 
+from foundry_automation.agent_backends import OPENCODE, OPENCODE_LEGACY_PORT
+from foundry_platform import keys as KEYS
+
 from . import APP_ID
+
+OWNER_KEY = "FOUNDRY_OWNER_KEY"      # owner_agent.py KEY_ENV: for a program the owner starts
 
 # "opencode" (v0.181.247): an OpenCode server beside Kilo, off by default (agent_backends.py)
 COMPONENTS = ("kilo", "opencode", "coordinator", "supervisor", "rojo", "blender", "acestep-music",
@@ -38,16 +44,29 @@ DEFAULTS: dict[str, Any] = {
         "open_settings_on_start": False,
         "unhealthy_restart_seconds": 300,               # a component unhealthy this long is restarted (0 = never)
         "safe_restart_max_wait_minutes": 60,            # a pending safe-point restart warns after this
-        "update_check": True,                           # look for a newer release on GitHub
+        "update_check": True,                           # look for a newer release
+        # v0.181.361: a repository other than this default wins over the router's release
+        # source list (release_source.py)
         "update_repo": "Vipast82/foundry-router",
+        # v0.181.361: the router's https address and its certificate's SHA-256. With both set the
+        # release source list is read there, and only then may it name a LAN copy (backend_url is
+        # usually plain http). Setup fills them when it enrols over https
+        "router_https": "",
+        "router_fingerprint": "",
         # v0.181.257 (selfupdate.py): how often the release check runs, whether a newer
         # release is installed on its own (pause new sessions, wait for a gap, move the deploy
         # checkout, restart the coordinator and the client), and how long the gap may take
         "update_check_minutes": 60,
         "auto_update": False,
         "update_gap_max_minutes": 60,
+        # v0.181.414 (cleanup.py): remove the copies of the coordinator's database that updates
+        # made, beyond the newest so many
+        "clean_update_backups": False,
+        "keep_update_backups": 2,
         # router relay (relay.py): heartbeat + stack actions for the operator chat.
-        # router_key names the keyring entry holding the router key (operator scope)
+        # router_key names the keyring entry holding the router key (operator scope).
+        # The one switch the relay obeys (v0.181.295: the settings page wrote a dead
+        # `client.relay`; migrate() takes an old file's copy away)
         "relay_enabled": True,
         "router_key": "FOUNDRY_CLIENT_KEY",
         # where secrets live (secrets.py): auto = the OS keyring when one works, else a
@@ -59,6 +78,10 @@ DEFAULTS: dict[str, Any] = {
         "game": "",                                     # e.g. C:/Roblox/AnimalUprising
         "profiles": "",                                 # coordinator profiles dir (projects/)
         "deploy": "",                                   # coordinator release checkout, if any
+        # B1 (v0.181.300): the Python environment holding the deploy checkout, which an
+        # installed (frozen) client runs the coordinator and supervisor from; empty = the
+        # workstation layout's <root>/venv beside workspace.deploy (or its .venv / venv)
+        "venv": "",
         "kilo_config": "",                              # kilo.jsonc (empty = <game>/kilo.jsonc)
         "project": "",                                  # coordinator project id (empty = the only one)
         # several projects on one install (foundry_client/workstation.py): {id = {game,
@@ -83,15 +106,27 @@ DEFAULTS: dict[str, Any] = {
     # Studio auto-reopen (studio.py): off by default; the TEST place only
     "studio": {"auto_reopen": False, "place_id": 0, "universe_id": 0, "title_match": "",
                "never_place_ids": [], "idle_minutes": 2, "max_wait_minutes": 10,
-               "max_per_hour": 2, "rojo_auto_sync": True},
+               "max_per_hour": 2, "rojo_auto_sync": True,
+               # v0.181.344 (D58): the Studio MCP relay a Windows slot's gate and sessions
+               # reach Studio through (mcp_relay.py); off by default
+               "mcp_relay": False, "mcp_relay_port": 0, "mcp_relay_file": "",
+               # v0.181.345: one more account allowed to read the relay file (a SID; slot.ps1
+               # sets the slot's upkeep account, whose lanes' Kilo reaches Studio through it)
+               "mcp_relay_reader": ""},
     "components": {
-        "kilo": {"enabled": True, "path": "", "port": 4096, "args": [],
+        # hostname: the address `kilo serve` / `opencode serve` binds (one of LANE_LISTEN);
+        # components.py used 127.0.0.1 when unset, so the default is that same address
+        "kilo": {"enabled": True, "path": "", "port": 4096, "hostname": "127.0.0.1", "args": [],
                  "env": {"KILO_DISABLE_EXTERNAL_SKILLS": "true"},
                  "secrets": ["KILO_SERVER_PASSWORD"], "safe_restart": True},
         # OpenCode (`opencode serve`, 2.x or 1.x): off by default. cwd = the project folder it
         # serves by default (empty = workspace.game); every request names its folder anyway.
         # env keeps Claude Code files, outside skills and auto-update out (agent_backends).
-        "opencode": {"enabled": False, "path": "", "port": 4097, "cwd": "", "args": [],
+        # port: 4120 since v0.181.303 (outside the 4097-4116 a Kilo daemon / console scans);
+        # a settings file made before keeps 4097 (load, _keep_legacy_opencode_port)
+        "opencode": {"enabled": False, "path": "", "port": OPENCODE.default_port,
+                     "hostname": "127.0.0.1",
+                     "cwd": "", "args": [],
                      "env": {"OPENCODE_DISABLE_EXTERNAL_SKILLS": "true",
                              "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS": "true",
                              "OPENCODE_DISABLE_CLAUDE_CODE": "true",
@@ -129,6 +164,11 @@ DEFAULTS: dict[str, Any] = {
     # coordinator over ssh; listen = the address this API binds (0.0.0.0 inside a container,
     # whose port compose publishes on the slot host's 127.0.0.1 only).
     "lane": {"enabled": False, "root": "", "secrets_file": "", "listen": "127.0.0.1"},
+    # v0.181.407 (router_watch.py): who hears it when the router does not answer. The password of
+    # the mail account is the credential store's ROUTER_DOWN_MAIL_PASSWORD, never here
+    "router_down": {"enabled": True, "minutes": 10, "mail": False, "server": "",
+                    "security": "tls", "port": 465, "user": "", "sender": "", "to": "",
+                    "max_per_hour": 6},
 }
 
 LANE_LISTEN = ("127.0.0.1", "0.0.0.0", "::1", "::")
@@ -190,6 +230,10 @@ def validate(cfg: dict) -> list[str]:
         for k in ("args", "secrets"):
             if k in comp and not (isinstance(comp[k], list) and all(isinstance(x, str) for x in comp[k])):
                 errs.append(f"components.{name}.{k} must be a list of strings")
+        named = comp.get("secrets") if isinstance(comp.get("secrets"), list) else []
+        if any(not KEYS.but([str(x)], OWNER_KEY) for x in named):
+            errs.append(f"components.{name}.secrets names {OWNER_KEY}: that key is for a program "
+                        "the owner starts (docs/OWNER.md), no component gets it")
         if "env" in comp and not (isinstance(comp["env"], dict)
                                   and all(isinstance(v, str) for v in comp["env"].values())):
             errs.append(f"components.{name}.env must map names to strings")
@@ -205,7 +249,7 @@ def validate(cfg: dict) -> list[str]:
         if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
             errs.append(f"components.{name}.port must be 0 or a port number")
     oc = comps.get("opencode") or {}
-    oport = oc.get("port", 4097)
+    oport = oc.get("port", OPENCODE.default_port)
     if isinstance(oport, bool) or not isinstance(oport, int) or not 1 <= oport <= 65535:
         errs.append("components.opencode.port must be a port number")
     elif comps["kilo"]["enabled"] and oc.get("enabled") and oport == comps["kilo"].get("port"):
@@ -223,13 +267,23 @@ def validate(cfg: dict) -> list[str]:
         v = c.get(k)
         if isinstance(v, bool) or not isinstance(v, int) or v < 0:
             errs.append(f"client.{k} must be a whole number, 0 or more")
-    for k, lo in (("update_check_minutes", 5), ("update_gap_max_minutes", 5)):
+    for k, lo in (("update_check_minutes", 5), ("update_gap_max_minutes", 5), ("keep_update_backups", 1)):
         v = c.get(k)
         if isinstance(v, bool) or not isinstance(v, int) or v < lo:
             errs.append(f"client.{k} must be a whole number, {lo} or more")
-    for k in ("relay_enabled", "update_check", "auto_update"):
+    for k in ("relay_enabled", "update_check", "auto_update", "clean_update_backups"):
         if not isinstance(c.get(k), bool):
             errs.append(f"client.{k} must be true or false")
+    rh, rf = str(c.get("router_https") or ""), str(c.get("router_fingerprint") or "")
+    from .release_source import host_ok
+    if rh and not host_ok(rh.strip().rstrip("/")):
+        errs.append("client.router_https must be https://<host>:<port>, or empty")
+    if rf and not re.fullmatch(r"[0-9A-Fa-f]{2}(:?[0-9A-Fa-f]{2}){31}", rf.strip()):
+        errs.append("client.router_fingerprint must be the certificate's SHA-256 (64 hex digits, "
+                    "with or without colons), or empty")
+    if bool(rh) != bool(rf):
+        errs.append("client.router_https and client.router_fingerprint go together: set both, or "
+                    "neither")
     if c.get("secret_store", "auto") not in ("auto", "keyring", "file"):
         errs.append("client.secret_store must be auto, keyring or file")
     lane = cfg.get("lane") if isinstance(cfg.get("lane"), dict) else {}
@@ -249,6 +303,9 @@ def validate(cfg: dict) -> list[str]:
     if isinstance(cfg.get("studio"), dict):
         from .studio import DEFAULTS as STUDIO_DEFAULTS, validate as studio_validate
         errs += studio_validate({**STUDIO_DEFAULTS, **cfg["studio"]})
+    if isinstance(cfg.get("router_down"), dict):
+        from .router_watch import validate as router_down_validate
+        errs += router_down_validate({**DEFAULTS["router_down"], **cfg["router_down"]})
     return errs
 
 
@@ -271,7 +328,99 @@ def migrate(raw: dict) -> bool:
     if isinstance(comps, dict):
         for name in RETIRED_COMPONENTS:
             changed = comps.pop(name, None) is not None or changed
+    cl = raw.get("client")
+    if isinstance(cl, dict) and "relay" in cl:
+        changed = _migrate_relay(cl) or changed
     return changed
+
+
+def _migrate_relay(cl: dict) -> bool:
+    """v0.181.295: the old settings page wrote `client.relay`, a key the relay never read;
+    the switch the relay obeys is `client.relay_enabled` (relay.start_if_enabled). The old
+    key is read this once and taken away, so a file keeps the meaning it had: what the
+    relay did with it. That was nothing. The relay ran unless relay_enabled = false, and
+    from v0.134.0 the page drew the box from the missing `relay` default, so every save
+    wrote relay = false whatever was meant; turning that into relay_enabled = false would
+    switch the relay off on every machine whose settings were ever saved. relay_enabled,
+    when the file has it, stays as it is; without it the default (on) applies, as before."""
+    cl.pop("relay")
+    return True
+
+
+# settings whose value is a table the user keys (env names, project ids): a save that names
+# one replaces it whole, so a name taken out on the page is really gone (a plain merge
+# would keep every old name)
+_REPLACED_TABLES = ("workspace.projects", "components.*.env")
+
+
+def merge_settings(cur: dict, incoming: dict) -> dict:
+    """PUT /api/settings: `incoming` merged onto the current settings (_merge), except the
+    user-keyed tables in _REPLACED_TABLES, which the incoming copy replaces."""
+    out = _merge(cur, incoming)
+    ws = incoming.get("workspace") if isinstance(incoming.get("workspace"), dict) else {}
+    if "projects" in ws:
+        out["workspace"]["projects"] = copy.deepcopy(ws["projects"])
+    comps = incoming.get("components") if isinstance(incoming.get("components"), dict) else {}
+    for name, comp in comps.items():
+        if isinstance(comp, dict) and "env" in comp and isinstance(out["components"].get(name), dict):
+            out["components"][name]["env"] = copy.deepcopy(comp["env"])
+    return out
+
+
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_KIND = {bool: "true or false", int: "a whole number", float: "a number", str: "text",
+         list: "a list", dict: "a table (a JSON object)"}
+
+
+def _flat(d: dict, prefix: str = "") -> dict[str, Any]:
+    """Dotted leaves of a settings table; a dict whose default is a user-keyed table
+    (env, projects, an empty {}) is one leaf."""
+    out: dict[str, Any] = {}
+    for k, v in d.items():
+        p = f"{prefix}{k}"
+        if isinstance(v, dict) and v and p not in ("workspace.projects",) and not p.endswith(".env"):
+            out.update(_flat(v, p + "."))
+        else:
+            out[p] = v
+    return out
+
+
+DEFAULT_LEAVES: dict[str, Any] = _flat(DEFAULTS)
+
+
+def check_input(incoming: dict) -> list[str]:
+    """Types and ranges of what a save sends (PUT /api/settings), one message per bad value,
+    checked against DEFAULTS. validate() then checks the merged result. Kept apart from
+    validate() so a file that loads today still loads: only a new value is held to this."""
+    errs: list[str] = []
+    for path, v in _flat(incoming).items():
+        if path not in DEFAULT_LEAVES:
+            continue                                  # unknown keys: validate() decides
+        d = DEFAULT_LEAVES[path]
+        want = type(d)
+        numeric = path.startswith("resources.") and want is int
+        if want is bool:
+            ok = isinstance(v, bool)
+        elif numeric:
+            ok = isinstance(v, (int, float)) and not isinstance(v, bool)
+        elif want is int:
+            ok = isinstance(v, int) and not isinstance(v, bool)
+        else:
+            ok = isinstance(v, want)
+        if not ok:
+            errs.append(f"{path} must be {_KIND[float if numeric else want]}"
+                        + (f" (got {v!r})" if not isinstance(v, (dict, list)) else ""))
+            continue
+        if path.endswith(".port") and path.split(".")[1] in ("kilo", "rojo") and not 1 <= v <= 65535:
+            errs.append(f"{path} must be a port number (1-65535)")
+        elif path == "components.coordinator.poll_seconds" and v < 1:
+            errs.append(f"{path} must be a whole number, 1 or more")
+        elif path == "client.router_key" and not _ENV_NAME.match(v):
+            errs.append(f"{path} must be a keyring entry name (letters, digits and _, "
+                        f"e.g. FOUNDRY_CLIENT_KEY)")
+        elif path == "client.state_dir" and not v.strip():
+            errs.append(f"{path} must not be empty")
+    return errs
 
 
 def load(path: Path | None = None) -> dict:
@@ -283,13 +432,76 @@ def load(path: Path | None = None) -> dict:
         if migrate(raw):                       # drop retired tables quietly, keep one copy
             try:
                 shutil.copy2(p, p.with_name(p.name + ".before-migration"))
-                tmp = p.with_suffix(".toml.tmp")
-                with open(tmp, "wb") as f:
-                    tomli_w.dump(raw, f)
-                os.replace(tmp, p)
+                _write_toml(p, raw)            # v0.181.354 (C354-5): a temp name of its own
             except OSError:
                 pass                           # read-only file: the in-memory copy is clean anyway
-    return _merge(DEFAULTS, raw)
+    cfg = _merge(DEFAULTS, raw)
+    _keep_legacy_opencode_port(raw, cfg)
+    return cfg
+
+
+def peek(path: Path | None = None) -> dict:
+    """The settings as load() returns them, without ever writing the file (a migration is
+    applied to the copy in memory only). For readers that are not the client itself, e.g.
+    the workstation installer asking for this machine's OpenCode port."""
+    p = Path(path or config_path())
+    raw: dict = {}
+    if p.is_file():
+        with open(p, "rb") as f:
+            raw = tomllib.load(f)
+        migrate(raw)
+    cfg = _merge(DEFAULTS, raw)
+    _keep_legacy_opencode_port(raw, cfg)
+    return cfg
+
+
+def _keep_legacy_opencode_port(raw: dict, cfg: dict) -> bool:
+    """v0.181.303: OpenCode's default port moved from 4097 to 4120. A settings file whose
+    [components.opencode] table exists but names no port was made for the old default, so
+    it keeps 4097 (OPENCODE_LEGACY_PORT): its OpenCode server, and the projects that connect
+    to it, stay where they were. Only the loaded copy changes (the next save writes the port
+    out); an explicit port is never touched, and a file with no OpenCode table (or no file:
+    a new install) takes the new default. True when the legacy port was applied."""
+    comps = raw.get("components") if isinstance(raw.get("components"), dict) else {}
+    oc = comps.get("opencode")
+    if isinstance(oc, dict) and "port" not in oc:
+        cfg["components"]["opencode"]["port"] = OPENCODE_LEGACY_PORT
+        return True
+    return False
+
+
+def _write_toml(p: Path, data: dict) -> None:
+    """v0.181.354 (D62, C354-5): write client.toml through a temporary file of its own (a
+    unique name in the same folder), then rename it into place. Two saves at once (the
+    running client's and account-setup's `workstation settings`, or two threads) each write
+    their own file, so neither renames a file the other is still writing. The temporary file
+    is removed when anything fails. On Windows a rename onto a file another save is renaming,
+    or a reader holds open, fails for a moment: it is tried again for up to about 2 s."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            tomli_w.dump(data, f)
+        if not _plat.is_windows():
+            # mkstemp makes the file 0600; keep the mode client.toml had (0644 for a new one)
+            try:
+                mode = p.stat().st_mode & 0o777
+            except OSError:
+                mode = 0o644
+            os.chmod(tmp, mode)
+        for i in range(40):
+            try:
+                os.replace(tmp, p)
+                break
+            except PermissionError:
+                if i == 39:
+                    raise
+                time.sleep(0.05)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def save(cfg: dict, path: Path | None = None) -> Path:
@@ -298,10 +510,7 @@ def save(cfg: dict, path: Path | None = None) -> Path:
         raise ConfigError("; ".join(errs))
     p = Path(path or config_path())
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".toml.tmp")
-    with open(tmp, "wb") as f:
-        tomli_w.dump(cfg, f)
-    os.replace(tmp, p)
+    _write_toml(p, cfg)
     return p
 
 

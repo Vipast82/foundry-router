@@ -8,6 +8,7 @@ with a fake step runner."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import textwrap
@@ -106,7 +107,8 @@ FAKE_PIPELINE = textwrap.dedent('''\
                     "failed": 1 if fail else 0, "unknown": 0, "manual": 1},
          "failures": failures, "manual": [{"row": "S17", "players": 2, "calls": [7],
                                            "why": "needs a 2-player playtest (session runs it with multiplayer_playtest)"}],
-         "rows": {"S51": {"verdict": "PASS"}, "S46": {"verdict": res}},
+         "rows": {"S51": {"verdict": "PASS", "fresh": True}, "S46": {"verdict": res, "fresh": True},
+                  **step.get("rows", {})},
          "evidence": {"verify_pre": "\\n".join(lines[3:5]), "boot": "\\n".join(lines[6:8] + lines[9:11]),
                       "tally": "\\n".join(tally)},
          "raw_results": {"4": "CAPTURE docs/evidence/T1/frame.png runtime=playtest place=1\\nPASS: A10"},
@@ -114,13 +116,17 @@ FAKE_PIPELINE = textwrap.dedent('''\
                     {"id": "regression.S07", "result": "PASS",
                      "detail": "CARRIED from 4339f18e61af (no file it covers changed): SUITE S07"},
                     {"id": "regression.S09", "result": "FAIL", "detail": "CARRIED from x: no"},
-                    {"id": "regression.verdict", "result": "PASS", "detail": "CARRIED from x"}],
+                    {"id": "regression.verdict", "result": "PASS", "detail": "CARRIED from x"}]
+         + step.get("checks", []),
          "summary": [f"GATE {sprint} scripted Studio half {res}"]}
     json.dump(v, open(os.path.join(gd, head[:12] + ".calls.json"), "w"))
     save(phase="done", result=res, stage="done", finish_line=f"GATE {sprint} {res}")
     print(f"PIPELINE {sprint} {res}")
     ''')
 
+
+# a complete, green host half (v0.181.370: each of its steps must be there)
+HOST_OK = {k: True for k in SC._sg().HOST_STEPS}
 
 def agent(ctx):
     p = ctx["prompt"]
@@ -263,7 +269,7 @@ def test_pipeline_runs_host_calls_finish_in_order(tmp_path, monkeypatch):
                 {"run_id": "rid-1", "head": head, "result": "PASS", "mode": "calls"}))
             return 0, "CALLS P1 PASS"
         (repo / "docs" / "progress" / "P1_gate_verdicts.json").write_text(json.dumps(
-            {"headSha": head, "lune": True}))
+            {"headSha": head, **HOST_OK}))
         (repo / "docs" / "progress" / "P1_gate_expect.json").write_text(json.dumps(
             {"files": {"src/a.txt": "1"}}))
         return 0, "host ok"
@@ -293,7 +299,7 @@ def test_pipeline_binds_the_test_studio_by_the_client_title_match(tmp_path, monk
         if "calls" in cmd:
             return 1, "boom"
         (repo / "docs" / "progress" / "P1_gate_verdicts.json").write_text(json.dumps(
-            {"headSha": "e" * 40, "lune": True}))
+            {"headSha": "e" * 40, **HOST_OK}))
         (repo / "docs" / "progress" / "P1_gate_expect.json").write_text(json.dumps(
             {"files": {"src/a.txt": "1"}}))
         return 0, "host ok"
@@ -329,7 +335,7 @@ def test_pipeline_keeps_a_run_whose_head_moved_by_docs_only_commits(tmp_path, mo
                 {"run_id": "rid-1", "head": new, "result": "PASS", "mode": "calls"}))
             return 0, "CALLS P1 PASS"
         (repo / "docs" / "progress" / "P1_gate_verdicts.json").write_text(json.dumps(
-            {"headSha": old, "lune": True}))
+            {"headSha": old, **HOST_OK}))
         (repo / "docs" / "progress" / "P1_gate_expect.json").write_text(json.dumps(
             {"files": {"src/a.txt": "1"}}))
         return 0, "host ok"
@@ -348,7 +354,7 @@ def test_pipeline_host_failure_and_calls_error(tmp_path):
         if cmd[:2] == ["git", "-C"]:
             return 0, head
         (repo / "docs" / "progress" / "P1_gate_verdicts.json").write_text(json.dumps(
-            {"headSha": head, "lune": False}))
+            {"headSha": head, **HOST_OK, "lune": False}))
         return 0, "FAIL: GATE lune - see the LUNE line above\nother"
     st = SC.run_pipeline(_pipe_args(repo), run=host_fail, log=lambda s: None)
     assert st["result"] == "FAIL" and st["stage"] == "host"
@@ -362,7 +368,7 @@ def test_pipeline_host_failure_and_calls_error(tmp_path):
         if "-Finish" in cmd:
             raise AssertionError("-Finish never runs after a tooling ERROR")
         (repo / "docs" / "progress" / "P1_gate_verdicts.json").write_text(json.dumps(
-            {"headSha": head, "lune": True}))
+            {"headSha": head, **HOST_OK}))
         (repo / "docs" / "progress" / "P1_gate_expect.json").write_text(json.dumps({"files": {"a": "1"}}))
         return 0, ""
     st = SC.run_pipeline(_pipe_args(repo), run=calls_err, log=lambda s: None)
@@ -986,6 +992,29 @@ def test_a_refused_bot_block_and_a_tooling_error(env):
     assert not e.c.store.holds("game", "T1")
 
 
+def test_a_bot_block_stopped_by_files_goes_to_the_one_who_can_fix_them(env):
+    """v0.181.370: both became a Lead case. The sprint's own file: its session is told."""
+    stop = ("tooling: UNCOMMITTED: the working tree has changes HEAD does not, and Studio shows them: "
+            "M {}. Commit the ones that are this sprint's work, then request the gate again")
+    e = bots_env(env, [{"result": "ERROR", "error": stop.format("src/a.txt")}])
+    P = e.c.projects["game"]
+    real = P.adapter.describe
+    P.adapter.describe = lambda tid: dataclasses.replace(real(tid), scope=["src/a.txt"])
+    drive(e, lambda t: any("The scripted bot matches did not run: UNCOMMITTED" in x for _, x in e.client.log))
+    assert task(e)["state"] != S.BLOCKED
+
+
+def test_a_bot_block_stopped_by_someone_elses_files_is_the_owners(env):
+    stop = ("tooling: UNCOMMITTED: the working tree has changes HEAD does not, and Studio shows them: "
+            "M src/other.txt. Commit the ones that are this sprint's work, then request the gate again")
+    e = bots_env(env, [{"result": "ERROR", "error": stop}])
+    P = e.c.projects["game"]
+    real = P.adapter.describe
+    P.adapter.describe = lambda tid: dataclasses.replace(real(tid), scope=["src/a.txt"])
+    t = drive(e, lambda t: t["state"] == S.BLOCKED)
+    assert "UNCOMMITTED, not this sprint's: " in t["blocker"] and "src/other.txt" in t["blocker"]
+
+
 def test_a_block_that_polls_is_never_stale_and_one_that_hangs_is_stopped(env):
     """2026-11-13: `regression=full` died at the 6-minute stale-status watchdog because the
     runner planned for longer than that without a status update. A bots runner rewrites
@@ -1066,9 +1095,9 @@ def test_the_gate_process_gets_the_shared_cache_variable_only_with_both_switches
     calls = e.c.studio_calls
     orig = calls._spawn
 
-    def spy(cmd, log, run_id, extra_env=None):
+    def spy(cmd, log, run_id, extra_env=None, **k):
         seen.append(extra_env)
-        return orig(cmd, log, run_id, extra_env)
+        return orig(cmd, log, run_id, extra_env, **k)
     calls._spawn = spy
     drive(e, lambda t: bool(sc(e).get("run")))
     if on:
@@ -1139,7 +1168,285 @@ def test_preflight_gives_up_after_the_cap(env, monkeypatch):
 
 
 def test_preflight_is_never_asked_while_the_switch_is_off(env, monkeypatch):
+    # v0.181.294: the probe used to raise AssertionError, but _preflight catches every
+    # exception as "unknown" (= start the gate), so the test could never fail. Record
+    # the calls instead.
     e = env([{"result": "PASS"}])
+    asked = []
     monkeypatch.setattr(SC._sg(), "studio_preflight",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("asked while off")))
+                        lambda *a, **k: asked.append(a) or ("ok", ""))
     drive(e, lambda t: bool(sc(e).get("run")))
+    assert asked == []
+
+
+# ---------------------------------------------------------------- a slot is given back after a run
+
+def test_the_slot_is_given_back_when_a_run_a_session_asked_for_is_over(env, monkeypatch):
+    from foundry_coordinator import slots as SL
+    slot = {**SL.DEFAULTS, "id": "slot-1", "container": "studio-slot-1"}
+    lock = SL.lock_name(slot)
+    e = env([{"result": "FAIL", "sleep": 0.3}, {"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(sc(e).get("run")))               # the run is under way (on the workstation here)
+    run = dict(sc(e)["run"])
+    # the same run, seen as a slot's: the sprint holds the slot's lock while it runs
+    monkeypatch.setattr(calls, "_slot", lambda P_: slot)
+    assert not e.c._acquire(P, t, [lock])                        # taken (a true answer means: wait)
+    assert lock in e.c.store.holds("game", "T1")
+    monkeypatch.setattr(calls, "_run_captures", lambda P_, tid, r: [])
+    assert calls._free_idle_slot(P, t, run) is True
+    assert lock not in e.c.store.holds("game", "T1")
+    [ev] = events(e, "slot_released_after_run")
+    assert json.loads(ev["detail"]) == {"slot": lock, "run_id": run["run_id"]}
+    # the lock is gone already (the session ended meanwhile, or it was given back before):
+    # nothing breaks and nothing is said twice
+    assert calls._free_idle_slot(P, t, run) is False
+    assert len(events(e, "slot_released_after_run")) == 1
+    # the sprint's next run asks for the slot again, as any run does
+    assert lock in calls._run_locks(P)
+
+
+def test_a_run_that_took_frames_keeps_its_slot(env, monkeypatch):
+    from foundry_coordinator import slots as SL
+    slot = {**SL.DEFAULTS, "id": "slot-1", "container": "studio-slot-1"}
+    lock = SL.lock_name(slot)
+    e = env([{"result": "PASS", "sleep": 0.3}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(sc(e).get("run")))
+    run = dict(sc(e)["run"])
+    monkeypatch.setattr(calls, "_slot", lambda P_: slot)
+    e.c._acquire(P, t, [lock])
+    monkeypatch.setattr(calls, "_run_captures", lambda P_, tid, r: ["docs/evidence/T1/shot.png"])
+    assert calls._free_idle_slot(P, t, run) is False
+    assert lock in e.c.store.holds("game", "T1") and not events(e, "slot_released_after_run")
+
+
+def test_on_the_workstation_nothing_is_given_back_and_a_fault_is_never_the_runs(env, monkeypatch):
+    e = env([{"result": "PASS", "sleep": 0.3}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(sc(e).get("run")))
+    run = dict(sc(e)["run"])
+    held = sorted(e.c.store.holds("game", "T1"))
+    assert calls._free_idle_slot(P, t, run) is False             # no slot: the workstation's own Studio
+    assert sorted(e.c.store.holds("game", "T1")) == held
+    from foundry_coordinator import slots as SL
+
+    def boom(*a, **k):
+        raise RuntimeError("the store is busy")
+    # (its own patches only: monkeypatch.undo() would also take away the suite's guards)
+    with monkeypatch.context() as m:
+        m.setattr(calls, "_slot", lambda P_: {**SL.DEFAULTS, "id": "slot-1"})
+        m.setattr(e.c.store, "holds", boom)
+        assert calls._free_idle_slot(P, t, run) is False         # said in the log, never raised
+    # and the run itself ends as it always did
+    t = drive(e, lambda t: any("GATE T1 PASS" in x for _, x in e.client.log))
+    assert sc(e)["last"]["result"] == "PASS"
+
+
+def test_the_end_of_a_real_run_gives_the_slot_back_and_tells_the_session(env, monkeypatch):
+    """Through the run's own end: the helper is called there, before the session is prompted,
+    and the prompt says that the slot may have moved. (The run itself is the workstation's
+    fake pipeline; the slot is put in for the helper alone.)"""
+    from foundry_coordinator import slots as SL
+    from foundry_coordinator import studio_calls as M
+    slot = {**SL.DEFAULTS, "id": "slot-1", "container": "studio-slot-1"}
+    lock = SL.lock_name(slot)
+    e = env([{"result": "FAIL", "sleep": 0.3}, {"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(sc(e).get("run")))
+    assert not e.c._acquire(P, t, [lock])
+    real, seen = calls._free_idle_slot, []
+
+    def on_a_slot(P_, t_, run_, outcome_=None):
+        # (its own patch only: monkeypatch.undo() would also take away the suite's guards)
+        with monkeypatch.context() as m:
+            m.setattr(calls, "_slot", lambda P__: slot)
+            seen.append((len(e.client.log), real(P_, t_, run_, outcome_)))
+        return seen[-1][1]
+    monkeypatch.setattr(calls, "_free_idle_slot", on_a_slot)
+    n = len(e.client.log)
+    drive(e, lambda t: len(e.client.log) > n)
+    assert seen and seen[0] == (n, True)                         # given back before the prompt went out
+    assert lock not in e.c.store.holds("game", "T1") and len(events(e, "slot_released_after_run")) == 1
+    text = e.client.log[-1][1]
+    assert "GATE T1 FAIL" in text and "The Studio slot this run used is free for other lanes now" in text
+    assert "ask for the gate again" in text and M.SLOT_FREED.strip() in text
+
+
+def test_a_second_run_of_red_rows_and_a_run_at_another_head_keep_the_frames_rule(env, monkeypatch):
+    from foundry_coordinator import slots as SL
+    slot = {**SL.DEFAULTS, "id": "slot-1", "container": "studio-slot-1"}
+    lock = SL.lock_name(slot)
+    e = env([{"result": "PASS", "sleep": 0.3}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(sc(e).get("run")))
+    run = dict(sc(e)["run"])
+    monkeypatch.setattr(calls, "_slot", lambda P_: slot)
+    e.c._acquire(P, t, [lock])
+    asked = []
+    monkeypatch.setattr(calls, "_run_captures", lambda P_, tid, r: asked.append(r["head"]) or [])
+    assert calls._free_idle_slot(P, t, {**run, "again": True}) is False        # a second run of red rows
+    assert lock in e.c.store.holds("game", "T1") and asked == []
+    assert calls._free_idle_slot(P, t, run, {"calls_head": "f" * 40}) is True  # the verdict's own head is read
+    assert asked == ["f" * 40]
+
+
+# ------------------------------------------------------------------ v0.181.389
+
+def test_a_run_that_ends_while_the_project_is_paused_is_read_and_its_result_waits(env, monkeypatch):
+    """A paused project starts nothing and prompts no one, and a run that was under way is
+    still read: its lines are committed, its slot is given back, and the session gets the
+    result when the project goes on."""
+    from foundry_coordinator import slots as SL
+    from foundry_coordinator import studio_calls as M
+    slot = {**SL.DEFAULTS, "id": "slot-1", "container": "studio-slot-1"}
+    lock = SL.lock_name(slot)
+    e = env([{"result": "FAIL", "sleep": 0.3}, {"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(sc(e).get("run")))               # the run is under way
+    assert not e.c._acquire(P, t, [lock])
+    real = calls._free_idle_slot
+
+    def on_a_slot(P_, t_, run_, outcome_=None):
+        with monkeypatch.context() as m:           # (its own patch only)
+            m.setattr(calls, "_slot", lambda P__: slot)
+            return real(P_, t_, run_, outcome_)
+    monkeypatch.setattr(calls, "_free_idle_slot", on_a_slot)
+    e.c.store.set_project_paused("game", True, "operator")
+    n = len(e.client.log)
+    drive(e, lambda t: not sc(e).get("run"))
+    assert events(e, "studio_calls_done") and len(e.client.log) == n     # read, and no prompt
+    assert lock not in e.c.store.holds("game", "T1")                    # its slot is free
+    assert len(events(e, "slot_released_after_run")) == 1
+    waits = task(e)["data"][M.UNDELIVERED]
+    assert "GATE T1 FAIL" in waits["text"] and len(events(e, "studio_calls_result_waits")) == 1
+    assert calls.active(P, "T1")
+    for _ in range(5):
+        e.c.tick()
+        e.now[0] += 5.0
+    assert len(e.client.log) == n and task(e)["state"] == "IMPLEMENTING"  # nothing moved
+    assert not sc(e).get("run") and not sc(e).get("pending")             # and nothing was started
+    e.c.store.set_project_paused("game", False, "operator")
+    drive(e, lambda t: len(e.client.log) > n)
+    assert len(e.client.log) == n + 1 and "GATE T1 FAIL" in e.client.log[-1][1]
+    assert M.UNDELIVERED not in task(e)["data"]
+    assert M.SLOT_FREED.strip() in e.client.log[-1][1]
+
+
+def test_a_result_that_waited_is_not_sent_to_another_session(env):
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(t.get("session_id")))
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:old", "text": "GATE T1 FAIL (an older session's)", "session": "gone"}})
+    n = len(e.client.log)
+    assert calls.active(P, "T1")
+    calls.tick(P, task(e))
+    assert M.UNDELIVERED not in task(e)["data"]
+    assert not any("an older session's" in x[1] for x in e.client.log[n:])
+
+
+def test_a_result_that_waited_goes_with_a_cancelled_sprint(env):
+    """It must not keep the sprint "active" for the checks that ask (landing, slot release)."""
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    drive(e, lambda t: bool(t.get("session_id")))
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:x", "text": "GATE T1 FAIL", "session": task(e)["session_id"]}})
+    assert calls.active(P, "T1")
+    calls.abort(P, "T1", "cancelled")
+    assert M.UNDELIVERED not in task(e)["data"] and not calls.active(P, "T1")
+    # and one that is left in the data of a sprint that is no longer being built holds nothing
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:x", "text": "GATE T1 FAIL", "session": "s"}})
+    e.c.store.update_task("game", "T1", state="BLOCKED")
+    assert not calls.active(P, "T1")
+
+
+def test_a_result_is_kept_only_for_a_sprint_that_is_being_built(env):
+    """A run during verification: its prompt is not sent while paused, as before, and not kept."""
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(t.get("session_id")))
+    e.c.store.set_project_paused("game", True, "operator")
+    e.c.store.update_task("game", "T1", state="VERIFYING")
+    assert calls._prompt(P, task(e), "text", "studio-calls:k") is False
+    assert M.UNDELIVERED not in task(e)["data"]
+    e.c.store.update_task("game", "T1", state="IMPLEMENTING")
+    assert calls._prompt(P, task(e), "text", "studio-calls:k") is True
+    assert task(e)["data"][M.UNDELIVERED]["text"] == "text"
+
+
+def test_a_result_that_could_not_be_sent_after_the_pause_is_kept_for_the_next_try(env, monkeypatch):
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    drive(e, lambda t: bool(t.get("session_id")))
+    sid = task(e)["session_id"]
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:w", "text": "GATE T1 FAIL (waited)", "session": sid, "since": e.now[0]}})
+    sent = []
+    monkeypatch.setattr(e.c, "_prompt_primary", lambda P_, t_, text, key: (_ for _ in ()).throw(
+        RuntimeError("the agent server is away")))
+    calls.tick(P, task(e))
+    assert task(e)["data"][M.UNDELIVERED]["text"] == "GATE T1 FAIL (waited)"   # still there
+    monkeypatch.setattr(e.c, "_prompt_primary", lambda P_, t_, text, key: sent.append(text) or True)
+    calls.tick(P, task(e))
+    assert sent == ["GATE T1 FAIL (waited)"] and M.UNDELIVERED not in task(e)["data"]
+
+
+def test_a_send_that_was_journaled_counts_as_made(env, monkeypatch):
+    """The coordinator stopped during the send, or its store was busy right after it: the
+    engine never sends a journaled prompt twice, so the waiting text goes and the session's
+    turn is read as usual (it would otherwise hold the sprint for a week)."""
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    drive(e, lambda t: bool(t.get("session_id")))
+    sid = task(e)["session_id"]
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:j", "text": "GATE T1 FAIL (waited)", "session": sid, "since": e.now[0]}})
+    assert e.c.store.op_begin(f"deliver:game:T1:{sid}:studio-calls:j", "game", "T1",
+                              "helper_delivery") is None          # journaled, its end unknown
+    n = len(e.client.log)
+    calls.tick(P, task(e))
+    assert M.UNDELIVERED not in task(e)["data"] and not calls.active(P, "T1")
+    assert len(e.client.log) == n                                # and not sent a second time
+
+
+def test_a_result_that_cannot_be_sent_is_said_once_and_dropped_after_a_week(env, monkeypatch):
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    drive(e, lambda t: bool(t.get("session_id")))
+    sid = task(e)["session_id"]
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:w", "text": "GATE T1 FAIL (waited)", "session": sid, "since": e.now[0]}})
+    monkeypatch.setattr(e.c, "_prompt_primary", lambda P_, t_, text, key: (_ for _ in ()).throw(
+        RuntimeError("the agent server is away")))
+
+    def warnings():
+        return [x for x in events(e, "warning") if "waited out a pause" in str(x.get("detail"))]
+    for _ in range(4):
+        calls.tick(P, task(e))
+    assert len(warnings()) == 1 and task(e)["data"][M.UNDELIVERED]["warned"] is True
+    e.now[0] += M.UNDELIVERED_MAX_S + 60
+    calls.tick(P, task(e))
+    assert M.UNDELIVERED not in task(e)["data"] and len(warnings()) == 2
+    assert "for a week and was dropped" in str(warnings()[-1].get("detail"))
+
+
+def test_a_slot_that_was_given_back_is_not_called_busy_while_its_result_waits(env):
+    """`active` keeps the sprint's step for the result; whoever asks about Studio or the slot
+    asks `running`."""
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    drive(e, lambda t: bool(t.get("session_id")))
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:w", "text": "x", "session": task(e)["session_id"], "since": e.now[0]}})
+    assert calls.active(P, "T1") and not calls.running(P, "T1")
+    assert e.c._idle_slot_lock(P, "T1", "slot:slot-1") is True

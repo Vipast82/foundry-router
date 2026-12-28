@@ -164,14 +164,14 @@ def test_autoheal_on_a_slot_track_repairs_the_slot_never_the_workstation(monkeyp
     slot = {**SL.DEFAULTS, **SLOT_CFG, "id": "slot-1"}
     monkeypatch.setattr(SL, "slot_for", lambda c, P: slot)
     seen = {}
-    monkeypatch.setattr(SL, "resync", lambda s, restart_rojo=True: (seen.setdefault("slot", s["id"]), True)[1:] + ("Studio is back",))
+    monkeypatch.setattr(SL, "resync", lambda s, restart_rojo=True, project="": (seen.setdefault("slot", s["id"]), seen.setdefault("project", project), True)[2:] + ("Studio is back",))
     monkeypatch.setattr(client_api, "studio_reopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("workstation reopen")))
     monkeypatch.setattr(client_api, "restart_component", lambda *a, **k: (_ for _ in ()).throw(AssertionError("workstation rojo")))
     events = []
     c = SimpleNamespace(store=SimpleNamespace(event=lambda *a, **k: events.append(a)))
     P = SimpleNamespace(id="game", profile=SimpleNamespace(workspace="w"))
     out = autoheal.repair(c, P, {"task_id": "AS-J05", "data": {}}, "rojo_stale", "retry")
-    assert seen["slot"] == "slot-1" and out[0]["repair"] == "slot_resync" and out[0]["ok"]
+    assert seen["slot"] == "slot-1" and seen["project"] == "game" and out[0]["repair"] == "slot_resync" and out[0]["ok"]
     assert autoheal.request_studio_reopen(c, P, {"task_id": "AS-J05"})[0] == ""
 
 
@@ -219,8 +219,9 @@ def test_the_wrapped_pipeline_carries_the_remote_settings_and_run_parses_them_ba
     finally:
         SL.run = real
     a = seen["a"]
-    assert (a.host, a.au_push_url, a.foundry_host_dir) == (REMOTE["host"], REMOTE["au_push_url"],
-                                                           REMOTE["foundry_host_dir"])
+    # v0.181.306: --game-push-url (the old --au-push-url still parses into it)
+    assert (a.host, a.game_push_url, a.foundry_host_dir) == (REMOTE["host"], REMOTE["au_push_url"],
+                                                             REMOTE["foundry_host_dir"])
     assert a.ssh == "ssh -o BatchMode=yes" and a.pipeline[0] == "pipeline"
     # a local slot's wrapper has no remote flags at all
     assert "--host" not in SL.wrap_pipeline({**REMOTE, "host": ""}, [], "C:/t", "T", "h")
@@ -248,7 +249,7 @@ def test_a_remote_run_pushes_the_track_commit_and_the_deployed_foundry_before_ch
     argv = SL.wrap_pipeline(REMOTE, ["pipeline", "--repo", "C:/t"], "C:/t", "AS-J05", "abc123")
     assert SL.main(argv[argv.index("run"):]) == 0
     flat = [" ".join(c) for c in calls]
-    au = next(i for i, c in enumerate(flat) if "AnimalUprising.git" in c)
+    au = next(i for i, c in enumerate(flat) if "AnimalUprising.git" in c and " push " in c)
     fd = next(i for i, c in enumerate(flat) if "foundry.git" in c and "push" in c)
     co = next(i for i, c in enumerate(flat) if "slot-checkout" in c)
     assert au < co and fd < co
@@ -433,6 +434,7 @@ def test_the_seed_copies_the_checkout_cache_without_overwriting_and_cannot_fail(
     assert f"cp -rn /home/studio/work/AnimalUprising/tmp/lune/spec_cache/. {q}/" in txt
     assert "|| true" in txt and "2>/dev/null" in txt       # the copy never fails the command
     assert txt.index("mkdir -p") < txt.index("cp -rn") < txt.index("export AU_LUNE_CACHE_DIR")
+    # unset if mkdir failed; v0.181.306: a kit game's run.luau reads the GAME_ name
     assert f"if [ -d {q} ]; then export AU_LUNE_CACHE_DIR={q}; fi" in txt   # unset if mkdir failed
     assert SL.lune_cache_export("") == ""
     assert "cp -rn" not in SL.lune_cache_export("/x/y")    # no seed folder given: nothing to copy
@@ -452,3 +454,154 @@ def test_the_seed_copies_the_checkout_cache_without_overwriting_and_cannot_fail(
             open(f"{d}/lane/specs/a.json", "w").write("lane")
             subprocess.run(["bash", "-c", t], check=True)
             assert open(f"{d}/lane/specs/a.json").read() == "lane"   # folder exists: no re-seed
+
+
+def _gate_calls(monkeypatch, push_rc=0):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(" ".join(cmd))
+        if "slot-checkout" in " ".join(cmd):
+            return SimpleNamespace(returncode=0, stdout=b"SLOT-CHECKOUT abc OK\n", stderr=b"")
+        rc = push_rc if "AnimalUprising.git" in " ".join(cmd) else 0
+        return SimpleNamespace(returncode=rc, stdout=b"0123456789ab\n", stderr=b"")
+
+    class P:
+        def __init__(self, cmd, **kw):
+            calls.append(" ".join(cmd))
+
+        def wait(self):
+            return 0
+    monkeypatch.setattr(SL.subprocess, "run", fake_run)
+    monkeypatch.setattr(SL.subprocess, "Popen", P)
+    monkeypatch.setattr(SL, "copy_back", lambda *a, **k: [])
+    monkeypatch.setattr(SL, "foundry_snapshot", lambda root: ("cafe1234", ""))
+    return calls
+
+
+def test_a_remote_gate_marks_the_slot_host_busy_from_the_push_to_the_end(monkeypatch):
+    """v0.181.300: the slot host's own image switch (foundry-slot) waits while a gate runs,
+    the long AU push before the gate included."""
+    calls = _gate_calls(monkeypatch)
+    argv = SL.wrap_pipeline(REMOTE, ["pipeline", "--repo", "C:/t"], "C:/t", "AS-J05", "abc123")
+    assert SL.main(argv[argv.index("run"):]) == 0
+    mark = next(i for i, c in enumerate(calls) if "slot-busy.gate" in c and "until=" in c)
+    au = next(i for i, c in enumerate(calls) if "AnimalUprising.git" in c)
+    end = max(i for i, c in enumerate(calls) if "rm -f /srv/studio-slot/slot-busy.gate" in c)
+    assert mark < au < end == len(calls) - 1
+    assert calls[mark].startswith("ssh") and "gate AS-J05" in calls[mark] and "+ 3600" in calls[mark]
+    # its own file, written under the host's slot lock (foundry-slot's switch holds it)
+    assert "slot-busy.gate.AS-J05-" in calls[mark] and "flock -w 300 9" in calls[mark]
+    assert calls[mark].index("flock") < calls[mark].index("until=")
+    import re as _re
+    name = _re.search(r"/(slot-busy\.gate\.[A-Za-z0-9_.-]+?)(?:\s|'|$)", calls[mark].split("mv -f ")[1]).group(1)
+    assert ("rm -f /srv/studio-slot/" + name) in calls[end]
+    # a failed push still clears it
+    calls = _gate_calls(monkeypatch, push_rc=1)
+    assert SL.main(argv[argv.index("run"):]) == 3
+    assert "rm -f /srv/studio-slot/slot-busy.gate" in calls[-1]
+    # a local slot has no host to mark
+    calls = _gate_calls(monkeypatch)
+    local = SL.wrap_pipeline({**REMOTE, "host": ""}, ["pipeline"], "C:/t", "AS-J05", "abc123")
+    SL.main(local[local.index("run"):])
+    assert not any("slot-busy" in c for c in calls)
+
+
+def test_the_idle_foundry_push_shares_the_gate_push_and_stops_when_the_host_is_busy(monkeypatch):
+    calls = _gate_calls(monkeypatch)
+    pushed = []
+    monkeypatch.setattr(SL, "_git", lambda cwd, *a, **k: (pushed.append(a),
+                                                          SimpleNamespace(returncode=0, stdout=b""))[1])
+    assert SL.push_foundry(REMOTE) == (True, "Foundry 0123456789ab")
+    assert pushed[-1][-1] == "cafe1234:refs/heads/deploy"
+    assert "slot-busy" not in calls[-1]                       # the gate's own push: no guard
+    ok, detail = SL.push_foundry(REMOTE, guard=True)
+    assert ok and "slot-busy.*" in calls[-1] and "pgrep -f" in calls[-1]
+    # the guard and the checkout under the host's slot lock (a gate's marker write waits for it)
+    assert calls[-1].index("flock -w 60 9") < calls[-1].index("slot-busy.*") < calls[-1].index("checkout")
+    monkeypatch.setattr(SL.subprocess, "run", lambda cmd, **kw: SimpleNamespace(
+        returncode=SL.BUSY_RC, stdout=b"BUSY: slot-busy.gate\n", stderr=b""))
+    assert SL.push_foundry(REMOTE, guard=True) == (False, "busy: slot-busy.gate")
+    assert SL.host_root(REMOTE) == "/srv/studio-slot"
+    assert SL.host_root({"foundry_host_dir": "/srv/studio-slot/slot-4/foundry"}) == "/srv/studio-slot/slot-4"
+
+
+
+def test_each_gate_has_its_own_marker_and_removes_only_its_own(monkeypatch):
+    """Review 2: lanes run several gates on one slot; the first to end removed the shared marker."""
+    calls = _gate_calls(monkeypatch)
+    a, b = SL.GateMark(REMOTE, "FIN-4a").start(), SL.GateMark(REMOTE, "BAL-2e").start()
+    assert a.name != b.name and a.name.startswith("slot-busy.gate.FIN-4a-")
+    a.stop()
+    assert ("rm -f /srv/studio-slot/" + a.name) in calls[-1]
+    assert b.name not in calls[-1]
+    b.stop()
+    # a task id with shell or path characters stays one safe file name
+    odd = SL.GateMark(REMOTE, "x/../$(rm -rf ~)")
+    assert "/" not in odd.name and "$" not in odd.name and " " not in odd.name
+
+
+def test_a_running_gate_renews_its_marker(monkeypatch):
+    """Review 2: a gate longer than the marker's life lost it; now the gate renews it."""
+    import time as _t
+    calls = _gate_calls(monkeypatch)
+    monkeypatch.setattr(SL, "GATE_REFRESH_S", 0.05)
+    m = SL.GateMark(REMOTE, "LONG-1").start()
+    deadline = _t.time() + 5
+    while _t.time() < deadline and sum(1 for c in calls if m.name in c and "until=" in c) < 3:
+        _t.sleep(0.02)
+    m.stop()
+    writes = [c for c in calls if m.name in c and "until=" in c]
+    assert len(writes) >= 3
+    assert all("flock" not in c for c in writes[1:])        # a renewal only rewrites its own file
+    assert ("rm -f /srv/studio-slot/" + m.name) in calls[-1]
+    n = len(calls)
+    _t.sleep(0.2)
+    assert len(calls) == n                                   # stopped: no renewal after the end
+
+
+def _run_guard(tmp_path, slot, docker_body):
+    """busy_guard's shell text, run in bash against a fake docker; returns (rc, output)."""
+    import os
+    import shutil
+    import subprocess as sp
+    from tests.stand_in import stand_in
+    bash = shutil.which("bash")
+    if os.name == "nt":
+        cand = r"C:\Program Files\Git\usr\bin\bash.exe"
+        bash = cand if os.path.exists(cand) else bash
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    stand_in(bin_ / "docker", "#!/bin/bash\n" + docker_body + "\n")
+    r = sp.run([bash, "-c", SL.busy_guard(slot) + "echo IDLE"], capture_output=True, text=True,
+               encoding="utf-8", timeout=60,
+               env={**os.environ, "PATH": str(bin_) + os.pathsep + os.environ.get("PATH", "")})
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_the_idle_push_guard_counts_a_docker_error_as_busy(tmp_path):
+    import os
+    import pytest
+    if os.name == "nt" and not os.path.exists(r"C:\Program Files\Git\usr\bin\bash.exe"):
+        pytest.skip("no GNU bash")
+    slot = {**REMOTE, "foundry_host_dir": (tmp_path / "root" / "foundry").as_posix()}
+    (tmp_path / "root").mkdir()
+    running = 'case "$1" in inspect) echo true ;; exec) %s ;; esac'
+    assert _run_guard(tmp_path, slot, running % "exit 1")[0] == 0                       # no match
+    rc, out = _run_guard(tmp_path, slot, running % "echo 123 robloxstudio-mcp; exit 0")
+    assert rc == SL.BUSY_RC and "Studio MCP runs" in out
+    rc, out = _run_guard(tmp_path, slot, running % "echo 'Error response from daemon: is restarting' >&2; exit 1")
+    assert rc == SL.BUSY_RC and "cannot check the processes" in out
+    rc, out = _run_guard(tmp_path, slot, running % "exit 126")
+    assert rc == SL.BUSY_RC and "rc 126" in out
+    rc, out = _run_guard(tmp_path, slot, 'echo "Cannot connect to the Docker daemon" >&2; exit 1')
+    assert rc == SL.BUSY_RC and "docker does not answer" in out
+    assert _run_guard(tmp_path, slot, 'echo false')[0] == 0                             # stopped
+    assert _run_guard(tmp_path, slot, 'echo "Error: No such object: x" >&2; exit 1')[0] == 0
+    # any live marker (a gate's own, another coordinator's lease) is busy; a dead one is not
+    import time as _t
+    (tmp_path / "root" / "slot-busy.gate.X-1-1").write_text(f"until={int(_t.time()) + 60}\n", encoding="utf-8")
+    rc, out = _run_guard(tmp_path, slot, running % "exit 1")
+    assert rc == SL.BUSY_RC and "slot-busy.gate.X-1-1" in out
+    (tmp_path / "root" / "slot-busy.gate.X-1-1").write_text(f"until={int(_t.time()) - 60}\n", encoding="utf-8")
+    assert _run_guard(tmp_path, slot, running % "exit 1")[0] == 0

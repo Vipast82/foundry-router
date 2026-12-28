@@ -12,6 +12,12 @@ Needs a client key with the `orchestration` scope (or `admin`):
   GET  /v1/foundry/personas/{name}/routes      a persona's route chain + client grant
 
 The admin UI reads GET /admin/api/work (ui/routes.py).
+
+v0.181.322: a key given to a user who is not an admin acts only on that user's projects
+(project_limits): a session, task, run or event of another project is refused, answered as
+unknown or left out, and the training routes, quota state and other clients' persona grants
+(they act on the whole router) refuse it. Every other key behaves as before (the served
+route keeps to a key's own project list, as it did).
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from .. import client_auth
+from .. import project_limits as PL
 from ..jsonfit import dumps_fit
 from ..orchestration import WorkError
 
@@ -36,14 +43,66 @@ def _bad(e: Exception, status: int = 400):
     return JSONResponse({"error": str(e), "code": "invalid_work_binding"}, status_code=status)
 
 
+def _svc(request: Request):
+    return request.app.state.services
+
+
+def _not_yours(what: str) -> JSONResponse:
+    return PL.forbidden(f"{what} belongs to a project this client key can't act on")
+
+
+def _users(request: Request) -> bool:
+    """Is the caller a user's key (the new checks apply to those only)?"""
+    return PL.owner_limited(_svc(request))
+
+
+def _session_ok(request: Request, session_id: str) -> bool:
+    """May the key act on this session? A user's key: only a known session of its own."""
+    svc = _svc(request)
+    if not _users(request):
+        return True
+    p = PL.project_of_session(svc.db, session_id)
+    return p is not None and PL.allowed(svc, p)
+
+
+def _unknown_session() -> JSONResponse:
+    # the same answer whether the session exists in another project or not at all
+    return JSONResponse({"error": "unknown session", "code": "not_found"}, status_code=404)
+
+
 @router.post("/v1/foundry/work/sessions")
 async def bind_session(request: Request):
     try:
         data = await request.json()
-        rec = _work(request).bind(data if isinstance(data, dict) else {},
-                                  client_id=client_auth.current().get("client_id") or "")
+        d = data if isinstance(data, dict) else {}
+        svc = _svc(request)
+        if _users(request):
+            want = str(d.get("project_id") or "")
+            if not PL.allowed(svc, want):
+                return _not_yours(f"project {want or '(none)'}")
+            have = PL.project_of_session(svc.db, str(d.get("session_id") or ""))
+            if have is not None and not PL.allowed(svc, have):
+                return _unknown_session()
+            par = str(d.get("parent_session_id") or "")
+            if par:
+                pp = PL.project_of_session(svc.db, par)
+                if pp is None or not PL.allowed(svc, pp):
+                    return _unknown_session()
+            if isinstance(d.get("meta"), dict) and d["meta"].get("pinned_route"):
+                # a pinned route skips the helper admission a user's key is refused
+                return PL.forbidden("a user's key does not pin a route", "router_wide")
+        rec = _work(request).bind(d, client_id=client_auth.current().get("client_id") or "")
     except (WorkError, ValueError) as e:
         return _bad(e, 409 if "bound to project" in str(e) else 400)
+    meta = (data or {}).get("meta") if isinstance(data, dict) else None
+    if isinstance(meta, dict) and meta.get("agent_lease"):
+        # v0.181.310: the agent lease this session serves is freed when the session ends
+        try:
+            from ..agent_guard import link
+            link(request.app.state.services.db, str(meta["agent_lease"])[:64],
+                 str(rec.get("session_id") or ""), str(rec.get("project_id") or ""))
+        except Exception:                                        # noqa: BLE001
+            pass
     return {"ok": True, "binding": rec}
 
 
@@ -53,10 +112,14 @@ async def end_session(session_id: str, request: Request):
         body = await request.json()
     except ValueError:
         body = {}
+    if not _session_ok(request, session_id):
+        return _unknown_session()
     try:
         ended = _work(request).end(session_id, (body or {}).get("outcome") or "")
     except WorkError as e:
         return _bad(e)
+    from ..agent_guard import release_for_session
+    release_for_session(request.app.state.services.db, session_id)
     return {"ok": True, "ended": ended}
 
 
@@ -66,13 +129,14 @@ async def get_session(session_id: str, request: Request):
         "SELECT * FROM work_sessions WHERE session_id=?", (session_id,))
     if not rows:
         return JSONResponse({"error": "unknown session", "code": "not_found"}, status_code=404)
+    if _users(request) and not PL.allowed(_svc(request), str(rows[0].get("project_id") or "")):
+        return _unknown_session()
     return {"binding": dict(rows[0])}
 
 
-def _project_allowed(project_id: str) -> bool:
-    """A key restricted to some projects (ClientConfig.projects) sees only those."""
-    allowed = client_auth.current().get("projects") or []
-    return not allowed or project_id in allowed
+def _project_allowed(project_id: str, svc=None) -> bool:
+    """A key restricted to some projects (its own list, or its owner's) sees only those."""
+    return PL.allowed(svc, project_id) if PL.limit(svc) is not None else True
 
 
 @router.get("/v1/foundry/work/sessions/{session_id}/served")
@@ -91,15 +155,21 @@ async def session_served(session_id: str, request: Request):
     empty = {"session_id": session_id, "project_id": project, "calls": 0, "served_models": [],
              "backends": [], "routes": [], "errors": 0, "denied": 0, "pending": 0,
              "settled": 0, "last_ts": None}
-    if client_auth.current().get("projects"):
+    pw, pa = "", ()
+    if PL.owner_limited(request.app.state.services):
+        # a user's key: another project's session reads exactly like an unknown one
+        if not b or not PL.allowed(request.app.state.services, project):
+            return {**empty, "project_id": ""}
+        pw, pa = " AND project_id=?", (project,)
+    elif PL.limit(request.app.state.services) is not None:
         if not b:
             return empty                 # unbound: nothing a restricted key may see
-        if not _project_allowed(project):
+        if not _project_allowed(project, request.app.state.services):
             return JSONResponse({"error": f"session {session_id} belongs to a project this "
                                           f"client key can't see", "code": "project_forbidden"},
                                 status_code=403)
-    rows = db.query("SELECT ts, backend, model, status FROM usage_events WHERE session_id=? "
-                    "ORDER BY ts, id", (session_id,))
+    rows = db.query(f"SELECT ts, backend, model, status FROM usage_events WHERE session_id=?{pw} "
+                    "ORDER BY ts, id", (session_id, *pa))
     out = dict(empty)
     models, backends, routes = [], [], []
     for r in rows:
@@ -168,14 +238,37 @@ async def persona_route_info(name: str, request: Request, client: str = ""):
     the calling key): allowed for an admin-scoped key, an unrestricted
     caller, or a project-restricted caller asking about a client that serves
     one of its projects; anything else is 403 (no probing of other projects'
-    clients). Config only: no quota read, no model call, no secrets."""
+    clients). Config only: no quota read, no model call, no secrets.
+    A user's key (v0.181.322) asks only about personas granted to it by name, and never
+    about another client."""
     svc = request.app.state.services
+    if PL.owner_limited(svc):
+        grant = list(client_auth.current().get("personas") or [])
+        if client or not (name in grant or name.split(":")[0] in grant):
+            return PL.forbidden("a user's key asks only about personas given to it by name",
+                                "persona_forbidden")
     if client and not _may_inspect_client(svc, client):
         return JSONResponse({"error": f"this client key may not inspect client {client!r}",
                              "code": "client_forbidden"}, status_code=403)
     p = svc.personas.get(name)
     res = {"name": name, "exists": p is not None, "enabled": bool(p and p.get("enabled")),
            "strict": False, "routes": [], "client_allowed": False, "client": "", "reason": ""}
+    if p is not None:
+        # v0.181.388: the window and output cap a session of this persona runs with (what
+        # /api/show and /v1/models say), so a coordinator can keep its coding client's
+        # config in step with the router
+        # Only where the figure is the persona's own: a strict persona (the lowest window of
+        # its whole chain, from the registry) or one with a context window set. For any other
+        # persona the window is the largest among the models reachable right now, which moves
+        # when a backend goes away and comes back; a config file must not follow that.
+        try:
+            from .ollama_api import persona_meta
+            m = persona_meta(svc, p)
+            fixed = bool(m.get("strict")) or int(p.get("context_window") or 0) > 0
+            res["limits"] = ({"context": m.get("context_length"),
+                              "output": m.get("max_output_tokens")} if fixed else None)
+        except Exception:                                         # noqa: BLE001
+            res["limits"] = None
     if client:
         c = next((c for c in svc.config_store.config.clients or [] if c.name == client), None)
         res["client"] = client
@@ -221,6 +314,8 @@ async def persona_route_info(name: str, request: Request, client: str = ""):
 
 @router.put("/v1/foundry/work/tasks/{project_id}/{task_id}")
 async def put_task(project_id: str, task_id: str, request: Request):
+    if _users(request) and not PL.allowed(_svc(request), project_id):
+        return _not_yours(f"project {project_id}")
     try:
         data = await request.json()
         return {"ok": True, **_work(request).put_task(project_id, task_id,
@@ -236,8 +331,25 @@ async def add_events(request: Request):
     except ValueError as e:
         return _bad(e)
     events = data.get("events") if isinstance(data, dict) else data
-    return {"ok": True, "recorded": _work(request).add_events(events if isinstance(events, list)
-                                                               else [])}
+    events = events if isinstance(events, list) else []
+    svc = _svc(request)
+    skipped = 0
+    if _users(request):
+        keep = []
+        for e in events[:200]:
+            ok = isinstance(e, dict) and PL.allowed(svc, str(e.get("project_id") or ""))
+            if ok and e.get("session_id"):
+                sp = PL.project_of_session(svc.db, str(e["session_id"]))
+                ok = sp is None or sp == str(e.get("project_id") or "")
+            if ok:
+                keep.append(e)
+            else:
+                skipped += 1
+        events = keep
+    out = {"ok": True, "recorded": _work(request).add_events(events)}
+    if skipped:
+        out["skipped_project_not_allowed"] = skipped
+    return out
 
 
 @router.get("/v1/foundry/work/usage")
@@ -245,7 +357,41 @@ async def usage(request: Request, project: str = "", task: str = "", run: str = 
                 session: str = ""):
     if not (project or task or run or session):
         return _bad(ValueError("give at least one of project, task, run, session"))
+    svc = _svc(request)
+    if _users(request):
+        # a user's key names a project of its own, or a session or run of one, and reads
+        # only that project's rows (a run id another project also used is cut to its own)
+        if project and not PL.allowed(svc, project):
+            return _not_yours(f"project {project}")
+        if session:
+            if not _session_ok(request, session):
+                return _unknown_session()
+            sp = PL.project_of_session(svc.db, session)
+            if project and sp != project:
+                return _unknown_session()
+            project = sp
+        if run:
+            rp = PL.project_of_run(svc.db, run)
+            if rp is None or not PL.allowed(svc, rp) or (project and rp != project):
+                return _not_yours(f"run {run}")
+            project = rp
+        if not project:
+            return _bad(ValueError("a user's key names the project too"))
     return _work(request).usage(project, task, run, session)
+
+
+
+
+@router.get("/v1/foundry/usage-hold")
+async def usage_hold(request: Request, persona: str = ""):
+    """May a session of this persona start or go on now (v0.181.403)? {hold, reason, since}:
+    hold = Claude or ChatGPT is stopped (usage_stop.py) and the persona's first route is one of its
+    models; without a persona, whether anything is stopped. A
+    coordinator asks before a sprint, a review, a close-out and the Lead, and before it goes on
+    with a stopped session. The reason names no figure: it reaches a sprint's row, which a user
+    may see."""
+    g = request.app.state.services.usage_guard
+    return g.hold_for(persona) if persona else g.hold_any()
 
 
 @router.get("/v1/foundry/helpers/admission")
@@ -270,6 +416,9 @@ async def helper_admission(request: Request, persona: str = "", backend: str = "
     never re-routes, once it is no longer admitted. When the first route is
     admitted nothing is pinned (route = the first route, pinned: false): the
     chain and its call-time gating per route stay exactly as before."""
+    refused = PL.refuse_users_key(request.app.state.services, "the helper admission check")
+    if refused is not None:
+        return refused
     svc = request.app.state.services
     gate = svc.quota_gate
     routes = []
@@ -330,6 +479,12 @@ async def helper_admission(request: Request, persona: str = "", backend: str = "
            "model": first["model"], "next_eligible": first.get("next_eligible"),
            "streams_free": free, "routes": out, "pinned": False,
            "route": {"backend": first["backend"], "model": first["model"]}}
+    if pol.optional_enabled:
+        # v0.181.403: its provider is stopped; no later route is taken instead
+        held = svc.usage_guard._route_hold((first["backend"], first["model"]))
+        if held["hold"]:
+            return {**res, "admit": False, "state": DEFER, "usage_hold": True,
+                    "next_eligible": None, "reason": held["reason"]}
     if admit or not pol.optional_enabled or first["state"] not in (UNKNOWN, DEFER):
         return res
     from .ollama_api import is_strict
@@ -368,11 +523,18 @@ async def denials(request: Request, session: str = "", run: str = "", since: flo
     budget/pause stop from a coding failure without parsing transcripts."""
     if not (session or run):
         return _bad(ValueError("give session or run"))
+    svc = _svc(request)
+    pw, pa = "", ()
+    if _users(request):
+        p = PL.project_of_session(svc.db, session) if session else PL.project_of_run(svc.db, run)
+        if p is None or not PL.allowed(svc, p):
+            return _unknown_session() if session else _not_yours(f"run {run}")
+        pw, pa = " AND project_id=?", (p,)
     col, val = ("session_id", session) if session else ("run_id", run)
     rows = request.app.state.services.db.query(
         f"SELECT ts, persona, backend, model, account, rule, detail FROM usage_events "
-        f"WHERE status='denied' AND {col}=? AND ts >= ? ORDER BY ts DESC LIMIT 50",
-        (val, since or time.time() - 86400))
+        f"WHERE status='denied' AND {col}=?{pw} AND ts >= ? ORDER BY ts DESC LIMIT 50",
+        (val, *pa, since or time.time() - 86400))
     return {"denials": [dict(r) for r in rows]}
 
 
@@ -381,15 +543,36 @@ async def denials(request: Request, session: str = "", run: str = "", since: flo
 @router.get("/v1/foundry/capture/records")
 async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
                           project: str = "", backend: str = "", persona: str = "",
-                          purpose: str = ""):
+                          purpose: str = "", include_users: int = 0):
     """Captured inference records (already redacted), oldest first, after
     `after_id`: the training pipeline's incremental, idempotent source. Each
     row carries `quality` (request outcome, feedback, perf, coordinator labels)
     joined by request id."""
     svc = request.app.state.services
+    if PL.owner_limited(svc):
+        # v0.181.322: a user's key reads its own projects' records only
+        lim = PL.limit(svc) or []
+        if not project or project not in lim:
+            return PL.forbidden("a user's key reads the records of one of its projects: "
+                                "name it (project=)")
+    # a key limited to some projects (an enrolled workstation's) reads those projects' records
+    only = PL.limit(svc)
+    if only is not None and project and project not in only:
+        return PL.forbidden("this key's projects do not include that one")
+    from ..owners import users_on
+    if include_users and users_on(svc):
+        # v0.181.338 (D50, Victor: "admin keys only"): while users are on, reading the users'
+        # left-out rows too needs a key with the admin scope; the training pipeline's own key
+        # reads without them
+        from .. import client_auth
+        if "admin" not in (client_auth.current().get("scopes") or []):
+            return PL.forbidden("include_users=1 needs a key with the admin scope (Access → "
+                                "Clients & Keys); without it the records leave out the "
+                                "users' rows")
     cap = svc.capture
     if not cap.cfg.enabled and cap._store is None:
         return {"records": [], "enabled": False, "next_after_id": after_id}
+    filtered = not PL.owner_limited(svc) and not include_users
     # v0.181.159: read AND turned into JSON on a worker thread. Reading unpacks
     # every record's messages (measured live: the event loop stood still for 5.2 s
     # and 10.1 s), and writing a page of whole conversations as JSON held it for
@@ -399,20 +582,73 @@ async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
 
     from fastapi.responses import Response
 
-    def build() -> bytes:
-        rows = cap.records(after_id, limit, project, backend=backend, persona=persona,
-                           purpose=purpose, db=svc.db)
+    def build():
+        users_row, top = None, None
+        if filtered:
+            # v0.181.326 (D15): the training pipeline's source leaves out users not ticked
+            # "include in training exports" (include_users=1 to read them too); v0.181.331
+            # (D43): for the time they owned a project or key
+            from .. import training_prep
+            try:
+                top = training_prep.capture_top(svc)       # first: the owners cover these
+            except Exception:                                     # noqa: BLE001
+                top = None
+            try:
+                users_row = training_prep.left_out_rows(svc, training_prep.leave_out(svc),
+                                                        top)
+            except Exception:                                     # noqa: BLE001
+                return None
+            if users_row is not None and top is None:
+                return None
+
+        def before_at(rows):
+            # a row captured after this request's snapshot is never skipped: the page stops
+            # before it (the next request reads it with a newer snapshot)
+            if top is None:
+                return rows, False
+            for i, r in enumerate(rows):
+                if int(r.get("id") or 0) > top:
+                    return rows[:i], True
+            return rows, False
+        rows, stop = before_at(cap.records(after_id, limit, project, backend=backend,
+                                           persona=persona, purpose=purpose, db=svc.db,
+                                           projects=only))
+        nxt = rows[-1]["id"] if rows else after_id      # the cursor moves past left-out rows
+        bnd = rows[0]["boundary"] if rows else None
+        if users_row is not None:
+            kept = [r for r in rows if not users_row(r)]
+            pages = 1
+            # a page that was all (or mostly) left out reads on, so a reader that stops at
+            # an empty page never stops there for good (at most 20 pages per request)
+            while rows and not stop and len(kept) < limit and pages < 20:
+                rows, stop = before_at(cap.records(nxt, limit, project, backend=backend,
+                                                   persona=persona, purpose=purpose, db=svc.db,
+                                                   projects=only))
+                if not rows:
+                    break
+                pages += 1
+                nxt = rows[-1]["id"]
+                kept += [r for r in rows if not users_row(r)]
+            rows = kept[:limit]
+            if len(kept) > limit:
+                nxt = rows[-1]["id"]
         return _json.dumps({"records": rows, "enabled": bool(cap.cfg.enabled),
-                            "next_after_id": rows[-1]["id"] if rows else after_id,
-                            "boundary": rows[0]["boundary"] if rows else None},
+                            "next_after_id": nxt, "boundary": bnd},
                            ensure_ascii=False, default=str).encode("utf-8")
-    return Response(content=await asyncio.to_thread(build), media_type="application/json")
+    body = await asyncio.to_thread(build)
+    if body is None:
+        return JSONResponse({"error": "the users could not be read, so no records are served "
+                                      "(they would hold users' rows)"}, status_code=503)
+    return Response(content=body, media_type="application/json")
 
 
 @router.get("/v1/foundry/training/events/cursor")
 async def training_events_cursor(request: Request, source: str = "", sender: str = ""):
     """Where this sender got to last time (v0.181.162). An unknown source answers
     with an empty cursor, which means "send everything you have"."""
+    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    if refused is not None:
+        return refused
     from .. import training_mirror
     svc = request.app.state.services
     sender = sender or training_mirror.DEFAULT_SENDER
@@ -432,6 +668,9 @@ async def training_events(request: Request):
     built from it and the archive copies it to the NAS. An event that arrives
     twice is ignored (its id comes from the source record), so a sender may
     resend freely."""
+    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    if refused is not None:
+        return refused
     import asyncio
 
     from .. import training_mirror
@@ -453,6 +692,9 @@ async def training_events(request: Request):
 async def training_outcomes_list(request: Request, after_id: int = 0, limit: int = 500):
     """The coordinator's outcome labels, oldest first after `after_id`: the training
     pipeline ingests them next to the capture records."""
+    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    if refused is not None:
+        return refused
     rows = request.app.state.services.db.query(
         "SELECT id, ts, request_id, label, source, project_id, task_id, evidence FROM "
         "training_outcomes WHERE id > ? ORDER BY id LIMIT ?", (after_id, max(1, min(2000, limit))))
@@ -466,6 +708,9 @@ async def training_outcomes(request: Request):
     Label is gate_pass, review_approved or vision_approved (or gate_fail,
     review_changes, vision_changes). It joins the captured calls by request id;
     the training policy tokens router_ok / router_verified read it."""
+    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    if refused is not None:
+        return refused
     from .. import training_quality as tq
     try:
         body = await request.json()
@@ -489,6 +734,9 @@ async def put_training_dataset(dataset_id: str, request: Request):
     secrets and refused if anything still looks like one. Train sets only.
     Re-sending the same bytes is a no-op; different bytes under the same id
     are refused."""
+    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    if refused is not None:
+        return refused
     import hashlib
     import json as _json
     import os
@@ -573,6 +821,9 @@ def _manifest_for_db(m: dict) -> str:
 
 @router.put("/v1/foundry/training/status/{pipeline_id}")
 async def put_training_status(pipeline_id: str, request: Request):
+    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    if refused is not None:
+        return refused
     data = await request.json()
     request.app.state.services.db.execute(
         "INSERT INTO training_status (pipeline_id, data, updated_ts) VALUES (?,?,?) "
@@ -584,6 +835,9 @@ async def put_training_status(pipeline_id: str, request: Request):
 @router.post("/v1/foundry/training/episodes/{pipeline_id}")
 async def put_training_episodes(pipeline_id: str, request: Request):
     """Episode summaries (redacted previews only). Re-sending replaces."""
+    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    if refused is not None:
+        return refused
     from foundry_training.redact import scan
     body = await request.json()
     n = 0

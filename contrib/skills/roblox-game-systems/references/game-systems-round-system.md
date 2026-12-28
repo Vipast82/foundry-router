@@ -28,7 +28,8 @@ state.Parent = ReplicatedStorage
 local maps = ServerStorage:WaitForChild("Maps")
 local lobbySpawn = workspace:WaitForChild("LobbySpawn") :: BasePart
 
-local participants: { [Player]: boolean } = {}
+-- the character each player started the round with: one who dies and respawns has another, so is out
+local participants: { [Player]: Model } = {}
 local currentMap: Model? = nil
 
 local function setPhase(phase: Phase, duration: number?)
@@ -38,10 +39,9 @@ end
 
 local function aliveParticipants(): { Player }
 	local alive = {}
-	for player in participants do
-		local character = player.Character
-		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-		if player.Parent == Players and humanoid and humanoid.Health > 0 then
+	for player, character in participants do
+		local humanoid = character:FindFirstChildOfClass("Humanoid")
+		if player.Parent == Players and player.Character == character and humanoid and humanoid.Health > 0 then
 			table.insert(alive, player)
 		end
 	end
@@ -69,7 +69,11 @@ local function startRound()
 	local spawns = (currentMap :: Model):WaitForChild("Spawns"):GetChildren()
 	local red, blue = Teams:FindFirstChild("Red") :: Team?, Teams:FindFirstChild("Blue") :: Team?
 	for index, player in Players:GetPlayers() do
-		participants[player] = true
+		local character = player.Character
+		if character == nil then
+			continue -- between two characters now: the next round takes this player in
+		end
+		participants[player] = character
 		if red and blue then
 			player.Team = if index % 2 == 0 then red else blue
 		end
@@ -157,6 +161,8 @@ end)
 
 - **Teams**: create `Team` objects in `Teams` (`AutoAssignable = false` when you assign manually); set
   `player.Team`; team spawns via `SpawnLocation.TeamColor`.
+- **Respawn**: a player who died waits in the lobby (their `SpawnLocation`) for the next round. In a mode
+  with respawns, elimination is not how a round ends: count lives or score instead of `aliveParticipants`.
 - **Late joiners** during `Playing`: spectate (camera on a random alive player) until next round.
 - **Rewards**: grant through the currency service at `Results` for participants still in the server.
 - **Round per reserved server** (competitive): the lobby teleports a full match to a reserved server

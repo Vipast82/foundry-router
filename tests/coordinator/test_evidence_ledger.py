@@ -896,6 +896,37 @@ def test_a_newer_prerequisite_run_is_not_an_order_violation(store, led, tmp_path
     assert led.missing(P, spec(), r1) == []
 
 
+def test_a_suite_that_passed_again_after_a_newer_prerequisite_is_in_order(store, led, tmp_path):
+    """2026-12-24 CRFIX-1: the suite's deciding PASS was an older "reviewed" run; that run's
+    boot records had gone stale, so the prerequisite's only fresh PASS was a newer run, in
+    which the suite passed again at "verified". The order check compared only the suite's
+    deciding record and refused it after two full reruns."""
+    import uuid
+    P, r1 = _chain_P(store, tmp_path, [("S47_1", 10), ("S47_2", 15), ("S47_3", 20)])
+    led.recover(P, {"task_id": "T1"})
+    recs = {r["check_id"]: r for r in led.records("p", "T1")}
+    cols = [c["name"] for c in store.q("PRAGMA table_info(ev_records)")]
+    # the prerequisite's only PASS is now newer than the suite's deciding record
+    store.x("UPDATE ev_records SET started_ts=started_ts+100, ended_ts=ended_ts+100 "
+            "WHERE record_id=?", (recs["S47_2"]["record_id"],))
+    # the suite's old PASS is its strongest one ...
+    store.x("UPDATE ev_records SET tier='reviewed' WHERE record_id=?",
+            (recs["S47_3"]["record_id"],))
+    (cs,) = led.chain_status(P, spec(), r1)
+    assert cs["status"] == "order_violation", cs          # nothing newer yet: still refused
+    # ... and it passed again after the prerequisite's newer run, at the usual tier
+    row = dict(store.q("SELECT * FROM ev_records WHERE record_id=?",
+                       (recs["S47_3"]["record_id"],))[0])
+    row.update(record_id="ev-" + uuid.uuid4().hex[:12], idem_key=uuid.uuid4().hex,
+               tier="verified", started_ts=(row["started_ts"] or 0) + 200,
+               ended_ts=(row["ended_ts"] or 0) + 200)
+    store.x(f"INSERT INTO ev_records ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+            [row[c] for c in cols])
+    (cs,) = led.chain_status(P, spec(), r1)
+    assert cs["status"] == "complete", cs
+    assert led.missing(P, spec(), r1) == []
+
+
 def test_recover_never_asks_kilo_for_a_judge_session(store, led):
     """v0.181.115: visual-approval / asset-judge runs are stored as sessions of client
     foundry-direct; Kilo has no such session and logged an error for every lookup."""
@@ -906,3 +937,21 @@ def test_recover_never_asks_kilo_for_a_judge_session(store, led):
     rep = led.recover(P, {"task_id": "T1", "run_id": "run1"})
     assert [c[0] for c in P.client.calls] == ["s1", "s2"]
     assert not rep["errors"]
+
+
+def test_the_revision_is_read_from_git_outside_the_write_lock(store, led):
+    """v0.181.372 (12/C3): _rev_at ran `git rev-list` inside BEGIN IMMEDIATE."""
+    tr, _ = _two_session_task(store)
+    depths = []
+
+    class WS:
+        path = "/nowhere"
+
+        def run(self, *args):
+            depths.append((args[0], getattr(store, "_depth", 0)))
+            return "abc123\n"
+    P = make_P("p", WS(), tr)
+    rep = led.recover(P, {"task_id": "T1", "run_id": "run1"})
+    assert rep["added"] == 4
+    assert depths and all(d == 0 for _, d in depths) and depths[0][0] == "rev-list"
+    assert {r["source_revision"] for r in led.records("p", "T1")} == {"abc123"}

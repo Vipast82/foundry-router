@@ -13,8 +13,11 @@ magnitude because the OAuth and SDK sources disagree.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
+import sys
 import time
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -22,7 +25,7 @@ from typing import Any, Optional
 import httpx
 
 from .config import MeridianConfig
-from .db import Database, utcnow
+from .db import SINCE, Database, utcnow
 from .errors import describe_exception
 
 log = logging.getLogger(__name__)
@@ -401,9 +404,17 @@ class MeridianUsage:
         # of the exhausted buckets. While the source keeps serving that exact
         # reading, it's ignored (the window evidently isn't exhausted).
         self._contradicted: dict[str, tuple] = {}
+        self._limited_n: dict[str, int] = {}             # base_url -> 429 answers in a row
+        self._limited_until: dict[str, tuple] = {}       # base_url -> (deadline, what it said)
+        self._read_ts: dict[str, float] = {}             # base_url -> when it last answered
 
-    def clear_cache(self) -> None:
+    def clear_cache(self, limited: bool = False) -> None:
+        """Read again at the next look. `limited` (a person's own ask: "Refresh token" on the
+        Meridian panel, or signing in again there) also ends a wait after a 429; the router's
+        own refreshes leave that wait alone."""
         self._cache.clear()
+        if limited:
+            self._limited_until.clear()
 
     # -- oauth staleness alert (edge-triggered) -------------------------------
 
@@ -514,11 +525,41 @@ class MeridianUsage:
                         f"(quota endpoint reports no data); backing off ~{minutes} "
                         f"min or until a Claude call succeeds"}
 
-    async def snapshot(self, base_url: str, api_key: Optional[str] = None) -> dict:
+    # After the usage endpoint answered "too many requests" it is left alone for this long
+    # before the next read: 2 minutes, then 5, then 10 (v0.181.389). Before, the next read came
+    # 30 seconds later, every time, so a limited endpoint was asked again and again and the last
+    # good reading grew too old to use.
+    LIMITED_WAITS_S = (120, 300, 600)
+
+    # One reading serves everybody who asks for this long (v0.181.407); one that failed is tried
+    # again sooner. `fresh`: whoever needs a newer one.
+    READ_KEEP_S = 300
+    FAILED_KEEP_S = 30
+
+    async def snapshot(self, base_url: str, api_key: Optional[str] = None,
+                       fresh: Optional[float] = None) -> dict:
+        now = time.monotonic()
+        held = self._limited_until.get(base_url)
+        if held and now < held[0]:
+            # still asked to wait: what it said then, whatever dropped the cache meanwhile
+            return self._decorate(base_url, held[1])
         cached = self._cache.get(base_url)
-        if cached and time.monotonic() - cached[0] < 30:
+        if cached and now - cached[0] < (self.FAILED_KEEP_S if cached[1].get("fetch_error") else
+                                         self.READ_KEEP_S if fresh is None else fresh):
             return self._decorate(base_url, cached[1])
         snap = await self._fetch(base_url, api_key)
+        if re.search(r"\b429\b", str(snap.get("fetch_error") or "")):
+            n = self._limited_n[base_url] = self._limited_n.get(base_url, 0) + 1
+            wait = self.LIMITED_WAITS_S[min(n, len(self.LIMITED_WAITS_S)) - 1]
+            snap = {**snap, "retry_in_s": wait,
+                    "note": f"the usage endpoint asked to wait (HTTP 429); next read in "
+                            f"{wait // 60} min"}
+            self._limited_until[base_url] = (time.monotonic() + wait, snap)
+        else:
+            self._limited_n.pop(base_url, None)
+            self._limited_until.pop(base_url, None)
+        if not snap.get("fetch_error"):
+            self._read_ts[base_url] = time.time()
         self._cache[base_url] = (time.monotonic(), snap)
         return self._decorate(base_url, snap)
 
@@ -544,6 +585,7 @@ class MeridianUsage:
     def _decorate(self, base_url: str, snap: dict) -> dict:
         snap = self._apply_contradiction(base_url, snap)
         snap = self._apply_observed(base_url, snap)
+        snap = {**snap, "read_ts": self._read_ts.get(base_url)}
         alert_since = self._oauth_alert.get(base_url)
         return {**snap, "oauth_alert_since": alert_since} if alert_since else snap
 
@@ -653,7 +695,8 @@ class MeridianUsage:
                         return q, None
                 return None, (body.get("error")
                               or f"companion usage HTTP {body.get('status')}")
-        url = base_url.rstrip("/") + self.cfg.quota_path
+        # v0.181.360: always a path ("@host/x" here would send the key to another host)
+        url = base_url.rstrip("/") + "/" + str(self.cfg.quota_path or "").lstrip("/")
         headers = {}
         if api_key:
             # Same auth every other Meridian call already sends.
@@ -727,7 +770,9 @@ class MeridianUsage:
 
 ANTHROPIC_API_PRICES = {
     # USD per 1M tokens: (input, output, cache read). Anthropic first-party rates
-    # (2026-10); cache writes are 1.25x input (5-minute TTL) or 2x (1-hour TTL).
+    # (2026-12-26); cache writes are 1.25x input (5-minute TTL) or 2x (1-hour TTL).
+    "claude-fable-5-2": (8.0, 40.0, 0.20), "claude-opus-5-6": (4.0, 20.0, 0.20),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10),
     "claude-fable-5-1": (10.0, 50.0, 0.25), "claude-fable-5": (10.0, 50.0, 1.0),
     "claude-opus-5-5": (4.0, 20.0, 0.20), "claude-opus-5": (5.0, 25.0, 0.50),
     "claude-opus-4-8": (5.0, 25.0, 0.50), "claude-opus-4-7": (5.0, 25.0, 0.50),
@@ -736,6 +781,21 @@ ANTHROPIC_API_PRICES = {
     "claude-sonnet-4-6": (3.0, 15.0, 0.30),
     "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4-5": (1.0, 5.0, 0.10),
 }
+# (a prompt above so many tokens, the prices then)
+ANTHROPIC_LONG_PRICES = {"claude-haiku-5-5": (100_000, (0.50, 2.50, 0.05))}
+
+
+UNKNOWN_AS = "claude-opus-5-5"
+
+
+def _price_name(model: str) -> str:
+    """The name in the price table: in full, or with a date behind it. A newer model is not the
+    older one whose name its own begins with."""
+    return re.sub(r"-(?:20\d{6}|latest)$", "", (model or "").split("@")[0].strip().lower())
+
+
+def anthropic_price(model: str) -> Optional[tuple]:
+    return ANTHROPIC_API_PRICES.get(_price_name(model))
 
 
 def anthropic_api_cost(model: str, prompt_tokens: int, cached_tokens: int,
@@ -744,11 +804,11 @@ def anthropic_api_cost(model: str, prompt_tokens: int, cached_tokens: int,
     the whole context (fresh + cache read + cache write, _anthropic_usage); with the
     router's automatic caching every uncached prompt token is written to the cache,
     so it is priced at the write rate (a slight over-estimate for the fresh tail).
-    An unknown model is priced as Opus 5.5 (the conservative side)."""
-    base = (model or "").split("@")[0]
-    pin, pout, pread = ANTHROPIC_API_PRICES.get(base) or next(
-        (v for k, v in ANTHROPIC_API_PRICES.items() if base.startswith(k)),
-        ANTHROPIC_API_PRICES["claude-opus-5-5"])
+    A model without a price here counts as Opus 5.5; the page names it (spend_alerts.py)."""
+    pin, pout, pread = anthropic_price(model) or ANTHROPIC_API_PRICES[UNKNOWN_AS]
+    over, more = ANTHROPIC_LONG_PRICES.get(_price_name(model), (0, ()))
+    if over and int(prompt_tokens or 0) > over:
+        pin, pout, pread = more
     write = pin * (2.0 if cache_ttl == "1h" else 1.25)
     cached = max(0, min(int(cached_tokens or 0), int(prompt_tokens or 0)))
     fresh = max(0, int(prompt_tokens or 0) - cached)
@@ -764,14 +824,119 @@ def estimate_cost_usd(meta: Optional[dict], prompt_tokens: int,
     "anthropic-api" backend (binfo) is priced from Anthropic's own rates with its
     cached tokens: the registry row is per model name and shared with Meridian."""
     if (binfo or {}).get("type") == "anthropic-api":
+        from .pool.caching import one_time       # (those are cached for five minutes)
         return anthropic_api_cost(model or (meta or {}).get("model_id") or "", prompt_tokens,
                                   cached_tokens, completion_tokens,
-                                  (binfo or {}).get("cache_ttl") or "1h")
+                                  "5m" if one_time() else (binfo or {}).get("cache_ttl") or "1h")
     if not meta:
         return 0.0
-    cin = meta.get("cost_per_1k_input") or 0.0
-    cout = meta.get("cost_per_1k_output") or 0.0
+    # a price below 0 says "it varies" (OpenRouter's routers): never money back
+    cin = max(0.0, meta.get("cost_per_1k_input") or 0.0)
+    cout = max(0.0, meta.get("cost_per_1k_output") or 0.0)
     return (prompt_tokens / 1000.0) * cin + (completion_tokens / 1000.0) * cout
+
+
+def flat_rate(binfo) -> bool:
+    """A non-Meridian subscription backend (CLIProxyAPI / ChatGPT Plus): calls cost nothing
+    extra, so they must not add to the metered spend that the dollar caps read. (Meridian
+    keeps its existing cost accounting.)"""
+    b = binfo or {}
+    return bool(b.get("subscription")) and b.get("type") != "anthropic-compatible"
+
+
+def served_info(pool, model: str, backend: str) -> dict:
+    """The backend that served this call: the one with that name among those that have the
+    model, else the first of them."""
+    try:
+        for info in pool.backend_infos(model) or []:
+            if info.get("name") == backend:
+                return info
+    except Exception:                                             # noqa: BLE001
+        pass                                            # a pool without the list
+    return pool.backend_info(model) or {}
+
+
+def account_call(logger, registry, pool, model: str, backend: str, res,
+                 meridian_usage=None, binfo: Optional[dict] = None) -> float:
+    """What one finished model call used (v0.181.371), for every place that makes one: its cost
+    and tokens on the request's row (the dollar caps add those up), and for a subscription its
+    tokens in claude_usage_log (the call budgets count those rows). Returns the cost."""
+    info = binfo if binfo is not None else served_info(pool, model, backend)
+    pt, ct = res.prompt_tokens or 0, res.completion_tokens or 0
+    if info.get("type") == "anthropic-compatible" or info.get("subscription"):
+        log_subscription_usage(registry.db, model, backend, pt, ct)
+    if info.get("type") == "anthropic-compatible" and meridian_usage is not None:
+        meridian_usage.note_successful_call(info.get("url"))
+    cost = 0.0 if flat_rate(info) else estimate_cost_usd(
+        registry.get(model), pt, ct, cached_tokens=getattr(res, "cached_tokens", 0) or 0,
+        binfo=info, model=model)
+    logger.record_model_call(model, backend, pt, ct, cost)
+    return cost
+
+
+# server software that runs models on our own machines: never billed by the token, on any name
+_LOCAL_FLAVORS = ("llamacpp", "vllm", "unsloth", "ollama")
+
+
+def _on_the_lan(url) -> bool:
+    """This machine or the local network: an address of ours, or a name without a public domain."""
+    from ipaddress import ip_address, ip_network
+    from urllib.parse import urlparse
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    try:
+        ip = ip_address(host)
+        # 100.64.0.0/10: a Tailscale address (Python does not count it as private)
+        return ip.is_private or ip.is_loopback or ip.is_link_local \
+            or (ip.version == 4 and ip in ip_network("100.64.0.0/10"))
+    except ValueError:
+        # a Tailscale name (.ts.net) is reached inside the tailnet only
+        return "." not in host or host.endswith((".local", ".lan", ".home", ".internal", ".localhost",
+                                                 ".home.arpa", ".ts.net"))
+
+
+def is_metered_call(backend_info: Optional[dict], meta: Optional[dict]) -> bool:
+    """A call that is billed by the token (v0.181.371). A price says so. So does the backend: an
+    API-key service whose price for this model is not known, or varies, is not a free local model.
+    Never a subscription (its limits are its own)."""
+    info = backend_info or {}
+    kind = info.get("type")
+    if kind == "anthropic-compatible" or info.get("subscription"):
+        return False
+    if kind == "anthropic-api":
+        return True
+    cin, cout = ((meta or {}).get(k) for k in ("cost_per_1k_input", "cost_per_1k_output"))
+    if (cin or 0) > 0 or (cout or 0) > 0:
+        return True
+    known = cin is not None and cout is not None and cin >= 0 and cout >= 0
+    return (kind == "openai-compatible" and info.get("flavor") not in _LOCAL_FLAVORS
+            and not known and not _on_the_lan(info.get("url")))
+
+
+def account_alone(db, registry, pool, model: str, backend: str, res, what: str) -> float:
+    """The same for a call that belongs to no request (a judge, a benchmark, a draft): a metered
+    one gets a request_log row of its own, because the dollar caps read that table. Never raises."""
+    try:
+        logger = _CostOnly()
+        cost = account_call(logger, registry, pool, model, backend, res)
+        if cost > 0:
+            db.execute("INSERT INTO request_log (ts, persona, client_model, mode, summary, models_used, "
+                       "tool_calls, steps, est_cost_usd, status, served_model, served_backend, outcome) "
+                       "VALUES (?,?,?,?,?,?,'[]',1,?,'ok',?,?,'ok')",
+                       (utcnow(), "", model, what, "", json.dumps(logger.models_used),
+                        round(cost, 6), model, backend))
+        return cost
+    except Exception:                                             # noqa: BLE001
+        log.exception("could not record the cost of a %s call to %s", what, model)
+        return 0.0
+
+
+class _CostOnly:
+    def __init__(self):
+        self.models_used: list[dict] = []
+
+    def record_model_call(self, model, backend, pt, ct, cost) -> None:
+        self.models_used.append({"model": model, "backend": backend, "prompt_tokens": pt,
+                                 "completion_tokens": ct, "est_cost_usd": round(cost, 6)})
 
 
 _rates_source = lambda: []                                     # noqa: E731
@@ -808,10 +973,12 @@ def log_subscription_usage(db: Database, model: str, backend: str,
     dollars are the wrong unit for subscription models; tokens against the
     5-hour/weekly window are what actually deplete."""
     try:
+        from .request_context import project_owner
+        project, owner = project_owner()
         db.execute(
             "INSERT INTO claude_usage_log (ts, model, backend, prompt_tokens, "
-            "completion_tokens) VALUES (?,?,?,?,?)",
-            (utcnow(), model, backend, prompt_tokens, completion_tokens))
+            "completion_tokens, project_id, owner) VALUES (?,?,?,?,?,?,?)",
+            (utcnow(), model, backend, prompt_tokens, completion_tokens, project, owner))
     except Exception:
         log.exception("failed to write claude_usage_log row")
 
@@ -822,10 +989,28 @@ def observed_subscription_usage(db: Database) -> dict:
         row = db.query_one(
             "SELECT COUNT(*) AS calls, COALESCE(SUM(prompt_tokens),0) AS ptok, "
             "COALESCE(SUM(completion_tokens),0) AS ctok FROM claude_usage_log "
-            "WHERE datetime(ts) > datetime('now', ?)", (modifier,))
+            f"WHERE {SINCE}", (modifier, modifier))
         return {"calls": row["calls"], "prompt_tokens": row["ptok"],
                 "completion_tokens": row["ctok"]} if row else {}
     return {"last_5h": _window("-5 hours"), "last_7d": _window("-7 days")}
+
+
+CLIENT_GONE = "the client went away before the answer ended"
+
+
+async def logged_stream(logger: "RequestLogger", src):
+    """`src`, a request's answer stream, with exactly one row in the Usage Log also when the
+    client goes away: `cancelled` (v0.181.372; before, no row or one that said ok)."""
+    import contextvars
+    ctx = contextvars.copy_context()          # whose request it is: a closed stream may end elsewhere
+    try:
+        async for chunk in src:
+            yield chunk
+    except (asyncio.CancelledError, GeneratorExit):
+        ctx.copy().run(logger.finish, "cancelled", CLIENT_GONE)
+        raise
+    finally:
+        await src.aclose()                    # what it still runs for this answer ends with it
 
 
 class RequestLogger:
@@ -838,7 +1023,8 @@ class RequestLogger:
         self.persona = persona
         self.client_model = client_model
         self.mode = mode
-        self.summary = (user_message or "")[:200]
+        from .client_auth import private
+        self.summary = "" if private() else (user_message or "")[:200]
         self.models_used: list[dict] = []
         self.tool_calls: list[dict] = []
         self.guardrail_events: list[str] = []
@@ -905,13 +1091,14 @@ class RequestLogger:
             if len(args_json) > cap:
                 args_json = args_json[:cap] + f"…[truncated at {cap} chars]"
         try:
+            from .request_context import project_owner
             self.db.execute(
                 "INSERT INTO tool_call_log (ts, persona, caller, server, tool, "
-                "ok, duration_ms, error, arguments, executed_code) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "ok, duration_ms, error, arguments, executed_code, project_id, owner) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (utcnow(), self.persona, caller, server, tool, int(ok),
                  duration_ms, error[:300] if error else "", args_json,
-                 int(executes_code)))
+                 int(executes_code), *project_owner()))
         except Exception:
             log.exception("failed to write tool_call_log row")
 
@@ -925,6 +1112,10 @@ class RequestLogger:
         if getattr(self, "_finished", False):
             return
         self._finished = True
+        if status == "ok" and sys.exc_info()[0] in (asyncio.CancelledError, GeneratorExit):
+            # v0.181.372: a stream's `finally` runs when the client goes away, too; its status
+            # still says ok then, and a client's timeout was counted as a success
+            status, error = "cancelled", error or CLIENT_GONE
         try:
             from . import client_auth
             cl = client_auth.current()
@@ -963,7 +1154,7 @@ class RequestLogger:
 
 _TIMEOUT_MARKERS = ("timed out", "timeout", "no output for", "stalled", "readtimeout")
 _DENIED_MARKERS = ("budget", "denied", "paused", "refused", "route_unavailable",
-                   "strict routing", "usage limit")
+                   "strict routing", "usage limit", "model list is fixed")
 
 
 def outcome_of(status: str, error: str = "") -> str:
@@ -998,5 +1189,5 @@ def _attempts(db: Database, request_id: str) -> tuple:
 def spend_since(db: Database, since_sql_modifier: str) -> float:
     row = db.query_one(
         "SELECT COALESCE(SUM(est_cost_usd),0) AS total FROM request_log "
-        "WHERE datetime(ts) > datetime('now', ?)", (since_sql_modifier,))
+        f"WHERE {SINCE}", (since_sql_modifier, since_sql_modifier))
     return float(row["total"]) if row else 0.0

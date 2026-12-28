@@ -152,7 +152,7 @@ wheels, doors), `PrismaticConstraint` (sliders, elevators), `SpringConstraint` (
 `RopeConstraint`, `RodConstraint`, `BallSocketConstraint`, `CylindricalConstraint` (wheel + steering),
 `UniversalConstraint`, `RigidConstraint`.
 
-Vehicle and projectile recipes, CFrame cookbook: [references/recipes.md](references/recipes.md).
+Vehicle and projectile recipes, CFrame cookbook: [physics-recipes.md](physics-recipes.md).
 
 ## Network ownership
 
@@ -179,7 +179,7 @@ frames ahead and **roll back/resimulate** on mispredictions. Requirements: `Next
 - Read a player's camera on the server with `player:GetCameraState()` (`CFrame`, `FieldOfView`,
   `ViewportSize`); the old camera `InputAction` replication no longer syncs.
 
-Fully released (opt-in) since July 2026. Details and patterns: [references/server-authority.md](references/server-authority.md).
+Fully released (opt-in) since July 2026. Details and patterns: [physics-server-authority.md](physics-server-authority.md).
 
 ## Stability tips
 
@@ -191,5 +191,5 @@ Fully released (opt-in) since July 2026. Details and patterns: [references/serve
 
 ## Related skills
 
-`roblox-security` (ownership exploits), `roblox-characters-animation`, `roblox-networking`,
+`roblox-security` (ownership exploits), `roblox-animation-vfx`, `roblox-networking`,
 `roblox-performance`, `roblox-input`.

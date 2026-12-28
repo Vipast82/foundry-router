@@ -241,6 +241,51 @@ def test_a_tooling_error_retries_that_run_only(env):
     assert c.store.task("game", "B3")["state"] == S.COMPLETE    # never BLOCKED by it
 
 
+def test_a_track_waits_for_the_test_place_and_never_fails_on_it(env):
+    """v0.181.367: another place is open. The track's work is done: it waits for the owner,
+    however long that takes, and merges once the place is right."""
+    from foundry_coordinator.projects.roblox.place_rule import START
+    wrong = {"result": "ERROR", "error": f"{START}: the open place is 5, not the TEST place 6"}
+    c, P, clock, root, pf = env([wrong] * 5 + [{"result": "PASS"}])
+    # an earlier track of this name was told already: this one is told again
+    key, real, told = "owner_notice:game:track:blender:wrong_place", c.store.set_meta, []
+    real(key, "told for an earlier track")
+    c.store.set_meta = lambda k, v: (told.append(v) if k == key else None, real(k, v))[1]
+    build_track(c, P)
+    drive(c, clock, lambda: track(c)["data"].get("gate_wait") == "wrong_place")
+    c.tick()
+    assert "waiting for the owner" in track(c)["data"]["merge_wait"]
+    drive(c, clock, lambda: track(c)["state"] == "merged", step=300)
+    assert run_args(pf) == ["B3"] * 6
+    assert not events(c, "track_gate_retry") and not events(c, "track_failed")
+    notes = [e for e in events(c, "operator_notice")
+             if detail(e["detail"])["kind"] == "wrong_place"]
+    assert len(notes) == 1 and "waits for the TEST place" in detail(notes[0]["detail"])["title"]
+    assert not track(c)["data"].get("gate_wait")
+    assert told[0] == "" and len(told) == 2 and START in told[1]
+
+
+@pytest.mark.parametrize("error,sig,words", [
+    ("GateTooling: UNCOMMITTED: the working tree has changes HEAD does not, and Studio shows them: "
+     "M src/a.lua; M src/b.lua. Commit the ones that are this sprint's work, then request the gate again",
+     "foreign_uncommitted", "src/a.lua, src/b.lua"),
+    ("GateTooling: EDITED IN STUDIO: these scripts in Studio are not HEAD's, not the working tree's. "
+     "The owner saves the edit: src/a.lua", "studio_edited", "src/a.lua"),
+])
+def test_a_track_waits_for_the_owners_files_and_never_fails_on_them(env, error, sig, words):
+    """v0.181.370: these were retried without a word to the owner, and then the track failed."""
+    c, P, clock, root, pf = env([{"result": "ERROR", "error": error}] * 5 + [{"result": "PASS"}])
+    build_track(c, P)
+    drive(c, clock, lambda: track(c)["data"].get("gate_wait") == sig)
+    c.tick()
+    assert "waiting for the owner: the owner" in track(c)["data"]["merge_wait"]
+    drive(c, clock, lambda: track(c)["state"] == "merged", step=300)
+    assert not events(c, "track_gate_retry") and not events(c, "track_failed")
+    notes = [detail(e["detail"]) for e in events(c, "operator_notice")]
+    notes = [n for n in notes if n["kind"] == sig]
+    assert len(notes) == 1 and words in notes[0]["text"] and "waits for you" in notes[0]["title"]
+
+
 @pytest.mark.parametrize("covered,automation", [
     (("T1",), ""),                                              # not covered
     (SPRINTS, "merge_studio_batch = false\n"),                   # switched off
@@ -383,3 +428,18 @@ def test_a_track_with_no_studio_run_owed_merges_without_a_gate_line(env, tmp_pat
         assert events(c, "track_studio_batch_no_rows")
     else:
         assert gate["waived_no_studio_run"] == [] and gate["result"] == "FAIL"
+
+
+def test_the_batch_names_what_studio_loads_first(env, monkeypatch):
+    """v0.181.368: past 200 files the first names in the list went along, pictures as well."""
+    from foundry_coordinator.tracks import merge as M
+    files = [f"art/ev/c{i:04d}.png" for i in range(300)] + ["src/server/Main.lua"]
+    monkeypatch.setattr(M.MergeManager, "_merged_files", lambda self, P, row: list(files))
+    seen = []
+    monkeypatch.setattr(M.MergeManager, "_batch_regression", lambda self, P, f: seen.append(f) or "full")
+    c, P, *_ = env([{"result": "PASS"}])
+    from foundry_coordinator.studio_calls import StudioCalls
+    monkeypatch.setattr(StudioCalls, "default_request", lambda *a, **k: None)
+    plan = c.tracks.merger._batch_plan(P, {"name": "blender", "sprints": list(SPRINTS)})
+    names = plan[-1]["req"]["files"]
+    assert len(names) == 200 and names[0] == "src/server/Main.lua" and len(seen[0]) == 301

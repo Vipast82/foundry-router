@@ -160,6 +160,42 @@ def seats(c, P) -> list:
         if r is not None:
             out.append(lane_seat(sid, "slot", r))
             continue
+        # v0.181.351 (review): a slot whose lanes are refused (a Windows slot whose lanes
+        # account is missing, an administrator, not checked or stale) takes no lane work: the
+        # seat says why, never that sprints are ready to start on it (nor the slot fill's next
+        # start: the fill passes it over)
+        try:
+            refused = SL.lanes_refusal({**configured[sid], "id": sid})
+        except Exception:                                        # noqa: BLE001
+            refused = ""
+        if refused:
+            out.append({"seat": sid, "kind": "slot", "idle": True,
+                        "why": "no lane is bound to it; it takes no lane work: "
+                               + _s(refused, 300),
+                        "could_run": [], "auto": "", "lanes_refused": _s(refused, 400)})
+            continue
+        # v0.181.354 (D64): a Windows slot takes no track of a project that syncs by hand
+        try:
+            unsynced = SL.sync_refusal({**configured[sid], "id": sid}, P.profile)
+        except Exception:                                        # noqa: BLE001
+            unsynced = ""
+        if unsynced:
+            out.append({"seat": sid, "kind": "slot", "idle": True,
+                        "why": "no lane is bound to it; it takes no track: " + _s(unsynced, 300),
+                        "could_run": [], "auto": "", "sync_refused": _s(unsynced, 400)})
+            continue
+        # v0.181.355 (fix355): a slot whose upgrade runs takes nothing until it ends (the fill
+        # passes it over, and tracks create --slot and set-slot refuse it)
+        try:
+            from . import slotkeep as _SK
+            upgrading = _SK.upgrade_block(c, P, sid)
+        except Exception:                                        # noqa: BLE001
+            upgrading = ""
+        if upgrading:
+            out.append({"seat": sid, "kind": "slot", "idle": True,
+                        "why": "no lane is bound to it; nothing starts on it: " + _s(upgrading, 300),
+                        "could_run": [], "auto": "", "upgrading": _s(upgrading, 400)})
+            continue
         out.append({"seat": sid, "kind": "slot", "idle": True,
                     "why": "no lane is bound to it; " + (
                         "ready to start on a slot: " + ", ".join(candidates[:6]) if candidates
@@ -177,6 +213,9 @@ def seats(c, P) -> list:
                 seat["upkeep"] = slotkeep.words(kept[seat["seat"]])
                 if kept[seat["seat"]].get("behind"):
                     seat["behind"] = kept[seat["seat"]]["behind"]
+                if kept[seat["seat"]].get("upgrade"):
+                    # v0.181.355 (slot upgrade): the Lead's view gets the slot's upgrade too
+                    seat["upgrade"] = kept[seat["seat"]]["upgrade"]
     except Exception:                                            # noqa: BLE001
         pass
     try:
@@ -218,7 +257,11 @@ def blockers(c, P) -> list:
         row = _row(c, pid, t, now)
         d = t.get("data") or {}
         out.append({**row, "holds_up": held[:12], "holds_up_n": len(held),
-                    "waits_itself": bool(d.get("auto_heal") or d.get("hold")),
+                    # v0.181.391: a crash guard's hold kept by retry_after_upgrade = false
+                    # waits for the owner (selfheal._hold_kept)
+                    "waits_itself": bool(d.get("auto_heal") or (
+                        d.get("hold") and not (isinstance(d.get("hold"), dict)
+                                               and d["hold"].get("kept") == "off"))),
                     "lead_case": str(d.get("recovery_case") or "")})
     out.sort(key=lambda r: (-r["holds_up_n"], -(r["minutes"] or 0)))
     return out
@@ -333,12 +376,14 @@ def text(b: dict, last_check: Optional[float] = None, models: Optional[dict] = N
             L.append(f"  {s['seat']:13} idle: {s.get('why') or ''}")
             if s.get("auto"):
                 L.append(f"  {'':13} {s['auto']}")
-        if s.get("upkeep"):
-            L.append(f"  {'':13} {s['upkeep']}")
         else:
             L.append(f"  {s['seat']:13} {s.get('sprint')}  {s.get('state')}"
                      + (f"/{s['phase']}" if s.get("phase") else "")
                      + f"  for {_mins(s.get('minutes'))}  {s.get('doing') or ''}")
+        # v0.181.349: the slot upkeep's line is its own, under either (a busy seat kept its
+        # sprint line, an idle seat without a reading printed "None None")
+        if s.get("upkeep"):
+            L.append(f"  {'':13} {s['upkeep']}")
     bl = b.get("blockers") or []
     L.append(f"\nStopped ({len(bl)})")
     for r in bl:

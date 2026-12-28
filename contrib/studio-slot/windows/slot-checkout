@@ -1,0 +1,355 @@
+#!/usr/bin/env bash
+# slot-checkout on a Windows slot (D49 W2, v0.181.345): the twin of
+# contrib/studio-slot/slot-checkout.sh for a slot whose commands run in Git bash on the machine
+# itself (install/slot.ps1). Puts the slot's game copy at a commit or branch from its origin
+# (the slot's bare mirror the coordinator pushes slot/<task> to) and gets Studio onto it:
+#   slot-checkout <ref> [--expect-project <id>] [--sync mcp_push|rojo]
+# - fetches origin, checks out <ref> detached (the slot never commits);
+# - rokit and wally install on the first checkout, wally again when wally.lock changes; rokit
+#   again whenever the game copy has rokit.toml and the Rokit home has no tools yet
+#   (v0.181.353, D62: an upgraded slot's new home, or one a change of user emptied);
+# - Rojo (served by this account's Foundry Client, components.rojo; v0.181.347, D60: the
+#   coordinator runs this as the slot's non-admin lanes account, whose client that is) is
+#   restarted and Studio
+#   reopened when the move adds files or touches default.project.json, as on a Linux slot;
+# - --sync mcp_push: the project pushes its scripts itself; the client's Rojo is stopped, Studio
+#   is not reopened, and the OK line ends "(sync mcp_push)".
+# Studio runs in the Studio account's session (D59): its MCP servers and its reopen go through
+# the Foundry Client there (its Studio MCP relay, foundry_client/mcp_relay.py), so a slot whose
+# relay file is missing fails at once, naming it.
+# Prints "SLOT-CHECKOUT <sha> OK" when Studio is ready to be gated.
+# FOUNDRY_SLOT_ROOT, FOUNDRY_DIR, FOUNDRY_PY, FOUNDRY_STUDIO_REOPEN, FOUNDRY_SLOT_SECRETS and
+# FOUNDRY_MCP_RELAY_FILE move its folders, python, studio-reopen, slot-secrets and relay file
+# (tests; the defaults are slot.ps1's);
+# FOUNDRY_SLOT_NAP=0 skips its waits for Rojo, FOUNDRY_ROKIT_ROOT moves the Rokit home (tests).
+set -euo pipefail
+ref="${1:?usage: slot-checkout <ref>}"
+SYNC=rojo
+EXPECT=""
+TOOLS_OK=""
+for ((i = 2; i <= $#; i++)); do
+    if [ "${!i}" = "--sync" ]; then j=$((i + 1)); SYNC="${!j:-rojo}"; fi
+    if [ "${!i}" = "--expect-project" ]; then j=$((i + 1)); EXPECT="${!j:-}"; fi
+    if [ "${!i}" = "--tool-sources" ]; then j=$((i + 1)); TOOLS_OK="${!j:-}"; fi
+done
+# the owner's allowed tool sources: owner/repo names, commas or blanks between them
+TOOLS_OK=$(printf '%s' "$TOOLS_OK" | tr ',' ' ' | tr -cd 'A-Za-z0-9_./ -')
+case "$SYNC" in mcp_push|rojo) ;; *) echo "slot-checkout: --sync is mcp_push or rojo"; exit 2 ;; esac
+ROOT="${FOUNDRY_SLOT_ROOT:-C:/Foundry/studio-slot}"
+F="${FOUNDRY_DIR:-$ROOT/foundry}"
+PY="${FOUNDRY_PY:-C:/Foundry/venv/Scripts/python.exe}"
+REOPEN="${FOUNDRY_STUDIO_REOPEN:-C:/Foundry/bin/studio-reopen}"
+RELAY="${FOUNDRY_MCP_RELAY_FILE:-$ROOT/relay/mcp-relay.json}"
+# the project and game this slot serves: slot.ps1's marker (run it again after Assign to)
+val() { [ -f "$ROOT/slot.env" ] && sed -n "s/^$1=//p" "$ROOT/slot.env" | tail -1 | tr -d '\r"' || true; }
+_p="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-}}"
+[ -n "$_p" ] || _p="$(val SLOT_PROJECT)"
+_g="${_p:-animaluprising}"
+if [ -n "$EXPECT" ] && [ "${_g,,}" != "${EXPECT,,}" ]; then
+    echo "SLOT-GUARD this slot serves $_g, not ${EXPECT}: it was moved to another project (Access → Machines)"
+    exit 9
+fi
+GAME_NAME="$(val SLOT_GAME)"
+if [ -z "$GAME_NAME" ]; then
+    case "${_p,,}" in ''|animaluprising) GAME_NAME=AnimalUprising ;; *) GAME_NAME="$_p" ;; esac
+fi
+if [ ! -f "$RELAY" ]; then
+    echo "slot-checkout: the Studio account's Foundry Client runs no Studio MCP relay ($RELAY is" \
+         "missing): run install/slot.ps1 -StudioUser <account> and sign that account in (D59)"
+    exit 4
+fi
+# v0.181.347 (D60): the marks live in state/, the one folder in the slot root the lanes account
+# may write (install/slot.ps1 -LanesUser); a slot without it keeps them in the root
+STATE="$ROOT"; [ ! -d "$ROOT/state" ] || STATE="$ROOT/state"
+FLAG="$STATE/.foundry-sync"
+# v0.181.372: a move that began and did not end, as on a Linux slot: all its steps run again
+PENDING="$STATE/.foundry-checkout-pending"
+TAIL=""; WAS_PUSH=0; TO_PUSH=0
+if [ "$SYNC" = mcp_push ]; then
+    TAIL=" (sync mcp_push)"
+    [ "$(cat "$FLAG" 2>/dev/null)" = mcp_push ] || TO_PUSH=1
+elif [ -f "$FLAG" ]; then
+    WAS_PUSH=1      # back to Rojo: the flag goes after the checkout (Rojo never serves the old tree)
+fi
+# python never imports from the game copy (a commit's foundry_client/ or json.py would run as
+# this account, the lanes account since v0.181.347, with the slot's Foundry): no current folder
+# on its path, and it runs from the slot's folder
+export PYTHONSAFEPATH=1
+client() { (cd "$ROOT" && PYTHONPATH="$F" PYTHONIOENCODING=utf-8 "$PY" -m foundry_client "$@"); }
+rojo_restart() {                        # the client's Rojo serves the game copy (new files too)
+    (cd "$ROOT" && PYTHONPATH="$F" PYTHONIOENCODING=utf-8 timeout 300 \
+        "$PY" -m foundry_client restart rojo --force --wait) >/dev/null 2>&1 && return 0
+    echo "slot-checkout: Rojo did not restart (this account's Foundry Client, components.rojo)"
+    # after a reseed Rojo would still serve the old game's copy into the new place: stop here
+    if [ "$MOVED" = 1 ]; then echo "slot-checkout: the slot stays marked as moved (a retry restarts Rojo)"; exit 5; fi
+}
+reopen() { (cd "$ROOT" && FOUNDRY_TASK="${FOUNDRY_TASK:-checkout}" "$REOPEN" --wait); }
+nap() { [ "${FOUNDRY_SLOT_NAP:-1}" = 0 ] || sleep "$1"; }   # FOUNDRY_SLOT_NAP=0: tests only
+# v0.181.346: foundry-slot reseed leaves this when the slot moved to another game: Rojo and Studio
+# are still on the old one, so this move restarts Rojo and reopens Studio whatever it changes
+RESEEDED="$STATE/.reseeded"
+MOVED=0; [ ! -f "$RESEEDED" ] || MOVED=1
+ok() {                                  # ok <sha> <words>: Rojo stops for a pushing project
+    [ "$MOVED" = 0 ] || rm -f "$RESEEDED"   # every OK below comes after a reopen when MOVED=1
+    if [ "$SYNC" = mcp_push ]; then
+        echo mcp_push > "$FLAG"
+        client stop rojo >/dev/null 2>&1 || true
+    fi
+    rm -f "$PENDING"
+    echo "SLOT-CHECKOUT $1 OK$2$TAIL"
+    exit 0
+}
+SOURCE="${GAME_SOURCE:-$ROOT/$GAME_NAME.git}"
+CO="${GAME_CHECKOUT:-$ROOT/work/$GAME_NAME}"
+# v0.181.353 (D62): Rokit lives outside the profile (a change of user gives the lanes account a
+# fresh one): the admin-owned, pinned C:\Foundry\tools\rokit.exe (install/slot.ps1) and this
+# account's Rokit home C:\Foundry\studio-slot\rokit (its tools and shims). ROKIT_ROOT is read by
+# rokit.exe, a Windows program (a drive path); PATH is bash's (colon-separated: /c/ paths)
+export ROKIT_ROOT="${FOUNDRY_ROKIT_ROOT:-C:/Foundry/studio-slot/rokit}"
+ROKIT_HOME="${ROKIT_ROOT//\\//}"                 # the same folder as bash names it (/c/...)
+case "$ROKIT_HOME" in [A-Za-z]:/*) ROKIT_HOME="/$(printf '%s' "${ROKIT_HOME:0:1}" | tr 'A-Z' 'a-z')${ROKIT_HOME:2}" ;; esac
+export PATH="$ROKIT_HOME/bin:/c/Foundry/tools:$PATH"
+# tools in the Rokit home: any entry in its bin but rokit's own
+rokit_has_tools() {
+    local f
+    for f in "$ROKIT_HOME"/bin/*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        case "${f##*/}" in rokit|rokit.exe) ;; *) return 0 ;; esac
+    done
+    return 1
+}
+# v0.181.353 (D62): the Rokit home has no tools yet (an upgraded slot's new home, or one a change
+# of user emptied): the game copy's tools are installed again, from the rokit.toml of the commit
+# just checked out (called after each checkout of the target)
+rokit_if_empty() {
+    if [ -f rokit.toml ] && ! rokit_has_tools; then
+        echo "slot-checkout: the Rokit home $ROKIT_ROOT has no tools yet: installing the game's toolchain"
+        tools_install 1
+    fi
+}
+# v0.181.346 (D49 W3): the slot's router settings and keys before the move, as a Linux slot's
+# slot-checkout does (a rotated key; the place of a project the slot was reseeded to). Never
+# fails the move: slot-secrets keeps the last files when the router does not answer
+SECRETS="${FOUNDRY_SLOT_SECRETS:-C:/Foundry/bin/slot-secrets}"
+[ ! -f "$SECRETS" ] || "$SECRETS" >&2 || true
+if [ "$MOVED" = 1 ]; then
+    # reseeded: Studio reopens on the place just pulled, so it must be the project's own (a pull
+    # the router did not answer keeps the old project's), and Rojo serves this game's copy
+    [ -f "$SECRETS" ] || { echo "slot-checkout: no $SECRETS: run install\\slot.ps1 on this slot again"; exit 5; }
+    if ! why=$("$SECRETS" --verify 2>&1); then
+        echo "slot-checkout: $(printf '%s' "$why" | tail -1) (the slot stays marked as moved)"
+        exit 5
+    fi
+    if ! why=$(client set-rojo-project "$CO" 2>&1); then
+        echo "slot-checkout: Rojo was not pointed at $CO ($(printf '%s' "$why" | tail -1 | cut -c1-200)); the slot stays marked as moved"
+        exit 5
+    fi
+    client stop rojo >/dev/null 2>&1 || true   # until the move below restarts it on the new copy
+fi
+# the copy borrows the mirror's objects (alternates), as on a Linux slot
+share() {
+    co="$1"; src="$2"
+    alt="$co/.git/objects/info/alternates"
+    [ -s "$alt" ] && return 0
+    objs="$(git -C "$src" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/objects"
+    [ -d "$objs" ] || return 0
+    head=$(git -C "$co" rev-parse -q --verify HEAD 2>/dev/null || true)
+    if [ -n "$head" ] && ! git -C "$src" cat-file -e "$head^{commit}" 2>/dev/null; then
+        return 0
+    fi
+    mkdir -p "$co/.git/objects/info"
+    echo "$objs" > "$alt"
+    git -C "$co" repack -a -d -l -q && git -C "$co" prune-packed -q
+    echo "slot: $co now shares $objs"
+}
+first=0
+if [ ! -d "$CO/.git" ]; then
+    mkdir -p "$(dirname "$CO")"
+    git -c core.longpaths=true clone -q --no-checkout --shared "$SOURCE" "$CO"
+    first=1
+fi
+# the files exactly as committed (Git for Windows checks text out with CRLF by default, also
+# for files .gitattributes marks as text, and Rojo would sync those into Studio), and paths
+# past 260 characters
+git -C "$CO" config core.autocrlf false
+git -C "$CO" config core.eol lf
+git -C "$CO" config core.longpaths true
+find "$CO/.git/index.lock" -mmin +10 -delete 2>/dev/null || true
+share "$CO" "$SOURCE" || true
+cd "$CO"
+git fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
+target=$(git rev-parse --verify -q "origin/$ref^{commit}" || git rev-parse --verify "$ref^{commit}")
+old=$(git rev-parse -q --verify HEAD || true)
+again=0; [ ! -f "$PENDING" ] || again=1
+# v0.181.388: the tools the game pins. The rokit.toml of the commit asked for is installed
+# whenever it differs from what this slot last installed (before: only on a first checkout or
+# after an unfinished move, so a slot kept an older lune, selene or stylua when the game moved
+# on). A tool from a source (owner/repo) this slot has installed from before, or that the commit
+# it stands on names, installs by itself at any version. A tool from a new source waits for the
+# owner: the move is refused before anything changes (exit 8, "SLOT-TOOLS ...") until the source
+# is given with --tool-sources (the project's slot_tool_sources setting). The file is read
+# strictly: comments, the [tools] heading and lines name = "owner/repo@version". A commit that
+# changes it into anything else, or brings another tool list rokit reads (aftman.toml,
+# foreman.toml), is refused the same way: nothing is installed unseen. A first checkout has
+# nothing to compare with and installs what its commit pins.
+TOOLS_DONE="$STATE/.foundry-tools-done"
+TOOL_SOURCES="$STATE/.foundry-tool-sources"
+tool_lines() {                          # every line but comments, blanks and the [tools] heading
+    # (bytes, not characters: a line grep could not decode must not hide the lines after it)
+    tr -d '\r' | { LC_ALL=C grep -a -v '^[[:space:]]*\(#.*\)\{0,1\}$' || true; } \
+        | { LC_ALL=C grep -a -v '^[[:space:]]*\[tools\][[:space:]]*\(#.*\)\{0,1\}$' || true; }
+}
+tool_sources() {                        # owner/repo of each entry it can read, lower case
+    LC_ALL=C sed -n "s/^[[:space:]]*[A-Za-z0-9_-]\{1,\}[[:space:]]*=[[:space:]]*[\"']\([A-Za-z0-9_.-]\{1,\}\/[A-Za-z0-9_.-]\{1,\}\)@[A-Za-z0-9_.+-]\{1,\}[\"'][[:space:]]*\(#.*\)\{0,1\}$/\1/p" \
+        | tr 'A-Z' 'a-z'
+}
+tools_install() {                       # tools_install <1: a failure ends the move | 0: it is a note>
+    [ -f rokit.toml ] || return 0
+    local want; want=$(git hash-object rokit.toml)
+    if rokit install --no-trust-check >/dev/null; then
+        echo "$want" > "$TOOLS_DONE"
+        { cat "$TOOL_SOURCES" 2>/dev/null || true; tool_lines < rokit.toml | tool_sources; } \
+            | sort -u > "$TOOL_SOURCES.new"
+        mv -f "$TOOL_SOURCES.new" "$TOOL_SOURCES"
+        echo "slot-checkout: the tools rokit.toml pins are installed"
+    elif [ "$1" = 1 ]; then
+        echo "slot-checkout: rokit could not install the tools rokit.toml pins"
+        exit 1
+    else
+        echo "slot-checkout: note: rokit could not look at the game's tools (rokit.toml did not move)"
+    fi
+}
+tools=0
+tools_again() {                         # after the checkout: install when the pinned list moved
+    [ -f rokit.toml ] || return 0
+    local want have; want=$(git hash-object rokit.toml); have=$(cat "$TOOLS_DONE" 2>/dev/null || true)
+    if [ "$again" = 1 ] || { [ "$tools" -gt 0 ] && [ "$want" != "$have" ]; }; then
+        tools_install 1                 # (a list just installed, into an emptied home, is not installed twice)
+    elif [ "$want" != "$have" ]; then
+        # no record yet (a slot from before this release): one look, and a failure is a note
+        if [ -n "$have" ]; then tools_install 1; else tools_install 0; fi
+    fi
+}
+# a tool list under a name in another case (Rokit.toml): a disk that does not tell the cases
+# apart hands it to rokit as the real one, and the checks below would not see it
+if [ "$first" = 0 ] && [ -n "$old" ]; then
+    _odd=$(git ls-tree --name-only "$target" \
+        | { LC_ALL=C grep -a -i -x -E '(rokit|aftman|foreman)\.toml' || true; } \
+        | { LC_ALL=C grep -a -v -x -E '(rokit|aftman|foreman)\.toml' || true; } | tr '\n' ' ')
+    if [ -n "${_odd% }" ]; then
+        echo "SLOT-TOOLS the commit has ${_odd% }: a tool list's file name is in small letters (rokit.toml)"
+        exit 8
+    fi
+fi
+# asked only when a tool list moved between the commit the slot stands on and the one asked for
+if [ "$first" = 0 ] && [ -n "$old" ] && \
+        ! git diff --quiet "$old" "$target" -- rokit.toml aftman.toml foreman.toml 2>/dev/null; then
+    for _other in aftman.toml foreman.toml; do
+        if git cat-file -e "$target:$_other" 2>/dev/null; then
+            echo "SLOT-TOOLS the commit has $_other, which rokit also installs from and this check does not read"
+            exit 8
+        fi
+    done
+fi
+if [ "$first" = 0 ] && [ -n "$old" ] && git cat-file -e "$target:rokit.toml" 2>/dev/null && \
+        ! git diff --quiet "$old" "$target" -- rokit.toml 2>/dev/null; then
+    if [ "$(git show "$target:rokit.toml" | wc -c)" != "$(git show "$target:rokit.toml" | tr -d '\000' | wc -c)" ]; then
+        echo "SLOT-TOOLS a line in rokit.toml could not be read: the file holds a NUL byte"
+        exit 8
+    fi
+    _lines=$(git show "$target:rokit.toml" | tool_lines)
+    _want=$(printf '%s\n' "$_lines" | tool_sources)
+    _n1=$(printf '%s\n' "$_lines" | { LC_ALL=C grep -a -c . || true; })
+    _n2=$(printf '%s\n' "$_want" | { LC_ALL=C grep -a -c . || true; })
+    if [ "$_n1" != "$_n2" ]; then
+        echo "SLOT-TOOLS a line in rokit.toml could not be read: it may hold comments, [tools] and lines name = \"owner/repo@version\""
+        exit 8
+    fi
+    _known=$( { cat "$TOOL_SOURCES" 2>/dev/null || true
+                git show "$old:rokit.toml" 2>/dev/null | tool_lines | tool_sources || true
+                printf '%s\n' $TOOLS_OK; } | tr 'A-Z' 'a-z' | sort -u)
+    _new=$(printf '%s\n' "$_want" | sort -u | { grep -vxF -f <(printf '%s\n' "$_known") || true; } | tr '\n' ' ')
+    _new="${_new% }"
+    if [ -n "$_new" ]; then
+        echo "SLOT-TOOLS new source: $_new"
+        exit 8
+    fi
+fi
+echo "$target" > "$PENDING"
+if [ "$first" = 1 ] || [ -z "$old" ]; then
+    git -c advice.detachedHead=false checkout -q --force "$target"
+    echo "slot-checkout: first checkout of the game: installing its toolchain and packages"
+    if [ -f rokit.toml ]; then
+        rokit self-install >/dev/null 2>&1 || true
+        tools_install 1
+    fi
+    [ -d Packages ] || [ ! -f wally.toml ] || wally install >/dev/null
+    if [ "$SYNC" = mcp_push ] && [ "$TO_PUSH" = 0 ]; then
+        reopen                              # Rojo stays stopped; the gate's push fills Studio
+    else
+        [ "$WAS_PUSH" = 0 ] || rm -f "$FLAG"
+        rojo_restart
+        reopen
+        [ "$TO_PUSH" = 0 ] || nap 10      # Rojo syncs on open before it stops
+    fi
+    ok "$target" " (first checkout)"
+fi
+added=$(git diff --name-only --diff-filter=AR "$old" "$target" | wc -l)
+proj=$(git diff --name-only "$old" "$target" -- default.project.json | wc -l)
+lock=$(git diff --name-only "$old" "$target" -- wally.lock wally.toml | wc -l)
+tools=$(git diff --name-only "$old" "$target" -- rokit.toml | wc -l)
+if [ "$again" = 1 ]; then
+    echo "slot-checkout: the last move did not end: doing all of its steps again"
+    added=$((added + 1)); lock=0; [ ! -f wally.toml ] || lock=1
+fi
+if [ "$WAS_PUSH" = 1 ]; then
+    git -c advice.detachedHead=false checkout -q --force "$target"
+    rokit_if_empty
+    git clean -q -fd -e Packages -e ServerPackages
+    tools_again
+    [ "$lock" -eq 0 ] || wally install >/dev/null
+    echo "slot-checkout: the project serves Rojo again: starting it, reopening Studio"
+    rm -f "$FLAG"
+    rojo_restart
+    reopen
+    ok "$target" " (Rojo again)"
+fi
+if [ "$MOVED" = 1 ]; then
+    git -c advice.detachedHead=false checkout -q --force "$target"
+    rokit_if_empty
+    git clean -q -fd -e Packages -e ServerPackages
+    tools_again
+    [ "$lock" -eq 0 ] || wally install >/dev/null
+    echo "slot-checkout: the slot was reseeded to $GAME_NAME: restarting Rojo + reopening Studio on its place"
+    if [ "$SYNC" = mcp_push ] && [ "$TO_PUSH" = 0 ]; then
+        reopen                              # Rojo stays stopped; the gate's push fills Studio
+    else
+        rojo_restart
+        reopen
+        [ "$TO_PUSH" = 0 ] || nap 10        # Rojo syncs on open before it stops
+    fi
+    ok "$target" " (reseeded)"
+fi
+if [ "$old" = "$target" ] && [ "$again" = 0 ]; then
+    rokit_if_empty
+    tools_again
+    ok "$target" " (already there)"
+fi
+git -c advice.detachedHead=false checkout -q --force "$target"
+rokit_if_empty
+git clean -q -fd -e Packages -e ServerPackages
+tools_again
+[ "$lock" -eq 0 ] || wally install >/dev/null
+if [ "$SYNC" = mcp_push ] && [ "$TO_PUSH" = 0 ]; then
+    [ "$again" = 0 ] || reopen
+    ok "$target" ""                         # the gate's push writes HEAD's scripts into Studio
+fi
+if [ "$added" -gt 0 ] || [ "$proj" -gt 0 ]; then
+    echo "slot-checkout: $added new file(s), project file changed: $proj -> restarting Rojo + reopening Studio"
+    rojo_restart
+    reopen
+    [ "$TO_PUSH" = 0 ] || nap 10          # Rojo syncs on open before it stops
+else
+    nap 3                                 # Rojo pushes the edits to Studio
+fi
+ok "$target" ""

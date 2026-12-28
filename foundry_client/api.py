@@ -4,6 +4,7 @@ fragment, which never reaches the server or a log. Host-header check against DNS
 rebinding. Secrets are write-only."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import secrets as _rnd
@@ -35,11 +36,10 @@ def load_token() -> str:
             return t
     p.parent.mkdir(parents=True, exist_ok=True)
     t = _rnd.token_urlsafe(32)
-    p.write_text(t, encoding="utf-8")
-    try:
-        os.chmod(p, 0o600)
-    except OSError:
-        pass
+    p.unlink(missing_ok=True)                     # never into a file made with other rights
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(t)
     return t
 
 
@@ -50,8 +50,28 @@ def is_loopback(addr: str) -> bool:
     return a == "::1" or a == "localhost" or a.startswith("127.")
 
 
+READ_OUT = 32 * 1024 * 1024
+READ_OUT_S = 10.0
+
+
+async def read_out(request: Request) -> None:
+    """Take in the rest of a request that is refused. Closing the connection on a body still on its
+    way resets it, and the caller then sees "unreachable" in place of the refusal."""
+    async def rest():
+        n = 0
+        async for part in request.stream():
+            n += len(part)
+            if n > READ_OUT:
+                return
+    try:
+        await asyncio.wait_for(rest(), READ_OUT_S)
+    except Exception:                                            # noqa: BLE001 (the caller is gone)
+        pass
+
+
 def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
-               lane=None, lane_token: str = "", bind: str = "127.0.0.1") -> FastAPI:
+               lane=None, lane_token: str = "", bind: str = "127.0.0.1",
+               setup=None) -> FastAPI:
     """`lane` (a lane.LaneHost) + `lane_token`: this machine holds lanes for a coordinator
     elsewhere (Distributed Foundry phase b). The /api/lane routes then answer, to the LANE
     token only; the client token never opens them and the lane token opens nothing else.
@@ -67,6 +87,13 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        r = refusal(request)
+        if r is None:
+            return await call_next(request)
+        await read_out(request)
+        return r
+
+    def refusal(request: Request):
         host = (request.headers.get("host") or "").split(":")[0]
         if host not in HOSTS:
             return JSONResponse({"error": "local access only"}, status_code=403)
@@ -82,11 +109,11 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
                                     status_code=404)
             if not _rnd.compare_digest(request.headers.get("x-lane-token", ""), lane_token):
                 return JSONResponse({"error": "missing or wrong lane token"}, status_code=401)
-            return await call_next(request)
+            return None
         if request.url.path.startswith("/api/"):
             if not _rnd.compare_digest(request.headers.get("x-client-token", ""), token):
                 return JSONResponse({"error": "missing or wrong client token"}, status_code=401)
-        return await call_next(request)
+        return None
 
     if lane is not None:
         _lane_routes(app, mgr, lane)
@@ -95,10 +122,20 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
     def page():
         return resources.files("foundry_client").joinpath("static/client.html").read_text("utf-8")
 
+    # v0.181.301: the shared Foundry look (a copy of the router's /ui/forge.css, kept
+    # identical by a test), served here so the page works with no router and no internet
+    @app.get("/forge.css")
+    def forge_css():
+        from fastapi.responses import Response
+        css = resources.files("foundry_client").joinpath("static/forge.css").read_text("utf-8")
+        return Response(css, media_type="text/css", headers={"cache-control": "no-cache"})
+
     @app.get("/api/status")
     def status():
+        from . import mcp_relay as _mcp_relay
         return {**mgr.status(), "version": __version__,
                 "backend_url": mgr.cfg["client"]["backend_url"],
+                "mcp_relay": _mcp_relay.status(mgr),
                 "resources": getattr(getattr(mgr, "resources", None), "last", {}) or {}}
 
     @app.get("/api/mcp")
@@ -153,6 +190,19 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
     def run_doctor():
         return doctor.run(mgr)
 
+    @app.get("/api/specs")
+    def machine_specs(fresh: bool = False):
+        """This machine against the router's recommended specs (v0.181.312): the saved result,
+        or with fresh=true the check again (`foundry-client status`)."""
+        from . import specs
+        if not fresh:
+            return specs.load()
+        relay = getattr(mgr, "relay", None)
+        th = relay.machine_specs() if relay else {}
+        deploy = str((mgr.cfg.get("workspace") or {}).get("deploy") or "")
+        return specs.recheck(th, str(mgr.cfg["client"].get("backend_url") or ""),
+                             root=os.path.dirname(deploy.rstrip("/\\")) if deploy else "")
+
     @app.get("/api/doctor/platform")
     def run_platform_doctor():
         """The Doctor tab's Platform check: `doctor --platform` (this machine's system and the
@@ -196,10 +246,9 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
         so no session is interrupted. Picks up new client code and settings."""
         from . import selfrestart
         try:
-            pid = selfrestart.spawn_successor(mgr.cfg["client"]["api_port"])
+            pid = selfrestart.restart(mgr)
         except Exception as e:                                    # noqa: BLE001
             return JSONResponse({"error": f"could not start a new client: {e}"}, status_code=500)
-        selfrestart.exit_soon(mgr)
         return {"ok": True, "successor_pid": pid,
                 "note": "the client restarts in a few seconds; components keep running"}
 
@@ -214,6 +263,32 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
             bool((body or {}).get("dry_run")), bool((body or {}).get("reload", True)))
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
 
+    @app.get("/api/owner-agent")
+    async def owner_agent_get(request: Request):
+        """v0.181.383: is the Owner agent in this user's Kilo and OpenCode config?"""
+        q = request.query_params
+        return await run_in_threadpool(mgr.owner_agent, "status", None,
+                                       str(q.get("router") or ""), str(q.get("path") or ""))
+
+    @app.post("/api/owner-agent")
+    async def owner_agent_post(request: Request):
+        """Preview, write or remove it. A write or a remove keeps a backup of each file."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        action = str(body.get("action") or "")
+        if action not in ("preview", "write", "remove"):
+            return JSONResponse({"ok": False, "error": "action must be preview, write or remove"},
+                                status_code=400)
+        kinds = [k for k in ("kilo", "opencode") if body.get(k) is True]
+        res = await run_in_threadpool(
+            mgr.owner_agent, "write" if action == "preview" else action, kinds,
+            str(body.get("router") or ""), str(body.get("path") or ""),
+            action == "preview" or body.get("dry_run") is True)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
     def _rev() -> str:
         import hashlib
         return hashlib.sha256(json.dumps(mgr.cfg, sort_keys=True, default=str)
@@ -221,8 +296,10 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
 
     @app.get("/api/settings")
     def get_settings():
+        # defaults: the page shows each control's default beside it (v0.181.295)
         return {"settings": mgr.cfg, "path": str(cfg_path or config.config_path()),
-                "problems": config.validate(mgr.cfg), "rev": _rev()}
+                "problems": config.validate(mgr.cfg), "rev": _rev(),
+                "defaults": config.DEFAULTS}
 
     @app.put("/api/settings")
     async def put_settings(request: Request):
@@ -232,45 +309,139 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
         incoming = body.get("settings") or {}
         # 2026-10-28: a Settings page left open saved its stale copy over newer settings
         # (Blender switched back off). A page that names the revision it loaded must match.
-        if body.get("rev") and body["rev"] != _rev():
-            return JSONResponse({"error": "the settings changed since this page was opened; "
-                                          "reload the page and save again",
-                                 "stale": True}, status_code=409)
-        config.migrate(incoming)                   # an old page may still send a retired table
-        return await run_in_threadpool(_save_settings, incoming)
+        rev = body.get("rev")
+        if rev and rev != _rev():                  # a quick answer; checked again under the lock
+            return _stale()
+        if isinstance(incoming, dict):
+            config.migrate(incoming)               # an old page may still send a retired table
+        return await run_in_threadpool(_save_settings, incoming, rev)
 
-    def _save_settings(incoming: dict):
-        new = config._merge(mgr.cfg, incoming)
-        problems = config.validate(new)
-        if problems:
-            return JSONResponse({"error": "; ".join(problems), "problems": problems},
+    def _stale():
+        return JSONResponse({"error": "the settings changed since this page was opened; "
+                                      "reload the page and save again",
+                             "stale": True}, status_code=409)
+
+    def _save_settings(incoming: dict, rev: Optional[str] = None):
+        if not isinstance(incoming, dict):
+            return JSONResponse({"error": "settings must be a table (a JSON object)"},
                                 status_code=400)
+        started: list = []          # components this save started
+        left_stopped: list = []     # enabled components this save left stopped
         with lock:
+            # v0.181.350: the page's revision is checked again here: a save waiting for the
+            # lock (set-rojo-project) may commit between the quick check and this one.
+            if rev and rev != _rev():
+                return _stale()
+            # v0.181.350: the check, the merge and what was enabled before are read under the
+            # settings lock with the save, so two saves cannot undo each other.
+            # Types and ranges of what was sent first (a bad value is named, nothing is
+            # saved), then the merged result as a whole.
+            problems = config.check_input(incoming)
+            new = config.merge_settings(mgr.cfg, incoming) if not problems else None
+            if new is not None and hasattr(mgr, "place_from_disk"):
+                # v0.181.354 (D62, B-06 fix): the Studio place keys as client.toml holds them
+                # now (account-setup -PlaceOnly writes them behind the running client), unless
+                # this save changes them (names one with a value other than memory's)
+                mgr.place_from_disk(new, incoming, cfg_path)
+            if new is not None and hasattr(mgr, "router_from_disk"):
+                mgr.router_from_disk(new, incoming, cfg_path)
+            problems = problems or config.validate(new)
+            if problems:
+                return JSONResponse({"error": "; ".join(problems), "problems": problems},
+                                    status_code=400)
+            relay_was = (mgr.cfg.get("client") or {}).get("relay_enabled", True) is not False
+            enabled_was = {n: bool(((mgr.cfg.get("components") or {}).get(n) or {})
+                                   .get("enabled")) for n in COMPONENTS}
             config.save(new, cfg_path)
             mgr.reload(new)
-            for n in COMPONENTS:                      # newly enabled components start
-                if new["components"][n]["enabled"] and not mgr.procs[n].want:
-                    mgr.procs[n].want = True
-                if not new["components"][n]["enabled"] and mgr.procs[n].want:
-                    mgr.stop(n)
-        return {"ok": True, "note": "saved; running components use the new settings after "
-                                    "their next restart"}
+            # the router relay follows client.relay_enabled at once: off stops it, on (after
+            # off) starts it when the client's run loop is there to own it
+            from . import relay as _relay
+            _relay.follow_setting(mgr, new, was_on=relay_was)
+
+            def is_on(n):
+                return bool(((new.get("components") or {}).get(n) or {}).get("enabled"))
+            # only a component this save switches on starts, with the enabled components it
+            # waits for (`after`, also theirs): the manager waits only for a dependency it
+            # wants, so without them it would start alone. One enabled before and stopped (by
+            # hand, or by a reseed: Rojo) stays stopped on an unrelated save.
+            to_start: set = set()
+
+            def add(n):
+                if n in to_start or n not in mgr.procs:
+                    return
+                to_start.add(n)
+                for d in mgr.procs[n].spec.after:
+                    if is_on(d):
+                        add(d)
+            for n in COMPONENTS:
+                if is_on(n) and not enabled_was[n]:
+                    add(n)
+            for n in mgr.order():                     # dependencies first
+                if n not in COMPONENTS:
+                    continue
+                pr = mgr.procs[n]
+                if not is_on(n):
+                    if pr.want:
+                        mgr.stop(n)
+                elif not pr.want:
+                    if n in to_start:
+                        pr.want = True
+                        started.append(n)
+                    else:
+                        left_stopped.append(n)
+        # v0.181.344 (D58): the Studio MCP relay follows studio.mcp_relay at once (outside the
+        # settings lock: making its file private runs icacls; its own lock orders the starts)
+        from . import mcp_relay as _mcp_relay
+        relay = _mcp_relay.follow_setting(mgr)         # the settings as they are now (mgr.cfg)
+        note = "saved; running components use the new settings after their next restart"
+        if started:
+            note += "; started " + _and(started)
+        if left_stopped:
+            one = len(left_stopped) == 1
+            note += (f"; {_and(left_stopped)} {'is' if one else 'are'} stopped: start "
+                     f"{'it' if one else 'them'} on Status")
+        if relay == "failed":
+            note += ("; the Studio MCP relay did not start: " + (getattr(mgr, "mcp_relay_error", "")
+                     or "unknown") + " (tried again every 30 s while it is on)")
+        return {"ok": True, "note": note, "started": started, "left_stopped": left_stopped,
+                "mcp_relay": _mcp_relay.status(mgr)}
+
+    def _and(names: list) -> str:
+        return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
     @app.get("/api/secrets")
     def get_secrets():
+        from . import router_watch
         names = {s for c in mgr.cfg["components"].values() for s in c.get("secrets") or []}
-        return {"secrets": secrets.status(names), "help": secrets.KNOWN,
+        have = secrets.status(names)
+        if secrets.store_in_use() != "keyring":        # that one is never kept in a file
+            have.pop(router_watch.PASSWORD, None)
+        return {"secrets": have, "help": secrets.KNOWN,
                 "store": secrets.store_in_use(),
                 "file": secrets.secrets_file() if secrets.store_in_use() == "file" else ""}
 
     @app.put("/api/secrets/{name}")
     async def put_secret(name: str, request: Request):
         body = await request.json()
+        from . import router_watch
         try:
-            secrets.set_secret(name, str(body.get("value") or ""))
+            if name == router_watch.PASSWORD:      # only in the system's credential store
+                # (in a thread: it waits while an alert is being sent)
+                await asyncio.to_thread(mgr.router_watch.set_password, str(body.get("value") or ""))
+            else:
+                secrets.set_secret(name, str(body.get("value") or ""))
         except (ValueError, RuntimeError) as e:
             raise HTTPException(400, str(e)) from None
         return {"ok": True, "set": bool(body.get("value"))}
+
+    @app.get("/api/router-down")
+    def router_down():
+        return mgr.router_watch.view()
+
+    @app.post("/api/router-down/test")
+    def router_down_test():
+        return {"ways": mgr.router_watch.test()}
 
     @app.post("/api/secrets/import-legacy")
     def import_legacy():
@@ -296,6 +467,12 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
         body = await request.json()
         (autostart.enable if body.get("enabled") else autostart.disable)()
         return {"enabled": autostart.is_enabled()}
+
+    # v0.181.300: the Setup wizard and the Components tab (the workstation's GUI installer).
+    # `setup`: a setup_api.SetupService (tests pass one with a fake runner)
+    from . import setup_api
+    app.state.setup = setup or setup_api.SetupService(mgr, cfg_path)
+    setup_api.register(app, app.state.setup)
 
     return app
 

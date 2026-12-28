@@ -226,7 +226,9 @@ Exclusion reasons:
 - Content: `missing_context`, `non_local_author`, `no_local_target`, `loop`, `no_feedback`, `missing_artifact`, `secret_exposure`.
 - Router outcome (only for a policy that lists the tokens below): `router_outcome_missing`, `router_not_ok`, `router_unverified`.
 
-With `allow_frontier_targets = false` (the default) the authorship rule
+With `allow_frontier_targets = false` (set in the profile; since v0.181.297 an unset
+key means `true`, the owner's keep-everything decision, and the coordinator's settings
+page shows the same default) the authorship rule
 applies to every dataset kind, whether or not a policy lists `local_author`.
 A frontier or other non-local turn excludes the episode (`non_local_author`).
 Helper steps do not: they are weighted out at export. An episode whose every
@@ -337,6 +339,81 @@ Foundry: <data>/training/capture.sqlite   (0700 dir, 0600 file)
   Cards that still look secret are refused at the endpoint. No raw payloads
   are served.
 
+### Keeping it: archive first, then prune (v0.181.297)
+
+The owner's rule is to keep everything. Nothing on the router that could be
+training material is deleted unless an untouched copy is on the training archive
+(Logs -> Training -> Archive: an SMB share or a folder) and that copy was read
+back and matched. `foundry_router/training_vault.py` has the details.
+
+```
+<archive>/.foundry-archive.json                       this archive's identity (a uuid)
+<archive>/raw/<kind>/<yyyy>/<mm>/<segment>.jsonl.gz   rows removed from the router, one JSON line each
+<archive>/raw/<kind>/<yyyy>/<mm>/<segment>.files/     a media job's files, beside its row
+<archive>/MANIFEST.jsonl                              one line per verified object (path, sha256, bytes, rows)
+<archive>/datasets/router/all-sessions/<yyyy-mm-dd>/  each dataset version, copied once
+<archive>/prepared/<yyyy-mm-dd>/                      a dated snapshot of the prepared store
+<archive>/capture/capture.sqlite                      rolling copy of the capture store (as before)
+```
+
+- **Initialise the archive first.** Copies go only to a destination with
+  `.foundry-archive.json`: press "Initialise this archive" on Logs -> Training ->
+  Archive once the share or folder is really mounted. An unmounted mount point is an
+  empty local folder; without the marker it gets nothing and retention keeps
+  everything (alert "archive not initialised"). An archive Foundry wrote to before
+  v0.181.297 (it has `ARCHIVE.json`) is marked on first use. The router's index of
+  what is archived carries the archive id, so after a switch to another share only
+  what is on the new one counts.
+- Each object is written under a temporary name, read back and hashed, and
+  renamed to a final name that must not exist yet. Foundry never overwrites or
+  deletes an archived object. A dataset file that changed is written beside the
+  old one under a dated name.
+- What goes through this gate: the capture prune (`retention_days`), the capture
+  clean-up of unused message text, media jobs and their files (age and the
+  tool-output size cap; while held an alert names the disk use), the router log
+  tables with training content (request_log, tool_call_log, mcp_call_log,
+  interventions, assist_turns, brain_calls, agent_runs, reviews, evals, feedback),
+  and the control-center transcripts and history. Capture records are covered by
+  `record_uid`, so a replaced or restored store is never taken as archived. Every
+  line goes through the capture redactor before it is written.
+- Not gated (operational, prune as before): perf_samples, server_samples,
+  semantic_cache, claude_usage_log, event_log. The manual Clear buttons delete
+  without a copy and say so.
+- **`training_capture.retention_days = 0` now keeps records forever.** Before
+  v0.181.297 a 0 meant 30 days. A value above 3650 is set to 3650 when the config
+  loads (with a note in the log) instead of stopping the router.
+- A small remainder of a table (under 500 rows) waits for more rows unless that
+  table has had no segment for a day, so the archive does not fill with tiny files.
+- No archive set, or it cannot be reached: nothing is deleted, an Event is
+  logged and a `training` alert is raised. `data_retention.prune_without_archive`
+  (Logs -> Data, default off) prunes on time anyway.
+- The dataset worker writes each build as a new dated version
+  (`<yyyy-mm-dd>[.N]`, `LATEST` names the newest). A build identical to the
+  newest is not kept. The router keeps `prep_keep_versions` versions and removes
+  an older one only when every file of it is verified on the archive.
+- Records other machines send are taken in at the next hourly pass. A full version is
+  written at most every `prep_hours`, and only with room for one the size of the newest,
+  a tenth more, and 2 GB (v0.181.397). A build that does not fit is held: the page and
+  one alert say why, and records are taken in while 1 GB is free. The worker looks again
+  before it writes and while it writes, and stops when less than 1 GB is left.
+- When the archive copy is due, the hourly pass runs it before the dataset worker; when it is
+  due at every pass, the two take turns. "Prepare now" does not wait for it. On a low disk
+  (`data_retention.warn_free_gb`, `warn_used_pct`) with more versions than
+  `prep_keep_versions` it runs an hour after the last copy, six after a failed one, and a
+  build waits for it (not with `archive_hours` 0, on demand only).
+- The temporary folder of a build that never finished is removed at the hourly pass, when
+  no build runs and nothing was written there for an hour.
+- The archive run and the dataset worker never run at the same time
+  (`training_lock.py`), so the prepared snapshot's four files are one moment.
+- Alerts (kind `training`, pushed as the "training" class): archive copy failed,
+  dataset build failed, a build held for lack of room, capture write errors, clean-up failed, records from other
+  machines waiting longer than `alert_spool_hours`, a batch that could not be read
+  (kept as `.bad`), retention held, and an archive copy for a prune failing.
+- The router's dataset writes `tools` and `meta` as JSON strings (`nested="json"`),
+  so the Hugging Face datasets loader that Unsloth Studio uses reads every line
+  with one schema. `manifest.json` lists each file's sha256. Token counts are
+  estimates unless a tokenizer was given, and the files say so.
+
 ## Setting it up
 
 1. **Foundry** (`config.yaml`). Enable capture for the projects you want:
@@ -347,7 +424,8 @@ Foundry: <data>/training/capture.sqlite   (0700 dir, 0600 file)
      retention_days: 30
    ```
 2. **Profile** (`project.toml`). Add a `[training]` section. AnimalUprising's
-   is in `foundry_coordinator/projects/animaluprising/project.toml`. The
+   example is `foundry_coordinator/projects/animaluprising/project.example.toml` (the live
+   `project.toml` sits beside it on the workstation and is not in the repository). The
    fixture-game example (`contrib/coordinator-pilot/fixture-game/project.toml.template`)
    is a second project with a different policy:
    ```toml
@@ -482,7 +560,7 @@ validate DATASET_DIR --target T
 status [--json] | inspect EPISODE | gaps [--project P]
 prefer --project P --chosen EVENT --rejected EVENT --by NAME --note TEXT
 forget EPISODE --reason TEXT [--sources]
-retention | recover | push --foundry-url U [--id NAME]
+retention [--archive DIR] | recover | push --foundry-url U [--id NAME]
 auto --spool DIR [--foundry-url U] [--kilo-url U] [--library DIR] [--no-upload]
 ```
 
@@ -496,10 +574,11 @@ auto --spool DIR [--foundry-url U] [--kilo-url U] [--library DIR] [--no-upload]
 - **Queue failures** are never discarded. A manifest whose processing fails
   stays in the spool with a `curation-failed` gap. Sessions the manifest
   lists but nobody captured are recorded as `session-not-captured`.
-- **Retention.** Run `retention` regularly (Task Scheduler or cron). Raw
-  records older than `raw_days` (default 30) are deleted. Normalized events
-  older than `normalized_days` (default 180) are deleted unless a live
-  episode still needs them for lineage. Foundry prunes its capture file
+- **Retention.** `retention` alone deletes nothing: it counts the raw records
+  older than `raw_days` (default 30) and the normalized events older than
+  `normalized_days` (default 180). With `--archive DIR`, a folder with a copy
+  of the store, it deletes those that the copy holds too, except events a live
+  episode still needs for lineage. Foundry prunes its capture file
   after `retention_days` in its retention loop.
 - **Backup.** Stop ingestion and copy the store directory. It is plain
   SQLite plus files. Treat backups as sensitive as the store (same

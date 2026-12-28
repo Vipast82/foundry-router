@@ -31,6 +31,12 @@ if [ -s "$PW_IN" ] && (umask 077; vncpasswd -f <"$PW_IN" >"$PW_OUT") 2>/dev/null
 else
     rm -f "$PW_OUT"
     echo "VNC password: none (optional: SLOT_VNC_PASSWORD on Access → Secrets)" >"$HOME/xvnc.log"
+    # v0.181.325 (D30): "Require a VNC password" on (Access → Machines → VNC): no desktop
+    # without one (Studio still runs; gates reach it through the MCP, never through VNC)
+    if [ "${SLOT_VNC_REQUIRED:-0}" = 1 ]; then
+        echo "VNC password: required and none set: the desktop stays closed" >"$HOME/xvnc.log"
+        NOVNC_CLOSED=1
+    fi
 fi
 Xvnc :1 -geometry "$GEOM" -depth 24 "${VNC_SEC[@]}" -localhost yes \
      -AlwaysShared -AcceptSetDesktopSize >>"$HOME/xvnc.log" 2>&1 &
@@ -38,7 +44,11 @@ for _ in $(seq 1 50); do [ -e /tmp/.X11-unix/X1 ] && break; sleep 0.2; done
 
 eval "$(dbus-launch --sh-syntax)"
 openbox >"$HOME/openbox.log" 2>&1 &
-websockify --web /usr/share/novnc 6080 localhost:5901 >"$HOME/novnc.log" 2>&1 &
+if [ "${NOVNC_CLOSED:-0}" = 1 ]; then
+    echo "noVNC not started: a VNC password is required and none is set" >"$HOME/novnc.log"
+else
+    websockify --web /usr/share/novnc 6080 localhost:5901 >"$HOME/novnc.log" 2>&1 &
+fi
 
 # a terminal on the desktop for manual checks
 xterm -geometry 120x30+20+20 -iconic >/dev/null 2>&1 &
@@ -64,21 +74,43 @@ PLUGDIR="$HOME/.local/share/vinegar/prefixes/studio/drive_c/users/$(id -un)/AppD
 # Its "origin" is the mount, so `git fetch` picks up new commits and track branches.
 # The game's folder name: AnimalUprising for that project and when none is set (every slot so
 # far), else the slot's project id (foundry_coordinator/slots.py game_repo_name).
-_p="${FOUNDRY_PROJECT:-}"
+_p="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-}}"         # v0.181.306: SLOT_PROJECT first
 case "${_p,,}" in ''|animaluprising) GAME_NAME=AnimalUprising ;; *) GAME_NAME="$_p" ;; esac
-AU_SOURCE="${AU_SOURCE:-/work/$GAME_NAME}"
-AU_CHECKOUT="${AU_CHECKOUT:-$HOME/work/$GAME_NAME}"
+AU_SOURCE="${GAME_SOURCE:-${AU_SOURCE:-/work/$GAME_NAME}}"      # GAME_* first, AU_* still read
+AU_CHECKOUT="${GAME_CHECKOUT:-${AU_CHECKOUT:-$HOME/work/$GAME_NAME}}"
 # the mount is owned by another user: git needs both the folder and its .git listed
 for d in "$AU_SOURCE" "$AU_SOURCE/.git"; do
     git config --global --get-all safe.directory | grep -qxF "$d" || \
         git config --global --add safe.directory "$d"
 done
+# (slot_blender.py EDGE_FN) a checkout that borrows from a mirror whose history was shortened: au_new
+# makes one, au_edge tells it where the history ends
+au_new() {
+    objs="$(git -C "$2" rev-parse --path-format=absolute --git-common-dir)/objects" || return 1
+    mkdir -p "$1" && git init -q "$1" && git -C "$1" remote add origin "$2" \
+        && mkdir -p "$1/.git/objects/info" && echo "$objs" > "$1/.git/objects/info/alternates"
+}
+au_edge() {
+    [ -s "$2/shallow" ] && [ -d "$1/.git" ] || return 0
+    touch "$1/.git/shallow" && sort -u "$2/shallow" "$1/.git/shallow" > "$1/.git/shallow.new" || return 1
+    if cmp -s "$1/.git/shallow.new" "$1/.git/shallow"; then rm -f "$1/.git/shallow.new"; return 0; fi
+    mv -f "$1/.git/shallow.new" "$1/.git/shallow"
+    rm -rf "$1/.git/objects/info/commit-graph" "$1/.git/objects/info/commit-graphs"
+}
 # AU_SOURCE is a working checkout (this PC: the mounted workstation folder) or a bare mirror
 # (a Proxmox slot host: /srv/studio-slot/AnimalUprising.git, which Foundry pushes track commits to)
 if [ ! -d "$AU_CHECKOUT/.git" ] && git -C "$AU_SOURCE" rev-parse --git-dir >/dev/null 2>&1 \
         && git -C "$AU_SOURCE" rev-parse -q --verify HEAD >/dev/null 2>&1; then
     mkdir -p "$(dirname "$AU_CHECKOUT")"
-    git clone -q --shared "$AU_SOURCE" "$AU_CHECKOUT" >"$HOME/checkout.log" 2>&1
+    # v0.181.378: a clone of a mirror whose history was shortened would copy all of it
+    if [ -s "$AU_SOURCE/shallow" ]; then
+        { au_new "$AU_CHECKOUT" "$AU_SOURCE" && au_edge "$AU_CHECKOUT" "$AU_SOURCE" \
+            && git -C "$AU_CHECKOUT" fetch -q origin \
+            && git -C "$AU_CHECKOUT" -c advice.detachedHead=false checkout -q --force --detach \
+                "$(git -C "$AU_SOURCE" rev-parse HEAD)"; } >"$HOME/checkout.log" 2>&1
+    else
+        git clone -q --shared "$AU_SOURCE" "$AU_CHECKOUT" >"$HOME/checkout.log" 2>&1
+    fi
 fi
 # 2026-11-11: a plain clone from the mounted mirror copies the whole history (12 GB for AU);
 # slot-3's three copies filled its disk and it went read-only mid gate. The copy borrows the
@@ -100,6 +132,7 @@ au_share() {
     echo "slot: $co now shares $objs" >>"$HOME/checkout.log"
 }
 [ -d "$AU_CHECKOUT/.git" ] && { au_share "$AU_CHECKOUT" "$AU_SOURCE" >>"$HOME/checkout.log" 2>&1 || true; }
+au_edge "$AU_CHECKOUT" "$AU_SOURCE" >>"$HOME/checkout.log" 2>&1 || true
 [ -d "$AU_CHECKOUT/.git" ] && git -C "$AU_CHECKOUT" fetch -q origin >>"$HOME/checkout.log" 2>&1
 
 # AU's toolchain (lune, selene, stylua, wally) from its rokit.toml, then its wally
@@ -118,10 +151,17 @@ ROJO_PROJECT="${ROJO_PROJECT:-$AU_CHECKOUT/default.project.json}"
 [ -f "$ROJO_PROJECT" ] || [ ! -f "$AU_SOURCE/default.project.json" ] ||     ROJO_PROJECT="$AU_SOURCE/default.project.json"
 # A new slot host's game mirror may still be empty: then the first gate's slot-checkout clones
 # the game, and Rojo starts as soon as the project file exists.
+# v0.181.329 (plan 11 R1): a project that pushes its scripts itself (studio_sync mcp_push) has
+# slot-checkout write ~/.foundry-sync = mcp_push: Rojo then stays stopped until a checkout
+# without --sync takes the file away (the home volume keeps it across restarts)
 if true; then
     # supervised: slot-checkout restarts Rojo by killing it (Rojo 7.7 misses new files)
     ( while [ ! -f "$ROJO_PROJECT" ]; do sleep 10; done
       cd "$(dirname "$ROJO_PROJECT")" && while true; do
+          if [ "$(cat "$HOME/.foundry-sync" 2>/dev/null)" = mcp_push ]; then
+              sleep 5
+              continue
+          fi
           /usr/local/bin/rojo serve --port "${ROJO_PORT:-34872}" "$(basename "$ROJO_PROJECT")" \
               >>"$HOME/rojo.log" 2>&1
           sleep 2

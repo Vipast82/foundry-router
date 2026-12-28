@@ -174,6 +174,16 @@ def _is_rate_limited(exc: BaseException) -> bool:
     return "429" in text or "too many requests" in text
 
 
+def _attribution() -> dict:
+    from .. import request_context
+    return request_context.mcp_attribution()
+
+
+def _request_id() -> str:
+    from .. import request_context
+    return request_context.request_id() or ""
+
+
 class MCPManager:
     def __init__(self, servers: list[MCPServerConfig], db: Database):
         _install_sse_noise_filter()  # quiet the SDK's benign teardown traceback
@@ -200,6 +210,8 @@ class MCPManager:
         # other than the one that opened it, and the benchmark runs its own loop
         # in a thread (v0.181.196)
         self._holders: dict[tuple, "_SessionHolder"] = {}
+        # (server, tool) the server says may be called twice (readOnlyHint, idempotentHint)
+        self._repeatable: dict[tuple, bool] = {}
         # External agents (Hermes) exposed as pseudo MCP servers "agent-<name>"
         # — set by Services; None = no agents.
         self.agents = None
@@ -231,19 +243,38 @@ class MCPManager:
         now = time.monotonic()
         return sorted(
             ({"server": v["server"], "tool": v["tool"],
-              "seconds": round(now - v["since"], 1)} for v in self._inflight.values()),
+              "seconds": round(now - v["since"], 1),
+              # v0.181.402: who called it (the dashboard draws the line from there)
+              **{k: (v.get("attr") or {}).get(k) or "" for k in ("source", "caller", "client")},
+              "request_id": v.get("request_id") or ""}
+             for v in list(self._inflight.values())),
             key=lambda x: -x["seconds"])
 
     IDLE_CLOSE = 600.0     # seconds before an unused pooled session is closed
 
     def set_servers(self, servers: list[MCPServerConfig]) -> None:
+        old = getattr(self, "servers", {}) or {}
         self.servers = {s.name: s for s in servers}
-        # Connection details may have changed — drop pooled sessions so the next
-        # call reconnects with the new URL / headers / auth.
-        holders, self._holders = self._holders, {}
-        for h in holders.values():
+        # Connection details may have changed: drop the pooled sessions of the
+        # servers whose settings changed (or that are gone), so their next call
+        # reconnects with the new URL / headers / auth. v0.181.294: only those; a
+        # save of one server used to reset every server's session and cut off the
+        # calls running on them.
+        def same(name) -> bool:
+            a, b = old.get(name), self.servers.get(name)
             try:
-                asyncio.get_event_loop().create_task(h.reset())
+                return a is not None and b is not None and a.model_dump() == b.model_dump()
+            except Exception:                                     # noqa: BLE001
+                return False
+        drop = [k for k in list(self._holders) if not same(k[0] if isinstance(k, tuple) else k)]
+        for k in drop:
+            h = self._holders.pop(k)
+            try:                               # a call on it ends on the old connection
+                loop = k[1] if isinstance(k, tuple) and len(k) > 1 else None
+                if loop is None:
+                    h.retire()
+                elif not loop.is_closed():
+                    loop.call_soon_threadsafe(h.retire)
             except RuntimeError:
                 pass
 
@@ -353,17 +384,31 @@ class MCPManager:
         read_to = float(getattr(cfg, "timeout_seconds", 300) or 300)
         kwargs["sse_read_timeout"] = read_to
         kwargs["timeout"] = min(30.0, read_to)
-        async with transport_client(cfg.url, **kwargs) as streams:
-            # streamable-http yields (read, write, get_session_id); sse yields
-            # (read, write) — take the first two either way.
-            read, write = streams[0], streams[1]
-            async with ClientSession(read, write) as session:
-                init = await session.initialize()
-                try:
-                    self.instructions[name] = str(getattr(init, "instructions", "") or "")[:8000]
-                except Exception:                                 # noqa: BLE001
-                    pass
-                yield session
+        opened = False
+        try:
+            async with transport_client(cfg.url, **kwargs) as streams:
+                # streamable-http yields (read, write, get_session_id); sse yields
+                # (read, write) — take the first two either way.
+                read, write = streams[0], streams[1]
+                async with ClientSession(read, write) as session:
+                    init = await session.initialize()
+                    try:
+                        self.instructions[name] = str(getattr(init, "instructions", "") or "")[:8000]
+                    except Exception:                             # noqa: BLE001
+                        pass
+                    opened = True
+                    yield session
+        except Exception as e:
+            # Media_Gen 5.29 can turn its /sse endpoint off (SERVE_SSE=0): a server entry still on
+            # the old SSE transport then gets 404/405 with no hint of why
+            if not opened and cfg.transport == "sse":
+                text = describe_exception(e)
+                if "404" in text or "405" in text or "Not Found" in text:
+                    raise MCPUnavailable(
+                        f"MCP server {name!r} answered {cfg.url} with 'not found': its SSE "
+                        f"endpoint is gone (Media_Gen 5.29 with SERVE_SSE=0 has none). Switch "
+                        f"this server to the streamable-http transport at its /mcp URL.") from e
+            raise
 
     async def list_tools(self, name: str) -> list[dict]:
         """[{name, description, input_schema, read_only, destructive}] for one
@@ -377,6 +422,8 @@ class MCPManager:
             out = []
             for t in result.tools:
                 ann = getattr(t, "annotations", None)
+                self._repeatable[(name, t.name)] = bool(
+                    getattr(ann, "readOnlyHint", None) or getattr(ann, "idempotentHint", None))
                 out.append({
                     "name": t.name,
                     "description": t.description or "",
@@ -458,7 +505,8 @@ class MCPManager:
 
         tid = self._inflight_seq
         self._inflight_seq += 1
-        self._inflight[tid] = {"server": server, "tool": tool, "since": time.monotonic()}
+        self._inflight[tid] = {"server": server, "tool": tool, "since": time.monotonic(),
+                               "attr": _attribution(), "request_id": _request_id()}
         m = {"connect_ms": 0, "pace_ms": 0, "attempts": 0, "session": "per-call"}
         t_start = time.monotonic()
 
@@ -478,23 +526,39 @@ class MCPManager:
                 cfg, "persistent_session", True) else None
             if holder is not None:
                 t0 = time.monotonic()
-                session, fresh = await holder.ensure()
+                conn, fresh = await holder.borrow()
                 m["connect_ms"] = int((time.monotonic() - t0) * 1000) if fresh else 0
                 m["session"] = "new" if fresh else "reused"
                 try:
-                    return await _invoke(session)
+                    return await _invoke(conn.session)
                 except ToolCallError:
                     raise
                 except Exception as e:                            # noqa: BLE001
+                    unsent = _never_ran(e)
+                    if _is_error_reply(e) and not unsent:
+                        # v0.181.294: a JSON-RPC error REPLY (bad arguments, unknown
+                        # tool) came back over a live connection. Resetting the shared
+                        # session cut off every other call on it, and each was then
+                        # run again from the start (a long job ran twice).
+                        raise
                     # Only a REUSED session may have gone stale (server
                     # restarted, idle stream closed) — retry that once on a
                     # fresh connection. A just-opened session failing is a
                     # real error and is reported as such.
-                    await holder.reset()
+                    holder.retire(conn)
                     if fresh or _is_rate_limited(e):
                         raise
+                    if not unsent and not self._repeatable.get((server, tool)):
+                        # v0.181.372: the connection dropped after the call was sent, so it may
+                        # have run. Sent again, a second job, message or upload was made
+                        raise CallOutcomeUnknown(
+                            f"MCP tool {server}/{tool}: the connection dropped after the call "
+                            f"was sent ({describe_exception(e)}). It may have run; check before "
+                            f"you call it again") from e
                     log.info("MCP %s: pooled session failed (%s) — retrying per-call",
                              server, describe_exception(e))
+                finally:
+                    holder.release(conn)
             t0 = time.monotonic()
             async with self._session(server) as session:
                 m["connect_ms"] = int((time.monotonic() - t0) * 1000)
@@ -563,7 +627,8 @@ class MCPManager:
         from .. import request_context
         tid = self._inflight_seq
         self._inflight_seq += 1
-        self._inflight[tid] = {"server": server, "tool": tool, "since": time.monotonic()}
+        self._inflight[tid] = {"server": server, "tool": tool, "since": time.monotonic(),
+                               "attr": _attribution(), "request_id": _request_id()}
         t_start = time.monotonic()
         result: Optional[ToolResult] = None
         err = ""
@@ -602,18 +667,20 @@ class MCPManager:
         except Exception:
             args_chars = 0
         rc = len(result.text) if result is not None else 0
+        project, owner = request_context.project_owner()
         try:
             self.db.execute(
                 "INSERT INTO mcp_call_log (ts, source, caller, client, server, tool, ok, "
                 "duration_ms, connect_ms, pace_ms, attempts, rate_limited, timed_out, "
                 "session, error, args_chars, result_chars, result_tokens, content_types, "
-                "request_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "request_id, project_id, owner) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (utcnow(), attr.get("source") or "other", (attr.get("caller") or "")[:120],
                  (attr.get("client") or "")[:120], server, tool, 1 if ok else 0,
                  duration_ms, connect_ms, pace_ms, attempts, 1 if rate_limited else 0,
                  1 if timed_out else 0, session, (error or "")[:500], args_chars, rc,
                  (rc + 3) // 4, ",".join(result.content_types) if result is not None else "",
-                 request_context.request_id() or ""))
+                 request_context.request_id() or "", project, owner))
         except Exception:
             log.debug("mcp_call_log write failed", exc_info=True)
 
@@ -656,14 +723,14 @@ class MCPManager:
             if loop is not None and loop.is_closed():
                 self._holders.pop(key, None)
                 continue
-            if h.session is None or now - h.last_used <= self.IDLE_CLOSE:
+            if h.session is None or h.busy or now - h.last_used <= self.IDLE_CLOSE:
                 continue
             if loop is not None and loop is not here:
                 # another LIVE loop's session: closing it from here is the
                 # cross-loop fault this keying exists to avoid. Leave it; that
                 # loop reaps its own.
                 continue
-            asyncio.get_event_loop().create_task(h.reset())
+            h.retire()
 
     async def close_sessions(self) -> None:
         for h in list(self._holders.values()):
@@ -693,21 +760,72 @@ PING_IDLE_SECONDS = 20.0      # a pooled session idle this long is pinged before
 PING_TIMEOUT_SECONDS = 4.0    # no answer to the ping in this time = the connection is dead
 
 
+
+def _is_error_reply(e: BaseException) -> bool:
+    """An MCP error reply over a live connection (McpError with a JSON-RPC code),
+    as opposed to the connection closing (CONNECTION_CLOSED) or a read timeout."""
+    if type(e).__name__ != "McpError":
+        return False
+    code = getattr(getattr(e, "error", None), "code", None)
+    return isinstance(code, int) and code not in (-32000, 408)
+
+
+def _never_ran(e: BaseException) -> bool:
+    """The call did not reach the server's tool, so it can be sent again: the stream was closed
+    before it was written, no connection was made, or the server no longer knows the session
+    (restarted) and refused the request."""
+    if isinstance(e, BaseExceptionGroup):
+        return bool(e.exceptions) and all(_never_ran(x) for x in e.exceptions)
+    if type(e).__name__ in ("ClosedResourceError", "BrokenResourceError", "ConnectError",
+                            "ConnectTimeout", "ConnectionRefusedError"):
+        return True
+    return type(e).__name__ == "McpError" and "session terminated" in str(e).lower()
+
+
+class CallOutcomeUnknown(RuntimeError):
+    """The connection dropped after a call was sent: it may have run."""
+
+
+class _Conn:
+    """One pooled connection: its session, the task that owns it and the calls on it now."""
+
+    def __init__(self):
+        self.session = None
+        self.task: Optional[asyncio.Task] = None
+        self.stop = asyncio.Event()
+        self.busy = 0
+        self.retired = False          # no new call takes it; it closes after its last one
+
+
 class _SessionHolder:
     """Keeps one MCP ClientSession open in a background task (anyio cancel
     scopes must be entered and exited in the same task, so the session lives in
     its own task and callers borrow it). ClientSession multiplexes requests, so
     concurrent calls share it safely. A broken or closed session is detected on
-    the next ensure() and transparently reopened."""
+    the next borrow() and transparently reopened.
+
+    v0.181.372: the calls on a connection are counted. A connection with a call on it is never
+    closed by another call: it is retired (no new call takes it) and closes after its last one.
+    Before, a render of over 10 minutes lost its connection to the next call to any server."""
 
     def __init__(self, mgr: "MCPManager", name: str):
         self.mgr, self.name = mgr, name
-        self.session = None
-        self.task: Optional[asyncio.Task] = None
-        self._stop: Optional[asyncio.Event] = None
+        self.conn: Optional[_Conn] = None
         self._lock = asyncio.Lock()
         self.last_used = 0.0
         self.connects = 0
+
+    @property
+    def session(self):
+        return self.conn.session if self.conn is not None else None
+
+    @property
+    def busy(self) -> int:
+        return self.conn.busy if self.conn is not None else 0
+
+    def _open_now(self) -> bool:
+        c = self.conn
+        return bool(c and c.session is not None and c.task is not None and not c.task.done())
 
     async def _alive(self, session) -> bool:
         """Does the pooled session still answer? A ping, a few seconds at most."""
@@ -724,8 +842,9 @@ class _SessionHolder:
             # a live connection; anything else means the connection is gone
             return type(e).__name__ == "McpError"
 
-    async def ensure(self):
-        """(session, fresh) — fresh=True when a new session had to be opened.
+    async def borrow(self) -> tuple["_Conn", bool]:
+        """(connection, fresh) for one call; fresh=True when it had to be opened. The caller
+        gives it back with release().
 
         v0.181.132: a session that sat idle is pinged before it is reused. A
         connection that died while idle raises nothing: the call was sent into it and
@@ -734,48 +853,103 @@ class _SessionHolder:
         the server answered a fresh connection in 0.3 s)."""
         idle = time.monotonic() - self.last_used if self.last_used else 0.0
         self.last_used = time.monotonic()
-        if self.session is not None and self.task is not None and not self.task.done():
-            if idle < PING_IDLE_SECONDS or await self._alive(self.session):
-                return self.session, False
-            log.info("MCP %s: the pooled connection did not answer a ping after %.0f s "
-                     "idle; reconnecting", self.name, idle)
+        kept = None
+        if self._open_now():
+            c = self.conn
+            c.busy += 1                       # while it is pinged, too: nobody closes it
             try:
-                self.mgr.db.log_event(
-                    "info", "mcp", f"{self.name}: the pooled connection had died while idle "
-                                   f"({idle:.0f} s); reconnected before the call")
-            except Exception:                                     # noqa: BLE001
-                pass
-            await self.reset()
+                ok = idle < PING_IDLE_SECONDS or await self._alive(c.session)
+            except BaseException:
+                self.release(c)
+                raise
+            if ok and not c.retired:
+                return c, False
+            others = c.busy > 1
+            if others and not c.retired:
+                # no answer, with a call on it: a dead connection, or a server that is busy in
+                # that call and answers nothing else. A new connection tells which
+                kept = c
+            else:
+                log.info("MCP %s: the pooled connection did not answer a ping after %.0f s "
+                         "idle; reconnecting", self.name, idle)
+                try:
+                    self.mgr.db.log_event(
+                        "info", "mcp", f"{self.name}: the pooled connection had died while idle "
+                                       f"({idle:.0f} s); reconnected before the call")
+                except Exception:                                 # noqa: BLE001
+                    pass
+            self.retire(c)
+            self.release(c)
         async with self._lock:
-            if self.session is not None and self.task is not None and not self.task.done():
-                return self.session, False
-            ready: asyncio.Future = asyncio.get_running_loop().create_future()
-            self._stop = asyncio.Event()
-            self.task = asyncio.create_task(self._run(ready, self._stop))
-            session = await asyncio.wait_for(ready, timeout=30)
-            self.connects += 1
-            return session, True
+            if not self._open_now():
+                try:
+                    c = await self._open()
+                except Exception:
+                    if kept is None or not kept.busy or kept.session is None:
+                        raise
+                    kept.retired = False      # the server is busy, not gone: wait with the rest
+                    self.conn = kept
+                    kept.busy += 1
+                    return kept, False
+                c.busy += 1
+                return c, True
+            self.conn.busy += 1
+            return self.conn, False
 
-    async def _run(self, ready: asyncio.Future, stop: asyncio.Event) -> None:
+    async def _open(self) -> "_Conn":
+        c = _Conn()
+        ready: asyncio.Future = asyncio.get_running_loop().create_future()
+        c.task = asyncio.create_task(self._run(c, ready))
+        try:
+            await asyncio.wait_for(ready, timeout=30)
+        except BaseException:
+            c.task.cancel()                   # a slow connect that ends later belongs to nobody
+            raise
+        self.conn = c
+        self.connects += 1
+        return c
+
+    async def _run(self, c: "_Conn", ready: asyncio.Future) -> None:
         try:
             async with self.mgr._session(self.name) as session:
-                self.session = session
+                c.session = session
                 if not ready.done():
                     ready.set_result(session)
-                await stop.wait()
+                await c.stop.wait()
         except BaseException as e:                     # noqa: BLE001
             if not ready.done():
                 ready.set_exception(e if isinstance(e, Exception) else RuntimeError(str(e)))
         finally:
-            self.session = None
+            c.session = None
+
+    def release(self, c: "_Conn") -> None:
+        """One call on this connection has ended."""
+        c.busy = max(0, c.busy - 1)
+        self.last_used = time.monotonic()
+        if c.retired and not c.busy:
+            c.stop.set()
+
+    def retire(self, c: Optional["_Conn"] = None) -> None:
+        """No new call takes this connection (default: the current one); it closes when the
+        calls on it have ended, now when there are none."""
+        c = c or self.conn
+        if c is None:
+            return
+        c.retired = True
+        if self.conn is c:
+            self.conn = None
+        if not c.busy:
+            c.stop.set()
 
     async def reset(self) -> None:
-        self.session = None
-        if self._stop is not None:
-            self._stop.set()
-        t, self.task = self.task, None
-        if t is not None:
+        """Close the connection now, whatever is on it."""
+        c, self.conn = self.conn, None
+        if c is None:
+            return
+        c.retired = True
+        c.stop.set()
+        if c.task is not None:
             try:
-                await asyncio.wait_for(t, timeout=5)
+                await asyncio.wait_for(c.task, timeout=5)
             except BaseException:                      # noqa: BLE001
-                t.cancel()
+                c.task.cancel()

@@ -31,7 +31,9 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
+from . import evidence_images
 from . import lanes as L
+from .store import fit_json
 from .adapters.foundry import FoundryDenied, FoundryError, admitted_routes, pinned_meta
 
 OBSERVER_SYSTEM = """You are a read-only visual observer for a Roblox UI sprint. You receive one captured frame (and, when available, the approved design reference) as images, plus the acceptance criteria and capture metadata.
@@ -234,6 +236,7 @@ class VisualMixin:
     def build_visual_messages(self, P, spec, u: dict, pk: dict, ls: dict) -> tuple:
         a = self.artifacts.get(pk["artifact"])
         img = self.artifacts.read_bytes(a)
+        mime, shown = evidence_images.for_model(img)
         parts = []
         sent = [{"artifact": a["artifact_id"], "sha256": a["sha256"], "bytes": len(img),
                  "role": "capture"}]
@@ -251,18 +254,29 @@ class VisualMixin:
                    if pk.get("reference_notes") else "")
                 + (f"\n\nSkills NOT available to you: {', '.join(missing)}" if missing else ""))
         parts.append({"type": "text", "text": text})
-        parts.append({"type": "text", "text": "Image 1: the capture under review."})
-        parts.append({"type": "image_url", "image_url": {
-            "url": f"data:{a['mime']};base64," + base64.b64encode(img).decode()}})
+        # a WebP file that cannot be unpacked here is not sent: not every model server reads one
+        if shown or a["mime"] != "image/webp":
+            parts.append({"type": "text", "text": "Image 1: the capture under review."})
+            parts.append({"type": "image_url", "image_url": {
+                "url": f"data:{mime or a['mime']};base64," + base64.b64encode(shown or img).decode()}})
+        else:
+            sent[0]["not_sent"] = "the WebP file could not be read"
+            parts.append({"type": "text", "text": "The capture under review could not be read and is NOT attached: "
+                                                  "say that you did not see it."})
         for rid in pk.get("references") or []:
             r = self.artifacts.get(rid)
             if not r:
                 continue
             rb = self.artifacts.read_bytes(r)
+            mime, shown = evidence_images.for_model(rb)
+            if not shown and r["mime"] == "image/webp":
+                parts.append({"type": "text", "text": f"Approved design reference {r['rel_path']} could not be read "
+                                                      "and is NOT attached."})
+                continue
             parts.append({"type": "text", "text": f"Approved design reference: {r['rel_path']} "
                                                   f"(sha256 {r['sha256'][:16]})."})
             parts.append({"type": "image_url", "image_url": {
-                "url": f"data:{r['mime']};base64," + base64.b64encode(rb).decode()}})
+                "url": f"data:{mime or r['mime']};base64," + base64.b64encode(shown or rb).decode()}})
             sent.append({"artifact": rid, "sha256": r["sha256"], "bytes": len(rb),
                          "role": "reference"})
         system = OBSERVER_SYSTEM + ("\n\n## Project skills (loaded by the coordinator)\n"
@@ -332,7 +346,7 @@ class VisualMixin:
                      "parent_session=?, attempts=attempts+1, reason=?, next_eligible=NULL, "
                      "updated_ts=?, started_ts=?, packet=? WHERE unit_id=?",
                      (persona, backend, sid, t["session_id"], f"vision call admitted ("
-                      f"{', '.join(vision_routes)})", now, now, json.dumps(pk, default=str)[:60000],
+                      f"{', '.join(vision_routes)})", now, now, fit_json(json.dumps(pk, default=str), 60000),
                       uid))
         max_tokens = int(ls["lanes"]["visual"].get("max_tokens") or 3000)
         self._futures[uid] = (self._pool.submit(P.foundry.chat, persona, messages,
@@ -482,4 +496,4 @@ class VisualMixin:
                                               (u["unit_id"],))[0]["envelope"] or "{}")
                 cur["routed_to"] = uid
                 self.store.x("UPDATE helper_units SET envelope=? WHERE unit_id=?",
-                             (json.dumps(cur, default=str)[:80000], u["unit_id"]))
+                             (fit_json(json.dumps(cur, default=str), 80000), u["unit_id"]))

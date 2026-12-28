@@ -1,0 +1,11 @@
+# Tools managed by Rokit (https://github.com/rojo-rbx/rokit). Install them with `rokit install`.
+# Pins are kept in step with install/pins.env (ROJO_VERSION) by Foundry.
+
+[tools]
+# kit:rojo-pin:begin
+rojo = "rojo-rbx/rojo@7.7.1"
+# kit:rojo-pin:end
+wally = "UpliftGames/wally@0.3.2"
+selene = "Kampfkarren/selene@0.33.0"
+stylua = "JohnnyMorganz/stylua@2.6.0"
+lune = "lune-org/lune@0.11.2"

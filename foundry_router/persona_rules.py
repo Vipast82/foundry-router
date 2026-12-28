@@ -32,7 +32,7 @@ ENUMS: dict[str, tuple] = {
     "kind": (None, "chat", "media"),
     "output_style": (None, "plain_text"),
     "outcome_judge": (None, "paid", "local_large", "brain"),
-    "mcp_tool_mode": (None, "finder"),
+    "mcp_tool_mode": (None, "finder", "core"),
     "queue_class": (None, "A", "B", "C", "D"),
     "benchmark_category": (None, "coding", "reasoning", "general_chat", "tool_calling",
                            "agentic"),
@@ -47,6 +47,7 @@ ALIASES: dict[str, dict] = {
     "output_style": {"default": None, "": None},
     "outcome_judge": {"off": None, "": None},
     "mcp_tool_mode": {"full": None, "all": None, "find": "finder", "on_demand": "finder",
+                      "media_core": "core", "small": "core",
                       "": None},
     "local_bias_strength": {"": None},
     "queue_class": {"": None, "a": "A", "b": "B", "c": "C", "d": "D", "interactive": "A",
@@ -65,7 +66,7 @@ BOOL_FIELDS = ("enabled", "force_reasoning_effort", "mcp_tools_in_direct", "quie
                # "code_checks must be text". code_checks had been unsettable since
                # v0.181.164, which is the whole of the time its per-persona opt-out
                # was documented as available (v0.181.181).
-               "code_checks", "recall", "lessons")
+               "code_checks", "recall", "lessons", "media_job_tool")
 STR_LIST_FIELDS = ("pinned_models", "model_allowlist", "required_tags", "escalation_triggers",
                    "capabilities")
 DICT_FIELDS = ("guardrail_overrides", "selection_weights", "client_compat",

@@ -125,8 +125,20 @@ class Env:
         return self.heartbeat()["pid"]
 
     def heartbeat(self) -> dict:
-        with open(os.path.join(self.state, "coordinator.heartbeat"), encoding="utf-8") as fh:
-            return json.load(fh)
+        """The stand-in coordinator replaces this file while it runs. On Windows a read that
+        meets the replace is refused for an instant. The supervisor's own read takes that as
+        "no heartbeat yet" and asks again (supervisor.py, `_hb`); this helper now does the same
+        (v0.181.385: it did not, and a test failed on it once in a gate)."""
+        import time as _time
+        path, end = os.path.join(self.state, "coordinator.heartbeat"), _time.monotonic() + 3.0
+        while True:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    return json.load(fh)
+            except PermissionError:
+                if _time.monotonic() >= end:
+                    raise
+                _time.sleep(0.02)
 
     def pid(self) -> int:
         rec = SV.read_pid_file(os.path.join(self.state, "coordinator.pid"))
@@ -789,12 +801,36 @@ def test_pid_file_format_and_identity(tmp_path):
     assert SV.read_pid_file(p) is None
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="exit codes above 255 exist on Windows only")
 def test_pid_alive_is_false_for_a_process_that_exited_with_259():
     p = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(259)"])
     p.wait(30)
     assert p.returncode == 259
     assert SV.pid_alive(p.pid) is False                       # the handle is still open
     assert SV.pid_alive(os.getpid()) is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="zombies are POSIX")
+def test_pid_alive_is_false_for_another_processs_child_that_exited():
+    """A coordinator stopped by a supervisor that is not its parent stays a zombie until its
+    parent reaps it. It answers kill(0); it is still dead (v0.181.364: the stop waited for it,
+    killed it and failed with 'could not stop coordinator pid')."""
+    code = ("import subprocess, sys, time\n"
+            "c = subprocess.Popen([sys.executable, '-c', 'pass'])\n"
+            "print(c.pid, flush=True)\n"
+            "time.sleep(30)\n")                                 # never reaps it
+    parent = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    try:
+        child = int(parent.stdout.readline())
+        end = time.time() + 20
+        while time.time() < end and SV.pid_alive(child):
+            time.sleep(0.05)
+        os.kill(child, 0)                                      # the pid is still there
+        assert SV.pid_alive(child) is False
+        assert SV.pid_alive(parent.pid) is True
+    finally:
+        parent.kill()
+        parent.wait(10)
 
 
 def test_all_projects_paused_and_other_projects_progress_kept(env):

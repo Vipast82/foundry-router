@@ -13,16 +13,19 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 
+from typing import Optional
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from .. import client_auth, client_keys
+from .. import client_auth, client_keys, proxy_trust
 from ..kilo_roles import CANONICAL, COORDINATOR_DIRECT_ROLES, coordinator_role_gaps
 
 router = APIRouter()
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,39}$")
-SCOPES = ("inference", "media", "admin", "orchestration", "telemetry", "operator", "secrets")
+SCOPES = ("inference", "media", "admin", "orchestration", "telemetry", "operator", "secrets",
+          "owner")
 # What each kind of client usually needs, offered as presets in the UI.
 PRESETS = {
     "cline": {"scopes": ["inference"], "note": "Cline (VS Code), OpenAI-compatible provider"},
@@ -45,6 +48,9 @@ PRESETS = {
     "training": {"scopes": ["orchestration"], "note": "foundry_training pipeline (FOUNDRY_TRAINING_KEY)"},
     "admin": {"scopes": ["admin"], "note": "web UI admin key (needed if the UI is protected)"},
     "operator": {"scopes": ["operator"], "note": "a person using the coordinator control center"},
+    # v0.181.399: the Owner agent's key (owner_door.py): it asks, an admin confirms on the page
+    "owner": {"scopes": ["owner", "inference"], "personas": ["Foundry-Owner"],
+              "note": "the Owner agent in Kilo or OpenCode (FOUNDRY_OWNER_KEY)"},
     "bridge": {"scopes": ["telemetry"], "note": "workstation telemetry bridge "
                                                 "(python -m foundry_coordinator bridge)"},
     # one key per Studio slot / machine: it pulls only its own bundle (Access → Secrets)
@@ -64,7 +70,9 @@ def _err(msg: str, status: int = 400):
 def _base_url(request: Request) -> str:
     proto = request.headers.get("x-forwarded-proto") or request.url.scheme
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
-    return f"{proto}://{host}".rstrip("/")
+    if proxy_trust.via_proxy(request):
+        proto = proxy_trust.scheme_of(request)
+    return proxy_trust.own_origin(request) or f"{proto}://{host}".rstrip("/")
 
 
 def _usage(svc) -> dict:
@@ -77,14 +85,23 @@ def _usage(svc) -> dict:
     return {r["client_id"]: {"calls_24h": r["n"], "last_logged": r["last"]} for r in rows}
 
 
-def _view(c, usage: dict, seen: dict) -> dict:
+def _owner_shown(c, live: Optional[set]) -> str:
+    """The key's owner as it counts: a name left from a deleted user shows as unset, so the
+    edit form never sends it back and refuses the whole edit (v0.181.316)."""
+    own = str(getattr(c, "owner", "") or "")
+    return own if live is None or own in live else ""
+
+
+def _view(c, usage: dict, seen: dict, live: Optional[set] = None) -> dict:
     return {"name": c.name, "scopes": list(c.scopes), "personas": list(c.personas),
             "projects": list(getattr(c, "projects", None) or []), "enabled": c.enabled, "note": c.note, "created": c.created,
             "secret_names": list(getattr(c, "secret_names", None) or []),
             "slots": list(getattr(c, "slots", None) or []),
             "route_footer": bool(getattr(c, "route_footer", False)),
+            "media_players": getattr(c, "media_players", None),
             "queue_class": getattr(c, "queue_class", None),
             "mcp_with_client_tools": getattr(c, "mcp_with_client_tools", None),
+            "owner": _owner_shown(c, live),
             "key_kind": client_keys.key_kind(c),
             "key_hint": c.key_hint,
             "usage": usage.get(c.name) or {}, "seen": seen.get(c.name),
@@ -93,7 +110,8 @@ def _view(c, usage: dict, seen: dict) -> dict:
 
 
 def _admins(clients, exclude: str = "") -> list:
-    return [c for c in clients if c.enabled and "admin" in c.scopes and c.name != exclude
+    return [c for c in clients if c.enabled and "admin" in c.scopes and "owner" not in c.scopes
+            and c.name != exclude
             and (c.key or c.key_hash)]
 
 
@@ -104,8 +122,14 @@ async def list_clients(request: Request):
     act = client_keys.activity.snapshot()
     usage = _usage(svc)
     base = _base_url(request)
+    try:
+        from .. import owners as _own
+        live = _own._users(svc)
+    except Exception:                                            # noqa: BLE001 (no users table)
+        live = None
     return {"auth": cfg.client_auth.model_dump(),
-            "clients": [_view(c, usage, act["seen"]) for c in cfg.clients],
+            "retired_names": client_keys.retired_names(svc.db),     # v0.181.339
+            "clients": [_view(c, usage, act["seen"], live) for c in cfg.clients],
             "anonymous": usage.get("anonymous") or {},
             "rejected": act["rejected"],
             "presets": PRESETS, "scopes": list(SCOPES),
@@ -119,10 +143,32 @@ def _find(cfg, name):
     return next((c for c in cfg.clients if c.name == name), None)
 
 
+def end_key_sessions(svc, name: str) -> None:
+    """v0.181.319: a rotated or deleted key signs out of the control center at once."""
+    cc = getattr(svc, "control", None)
+    if cc is not None and hasattr(cc, "end_client_sessions"):
+        try:
+            cc.end_client_sessions(name)
+        except Exception:                                    # noqa: BLE001 (no table yet)
+            pass
+
+
+def end_key_access(svc, name: str) -> None:
+    """v0.181.371: a key that is turned off, deleted or given to someone else: its sessions,
+    its holds on projects, and the ssh key it gave the slot hosts. (A key turned on again gives
+    its ssh key again when its coordinator starts.)"""
+    end_key_sessions(svc, name)
+    ms = getattr(svc, "machines", None)
+    if ms is not None and hasattr(ms, "drop_access"):
+        ms.drop_access([name])
+
+
 def _clean_scopes(v) -> list:
     scopes = [s for s in (v or []) if s in SCOPES]
     if not scopes:
         raise ValueError("pick at least one scope")
+    from ..owner_door import scopes_ok
+    scopes_ok(scopes)
     return scopes
 
 
@@ -137,6 +183,8 @@ async def create_client(request: Request):
         return _err("name: letters, digits and . _ : - (up to 40), starting with a letter or digit")
     if _find(svc.config_store.config, name):
         return _err(f"a client named {name!r} already exists (rotate its key instead)", 409)
+    if client_keys.name_retired(svc.db, name):
+        return _err(f"{name}: {client_keys.RETIRED_TEXT}", 409)
     try:
         scopes = _clean_scopes(body.get("scopes") or ["inference"])
     except ValueError as e:
@@ -151,12 +199,22 @@ async def create_client(request: Request):
              "note": str(body.get("note") or "")[:200],
              "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
+    class _Taken(Exception):
+        pass
+
     def mutate(raw):
         raw.setdefault("clients", [])
         if raw["clients"] is None:
             raw["clients"] = []
+        if any(c.get("name") == name for c in raw["clients"]):
+            raise _Taken()                # v0.181.319: checked again inside the write
+        if client_keys.name_retired(svc.db, name):
+            raise _Taken()                # v0.181.339: a delete landed meanwhile
         raw["clients"].append(entry)
-    svc.config_store.save(mutate)
+    try:
+        svc.config_store.save(mutate)
+    except _Taken:
+        return _err(f"a client named {name!r} already exists (rotate its key instead)", 409)
     svc.db.log_event("info", "client_auth", f"client {name} created (scopes {', '.join(scopes)})")
     if "secrets" in scopes:
         from ..secrets_api import new_access_alert
@@ -182,6 +240,7 @@ async def rotate_client(request: Request, name: str):
                 c.update(key_hash=client_keys.hash_key(key), key_hint=client_keys.hint(key),
                          created=now)
     svc.config_store.save(mutate)
+    end_key_sessions(svc, name)
     svc.db.log_event("info", "client_auth", f"client {name}: key rotated")
     return {"ok": True, "key": key, "key_hint": client_keys.hint(key),
             "shown_once": "Copy this key now: Foundry stores only its hash."}
@@ -212,10 +271,19 @@ async def update_client(request: Request, name: str):
             upd[k] = [str(p) for p in body[k] or []]
     if "note" in body:
         upd["note"] = str(body["note"] or "")[:200]
+    if "owner" in body:                    # v0.181.316: the user who owns the key
+        from ..owners import OwnerError, owner_ok_for_user
+        try:
+            upd["owner"] = owner_ok_for_user(svc, body["owner"])
+        except OwnerError as e:
+            return _err(str(e))
     if "enabled" in body:
         upd["enabled"] = bool(body["enabled"])
     if "route_footer" in body:
         upd["route_footer"] = bool(body["route_footer"])
+    if "media_players" in body:
+        mp = body["media_players"]
+        upd["media_players"] = None if mp in (None, "", "default") else bool(mp)
     if "queue_class" in body:
         from .. import queue_class as _qc
         raw_cls = body["queue_class"]
@@ -231,21 +299,74 @@ async def update_client(request: Request, name: str):
         if errs:
             return _err("; ".join(errs))
         upd["mcp_with_client_tools"] = v
+    if "owner" in upd or "scopes" in upd:     # v0.181.317: no admin key for a non-admin user
+        from ..owners import OwnerError, admin_key_owner_ok
+        try:
+            admin_key_owner_ok(svc, list(upd.get("scopes", cur.scopes) or []),
+                               upd.get("owner", str(getattr(cur, "owner", "") or "")))
+        except OwnerError as e:
+            return _err(str(e))
     loses_admin = ("admin" in cur.scopes and ("admin" not in upd.get("scopes", cur.scopes)
                                               or upd.get("enabled") is False))
     if loses_admin and cfg.client_auth.protect_admin and not _admins(cfg.clients, exclude=name):
         return _err("this is the last admin key and the web UI is protected: turn protection "
                     "off first, or make another admin client", 409)
 
+    from ..owners import _live, first_admin, nonadmin_user, retire_key_value
+    old_owner = str(getattr(cur, "owner", "") or "")
+    moved = ("owner" in upd and bool(old_owner) and upd["owner"] != old_owner
+             and nonadmin_user(svc, old_owner))      # v0.181.319: the old owner keeps no key
+    # v0.181.371: whoever the key acted for before, it acts for someone else now (an admin's
+    # key given to a user too): as on the Owners card, its sessions, holds and ssh key end
+    changed = "owner" in upd and ((_live(svc, old_owner) or first_admin(svc))
+                                  != (_live(svc, str(upd["owner"] or "")) or first_admin(svc)))
+
     def mutate(raw):
         for c in raw.get("clients") or []:
             if c.get("name") == name:
                 c.update(upd)
-    svc.config_store.save(mutate)
+                if c.get("owner") == "":       # v0.181.316: unset = no field (the first admin)
+                    c.pop("owner", None)
+                if moved:
+                    retire_key_value(c)
+    if upd.get("owner"):
+        # the owner check and the write under the users' lock, so the user cannot be
+        # deleted in between (v0.181.316)
+        from starlette.concurrency import run_in_threadpool
+        from .. import users as U
+        from ..owners import OwnerError, owner_ok_for_user
+        lock = U.store_svc(svc)._wlock
+
+        def _save():
+            with lock:
+                owner_ok_for_user(svc, upd["owner"])
+                svc.config_store.save(mutate)
+        try:
+            await run_in_threadpool(_save)
+        except OwnerError as e:
+            return _err(str(e))
+    else:
+        svc.config_store.save(mutate)
+    # v0.181.319: a key turned off, given other scopes or moved away from a user signs out of
+    # the control center at once (whether users are on or off)
+    if moved or changed or upd.get("enabled") is False:
+        end_key_access(svc, name)
+    elif "scopes" in upd and set(upd["scopes"]) != set(cur.scopes or []):
+        end_key_sessions(svc, name)
     if "secrets" in upd.get("scopes", []) and "secrets" not in cur.scopes:
         from ..secrets_api import new_access_alert
         new_access_alert(svc, name, "given access")
     return {"ok": True, "warnings": tool_warnings}
+
+
+@router.delete("/admin/api/setup/retired-names/{name}")
+async def release_retired_name(request: Request, name: str):
+    """v0.181.339: give a deleted key's name back (a new key of it inherits its records)."""
+    svc = _svc(request)
+    if not client_keys.release_name(svc.db, name):
+        return _err(f"{name!r} is not a deleted key's name", 404)
+    svc.db.log_event("info", "client_auth", f"deleted key name {name} given back")
+    return {"ok": True}
 
 
 @router.delete("/admin/api/setup/clients/{name}")
@@ -261,8 +382,11 @@ async def delete_client(request: Request, name: str):
                     "off first, or make another admin client", 409)
 
     def mutate(raw):
+        # v0.181.339: kept inside the write, so a create can never take the name in between
+        client_keys.retire_name(svc.db, name, "admin")
         raw["clients"] = [c for c in raw.get("clients") or [] if c.get("name") != name]
     svc.config_store.save(mutate)
+    end_key_access(svc, name)
     svc.db.log_event("info", "client_auth", f"client {name} deleted")
     return {"ok": True}
 
@@ -310,7 +434,15 @@ async def set_client_auth(request: Request):
         ca = raw.get("client_auth") or {}
         ca.update(upd)
         raw["client_auth"] = ca
+    was = cfg.client_auth.protect_admin
     new = svc.config_store.save(mutate)
+    if new.client_auth.protect_admin and not was and svc.usage_guard.stops():
+        svc.control.raise_alert(         # v0.181.403: whoever has the key can end the stop now
+            f"protected_while_stopped:{int(time.time())}", "usage", "warning",
+            "The page was protected while Claude or ChatGPT is stopped",
+            f"With the admin key {client_auth.current().get('client_id')}. Whoever has it may let "
+            "Claude and ChatGPT go on. If that was not you, change the keys (Access -> Clients & "
+            "Keys).", {})
     return {"ok": True, "auth": new.client_auth.model_dump(), "warnings": warnings}
 
 

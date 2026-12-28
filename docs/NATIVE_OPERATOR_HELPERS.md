@@ -6,6 +6,12 @@ or deployed. The line numbers below are from `origin/main` 3209067 (v0.181.272),
 change. The live coordinator runs v0.181.271; per the .272 commit message its coordinator code is
 the same apart from `__version__`.
 
+**Since then (v0.181.417):** v0.181.372 gave the landing drain a stable `merge_wait_since` of its
+own, for the gate too. The merge window's clock is therefore a separate field,
+`merge_window_since`, and the drain is unchanged while the switch is off. With it on, only stage
+`wait` is the window's; a waiting gate or Studio batch stays with the drain. Where the text below
+says `merge_wait_since`, read `merge_window_since`.
+
 Section 7's open questions were not answered, so the implementation takes this design's own
 defaults:
 * the clock fix is behind `merge_window`;

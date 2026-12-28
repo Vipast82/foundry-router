@@ -113,7 +113,8 @@ def _svc(tmp_path, pool, rules=()):
     db = Database(tmp_path / "b.sqlite")
     cfg = SimpleNamespace(code_checks=CodeChecksConfig(
         rules=[CodeCheckRuleConfig(**r) for r in rules]))
-    return SimpleNamespace(db=db, pool=pool, capture=SimpleNamespace(data_dir=tmp_path),
+    return SimpleNamespace(db=db, pool=pool, registry=None,
+                           capture=SimpleNamespace(data_dir=tmp_path),
                            config_store=SimpleNamespace(config=cfg))
 
 

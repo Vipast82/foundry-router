@@ -267,13 +267,13 @@ def _http_error(code, body):
 def fake_http(monkeypatch):
     calls, answers = [], []
 
-    def urlopen(req, timeout=None):
+    def urlopen(req, timeout):
         calls.append((req.get_method(), req.full_url, req.get_header("Authorization")))
         a = answers.pop(0)
         if isinstance(a, BaseException):
             raise a
         return _Resp(a)
-    monkeypatch.setattr(fadapter.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(fadapter, "open_router", urlopen)
     return calls, answers
 
 

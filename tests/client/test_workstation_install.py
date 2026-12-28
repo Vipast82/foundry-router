@@ -139,8 +139,12 @@ def test_opencode_project_enables_its_server_and_password(tmp_path):
     L = W.layout("/srv/foundry", "animaluprising")
     raw = tomllib.loads(W.project_toml(TEMPLATE.read_text(encoding="utf-8"),
                                        _enr(client_kind="opencode"), L))
-    assert raw["client"]["kind"] == "opencode" and raw["client"]["url"] == "http://127.0.0.1:4097"
+    # v0.181.303: OpenCode's default port 4120; a workstation's own port when given
+    assert raw["client"]["kind"] == "opencode" and raw["client"]["url"] == "http://127.0.0.1:4120"
     assert raw["client"]["password_env"] == "OPENCODE_SERVER_PASSWORD"
+    raw = tomllib.loads(W.project_toml(TEMPLATE.read_text(encoding="utf-8"),
+                                       _enr(client_kind="opencode"), L, 4097))
+    assert raw["client"]["url"] == "http://127.0.0.1:4097"
 
 
 def test_a_kilo_project_does_not_turn_opencode_on(tmp_path):
@@ -177,12 +181,13 @@ def test_a_project_without_its_own_profile_starts_from_the_template(tmp_path):
 def test_an_opencode_project_gets_opencode_jsonc_from_agent_config(tmp_path):
     root = _release(tmp_path)
     (root / "game" / "ocgame").mkdir()
-    out = W.write_profile(_enr("ocgame", client_kind="opencode"), str(root))
+    cfg = str(tmp_path / "client.toml")             # never this machine's own client.toml
+    out = W.write_profile(_enr("ocgame", client_kind="opencode"), str(root), cfg)
     assert "opencode.jsonc" in out["written"], out
     from foundry_automation import jsonc
     doc = jsonc.parse((root / "game" / "ocgame" / "opencode.jsonc").read_text(encoding="utf-8"))
     assert doc["provider"]["foundry"]["options"]["apiKey"] == "{env:FOUNDRY_KEY_OPENCODE}"
-    again = W.write_profile(_enr("ocgame", client_kind="opencode"), str(root))
+    again = W.write_profile(_enr("ocgame", client_kind="opencode"), str(root), cfg)
     assert "opencode.jsonc" not in again["written"] and again["problems"] == []
 
 
@@ -243,23 +248,23 @@ def test_fetch_check_says_whether_this_machine_is_enrolled(tmp_path, capsys):
 
 def test_an_https_router_must_match_the_fingerprint(monkeypatch):
     import http.client
+    import ssl
+    monkeypatch.setattr(ssl.SSLCertVerificationError, "verify_message", "self-signed", raising=False)
+
+    monkeypatch.setattr(W, "_windows_roots", lambda url: None)      # no request of Windows' own
 
     class FakeSock:
         def getpeercert(self, binary_form=True):
             return b"cert"
 
-    class FakeHTTPS:
-        def __init__(self, *a, **k):
-            self.sock = FakeSock()
-            self.closed = False
-
-        def connect(self):
+        def close(self):
             pass
 
-        def close(self):
-            self.closed = True
-
-    monkeypatch.setattr(http.client, "HTTPSConnection", FakeHTTPS)
+    def connect(self):
+        if self._context.check_hostname:               # a self-signed certificate
+            raise ssl.SSLCertVerificationError(1, "self-signed")
+        self.sock = FakeSock()
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", connect)
     import hashlib
     good = hashlib.sha256(b"cert").hexdigest().upper()
     assert W._connect("https://r.test:11436", ":".join(good[i:i + 2] for i in range(0, 64, 2)))

@@ -168,5 +168,5 @@ end)
 
 ## Related skills
 
-`roblox-ui` (buttons, gamepad selection), `roblox-characters-animation` (movement, abilities),
+`roblox-ui` (buttons, gamepad selection), `roblox-animation-vfx` (movement, abilities),
 `roblox-networking` (sending intents), `roblox-physics` (vehicles).

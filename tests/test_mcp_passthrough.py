@@ -8,6 +8,7 @@ import time
 import types
 from contextlib import asynccontextmanager
 
+import anyio
 import httpx
 import pytest
 
@@ -48,7 +49,7 @@ class _Sess:
     async def call_tool(self, tool, args, **kw):
         self.calls += 1
         if self.fail_first and self.calls == 1:
-            raise RuntimeError("stream closed")
+            raise anyio.ClosedResourceError                 # closed before the call was sent
         return _res([types.SimpleNamespace(type="text", text=f"ok {tool}")])
 
 

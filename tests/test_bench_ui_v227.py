@@ -103,15 +103,17 @@ def test_the_page_leads_with_report_cards_and_every_suite_can_always_be_built():
     # eight since v0.181.228 added the grounded suite, nine since v0.181.240 the guard suite,
     # ten since v0.181.241 the steps suite, eleven since v0.181.242 the structured suite,
     # twelve since v0.181.243 the held-rule suite, thirteen since v0.181.244 summaries,
-    # fourteen since v0.181.246 code that compiles
-    assert plates.count('<div class="suite">') + plates.count('<div class="suite wide">') == 14
+    # fourteen since v0.181.246 code that compiles, fifteen since v0.181.284 split tally
+    # out of grounded
+    assert plates.count('<div class="suite">') + plates.count('<div class="suite wide">') == 15
     assert 'id="bench-codewrite"' in plates
     assert 'id="bench-summaries"' in plates
     assert 'id="bench-heldrule"' in plates
     assert 'id="bench-structured"' in plates
     assert 'id="bench-steps"' in plates
     assert 'id="bench-guard"' in plates
-    assert 'id="bench-grounded"' in plates and 'id="bench-grounded-top"' in plates
+    assert 'id="bench-grounded"' in plates and 'id="bench-grounded-top"' not in plates
+    assert 'id="bench-tally"' in plates and 'id="bench-tally-top"' in plates
     assert tab.count('id="bench-cmp-msg"') == 1 and 'id="suite-msg"' in tab[cards:run_one]
 
 

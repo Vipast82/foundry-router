@@ -48,12 +48,14 @@ import json
 import os
 import re
 import secrets
-import signal
 import subprocess
 import sys
 import time
 from typing import Optional
 
+from . import evidence_images
+from . import gate_results as GR
+from . import model_calls, picture_labels, pictures
 from . import states as S
 from .adapters.base import FAIL, PASS, UNKNOWN, VerificationResult, evidence_dir
 from .autoheal import pid_alive
@@ -64,6 +66,7 @@ from .profile import FAST_LANE_DEFAULTS, matches_any
 KEY = "fast_lane"                    # task data key
 GATE_DIR = ".plan/tmp/gate"          # <workspace>/.plan/tmp/gate/<SPRINT>/ (git-ignored)
 SLOP_S = 5.0                         # clock slop when matching a verdict to its run
+MAX_FILES_ARG = 16000                # characters of --files on a command line (Windows: 32767)
 ROUTER_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 RUBRIC = """Rubric (all must hold; plan section 6.5):
@@ -159,7 +162,7 @@ def effective_result(v: dict) -> str:
     return FAIL
 
 
-STALE_CHECKS = ("host.live_hash",)
+STALE_CHECKS = ("host.live_hash", "host.live_hash_all")
 
 
 def rojo_stale_only(v: dict) -> bool:
@@ -177,6 +180,9 @@ def _since(wall) -> Optional[float]:
         return round(max(0.0, time.time() - float(wall)), 1) if wall else None
     except (TypeError, ValueError):
         return None
+
+
+WRONG_PLACE = "wrong place in Studio: "      # projects/roblox/place_rule.START
 
 
 def failed_check_lines(v: dict, cap: int = 30) -> list[str]:
@@ -201,6 +207,29 @@ def failed_check_lines(v: dict, cap: int = 30) -> list[str]:
         out.append(f"runner error: {str(v['error'])[:400]}")
     return out[:cap] or [f"the studio gate reported {v.get('result')} with no failed check "
                          f"listed ({v.get('summary_line') or ''})"]
+
+
+# the starts of a stop's own words by which autoheal knows it (its signatures): such a stop is
+# said first, before rows that would be read as another fault
+STOP_WORDS = (WRONG_PLACE, "wrong Roblox account in Studio: ",
+              "UNCOMMITTED, not this sprint's: ", "EDITED IN STUDIO: ", "WORKING COPY: ",
+              "UNCOMMITTED: the working tree has changes")
+
+
+def tooling_reasons(v: dict, n: int, err: Optional[str] = None) -> list[str]:
+    """The first `n` failed_check_lines of a run that ended on tooling. v0.181.367: when it
+    stopped at the wrong place in Studio, that comes first: the other checks only did not run,
+    and the stop is known by these words (autoheal.infra_signature). `err`: the run's error as
+    the coordinator words it (the owner's changes, v0.181.370)."""
+    lines = failed_check_lines(v)
+    err = str(v.get("error") or "") if err is None else err
+    for word in STOP_WORDS:
+        if word in err:
+            lines = [x for x in lines if not x.startswith("runner error: ")]
+            return [err[err.index(word):][:400 if word == WRONG_PLACE else 600]] + lines[:n - 1]
+    return lines[:n]
+
+VISION_CALLS = "fast-lane-vision"          # model_calls key: one round of calls per task
 
 
 class FastLane:
@@ -271,6 +300,8 @@ class FastLane:
         bad = [r for r in generic if r.required and r.result != PASS]
         if bad:
             vid = self.store.save_verification(P.id, tid, head, "verify", generic)
+            if self.c._commit_owner_question(P, t, head, vid, bad):
+                return None                     # it waits for whose commit this is
             lines = failed_findings(bad)
             key = f"fast-lane:checks:{head[:12]}:" + hashlib.sha1(
                 "\n".join(lines).encode()).hexdigest()[:10]
@@ -288,27 +319,66 @@ class FastLane:
             cmd = [sys.executable, path]
         else:
             cmd = [sys.executable, "-m", gm]
-        return cmd + ["--repo", P.profile.workspace, "--run-id", run_id]
+        cmd = cmd + ["--repo", P.profile.workspace, "--run-id", run_id]
+        if not gm.endswith(".py"):     # v0.181.304: [roblox] game values (none set = nothing)
+            from .studio_calls import game_flags
+            cmd += game_flags(P)
+        # v0.181.299 (Rojo optional): without Rojo the runner pushes HEAD into Studio itself
+        # before its verify (mcp_push) or checks the implementer's copy (manual); rojo mode
+        # adds nothing, so the command is unchanged
+        from foundry_automation.studio_sync import mode_of
+        sync = mode_of(P.profile)
+        if sync != "rojo":
+            cmd += ["--sync", sync]
+        return cmd
 
     def _command(self, P, tid: str, files: list[str], run_id: str) -> list[str]:
-        return self._runner(P, run_id) + ["sprint", "--sprint", tid, "--files", ",".join(files)]
+        return self._runner(P, run_id) + ["sprint", "--sprint", tid, "--files",
+                                               self._files_arg(files, run_id)]
 
-    def _spawn(self, cmd: list, log: str, run_id: str):
+    def _files_arg(self, files: list[str], run_id: str) -> str:
+        """The gate runner's --files: the names, or @PATH of a file with one name a line when
+        they do not fit on a command line (Windows: 32767 characters) or a name could be read as
+        something else there (v0.181.368). OSError when the file cannot be written."""
+        plain = ",".join(files)
+        if len(plain) <= MAX_FILES_ARG and not any(
+                "," in f or "\n" in f or f.startswith("@") or f != f.strip() for f in files):
+            return plain
+        if any("\n" in f or "\r" in f for f in files):
+            raise OSError("a file name with a line break is under test")
+        folder = os.path.join(self.c.state_dir, "gate_files")
+        os.makedirs(folder, exist_ok=True)
+        for name in os.listdir(folder):              # a run of last week is over
+            old = os.path.join(folder, name)
+            try:
+                if time.time() - os.path.getmtime(old) > 7 * 86400:
+                    os.remove(old)
+            except OSError:
+                pass
+        path = os.path.join(folder, re.sub(r"[^\w.-]", "_", run_id) + ".txt")
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("\n".join(files) + "\n")
+        return "@" + path
+
+    def _spawn(self, cmd: list, log: str, run_id: str, results: str = "none"):
         """Start the runner detached (its own process group, no console window): it
         outlives a tick and a coordinator restart. Returns the Popen."""
         env = dict(os.environ)
         env["PYTHONPATH"] = ROUTER_ROOT + (os.pathsep + env["PYTHONPATH"]
                                            if env.get("PYTHONPATH") else "")
         env["FOUNDRY_GATE_RUN_ID"] = run_id
+        # v0.181.370: which stored results it may use (nothing on record = none)
+        env[GR.ENV] = results
         env["PYTHONIOENCODING"] = "utf-8"             # stdout is a log file: never cp1252
-        flags = 0
         if _plat.is_windows():
-            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _plat.CREATE_NO_WINDOW
+            kw = {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _plat.CREATE_NO_WINDOW}
+        else:
+            kw = {"start_new_session": True}    # its own group: _kill_tree ends it, never us
         with open(log, "w", encoding="utf-8") as lf:
             lf.write("$ " + " ".join(cmd) + "\n")
             lf.flush()
             return subprocess.Popen(cmd, cwd=ROUTER_ROOT, stdout=lf, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, env=env, creationflags=flags)
+                                    stdin=subprocess.DEVNULL, env=env, **kw)
 
     # -- the automatic baseline (B2) -----------------------------------------------------
 
@@ -329,7 +399,8 @@ class FastLane:
             return False
         gd = self._gate_dir(P, tid)
         if not b:
-            if os.path.exists(os.path.join(gd, "baseline.json")):
+            have = _read_json(os.path.join(gd, "baseline.json"))
+            if GR.baseline_of(have, tid) and GR.known(self.store, P.id, have):
                 fl["baseline"] = {"status": "skipped", "why": "baseline.json already present"}
                 self._save(P, tid, fl)
                 return False
@@ -344,12 +415,13 @@ class FastLane:
                                "fast_lane_baseline.log")
             cmd = self._runner(P, run_id) + ["baseline", "--sprint", tid]
             try:
-                proc = self._spawn(cmd, log, run_id)
+                proc = self._spawn(cmd, log, run_id, GR.allowed(self.store, P, tid))
             except OSError as e:
                 return self._baseline_done(P, t, {"status": "error"}, f"could not start: {e}")
             self._procs[(P.id, tid, f"baseline:{head}")] = proc
             fl["baseline"] = {"status": "running", "head": head, "run_id": run_id, "pid": proc.pid,
-                              "log": log, "started": self.clock(), "wall": time.time()}
+                              "log": log, "started": self.clock(), "wall": time.time(),
+                              "signed": self._signs(P)}
             self._save(P, tid, fl)
             self.store.event(P.id, tid, "fast_lane_baseline_started", detail={
                 "head": head, "pid": proc.pid, "run_id": run_id, "log": log})
@@ -357,15 +429,18 @@ class FastLane:
                                f"session (no model tokens)")
             return True
         head = str(b.get("head") or "")
+        proc = self._procs.get((P.id, tid, f"baseline:{head}"))
+        ended = proc is not None and proc.poll() is not None      # asked before the read
         v = _read_json(os.path.join(gd, f"{head[:12]}.baseline.json"))
         if v and v.get("run_id") == b.get("run_id") and v.get("mode") == "baseline" \
-                and v.get("head") == head:
+                and v.get("head") == head and GR.vouched(b, v):
             self._procs.pop((P.id, tid, f"baseline:{head}"), None)
             if str(v.get("result") or "").upper() == "ERROR":
                 return self._baseline_done(P, t, b, f"runner error: {str(v.get('error'))[:300]}")
             red = [str(c.get("id")) for c in v.get("checks") or [] if isinstance(c, dict)
                    and str(c.get("id", "")).startswith("regression.")
                    and str(c.get("result") or "").upper() in ("FAIL", "UNKNOWN")]
+            GR.record(self.store, P.id, tid, v)
             b.update(status="done", result=v.get("result"), pre_existing=red[:60])
             fl = self._fl(P, tid)
             fl["baseline"] = b
@@ -374,13 +449,18 @@ class FastLane:
                 "head": head, "result": v.get("result"), "red": red[:30],
                 "summary": v.get("summary_line")})
             return False
-        proc = self._procs.get((P.id, tid, f"baseline:{head}"))
-        if proc is not None and proc.poll() is not None:
+        if ended:
             self._procs.pop((P.id, tid, f"baseline:{head}"), None)
             return self._baseline_done(P, t, b, f"the runner exited with code {proc.returncode} "
                                                 f"without a baseline verdict")
         st = _read_json(os.path.join(gd, "status.json")) or {}
-        if proc is None and st.get("pid") == b.get("pid") and st.get("phase") == "done":
+        if proc is None and st.get("pid") == b.get("pid") and st.get("phase") == "done" \
+                and not pid_alive(b.get("pid")):
+            # status.json says done before the runner prints its last line: read once more
+            v = _read_json(os.path.join(gd, f"{head[:12]}.baseline.json"))
+            if v and v.get("run_id") == b.get("run_id") and v.get("mode") == "baseline" \
+                    and v.get("head") == head and GR.vouched(b, v):
+                return True                                       # taken in at the next tick
             return self._baseline_done(P, t, b, "the runner finished without a baseline verdict")
         limit = float(settings(P)["gate_timeout_minutes"]) * 60
         elapsed = self.clock() - float(b.get("started") or self.clock())
@@ -412,21 +492,24 @@ class FastLane:
         try:
             files = [f for f in P.ws.changed_files(base, head)
                      if not f.replace("\\", "/").startswith("docs/")]
-        except Exception:                                         # noqa: BLE001
-            files = []
+        except Exception as e:                                    # noqa: BLE001
+            # v0.181.368: an empty list is not "nothing changed"
+            return self._error(P, t, head, [], "the studio gate could not be started: git gave "
+                                               f"no list of the changed files: {e}")
         # a nonce only this run knows: the verdict must carry it (H4), so no other
         # runner's file - same head, same sprint - can ever be taken for ours
         run_id = f"{tid}-{head[:12]}-{secrets.token_hex(8)}"
         cmd = self._command(P, tid, files, run_id)
         log = os.path.join(evidence_dir(self.c.state_dir, P.id, tid, head), "fast_lane_gate.log")
         try:
-            proc = self._spawn(cmd, log, run_id)
+            proc = self._spawn(cmd, log, run_id, GR.allowed(self.store, P, tid))
         except OSError as e:
             return self._error(P, t, head, [], f"the studio gate could not be started: {e}")
         self._procs[(P.id, tid, head)] = proc
         fl = self._fl(P, tid)
         fl["run"] = {"head": head, "started": self.clock(), "wall": time.time(), "pid": proc.pid,
-                     "log": log, "cmd": [str(x)[:200] for x in cmd[:14]], "run_id": run_id}
+                     "log": log, "cmd": [str(x)[:200] for x in cmd[:14]], "run_id": run_id,
+                     "signed": self._signs(P)}
         fl["runs"] = int(fl.get("runs") or 0) + 1
         self._save(P, tid, fl)
         self.store.event(P.id, tid, "fast_lane_gate_started", detail={
@@ -434,16 +517,24 @@ class FastLane:
         self.c._note(P, t, f"studio gate started at {head[:12]} (fast lane)")
         return None
 
+    @staticmethod
+    def _signs(P) -> bool:
+        """This run's result is checked against its own output (gate_results.vouched): Foundry's
+        runner prints it, a project's own script does not."""
+        return not settings(P)["gate_module"].strip().endswith(".py")
+
     def _verdict(self, P, tid: str, run: dict) -> Optional[dict]:
         """The verdict of THIS run, or None (not written yet / not ours). Fail closed:
         a sprint-mode verdict for this sprint and head that carries this run's nonce;
-        a stories/regression verdict, or any run's file without our nonce, never counts."""
-        for path in (os.path.join(P.profile.workspace, *verdict_rel(tid, run["head"]).split("/")),
-                     _verdict_copy(run)):
-            v = self._check_verdict(tid, run, _read_json(path) if path else None)
-            if v is not None:
-                return v
-        return None
+        a stories/regression verdict, or any run's file without our nonce, never counts.
+        v0.181.370: our own copy first, and the workspace's only as the runner printed it."""
+        copy = _verdict_copy(run)
+        v = self._check_verdict(tid, run, _read_json(copy) if copy else None)
+        if v is not None:
+            return v
+        v = self._check_verdict(tid, run, _read_json(os.path.join(
+            P.profile.workspace, *verdict_rel(tid, run["head"]).split("/"))))
+        return v if v is not None and GR.vouched(run, v) else None
 
     def _check_verdict(self, tid: str, run: dict, v) -> Optional[dict]:
         if not v:
@@ -490,7 +581,7 @@ class FastLane:
             # the gate it followed
             from . import bookkeeping as BK
             t = self.store.task(P.id, spec.task_id) or {}
-            mine = set(BK.only_coordinator(P, t, gate_head, head, rest))
+            mine = set(BK.only_coordinator(P, t, gate_head, head, rest, store=self.store))
             rest = [f for f in rest if f not in mine]
         return not rest
 
@@ -596,14 +687,7 @@ class FastLane:
 
     @staticmethod
     def _kill_tree(pid: int) -> None:
-        if _plat.is_windows():
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(pid))], capture_output=True,
-                           timeout=20, creationflags=_plat.CREATE_NO_WINDOW)
-        else:
-            try:
-                os.killpg(os.getpgid(pid), signal.SIGTERM)
-            except OSError:
-                os.kill(pid, signal.SIGTERM)
+        _plat.term_tree(pid)
 
     def _stop_playtest(self, P, tid: str) -> None:
         """The killed runner was mid-playtest: `studio_gate stop-playtest` (one
@@ -612,7 +696,9 @@ class FastLane:
         if gm.endswith(".py"):
             return                          # a custom script: no known cleanup command
         try:
-            subprocess.Popen([sys.executable, "-m", gm, "--repo", P.profile.workspace, "stop-playtest"],
+            from .studio_calls import game_flags
+            subprocess.Popen([sys.executable, "-m", gm, "--repo", P.profile.workspace]
+                             + game_flags(P) + ["stop-playtest"],
                              cwd=ROUTER_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL,
                              creationflags=_plat.NO_WINDOW)
@@ -651,8 +737,13 @@ class FastLane:
                                + (" (2 = not ready / tooling error)" if proc.returncode == 2
                                   else "") + f"; log {run.get('log')}: "
                                + self._log_tail(run, 600).strip()[-600:])
-        if proc is None and st.get("pid") == run.get("pid") and st.get("phase") == "done":
-            # (after a restart) the runner says it finished, but no verdict of ours
+        if proc is None and st.get("pid") == run.get("pid") and st.get("phase") == "done" \
+                and not pid_alive(run.get("pid")):
+            # (after a restart) the runner says it finished, but no verdict of ours. Asked
+            # once it has ended: status.json says done before the runner prints its last line.
+            v = self._verdict(P, tid, run)
+            if v is not None:
+                return self._consume(P, t, spec, head, generic, run, v)
             return self._error(P, t, head, generic,
                                f"the studio gate finished (status.json) without a verdict for "
                                f"{run['head'][:12]}; log {run.get('log')}")
@@ -756,6 +847,7 @@ class FastLane:
         consumed = dict(fl.get("consumed") or {})
         first = vkey not in consumed
         if first:
+            GR.record(self.store, P.id, tid, v)
             # keep our own copy: a later runner call (the session's) rewrites the workspace
             # verdict for this head with another run id, and a carried run whose verdict
             # vanished was polled as still running and timed out (UI-D1, 11:00)
@@ -783,19 +875,50 @@ class FastLane:
                                      if str(c.get("result") or "").upper() not in ("PASS", "SKIP"))})
         rows = self._gate_rows(P, tid, run, v, head)
         if res == "ERROR":
+            # v0.181.299: the runner's own error goes along (a failed Studio push says why)
+            err = str(v.get("error") or "").strip()
+            from .studio_calls import foreign_uncommitted, own_files_stop, owner_uncommitted
+            foreign = foreign_uncommitted(P, tid, err)
+            if foreign:
+                err = owner_uncommitted(foreign)          # not the session's: the owner's
+            own = err + " " + " ".join(failed_check_lines(v)[:6])
+            # (a list cut short in the check rows must not hide the owner's paths found above)
+            if not foreign and own_files_stop(P, tid, own) and t.get("session_id"):
+                # v0.181.336: the sprint's own files keep the gate from running (a broken
+                # tests/place_instances.json, model files under test): the session fixes them,
+                # no Lead case. The same head back again takes the ordinary repair path.
+                vid = self.store.save_verification(P.id, tid, head, "verify", generic + rows)
+                self.store.event(P.id, tid, "fast_lane_own_files", detail={"error": err[:500]})
+                return self._continue(
+                    P, t, spec, head, vid, f"fast-lane:own:{head}",
+                    f"Studio gate did not run at {head[:12]}: the sprint's own files",
+                    [err[:1200]] if err else failed_check_lines(v)[:6],
+                    "the studio gate could not run over this sprint's files")
             return self._error(P, t, head, generic + rows,
                                "the studio gate reported ERROR (tooling / not ready): "
-                               + "; ".join(failed_check_lines(v)[:4]))
+                               + "; ".join(tooling_reasons(v, 4, err) + (
+                                   [err[:700]] if err and not any(w in err for w in STOP_WORDS)
+                                   else [])))
+        from . import progress_limits as PL
+        new = PL.note_gate(self.c, P, tid, v.get("head") or head, v) if first else []
         if res != PASS and rojo_stale_only(v):
             # W1.8: Studio's loaded sources differ from HEAD while nothing else failed:
             # Rojo / the plugin is stale, not the code. Tooling: auto-heal restarts Rojo
-            # through the client and re-runs the gate; no red gate, no session prompt
+            # through the client and re-runs the gate; no red gate, no session prompt.
+            # v0.181.299: without Rojo the words name the push (auto-heal's repush: the
+            # re-run gate pushes again) or the implementer's copy (auto-heal restarts the
+            # session, which copies HEAD again), never a Rojo restart
+            from foundry_automation.studio_sync import mode_of
+            what = {"rojo": "Rojo stale",
+                    "mcp_push": "Studio push stale (studio_sync = mcp_push)",
+                    "manual": "Studio copy stale (studio_sync = manual: the implementer copies "
+                              "HEAD into Studio again)"}[mode_of(P.profile)]
             return self._error(P, t, head, generic + rows,
-                               "Rojo stale: Studio's loaded sources differ from HEAD "
+                               f"{what}: Studio's loaded sources differ from HEAD "
                                "(host.live_hash) while every other check passed: "
                                + "; ".join(failed_check_lines(v)[:3]))
         if res != PASS:
-            return self._red(P, t, spec, head, generic + rows, v, vkey, first)
+            return self._red(P, t, spec, head, generic + rows, v, vkey, first, new)
         # PASS: the runner's own outputs are committed by the coordinator (B1), then this
         # verdict is re-read at the new head next tick (a coordinator commit carries it)
         sha, cerr = self._commit_runner_files(P, t, v, spec, run)
@@ -856,7 +979,7 @@ class FastLane:
         return rows + [vision]
 
     def _red(self, P, t: dict, spec, head: str, results: list, v: dict, vkey: str,
-             first: bool) -> Optional[list]:
+             first: bool, new=()) -> Optional[list]:
         tid = t["task_id"]
         s = settings(P)
         fl = self._fl(P, tid)
@@ -868,7 +991,10 @@ class FastLane:
             return self._fallback(P, t, vid, ["fast lane: the studio gate is still red at "
                                               f"{v.get('head', '')[:12]} after the same "
                                               "findings were sent"] + lines)
+        from . import progress_limits as PL
         n = int(fl.get("red_gates") or 0) + 1
+        if new:
+            n = 1                        # a red row passes now: the red gates are counted from here
         fl["red_gates"] = n
         if v.get("timeout"):
             fl.pop("run", None)          # a timed-out run is never re-read: the next gate is fresh
@@ -877,14 +1003,18 @@ class FastLane:
         self._save(P, tid, fl)
         mx = int(s["max_red_gates_before_handoff"])
         self.store.event(P.id, tid, "fast_lane_red_gate", detail={
-            "n": n, "head": v.get("head"), "failed": lines[:10], "timeout": bool(v.get("timeout")),
+            "n": n, "head": v.get("head"), "failed": lines[:10],
+            "timeout": bool(v.get("timeout")),
             "duration_s": _since((fl.get("run") or {}).get("wall"))})
         if n >= 2 * mx:
             self.c.store.release(P.id, tid)
-            self.c._stop(P, t, S.BLOCKED, {
+            if PL.on(self.c, P):         # the owner's question and the session after it get them
+                self.store.merge_data(P.id, tid, findings=[str(x)[:600] for x in lines][:60])
+            self.c._limit_stop(P, self.store.task(P.id, tid) or t, S.BLOCKED, {
                 "verification_id": vid,
                 "blocker": f"fast lane: {n} red studio gates (limit {2 * mx}); last: "
-                           + "; ".join(lines[:4])}, cls="fast_lane_red_gates",
+                           + "; ".join(lines[:4])}, "fast_lane_red_gates",
+                f"its Studio gate was red {n} times and no red row passes now",
                 verification_id=vid, head_sha=head)
             return None
         reason = f"the studio gate is red ({n} red gate(s) on this sprint)"
@@ -905,7 +1035,8 @@ class FastLane:
                                  detail={"reason": why[:300], "red_gates": n})
         return self._continue(P, t, spec, head, vid, f"fast-lane:red:{vkey}",
                               f"Studio gate FAIL at {str(v.get('head') or '')[:12]} "
-                              f"(red gate {n})", lines, reason, extra=handoff)
+                              f"(red gate {n})", lines, reason,
+                              extra=handoff + PL.other_way(self.c, P, tid))
 
     def _error(self, P, t: dict, head: str, results: list, why: str) -> None:
         tid = t["task_id"]
@@ -933,12 +1064,24 @@ class FastLane:
             # this exact prompt already went to this session and it came back
             # unchanged: no loop, the ordinary repair path takes over
             return self._fallback(P, t, vid, lines, review_id)
+        from . import progress_limits as PL
+        if PL.on(self.c, P) and self._over(P, t):
+            return self._fallback(P, t, vid, lines, review_id)
         fl = self._fl(P, tid)
         fl["pending"] = {"key": key, "head": head, "vid": vid, "title": title,
-                         "lines": list(lines)[:30], "reason": reason, "extra": extra,
+                         "lines": list(lines)[:None if pictures.on(P) else 30], "reason": reason,
+                         "extra": extra,
                          "review_id": review_id}
         self._save(P, tid, fl)
         return self._send(P, self.store.task(P.id, tid), spec, head, fl["pending"])
+
+    def _over(self, P, t: dict) -> bool:
+        """A session that is continued is a new start for the limits: the ceiling and the minutes
+        hold here too. Then the sprint goes the ordinary way back with its findings, and the start
+        of its next session asks the owner."""
+        from . import progress_limits as PL
+        cur = self.store.task(P.id, t["task_id"]) or t
+        return bool(PL.over_ceiling(self.c, P, cur) or self.c._minutes_over(P, cur)[2])
 
     def _send(self, P, t: dict, spec, head: str, pend: dict, resumed: bool = False):
         tid = t["task_id"]
@@ -1026,12 +1169,11 @@ class FastLane:
                 return [], {}, f"cannot read capture {rel}: {e}"
             if not blob or len(blob) > 8_000_000:
                 return [], {}, f"capture {rel} is empty or over the 8 MB review limit"
-            mime = "image/png" if blob.startswith(b"\x89PNG\r\n\x1a\n") else \
-                "image/jpeg" if blob.startswith(b"\xff\xd8\xff") else ""
-            if not mime:
-                return [], {}, f"capture {rel} is not a readable PNG/JPEG frame"
-            frames.append((rel, mime, blob))
             arts[rel] = hashlib.sha256(blob).hexdigest()
+            mime = evidence_images.readable(blob)
+            if not mime:
+                return [], {}, f"capture {rel} is not a readable PNG, JPEG or WebP frame"
+            frames.append((rel, mime, blob))       # the file: only what is sent is unpacked (as_sent)
         return frames, arts, ""
 
     def _vision(self, P, t: dict, spec, head: str, run: dict, v: dict,
@@ -1049,6 +1191,9 @@ class FastLane:
         if P.foundry is None:
             self.c._note(P, t, "fast-lane vision approval needs Foundry ([foundry] url)")
             return None
+        if model_calls.of(self.c).started((P.id, tid, VISION_CALLS)) and \
+                not self._vision_answers(P, t):
+            return None                          # the calls are still out: nothing to read yet
         frames, arts, problem = self._frames(P, caps)
         if problem:
             return self._error(P, t, head, results, f"vision approval: {problem}")
@@ -1070,6 +1215,12 @@ class FastLane:
             self.c._note(P, t, "fast-lane vision route is not verified vision-capable for every "
                                "possible model")
             return None
+        no = pictures.refused(self.c, P, tid, arts)
+        if no:                                   # the owner's no stands: no look is paid for it
+            return self._vision_verdict(P, t, spec, head, run, results, arts, persona,
+                                        f"refused:{head}", 1, len(no), [
+                                            {"verdict": "changes_required", "findings": no,
+                                             "served_model": "the owner's no"}])
         fl = self._fl(P, tid)
         # once the look was accepted (approved, or accepted with notes after the CHANGES
         # rounds), a later revision is reviewed only where its frames' bytes changed: UI-D1
@@ -1124,21 +1275,38 @@ class FastLane:
             if pending and _pass == 0:
                 if self.c._held(P, t, "vision review"):
                     return None
-                self._vision_calls(P, t, spec, head, run, v, persona, routes, pending, tries,
-                                   results_b, len(batches), total, arts)
+                try:
+                    if not self._vision_calls(P, t, spec, head, run, v, persona, routes, pending,
+                                              tries, results_b, len(batches), total, arts):
+                        return None
+                except evidence_images.Unreadable as e:
+                    return self._error(P, t, head, results, f"vision approval: capture {e}")
                 continue
             break
         if pending or waiting:
             return None
+        return self._vision_verdict(P, t, spec, head, run, results, arts, persona, fp, tries,
+                                    total, results_b)
+
+    def _vision_verdict(self, P, t: dict, spec, head: str, run: dict, results: list, arts: dict,
+                        persona: str, fp: str, tries: int, total: int,
+                        results_b: list) -> Optional[VerificationResult]:
+        """What every batch of a look said, as one answer: approved, a fix round, or accepted
+        with notes."""
+        tid = t["task_id"]
         served_all = {r.get("served_model") or "unknown" for r in results_b}
         verdicts = [r.get("verdict") for r in results_b]
         findings, unsure = [], []
+        ends = pictures.ends(self.c, P, tid, arts)
         for bi, r in enumerate(results_b):
             pre = f"[batch {bi + 1}/{len(results_b)}] " if len(results_b) > 1 else ""
             if r.get("verdict") == "changes_required":
                 findings += [pre + str(f) for f in (r.get("findings") or [])]
             elif r.get("verdict") != "approve":
+                if ends:                     # what the batch's other parts did find
+                    findings += [pre + str(f) for f in r.get("found") or []]
                 unsure.append(pre + "; ".join(str(f) for f in (r.get("findings") or [])[:2]))
+        said, findings = findings, pictures.keep(self.c, P, tid, findings, fp, arts)
         served = ",".join(sorted(served_all)) or "unknown"
         actor = f"model:{persona}/{served}"
         if unsure and tries < 1:
@@ -1152,7 +1320,7 @@ class FastLane:
             self.c._note(P, t, f"fast-lane vision review: {len(unsure)} batch(es) inconclusive; "
                                f"one structured retry")
             return None
-        if all(x == "approve" for x in verdicts):
+        if not unsure and all(x == "approve" for x in verdicts):
             self.store.add_approval(P.id, tid, "visual", head, arts, actor,
                                     f"fast-lane vision approval at gate {run['head'][:12]}; "
                                     f"policy visual_model v1")
@@ -1163,10 +1331,11 @@ class FastLane:
                                       f"APPROVED by {actor} ({total} frame(s))", head)
         unsure_notes = [f"inconclusive after one structured retry (accepted with notes): {u}"[:400]
                         for u in unsure]
+        data = (self.store.task(P.id, tid) or {}).get("data") or {}
         if findings:
             fl = self._fl(P, tid)
-            rounds = int(fl.get("vision_rounds") or 0)
-            mx = int(settings(P)["max_vision_rounds"])
+            rounds = pictures.rounds_done(data) if ends else int(fl.get("vision_rounds") or 0)
+            mx = pictures.ROUNDS if ends else int(settings(P)["max_vision_rounds"])
             if rounds < mx:
                 # B4: a code review running alongside joins this fix round (one round, one
                 # warm session); wait for it rather than send two rounds
@@ -1175,22 +1344,31 @@ class FastLane:
                     self.c._note(P, t, "vision asks for changes; waiting for the code review in "
                                        "flight to send one merged fix round")
                     return None
+                pictures.sent_back(self.c, P, tid, head, findings, fp, arts)
                 fl = self._fl(P, tid)
-                fl["vision_rounds"] = rounds + 1
+                fl["vision_rounds"] = int(fl.get("vision_rounds") or 0) + 1
                 self._save(P, tid, fl)
                 vid = self.store.save_verification(P.id, tid, head, "verify", results + [
                     VerificationResult("fast_lane.vision", FAIL, True, "",
                                        "CHANGES: " + " | ".join(findings[:6]), head)])
-                return self._vision_changes(P, t, spec, head, vid, fp, rounds + 1, mx,
-                                            findings[:60] + unsure_notes, merged)
+                # what nobody could judge is no work: the next look looks at it again
+                return self._vision_changes(P, t, spec, head, vid, fp, rounds + 1, mx, findings
+                                            if ends else findings[:60] + unsure_notes, merged)
+        # what is left after the last fix round, and what could not be judged after one
+        left = findings + [x for r in results_b if r.get("verdict") not in ("approve", "changes_required")
+                           for x in pictures.unjudged(r.get("unjudged") or sorted(arts), r.get("findings") or [])]
+        if ends and left and not pictures.to_owner(self.c, P, t, head, arts, left,
+                                                   str(getattr(spec, "title", "") or "")):
+            return None                      # the router did not take them: again next tick
         # accept with notes: CHANGES after the fix rounds, or batches still inconclusive after
         # the one structured retry (never a stop: the operator decided 2026-10-21)
         fl = self._fl(P, tid)
         rounds = int(fl.get("vision_rounds") or 0)
-        notes = (findings[:30] + unsure_notes)[:40]
+        notes = ((findings if findings or unsure else said)[:30] + unsure_notes)[:40]
         fl["vision_notes"] = (list(fl.get("vision_notes") or []) + notes)[-60:]
         self._save(P, tid, fl)
         why = (f"after {rounds} CHANGES round(s)" if findings else
+               "(nothing left of the agreed list)" if not unsure else
                f"{len(unsure)} batch(es) inconclusive after one structured retry")
         self.store.add_approval(P.id, tid, "visual", head, arts,
                                 f"coordinator:fast_lane ({actor})",
@@ -1215,7 +1393,8 @@ class FastLane:
             lines = [f"vision: {x}" for x in lines] + review["lines"]
             title += f" + code review {review['review_id']}: CHANGES_REQUIRED"
             key += f":review:{review['review_id']}"
-        return self._continue(P, t, spec, head, vid, key, title, lines[:60],
+        return self._continue(P, t, spec, head, vid, key, title,
+                              lines if pictures.on(P) else lines[:60],
                               "the vision reviewer" + (" and the code reviewer" if review else "")
                               + " asked for changes")
 
@@ -1236,7 +1415,7 @@ class FastLane:
                                               or ["the reviewer asked for changes"])]
         self.store.event(P.id, tid, "fast_lane_merged_fix_round", detail={
             "head": head, "review_id": rev["review_id"], "review_findings": lines[:10]})
-        return {"review_id": rev["review_id"], "lines": lines[:30]}
+        return {"review_id": rev["review_id"], "lines": lines[:None if pictures.on(P) else 30]}
 
     def review_changes(self, P, t: dict, rev: dict, findings: list) -> bool:
         """B4: a code review's CHANGES_REQUIRED goes back into the same warm session
@@ -1338,7 +1517,7 @@ class FastLane:
                         earlier == tries or r0.get("verdict") in ("approve", "changes_required")):
                     reused = r0
             if reused is not None:
-                results_b.append(reused)
+                results_b.append({"unjudged": [rel for rel, _m, _b in batch], **reused})
                 newly += [arts[r] for r in VA.clean_frames(
                     reused.get("verdict"), reused.get("findings") or [],
                     [rel for rel, _m, _b in batch])]
@@ -1381,10 +1560,19 @@ class FastLane:
                                     for f in (r.get("findings") or [])],
                        "served_model": ",".join(sorted({r.get("served_model") or "unknown"
                                                         for r in parts_r}))}
+                if pictures.on(P):
+                    res.update(unjudged=[f[0] for ch, r in zip(chunks, parts_r) if r.get("verdict") not in (
+                                   "approve", "changes_required") for f in ch],
+                               found=[f for r in parts_r if r.get("verdict") == "changes_required"
+                                      for f in r.get("findings") or []])
+                    if res["found"]:         # the words of the parts nobody could judge only
+                        res["findings"] = [f for r in parts_r if r.get("verdict") not in (
+                            "approve", "changes_required") for f in r.get("findings") or []] \
+                            or res["findings"]
                 if self.store.op_begin(key, P.id, tid, "visual_approval") is None or \
                         (self.store.op(key) or {}).get("status") != "done":
                     self.store.op_update(key, "done", res)
-            results_b.append(res)
+            results_b.append({"unjudged": [rel for rel, _m, _b in batch], **res})
             newly += [arts[r] for r in VA.clean_frames(res.get("verdict"), res.get("findings")
                                                        or [], [rel for rel, _m, _b in batch])]
         if newly:
@@ -1397,14 +1585,16 @@ class FastLane:
         return results_b, pending, waiting
 
     def _vision_calls(self, P, t, spec, head, run, v, persona, routes, pending: list,
-                      tries: int, results_b: list, n_batches: int, total: int, arts: dict) -> None:
-        """Up to [fast_lane] vision_parallel calls at once (B3). Bookkeeping (journal,
-        sessions, events, memory) stays on this thread; only the HTTP calls run in the
-        pool. Each finished batch's clean frames are remembered right away."""
+                      tries: int, results_b: list, n_batches: int, total: int, arts: dict) -> bool:
+        """Up to [fast_lane] vision_parallel calls at once (B3), beside the tick (model_calls);
+        False while they are out. Bookkeeping (journal, sessions, events, memory) stays on this
+        thread; only the HTTP calls run in the pool. Each finished batch's clean frames are
+        remembered right away."""
         from concurrent.futures import ThreadPoolExecutor
         tid = t["task_id"]
         par = max(1, int(settings(P).get("vision_parallel") or 1))
-        units = pending[:par]
+        # (before anything is written down about a call)
+        units = [{**u, "sent": evidence_images.as_sent(u["chunk"])} for u in pending[:par]]
         prev = self._fl(P, tid).get("live") or {}
         so_far = [str(f) for r in results_b if r.get("verdict") != "approve"
                   for f in (r.get("findings") or [])]
@@ -1428,7 +1618,7 @@ class FastLane:
                                                  (u["bi"] + 1, n_batches), tries)
             jobs.append((u, sid, messages))
         if not jobs:
-            return
+            return True
         schema = None
         if tries > 0:
             from . import visual_approval as VA
@@ -1441,13 +1631,29 @@ class FastLane:
                                       **({"schema": schema} if schema else {})), None
             except (FoundryDenied, FoundryError) as e:
                 return None, e
-        if len(jobs) == 1:
-            outs = [call(jobs[0])]
-        else:
-            with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-                outs = list(pool.map(call, jobs))
-        for (u, sid, _m), (ans, err) in zip(jobs, outs):
+
+        def ask():
+            if len(jobs) == 1:
+                outs = [call(jobs[0])]
+            else:
+                with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+                    outs = list(pool.map(call, jobs))
+            return head, persona, routes, [(u, sid, ans, err) for (u, sid, _m), (ans, err)
+                                           in zip(jobs, outs)]
+        return self._vision_answers(P, t, ask)
+
+    def _vision_answers(self, P, t, ask=None) -> bool:
+        """Record what the vision calls answered (made for the revision they name); False
+        while they are out."""
+        calls, key = model_calls.of(self.c), (P.id, t["task_id"], VISION_CALLS)
+        try:
+            head, persona, routes, answers = calls.get(key, ask)
+        except model_calls.Pending:
+            return False
+        for u, sid, ans, err in answers:
             self._vision_result(P, t, head, u, sid, persona, routes, ans, err)
+        calls.done(key)
+        return True
 
     def _vision_request(self, P, t, spec, head, run, v, u: dict, persona: str,
                         batch_label: tuple, tries: int) -> tuple[str, list]:
@@ -1455,7 +1661,7 @@ class FastLane:
         from . import visual_approval as VA
         tid = t["task_id"]
         key = u["key"]
-        frames, arts = u["chunk"], u["arts"]
+        frames, arts = u["sent"], u["arts"]
         sid = f"fast-lane-vision-{key.rsplit(':', 2)[-2][:16]}-{key.rsplit(':', 1)[-1]}"
         if not self.store.session(sid):
             self.store.add_session(sid, P.id, tid, t["run_id"], "visual_reviewer",
@@ -1476,9 +1682,12 @@ class FastLane:
             'JSON with keys "verdict" (approve, changes_required or uncertain), "frames" (one '
             "object per image with path, sha256, image_seen, subject_present, validity, "
             'observation and findings), and "limitations". ' + VA.FRAME_FIELDS + " Approve only "
-            f"if every frame is valid, actually seen and meets the rubric.\n\n{RUBRIC}\n\n"
+            f"if every frame is valid, actually seen and meets the rubric.\n\n{RUBRIC}\n"
+            f"{pictures.look_note(self.c, P, tid)}\n"
             f"Sprint:\n{spec.spec[:8000]}")}]
+        room = VA.BATCH_BYTES - sum(len(b) for _, _, b in frames)
         for rel, mime, blob in frames:
+            room -= pictures.add_earlier(self.c, P, tid, rel, arts[rel], parts, room)
             c = by_path.get(rel) or {}
             layout = [str(x) for x in (c.get("layout_lines") or [])][:8]
             parts.append({"type": "text", "text": (
@@ -1501,6 +1710,10 @@ class FastLane:
         key = u["key"]
         if err is not None:
             if isinstance(err, FoundryDenied):
+                if err.code == "usage_hold":         # v0.181.403: this wait costs no minutes
+                    waited = float((t["data"] or {}).get("usage_held_s") or 0)
+                    self.store.merge_data(P.id, tid, usage_held_s=waited + max(
+                        60, int(err.retry_after or 300)))
                 self.store.op_update(key, "deferred", {"retry_at": self.clock() + max(
                     60, int(err.retry_after or 300)), "reason": str(err)[:300]})
                 self.c._note(P, t, f"fast-lane vision approval deferred: {err}"[:500])
@@ -1516,10 +1729,11 @@ class FastLane:
             verdict, findings = "uncertain", ["actual serving model was not verified as "
                                               "vision-capable"]
         res = {"session_id": sid, "verdict": verdict, "served_model": served,
-               "findings": findings[:30],
+               "findings": findings[:VA.FINDINGS_KEPT if pictures.on(P) else 30],
                "response_sha256": hashlib.sha256(str(raw).encode()).hexdigest()}
         self.store.op_update(key, "done", res)
         self.store.update_session(sid, status="ended", outcome=verdict, ended_ts=self.clock())
         self.store.event(P.id, tid, "model_visual_review", session_id=sid, detail={
             "verdict": verdict, "persona": persona, "served_model": served, "revision": head,
-            "fast_lane": True, "artifacts": u["arts"], "findings": findings[:10]})
+            "fast_lane": True, "artifacts": u["arts"], "findings": findings[:10],
+            "frames": picture_labels.frames_of(verdict, findings, [f[0] for f in u["chunk"]])})

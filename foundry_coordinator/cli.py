@@ -67,17 +67,21 @@ CLI: run them from the deploy checkout, or pass --force.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
 import threading
 import time
 
+import foundry_platform as _plat
+from foundry_platform import keys as KEYS
+
 from . import states as S
 from .adapters import build_project
 from .engine import Coordinator
-from .profile import ProfileError, find_profiles
-from .store import Store
+from .profile import ProfileError
+from .store import OwnerLost, Store
 
 
 # Single-model aliases from Foundry's animaluprising-kilo profile v1 (same list
@@ -104,8 +108,9 @@ class _ProcessFiles:
 
     STALE_S = 600
 
-    def __init__(self, state_dir: str, coordinator):
+    def __init__(self, state_dir: str, coordinator, owner: str = ""):
         from . import supervisor as SV
+        self.owner = owner                   # this process's id in the store's owner record
         self.SV = SV
         self.c = coordinator
         self.pid_path = os.path.join(state_dir, SV.PID_FILE)
@@ -179,13 +184,24 @@ class _ProcessFiles:
         fields["busy"] = step["label"]
         fields["busy_s"] = step["elapsed_s"]
         self._beat(fields)
+        if self.owner:
+            # v0.181.372: the owner record too. It was written once per tick only, so during a
+            # long step a second coordinator could take the store
+            try:
+                self.c.store.heartbeat(self.owner, wait_s=1)
+            except Exception:                                    # noqa: BLE001
+                pass
         return True
 
     def _write(self, path: str, text: str) -> None:
         tmp = f"{path}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
-        os.replace(tmp, path)
+        rr = getattr(self.SV, "replace_retry", None)   # v0.181.335: a reader holds the file
+        if callable(rr):
+            rr(tmp, path, wait_s=0.5)
+        else:
+            os.replace(tmp, path)
 
     def _request_live(self, req: dict) -> bool:
         """A JSON stop request {upgrade_id, supervisor_pid, pid, ts}: its
@@ -211,8 +227,7 @@ class _ProcessFiles:
                 os.remove(self.stop_path)
                 self.ignored.append("stale")
                 return
-            with open(self.stop_path, encoding="utf-8") as f:
-                raw = f.read(4096)
+            raw = _plat.read_shared(self.stop_path, limit=4096)   # v0.181.356: shared read
             try:
                 req = json.loads(raw)
             except ValueError:
@@ -250,8 +265,7 @@ class _ProcessFiles:
         if not os.path.exists(self.stop_path):
             return False
         try:
-            with open(self.stop_path, encoding="utf-8") as f:
-                raw = f.read(4096).strip()
+            raw = _plat.read_shared(self.stop_path, limit=4096).strip()   # v0.181.356
         except OSError:
             return False
         req = None
@@ -316,7 +330,7 @@ class _ProcessFiles:
         bg = getattr(self.c, "bg_checks", None)
         if bg is not None:
             try:
-                checks = [f"{j['label']} {j['seconds']} s" for j in bg.running()]
+                checks = [f"{j['label']} {j['seconds']} s" for j in bg.running() + bg.left()]
             except Exception:                                     # noqa: BLE001
                 checks = []
         try:
@@ -378,13 +392,29 @@ _WRITING = {("unblock", None), ("extend-time", None), ("approve", None), ("rejec
             ("tracks", "plan"), ("tracks", "unplan"),
             ("tracks", "set-max-agents"), ("frontier", "request"), ("frontier", "return"),
             ("prep", "add"), ("prep", "remove"), ("prep", "move"), ("prep", "run-now"),
-            ("orders", "add"), ("orders", "cancel")}
+            ("orders", "add"), ("orders", "cancel"),
+            ("kit", "upgrade"),                # v0.181.334: --queue adds a Repo change
+            ("tick", None), ("tracks", "set-slot"), ("tracks", "set-needs"),
+            ("tracks", "bring-home"), ("tracks", "propose"),
+            ("config-pull", None), ("studio-calls", "run"),
+            ("memory", "init"), ("memory", "import-state"), ("memory", "add"),
+            ("memory", "reindex"), ("playbook", "init"), ("playbook", "add"),
+            ("playbook", "reindex"),
+            *(("slot-keep", k) for k in ("push", "save-dirty", "sparse", "repack", "foundry",
+                                         "image", "lane-keys", "upgrade", "clean"))}
+# (a new command is entered here, or in the list of reading ones in the tests)
 
 
 def _slot_keep_cmd(c, a) -> int:
-    """slot-keep PROJECT status | push | save-dirty | sparse | repack [--slot ID] [--yes]:
-    the slot upkeep of slotkeep.py by hand. `sparse` and `repack` change files on the slot
-    and need --yes; `sparse` saves each checkout's dirty files to the workstation first."""
+    """slot-keep PROJECT status | push | save-dirty | sparse | repack | foundry | image
+    | lane-keys | upgrade | clean [--slot ID] [--yes] [--version X.Y.Z]: the slot upkeep of slotkeep.py by hand. `sparse`,
+    `repack` and `image` change files on the slot and need --yes; `sparse` saves each
+    checkout's dirty files to the workstation first. `foundry` and `image` (v0.181.300) run only
+    on an idle slot: the deployed Foundry now, or the slot image of a release
+    (`ssh <slot> foundry-slot update`, which switches the container only while idle).
+    `upgrade` (v0.181.355): a remote Windows slot's `foundry-slot upgrade` now, whatever
+    slot_auto_upgrade says (the idle checks still apply); prints the slot's answer.
+    `clean` (v0.181.378): the clean-up of slot_clean.py on one idle slot now; needs --slot and --yes."""
     from . import slotkeep as K
     from . import slots as SL
     P = c.projects.get(a.project)
@@ -397,8 +427,14 @@ def _slot_keep_cmd(c, a) -> int:
     if missing or not ids:
         print(f"no enabled slot {', '.join(missing) or '(none configured)'}")
         return 2
-    if a.kcmd in ("sparse", "repack") and not getattr(a, "yes", False):
-        print(f"{a.kcmd} changes files on {', '.join(ids)}; add --yes to run it")
+    if a.kcmd in ("sparse", "repack", "image") and not getattr(a, "yes", False):
+        print(f"{a.kcmd} changes files on {', '.join(ids)}; add --yes to run it"
+              + (" (it builds the slot image and switches the container when the slot is idle: "
+                 "Studio restarts)" if a.kcmd == "image" else ""))
+        return 2
+    if a.kcmd == "clean" and not (getattr(a, "slot", "") and getattr(a, "yes", False)):
+        print("clean saves a slot's own files and commits here, then removes finished branches, old evidence, scratch "
+              "files and old history on it: name the slot with --slot and add --yes")
         return 2
     rc = 0
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -412,12 +448,20 @@ def _slot_keep_cmd(c, a) -> int:
                     row.update(disk_pct=d["pct"], free_gb=d.get("free_gb"))
                 if f.get("version") or f.get("head"):
                     row["foundry"] = f.get("version") or f.get("head")
+                for k in ("image", "image_pending"):
+                    if k in f:
+                        row[k] = f[k]
+                if slot.get("os") == "windows" and K._remote(slot):
+                    row.update(K.lanes_view(slot))      # v0.181.351: its lanes account's check
+                unsynced = SL.sync_refusal(slot, P.profile)     # v0.181.354 (D64)
+                if unsynced:
+                    row["sync_refused"] = unsynced
                 print(f"{sid}: {K.words(row) or 'no reading'}"
                       + (f" ({d.get('free_gb')} GB free)" if d.get("pct") is not None else "")
                       + "".join(f"; {k} not read: {v['error']}" for k, v in
                                 (("disk", d), ("Foundry", f)) if v.get("error")))
             elif a.kcmd == "push":
-                got = K.keep_fresh(slot, P.profile.workspace, P.profile.branch)
+                got = K.keep_fresh(slot, P.profile.workspace, P.profile.branch, K.history_from(c, P))
                 print(f"{sid}: " + (f"{P.profile.branch} {got['head'][:12]} pushed in "
                                     f"{got['seconds']} s" if got["ok"] and got["head"] else
                                     got["detail"] or "nothing to push"))
@@ -436,8 +480,102 @@ def _slot_keep_cmd(c, a) -> int:
                           + f"; list {got['list']}")
                     if a.kcmd == "sparse":
                         print(f"{sid}: {co}: sparse without docs/evidence, now {K.sparse(slot, co)}")
+            elif a.kcmd == "clean":
+                from . import slot_clean
+                rc = rc or slot_clean.by_hand(c, P, sid, slot)
             elif a.kcmd == "repack":
                 print(f"{sid}: bare copy repacked, now {K.repack(slot)}")
+            elif a.kcmd == "lane-keys":
+                # v0.181.354 (D62): what the upkeep does hourly, now: the lanes' model keys
+                # written again on an idle remote Windows slot (foundry-slot lane-keys, as its
+                # admin); account-setup's warnings in the reseed record follow its answer
+                if slot.get("os") != "windows" or not K._remote(slot):
+                    print(f"{sid}: lane-keys: only a remote Windows slot has them")
+                    rc = rc or 2
+                    continue
+                why = SL.lanes_refusal(slot)
+                if why or slot.get("lanes") is not True:
+                    print(f"{sid}: lane-keys: not run: " + (why or "its lanes are off (Lanes: on "
+                                                            "on Access → Machines first)"))
+                    rc = rc or 2
+                    continue
+                if not K.idle(c, P, sid):
+                    print(f"{sid}: busy (a track or a lock holds it): lane-keys not run; try "
+                          "again when it is idle")
+                    rc = rc or 1
+                    continue
+                res = K.run_lane_keys(slot)
+                K._lane_keys_collect(c, P, sid, res)
+                print(f"{sid}: " + ("lane keys written again" if res["done"] else
+                                    f"lane-keys failed (rc {res['rc']}: {res['tail'] or '?'})")
+                      + "".join(f"\n{sid}: warning: {w}" for w in res["warnings"]))
+                rc = rc or (0 if res["done"] else 1)
+            elif a.kcmd == "upgrade":
+                # v0.181.355 (slot upgrade): what the upkeep does with slot_auto_upgrade on,
+                # now: the slot's installer -Repair started as a task on it (foundry-slot
+                # upgrade, as its admin); its status shows the result
+                why = K.upgrade_refusal(c, P, sid, slot, manual=True)
+                if why:
+                    print(f"{sid}: upgrade: not run: {why}")
+                    rc = rc or (2 if slot.get("os") != "windows" or not K._remote(slot) else 1)
+                    continue
+                res = K.run_upgrade(slot)
+                clock = getattr(c, "clock", None)
+                K._upgrade_collect(c, P, sid, res, float(clock() if callable(clock)
+                                                         else time.time()),
+                                   K.WINDOWS_SCRIPTS_RELEASE, manual=True)
+                print(f"{sid}: {res.get('line') or 'no answer'}"
+                      + ("" if res["state"] in ("started", "running") else
+                         f" (rc {res['rc']})"))
+                if res["state"] == "started":
+                    print(f"{sid}: the slot runs install\\slot.ps1 -Repair as a task now; the "
+                          "upkeep reads its result (the board and Fleet show it; its log: "
+                          f"{K.UPGRADE_LOG})")
+                rc = rc or (0 if res["state"] in ("started", "running") else
+                            3 if res["state"] == "busy" else 1)
+            elif a.kcmd in ("image", "foundry"):
+                # v0.181.300: only while the coordinator itself holds nothing on the slot; the
+                # slot host checks again (gate marker, lease, processes) before it changes a thing
+                # v0.181.343 (D49 W1): a Windows slot's Foundry checkout is pushed the same way
+                if slot.get("os") == "windows" and a.kcmd == "image":
+                    # v0.181.349 (D49 W4): no remote winget over ssh; the owner reruns the installer
+                    print(f"{sid}: image: a Windows slot has no image: its tools' pins move when "
+                          "install\\slot.ps1 runs again on it (as its administrator)")
+                    rc = rc or 2
+                    continue
+                if not K._remote(slot):
+                    print(f"{sid}: {a.kcmd}: only a remote Linux slot (setup-host.sh) has one")
+                    rc = rc or 2
+                    continue
+                if a.kcmd != "foundry" and SL.limited(slot):
+                    print(f"{sid}: a new image is an admin's to start (Fleet, or their workstation)")
+                    rc = rc or 2
+                    continue
+                if not K.idle(c, P, sid):
+                    print(f"{sid}: busy (a track or a lock holds it): {a.kcmd} not run; "
+                          "try again when it is idle")
+                    rc = rc or 1
+                    continue
+                if a.kcmd == "foundry":
+                    ok, detail = SL.push_foundry(slot, guard=True)
+                    print(f"{sid}: " + (detail if ok else f"not updated: {detail}"))
+                    rc = rc or (0 if ok else 1)
+                else:
+                    import subprocess
+                    from . import __version__ as mine
+                    ver = (getattr(a, "version", "") or mine).lstrip("vV")
+                    r = subprocess.run(SL.host_argv(slot, ["foundry-slot", "update", "--version", ver]
+                                                    + (["--root", SL.host_root(slot)]
+                                                       if SL.host_root(slot) else [])),
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, timeout=4 * 3600,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    out = (r.stdout or b"").decode("utf-8", "replace").strip()
+                    print(f"{sid}: " + (out[-1500:] or f"foundry-slot rc={r.returncode}"))
+                    if r.returncode == 127 or "not found" in out[-300:]:
+                        print(f"{sid}: this slot has no foundry-slot yet: run setup-host.sh "
+                              "--repair once on it (as root)")
+                    rc = rc or (0 if r.returncode in (0, 3) else 1)
         except Exception as e:                                    # noqa: BLE001
             print(f"{sid}: {a.kcmd} failed: {type(e).__name__}: {e}")
             rc = 1
@@ -494,7 +632,10 @@ def _orders_cmd(c, a) -> int:
 def _writes(a) -> bool:
     cmd = a.cmd
     sub = (getattr(a, "qcmd", None) or getattr(a, "tcmd", None) or getattr(a, "action", None)
-           or getattr(a, "pqcmd", None) or getattr(a, "ocmd", None))
+           or getattr(a, "pqcmd", None) or getattr(a, "ocmd", None)
+           or getattr(a, "kitcmd", None) or getattr(a, "mcmd", None)
+           or getattr(a, "pcmd", None) or getattr(a, "sccmd", None) or getattr(a, "kcmd", None)
+           or ("--apply" if getattr(a, "apply", False) else None))
     return (cmd, None) in _WRITING or (cmd, sub) in _WRITING
 
 
@@ -575,13 +716,20 @@ def _profile_paths(a) -> list[str]:
     return [p for p in env.split(os.pathsep) if p]
 
 
-def load_profiles(paths: list[str], state_dir: str, log=lambda m: None) -> list:
+def load_profiles(paths: list[str], state_dir: str, log=lambda m: None,
+                  refused: "list | None" = None, fell_back: "list | None" = None) -> list:
     """find_profiles plus the W2.4 startup overlay: each TOML is loaded with the
     last applied router revision (its restart-scoped keys included) on top,
-    from <state_dir>/config/<project>.json, BEFORE any object is built."""
+    from <state_dir>/config/<project>.json, BEFORE any object is built.
+
+    v0.181.372 (12/C2): each project loads on its own. A project file that does not load, or
+    that repeats an id or shares a workspace with an earlier one, is left out with a notice
+    (and named in `refused`), and the others start. An overlay that no longer validates falls
+    back to the local file, reported. Before, any of these stopped every project."""
     import tomllib
     from .config_pull import startup_overlay
-    from .profile import check_isolation, from_raw, load
+    from .profile import from_raw, isolated, load
+    refused = refused if refused is not None else []
     files = []
     for p in paths:
         if os.path.isdir(p):
@@ -589,36 +737,126 @@ def load_profiles(paths: list[str], state_dir: str, log=lambda m: None) -> list:
                       if os.path.isfile(os.path.join(p, n, "project.toml"))]
         else:
             files.append(p)
+
+    def _why(path: str, e: Exception) -> str:
+        return str(e) if isinstance(e, (ProfileError, ValueError)) else \
+            f"{path}: {type(e).__name__}: {e}"
+
+    def notice(m: str) -> None:
+        refused.append(m)
+        log(f"project not started: {m}")
+
     out = []
     for path in files:
         try:
             with open(path, "rb") as f:
                 raw = tomllib.loads(f.read().decode("utf-8"))
-            merged, cache = startup_overlay(state_dir, raw)
         except Exception:                                         # noqa: BLE001
-            out.append(load(path))                               # profile.load reports it
+            raw = None                                           # profile.load reports it
+        merged = cache = None
+        unread = ""
+        try:
+            if raw is not None:
+                merged, cache = startup_overlay(state_dir, raw)
+        except Exception as e:                                    # noqa: BLE001 (one project's)
+            unread = str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"
+        try:
+            local = load(path) if cache is None else None
+        except Exception as e:                                    # noqa: BLE001 (one project's)
+            notice(_why(path, e))
             continue
-        if cache is None:
-            out.append(load(path))
+        if local is not None:
+            if unread:
+                m = f"{unread}; started with the local project file"
+                log(f"{local.id}: {m}")
+                if fell_back is not None:
+                    fell_back.append((local.id, m))
+            out.append(local)
             continue
-        prof = from_raw(merged, path)
+        try:
+            prof = from_raw(merged, path)
+        except Exception as e:                                    # noqa: BLE001 (one project's)
+            try:
+                prof = load(path)
+            except Exception as e2:                               # noqa: BLE001 (one project's)
+                notice(_why(path, e2))
+                continue
+            m = (f"the stored router settings (revision {cache.get('rev')}) no longer load "
+                 f"({_why(path, e)}); started with the local project file")
+            log(f"{prof.id}: {m}")
+            if fell_back is not None:
+                fell_back.append((prof.id, m))
+            out.append(prof)
+            continue
         log(f"{prof.id}: startup overlay applied (router revision "
             f"{cache.get('rev')}, restart-scoped keys included)")
         out.append(prof)
-    check_isolation(out)
-    return out
+    return isolated(out, notice)
 
 
 def build(a, clients=None, foundry=None) -> Coordinator:
     sd = _state_dir(a)
+    refused: list = []
+    fell_back: list = []
     profiles = load_profiles(_profile_paths(a), sd,
-                             log=lambda m: print(time.strftime("%H:%M:%S"), m, flush=True))
-    store = Store(os.path.join(sd, "coordinator.sqlite"))
-    projects = [build_project(p, sd, client=(clients or {}).get(p.id),
-                              foundry=(foundry or {}).get(p.id)) for p in profiles]
-    return Coordinator(store, projects, sd, max_writers=int(a.max_writers) if a.max_writers else None,
-                       log=lambda m: print(time.strftime("%H:%M:%S"), m, flush=True),
-                       playbook_path=getattr(a, "playbook", None) or "")
+                             log=lambda m: print(time.strftime("%H:%M:%S"), m, flush=True),
+                             refused=refused, fell_back=fell_back)
+    # v0.181.351: the Windows slots' lanes checks the upkeep keeps in the store (slots.py reads
+    # them for every refusal, here and in a CLI command such as `tracks create --slot`)
+    from . import slots as _SL
+    store = Store(os.path.join(sd, "coordinator.sqlite")) if profiles else None
+    if store is not None:
+        _SL.bind_store(store)
+    projects = []
+    for p in profiles:
+        try:
+            projects.append(build_project(p, sd, client=(clients or {}).get(p.id),
+                                          foundry=(foundry or {}).get(p.id)))
+        except Exception as e:                                    # noqa: BLE001 (one project's)
+            m = f"{p.id}: {type(e).__name__}: {e}"
+            refused.append(m)
+            print(time.strftime("%H:%M:%S"), f"project not started: {m}", flush=True)
+    if refused and not projects:
+        raise ProfileError("no project could start: " + "; ".join(refused))
+    if store is None:
+        store = Store(os.path.join(sd, "coordinator.sqlite"))
+        _SL.bind_store(store)
+    c = Coordinator(store, projects, sd, max_writers=int(a.max_writers) if a.max_writers else None,
+                    log=lambda m: print(time.strftime("%H:%M:%S"), m, flush=True),
+                    playbook_path=getattr(a, "playbook", None) or "")
+    c.start_notes = (projects, refused, fell_back)
+    return c
+
+
+def _tell_start(c: Coordinator) -> None:
+    """What did not start as it should, as alerts (`run` only: every other command loads the
+    projects too). A project that is not loaded has no events of its own that the router takes,
+    so the first loaded one carries a word about it. Not more: its users may not be the other
+    project's, so the name and the reason stay in this machine's log and event list."""
+    projects, refused, fell_back = getattr(c, "start_notes", None) or ([], [], [])
+    for m in refused:
+        c.store.event("", "", "warning", detail={"project_not_started": m[:600]})
+    if refused and projects:
+        n = len(refused)
+        c._owner_notice(projects[0], "", "project_not_started",
+                        hashlib.sha256("\n".join(refused).encode()).hexdigest(),
+                        "another project did not start",
+                        f"{n} other project{'s' if n > 1 else ''} of this coordinator did not "
+                        "start; the others run. The coordinator's log on the workstation says "
+                        "which and why (\"project not started\"). Correct the project file, then "
+                        "restart the coordinator.")
+    by = {P.id: P for P in projects}
+    fell = dict(fell_back)
+    for P in projects:                      # good again: the next failure is told again
+        for kind, on in (("project_not_started", refused), ("settings_not_loaded", P.id in fell)):
+            key = f"owner_notice:{P.id}::{kind}"
+            if not on and c.store.meta(key):
+                c.store.set_meta(key, "")
+    for pid, m in fell_back:
+        if pid in by:
+            c._owner_notice(by[pid], "", "settings_not_loaded", m,
+                            f"{pid}: its settings from the router were not used",
+                            f"{pid}: {m[:600]}. Correct them on Automation -> Settings.")
 
 
 def _fmt_task(t: dict) -> str:
@@ -641,7 +879,7 @@ def _bridge(c: Coordinator, a):
     tel = (getattr(P0.profile, "raw", None) or {}).get("telemetry")
     key = ""
     if isinstance(tel, dict) and tel.get("key_env"):
-        key = os.environ.get(tel["key_env"], "")
+        key = KEYS.get(tel["key_env"])
     key = key or P0.profile.secret(P0.profile.foundry, "key")
     f = FoundryClient(P0.profile.foundry["url"], key=key, timeout=30)
     return TelemetryBridge(list(c.projects.values()), c.store.path, f,
@@ -982,6 +1220,9 @@ def main(argv=None, clients=None, foundry=None) -> int:
     x1.add_argument("--reason", default=""); x1.add_argument("--by", default="operator")
     x1 = xs.add_parser("merge"); x1.add_argument("project"); x1.add_argument("name")
     x1.add_argument("--by", default="operator")
+    x1.add_argument("--on-main-already", action="store_true",
+                    help="a failed or stopped track whose work you brought to main yourself: the "
+                         "sprints that wait for it go on")
     x1 = xs.add_parser("bring-home", help="a lane on a slot becomes a local track (its commits "
                                           "fetched, uncommitted files saved here)")
     x1.add_argument("project"); x1.add_argument("name"); x1.add_argument("--by", default="operator")
@@ -1080,9 +1321,21 @@ def main(argv=None, clients=None, foundry=None) -> int:
                                          "branch, save a slot's dirty files, sparse Blender "
                                          "checkouts, repack the bare copy")
     x.add_argument("project")
-    x.add_argument("kcmd", choices=["status", "push", "save-dirty", "sparse", "repack"])
+    x.add_argument("kcmd", choices=["status", "push", "save-dirty", "sparse", "repack", "foundry",
+                                    "image", "lane-keys", "upgrade", "clean"],
+                   help="foundry: send the deployed Foundry to an idle slot now; image: build the "
+                        "slot image of this release on the slot (foundry-slot update) and switch "
+                        "to it when the slot is idle; lane-keys: write the lanes' model keys "
+                        "again on an idle Windows slot (what the upkeep does hourly while "
+                        "account-setup's warnings stand); upgrade: start an idle Windows "
+                        "slot's installer -Repair on it now (what the upkeep does with "
+                        "slot_auto_upgrade on); clean: clean up one idle slot now (what the "
+                        "upkeep does with slot_cleanup on)")
     x.add_argument("--slot", default="", help="one slot (default: every enabled slot)")
-    x.add_argument("--yes", action="store_true", help="sparse / repack: really change the slot")
+    x.add_argument("--yes", action="store_true",
+                   help="sparse / repack / image / clean: really change the slot")
+    x.add_argument("--version", default="",
+                   help="image: the release to build (default: this coordinator's)")
     pqp = sub.add_parser("prep", help="pending repo changes (self-driving part 3): patches, "
                                       "branches and scripts that land on the main checkout at a "
                                       "safe point, all or nothing")
@@ -1125,22 +1378,51 @@ def main(argv=None, clients=None, foundry=None) -> int:
     x.add_argument("project"); x.add_argument("--by", default="operator")
     x = pqs.add_parser("status", help="safe point, what waits and why, the last batch")
     x.add_argument("project", nargs="?", default="")
+    from . import newgame                  # v0.181.305: seed a new Roblox game (no state)
+    newgame.add_parser(sub)
+    from . import kit_upgrade              # v0.181.334: kit upkeep (status / upgrade)
+    kit_upgrade.add_parser(sub)
     _add_force(ap)
     a = ap.parse_args(argv)
+    if a.cmd == "new-game":                # needs no coordinator: never opens the state store
+        return newgame.main(a)
+    if a.cmd == "kit" and not getattr(a, "queue", ""):
+        return kit_upgrade.run(a)          # no coordinator either (only --queue needs it)
     why = version_guard(a)
     if why:
         print(f"error: {why}", file=sys.stderr)
         return 2
+    from .plan_reading import Unreadable
     try:
         c = build(a, clients=clients, foundry=foundry)
-    except (ProfileError, ValueError) as e:
+    except (ProfileError, ValueError, Unreadable) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     try:
         return _dispatch(a, c)
-    except (ValueError, S.TransitionError) as e:
+    except (ValueError, S.TransitionError, Unreadable) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+
+
+def _kit_queue_cmd(c: Coordinator, a) -> int:
+    """`kit upgrade --queue PROJECT`: the branch lands as that project's Repo change, so the
+    project's main checkout must be the game checkout the upgrade read."""
+    from . import kit_upgrade, prep_queue
+    P = c.projects.get(a.queue)
+    if P is None:
+        print(f"error: unknown project {a.queue!r}", file=sys.stderr)
+        return 2
+    ws = os.path.normcase(os.path.realpath(P.profile.workspace))
+    if ws != os.path.normcase(os.path.realpath(a.repo)):
+        print(f"error: {a.queue}'s main checkout is {P.profile.workspace}, not {a.repo}: the "
+              "branch would not be there", file=sys.stderr)
+        return 2
+
+    def queue(branch, msg, body):
+        e = prep_queue.add(c, a.queue, "branch", msg, source=branch, body=body, actor=a.by)
+        return e["id"]
+    return kit_upgrade.run(a, queue=queue)
 
 
 def _kilo_config(c: Coordinator, a) -> int:
@@ -1432,6 +1714,8 @@ def _tracks(c: Coordinator, a) -> int:
                 print(f"error: {e}", file=sys.stderr)
                 return 2
         elif a.tcmd == "stop":
+            from . import progress_limits
+            progress_limits.track_waits(c, P.id, a.name)
             r = tm.stop(P, a.name, a.by, a.reason)
             print(f"track {r['name']} {r['state']}")
         elif a.tcmd == "bring-home":
@@ -1439,6 +1723,9 @@ def _tracks(c: Coordinator, a) -> int:
                               force_local=getattr(a, "force_local", False))
             print(("OK " if r.get("ok") else "NOT YET ") + str(r.get("detail") or ""))
             return 0 if r.get("ok") else 1
+        elif a.tcmd == "merge" and a.on_main_already:
+            tm.merger.mark_delivered(P, a.name, a.by)
+            print(f"track {a.name}: marked as already on {P.profile.branch}")
         elif a.tcmd == "merge":
             r = tm.merger.request(P, a.name, a.by)
             print(f"track {r['name']} {r['state']} (merges at the main sprint's next quiet point)")
@@ -1479,6 +1766,12 @@ def _tracks(c: Coordinator, a) -> int:
     return 0
 
 
+def _hold_keys(c: Coordinator) -> None:
+    """v0.181.398: the coordinator's own keys stay in its memory; a check, a hook, a gate script
+    or a command it starts gets an environment without them."""
+    KEYS.hold(n for P in c.projects.values() for n in P.profile.key_names())
+
+
 def _dispatch(a, c: Coordinator) -> int:
     s = c.store
     if a.cmd == "doctor":
@@ -1493,6 +1786,8 @@ def _dispatch(a, c: Coordinator) -> int:
         return _studio_calls_cmd(c, a)
     if a.cmd == "prep":
         return _prep_cmd(c, a)
+    if a.cmd == "kit":
+        return _kit_queue_cmd(c, a)
     if a.cmd == "orders":
         return _orders_cmd(c, a)
     if a.cmd == "slot-keep":
@@ -1545,11 +1840,20 @@ def _dispatch(a, c: Coordinator) -> int:
                                         for l in st["locks"]))
         return 0
     if a.cmd == "tick":
-        for line in c.tick():
-            print(line)
+        # v0.181.372: a tick beside a running coordinator would be a second engine on one
+        # database; the claim refuses it
+        me = s.claim_owner()
+        try:
+            _hold_keys(c)
+            for line in c.tick():
+                print(line)
+        finally:
+            s.release_owner(me)
         return 0
     if a.cmd == "run":
         me = s.claim_owner(force=a.force)
+        _hold_keys(c)
+        _tell_start(c)
         bridge = None
         if a.control:
             from .control import ControlChannel
@@ -1586,22 +1890,37 @@ def _dispatch(a, c: Coordinator) -> int:
                 s.release_owner(me)
                 return 2
             threading.Thread(target=bridge.run, daemon=True, name="telemetry-bridge").start()
+        # v0.181.372: an update that an older Foundry Client runs restarts this process on the new
+        # release first: the client's systemd unit gets the rules its own restart needs next
+        try:
+            from foundry_client import autostart
+            if autostart.renew_from_inside():
+                c.log("the Foundry Client's systemd unit has this release's restart rules now")
+        except Exception as e:                                    # noqa: BLE001
+            c.log(f"could not renew the Foundry Client's systemd unit: {type(e).__name__}: {e}")
         life = None
         try:
             # inside the try: the owner record is released even if the process
             # files cannot be written
-            life = _ProcessFiles(_state_dir(a), c)
+            life = _ProcessFiles(_state_dir(a), c, owner=me)
+            from .selfheal import note_version
+            note_version(c)              # when this release was first seen on this store
             c.after_tick.append(life.tick)
             c.run(poll_seconds=a.poll, max_ticks=a.max_ticks, until_settled=a.until_settled,
                   owner=me)
         except KeyboardInterrupt:
             print("stopped (state is saved; run again to resume)")
+        except OwnerLost as e:
+            print(f"stopped: {e}", file=sys.stderr)
+            return 3
         except _StopRequested:
             print("stopped at a tick boundary on the supervisor's stop request "
                   "(state is saved)")
         finally:
             if bridge is not None:
                 bridge.stop()
+            from . import lane_tunnel
+            lane_tunnel.MANAGER.stop()           # no ssh of this process outlives it
             s.release_owner(me)
             if life is not None:
                 life.close()
@@ -1625,6 +1944,8 @@ def _dispatch(a, c: Coordinator) -> int:
     elif a.cmd == "resume":
         c.resume(a.project, a.task)
     elif a.cmd == "cancel":
+        from . import progress_limits
+        progress_limits.owner_only(c, a.project, a.task)
         c.cancel(a.project, a.task, a.reason)
     elif a.cmd == "studio-reserve":
         from . import studio_reserve
@@ -1641,6 +1962,8 @@ def _dispatch(a, c: Coordinator) -> int:
     elif a.cmd == "resume-project":
         s.set_project_paused(a.project, False)
     elif a.cmd == "unblock":
+        from . import progress_limits
+        progress_limits.owner_only(c, a.project, a.task)
         c.unblock(a.project, a.task, a.resolution, reset_attempts=a.reset_attempts)
     elif a.cmd == "extend-time":
         print(json.dumps(c.extend_time(a.project, a.task, a.minutes, actor=a.by, note=a.note),

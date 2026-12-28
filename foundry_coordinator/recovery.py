@@ -336,6 +336,34 @@ def strategy_fp(text: str) -> str:
 
 # -- review routing ---------------------------------------------------------------------
 
+# (a game has packets, bundles and attached scripts of its own: "the packet" alone counts only
+# as what could not be opened)
+_CANNOT = r"(?:could\s+not|cannot|can't|couldn't|unable\s+to)\s+"
+_MATERIAL = r"(?:packet|bundle|attachments?|attached\s+files?)"
+_RE_MATERIAL = re.compile(
+    r"\b(?:review\s+(?:packet|bundle|input|material)|the\s+(?:full\s+)?diff|"
+    + _CANNOT + r"(?:open|access|read|download|load)\s+(?:the\s+|this\s+|any\s+of\s+the\s+)?" + _MATERIAL + r"|"
+    + _CANNOT + r"(?:open|access|read|download|load)\b[^;\n]{0,80}\bin\s+the\s+packet|"
+    r"(?:the|this)\s+" + _MATERIAL + r"\s+(?:" + _CANNOT + r"be\s+(?:opened|accessed|read|downloaded|loaded)|"
+    r"(?:is|are)\s+not\s+accessible))\b", re.I)
+_RE_MATERIAL_FILE = re.compile(r"^\W*(?:the\s+)?(?:review\s+)?(?:packet|bundle|diff)"
+                               r"(?:\.(?:md|txt|json|diff|patch))?\W*$", re.I)
+
+
+def _no_access(f: dict) -> bool:
+    """The finding says the REVIEWER could not get at its material: it speaks of the packet or
+    the diff (the review form asks for a file name with it, often a source file). One that names
+    a source file otherwise, or speaks of no packet or evidence ("players get 403 from the
+    shop"), is about the product."""
+    text, file = _text(f), str(f.get("file") or f.get("path") or "")
+    if _RE_ACCESS.search(text) and (_RE_MATERIAL.search(text) or _RE_MATERIAL_FILE.search(file)):
+        return True
+    if not _RE_ACCESS.search(text) or (file and not _RE_EVIDENCE_PATH.search(file)):
+        return False
+    return bool(file or _RE_PACKET_CTX.search(text)
+                or re.search(rf"\b{_EVIDENCE_NOUN}\b", text, re.I))
+
+
 def review_route(review: dict, packet_info: Optional[dict] = None,
                  ledger_state: Optional[dict] = None) -> str:
     """product_changes | evidence_incomplete | access_blocked.
@@ -359,7 +387,7 @@ def review_route(review: dict, packet_info: Optional[dict] = None,
            "insufficient": packet_info.get("insufficient")}
     classes = [classify("review", f if isinstance(f, dict) else {"text": str(f)}, ctx)[0]
                for f in findings]
-    if findings and all(_RE_ACCESS.search(_text(f if isinstance(f, dict) else {"text": str(f)}))
+    if findings and all(_no_access(f if isinstance(f, dict) else {"text": str(f)})
                         for f in findings):
         return "access_blocked"
     evidence_only = all(c in ("missing_evidence", "packet_omission") for c in classes)
@@ -882,12 +910,13 @@ class Recovery:
         text = "\n".join(L)
         return text if len(text) <= cap else text[:cap - 20] + "\n[...truncated]"
 
-    def close_repair(self, P, t, attempt: int, *, end_rev: str = "", diff_files=None,
+    def close_repair(self, P, t, *, end_rev: str = "", diff_files=None,
                      verification_id: str = "", outcome: str = "") -> None:
-        rid = "rep-" + _sha(f"{P.id}|{_tid(t)}|{int(attempt)}", 16)
+        """What the repair of the task's current run ended with (assignment() made its row)."""
         self.store.x("UPDATE repairs SET end_rev=?, diff_files=?, verification_id=?, outcome=? "
-                     "WHERE repair_id=? AND project_id=?",
-                     (end_rev, _j(list(diff_files or [])), verification_id, outcome, rid, P.id))
+                     "WHERE project_id=? AND task_id=? AND run_id=? AND assignment IS NOT NULL",
+                     (end_rev, _j(list(diff_files or [])), verification_id, outcome, P.id,
+                      _tid(t), str(t.get("run_id") or "")))
 
     # -- submission gate ---------------------------------------------------------------------
 

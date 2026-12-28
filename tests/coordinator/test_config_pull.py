@@ -304,3 +304,20 @@ def test_a_persona_override_applies_while_sessions_run(tmp_path):
     doc4["role_rules"]["implementer"]["edit_paths"]["allow"] = ["src/**"]
     f.deploy(doc4, 4)
     assert cp.sync("game", force=True) == "pending"
+
+
+@pytest.mark.parametrize("fault", [KeyError("match"), ValueError("bad"), TypeError("no")])
+def test_a_revision_that_cannot_be_loaded_for_any_reason_is_reported(tmp_path, monkeypatch, fault):
+    """v0.181.372: only a ProfileError was reported; another error came back every tick, and the
+    page said the revision was still on its way."""
+    from foundry_coordinator import config_pull as CP
+    c, f, _ = _setup(tmp_path)
+    cp = ConfigPuller(c)
+    f.deploy(_doc(c, max_attempts=5), 7)
+
+    def bad(*a, **k):
+        raise fault
+    monkeypatch.setattr(CP, "from_raw", bad)
+    assert cp.sync("game", force=True) == "rejected"
+    assert [(r["rev"], r["status"]) for r in f.reports] == [(7, "rejected")]
+    assert c.projects["game"].profile.limits["max_attempts"] == 3

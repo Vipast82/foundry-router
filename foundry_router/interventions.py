@@ -16,6 +16,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from .client_auth import private
 from .db import Database, utcnow
 
 log = logging.getLogger(__name__)
@@ -41,6 +42,8 @@ def record(db: Database, *, conversation_key: str, persona: str, kind: str,
            model: str = "", mode: str = "", request_id: str = "",
            frontier_model: str = "", prompt_tokens: int = 0,
            completion_tokens: int = 0) -> None:
+    if private():
+        return
     try:
         db.execute(
             "INSERT INTO interventions (ts, conversation_key, persona, model, request_id, "

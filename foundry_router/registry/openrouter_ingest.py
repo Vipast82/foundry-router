@@ -39,6 +39,17 @@ def cost_tier(cost_per_1k_output: Optional[float]) -> Optional[str]:
     return "very_high"
 
 
+def _catalog_empty(db: Database) -> bool:
+    try:
+        from ..openrouter import ensure
+        ensure(db)
+        row = db.query_one("SELECT COUNT(*) AS n FROM openrouter_models")
+        return not (row and row.get("n"))
+    except Exception:
+        log.exception("could not read the OpenRouter catalog")
+        return False
+
+
 async def poll_openrouter(db: Database, registry: ModelRegistry,
                           client: httpx.AsyncClient, force: bool = False,
                           poll_hours: int = 24) -> int:
@@ -46,7 +57,9 @@ async def poll_openrouter(db: Database, registry: ModelRegistry,
     unreachable — no cloud dependency for core function, §2: failure here is
     logged and life goes on with whatever the registry already holds)."""
     last = db.kv_get(KV_LAST_POLL)
-    if last and not force:
+    if last and not force and not _catalog_empty(db):
+        # v0.181.289: an empty catalog (first start after v0.181.288) is filled at
+        # once instead of waiting out the day since the last price poll
         try:
             last_dt = datetime.fromisoformat(last)
             if datetime.now(timezone.utc) - last_dt < timedelta(hours=poll_hours):
@@ -63,6 +76,11 @@ async def poll_openrouter(db: Database, registry: ModelRegistry,
                      str(e))
         return 0
 
+    try:
+        from ..openrouter import store
+        store(db, items)
+    except Exception:
+        log.exception("OpenRouter catalog store failed")
     count = 0
     for m in items:
         try:
@@ -74,9 +92,11 @@ async def poll_openrouter(db: Database, registry: ModelRegistry,
             def per_1k(key: str) -> Optional[float]:
                 v = pricing.get(key)
                 try:
-                    return float(v) * 1000 if v is not None else None
+                    f = float(v) if v is not None else -1.0
                 except (TypeError, ValueError):
                     return None
+                # -1: the price depends on the model its router picks (openrouter._per_1m)
+                return f * 1000 if f >= 0 else None
 
             cin, cout = per_1k("prompt"), per_1k("completion")
             registry.upsert_auto(

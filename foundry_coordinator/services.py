@@ -170,7 +170,8 @@ def ready(needs, db=None, now: Optional[float] = None, probe: Optional[Probe] = 
     any-of group is listed as 'a/b' when all of it is down). Unknown never counts as missing.
     With a `db` the stored probes are used while younger than `ttl`; without one every
     service is probed now."""
-    wanted = services_for(needs)
+    # v0.181.299: the project's studio_sync decides whether `studio` needs Rojo
+    wanted = services_for(needs, profile)
     if not wanted:
         return True, []
     now = time.time() if now is None else now
@@ -193,7 +194,7 @@ def ready(needs, db=None, now: Optional[float] = None, probe: Optional[Probe] = 
                 results[n] = probe(n)[0]
             except Exception:                                    # noqa: BLE001
                 results[n] = None
-    return SM.evaluate(needs, results)
+    return SM.evaluate(needs, results, profile)
 
 
 # --------------------------------------------------------------------------- needs of a task
@@ -552,19 +553,28 @@ MEDIA_GEN_DEFAULT_URL = "http://192.168.0.206:8190/mcp"
 
 
 def models3d_mode(P) -> str:
-    """[automation] media_gen_3d: 'allow' (default) or 'deny'."""
+    """[automation] media_gen_3d: 'allow' (default: generate_3d_model), 'all' (with the
+    follow-up 3D tools, v0.181.279) or 'deny'. A game with [roblox] asset_pipeline off is
+    'deny' whatever it says (v0.181.367, D10)."""
     from .automation import get as auto_get
+    from foundry_automation.roblox_settings import assets_on
+    if not assets_on(getattr(P, "profile", None)):
+        return "deny"
     try:
         mode = str(auto_get(P, "media_gen_3d") or "allow").strip().lower()
     except KeyError:
         mode = "allow"
-    return mode if mode in ("allow", "deny") else "allow"
+    return mode if mode in ("allow", "deny", "all") else "allow"
 
 
-def models3d_allowed(P, needs) -> bool:
+def models3d_allowed(P, needs):
     """May this sprint's implementer call Media_Gen generate_3d_model? A sprint that
-    needs `blender` (3D assets), while [automation] media_gen_3d is 'allow'."""
-    return "blender" in (needs or []) and models3d_mode(P) == "allow"
+    needs `blender` (3D assets), while [automation] media_gen_3d is 'allow' (True) or
+    'all' ("all": the follow-up 3D tools too, service_map.MEDIA_GEN_3D_MORE)."""
+    if "blender" not in (needs or []):
+        return False
+    mode = models3d_mode(P)
+    return "all" if mode == "all" else mode == "allow"
 
 
 def media_gen_upload_url() -> str:
@@ -580,11 +590,14 @@ def media_gen_upload_url() -> str:
 def models3d_brief(P, needs: list) -> str:
     """The BUILD prompt's 3D paragraph for a sprint that may call generate_3d_model ('' else).
     It follows the project's own asset rules (AU: docs/ASSET_PIPELINE.md, the
-    au-blender-asset skill, docs/THIRD_PARTY_ASSETS.md); it decides nothing about whether a
-    generated mesh ships: that stays the plan's and the owner's call."""
+    au-blender-asset skill, docs/THIRD_PARTY_ASSETS.md; a kit game: roblox-blender-asset, from
+    agent_names since v0.181.304); it decides nothing about whether a generated mesh ships:
+    that stays the plan's and the owner's call."""
     if not models3d_allowed(P, needs):
         return ""
     up = media_gen_upload_url()
+    from . import agent_names
+    skill = agent_names.skill(P, "asset")
     return (
         "\n## 3D models from a picture (Media_Gen generate_3d_model)\n"
         "Use it only where the plan asks for a mesh made from a picture (a blockout, a "
@@ -602,14 +615,14 @@ def models3d_brief(P, needs: list) -> str:
         "sprint, and check with ONE media_check_job per completed step (never a loop, never a "
         "sleep-and-poll); before calling it again, look in media_list_jobs.\n"
         "- When it is done: `curl -L -o assets/source/<category>/<ID>/gen/<ID>_ai.glb <glb "
-        "url>` (and the `picture_png` beside it when there is one). Do not download "
+        "url>` (and the `picture_png` or `views_png` beside it when there is one). Do not download "
         "`glb_detail` (hundreds of MB, untextured) unless the plan asks for it.\n"
         "- Beside the GLB write `<ID>_ai.glb.media_gen.json`: job_id, tool, the `tool:` line of "
         "the check (the models), library, the source URL, sha256, the arguments you passed, "
         "licence \"MIT (TRELLIS.2 / Pixal3D); Hi3D 1.0 outputs free to use\", and status "
         "\"unapproved\".\n"
         "- Then the project's own asset flow: score and normalise it with "
-        "tools/blender/ai_mesh_eval.py, mesh_report, the au-blender-asset rules; Roblox takes "
+        f"tools/blender/ai_mesh_eval.py, mesh_report, the {skill} rules; Roblox takes "
         "the FBX from export_fbx.py, never the GLB. A generated mesh is unapproved: it ships "
         "only where the plan says the owner approved that. List every GLB in your report and "
         "in the ledger Notes (\"Media_Gen (G) generate_3d_model job <id>\").\n"

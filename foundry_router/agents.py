@@ -38,7 +38,7 @@ from typing import Any, AsyncIterator, Optional
 import httpx
 
 from .config import AgentConfig
-from .db import Database, utcnow
+from .db import SINCE, Database, since, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -57,14 +57,16 @@ def server_name(agent: str) -> str:
 def conversation_key(messages: list[dict], client_session: str = "") -> str:
     """Stable id for one client conversation: the client's own session header
     when it sends one, else a hash of the system prompt + first user turn
-    (constant across the turns of one chat, different between chats)."""
+    (constant across the turns of one chat, different between chats). v0.181.371: kept apart
+    per user, so two users who open with the same words never share a conversation."""
+    from .request_context import scoped
     if client_session:
-        return "c-" + hashlib.sha256(client_session.encode()).hexdigest()[:24]
+        return "c-" + hashlib.sha256(scoped(client_session).encode()).hexdigest()[:24]
     sys_txt = next((str(m.get("content") or "") for m in messages
                     if m.get("role") == "system"), "")
     first = next((str(m.get("content") or "") for m in messages
                   if m.get("role") == "user"), "")
-    return "f-" + hashlib.sha256((sys_txt + "\x00" + first).encode()).hexdigest()[:24]
+    return "f-" + hashlib.sha256(scoped(sys_txt + "\x00" + first).encode()).hexdigest()[:24]
 
 
 async def iter_sse(resp: httpx.Response) -> AsyncIterator[tuple[str, str]]:
@@ -772,9 +774,8 @@ class AgentManager:
                 for rid, r in self._runs.items()]
 
     def summary(self, hours: float = 24) -> dict:
-        rows = self.db.query(
-            "SELECT * FROM agent_runs WHERE datetime(ts) >= datetime('now', ?) ORDER BY id",
-            (f"-{hours} hours",))
+        rows = self.db.reader().query(
+            f"SELECT * FROM agent_runs WHERE {SINCE} ORDER BY id", since(hours)[1])
         by: dict = {}
         for r in rows:
             by.setdefault((r["agent"], r["mode"]), []).append(r)
@@ -807,6 +808,4 @@ class AgentManager:
                              (max(1, min(int(limit), 500)),))
 
     def clear(self) -> int:
-        n = (self.db.query_one("SELECT COUNT(*) AS n FROM agent_runs") or {}).get("n") or 0
-        self.db.execute("DELETE FROM agent_runs")
-        return int(n)
+        return self.db.delete_in_steps("agent_runs", "1=1")

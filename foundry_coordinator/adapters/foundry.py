@@ -16,6 +16,8 @@ import urllib.parse
 import urllib.request
 from typing import Optional
 
+from foundry_platform.router_http import Redirected, open_router
+
 
 
 def strict_schema(schema):
@@ -91,7 +93,7 @@ class FoundryClient:
         for k, v in (headers or {}).items():
             req.add_header(k, v)
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
+            with open_router(req, timeout or self.timeout) as r:
                 raw = r.read()
                 return (json.loads(raw) if raw else {}), dict(r.headers)
         except urllib.error.HTTPError as e:
@@ -109,6 +111,8 @@ class FoundryClient:
                 code, msg = str((body or {}).get("code") or ""), str(err or "")
                 cat = str((body or {}).get("category") or "")
                 retry = (body or {}).get("reset_seconds")
+            if code == "usage_hold":     # the body's time is for a coordinator before v0.181.403
+                retry = None
             if not retry and e.headers.get("retry-after", "").isdigit():
                 retry = int(e.headers["retry-after"])
             if cat:
@@ -153,6 +157,27 @@ class FoundryClient:
             q["purpose"] = purpose
         return self._req("GET", "/v1/foundry/helpers/admission", query=q, timeout=20)[0]
 
+    def usage_hold(self, persona: str) -> dict:
+        """May a session of this persona start now? {hold, reason} (router usage_guard.py,
+        v0.181.403)."""
+        return self._req("GET", "/v1/foundry/usage-hold", query={"persona": persona},
+                         timeout=10)[0]
+
+    # -- agent leases (router agent_leases.py; plan 8.3, v0.181.310) ------------------
+
+    def agent_lease(self, project_id: str, role: str, persona: str, session: str) -> dict:
+        return self._req("POST", "/v1/foundry/agents/lease",
+                         {"project": project_id, "role": role, "persona": persona,
+                          "session": session}, timeout=20)[0]
+
+    def agent_lease_renew(self, lease_id: str) -> dict:
+        return self._req("POST", f"/v1/foundry/agents/lease/"
+                         f"{urllib.parse.quote(lease_id, safe='')}/renew", {}, timeout=20)[0]
+
+    def agent_lease_release(self, lease_id: str) -> dict:
+        return self._req("POST", f"/v1/foundry/agents/lease/"
+                         f"{urllib.parse.quote(lease_id, safe='')}/release", {}, timeout=20)[0]
+
     def end(self, session_id: str, outcome: str) -> None:
         self._req("POST", f"/v1/foundry/work/sessions/{session_id}/end", {"outcome": outcome},
                   timeout=20)
@@ -184,7 +209,7 @@ class FoundryClient:
         if self.key:
             req.add_header("authorization", f"Bearer {self.key}")
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with open_router(req, 20) as r:
                 raw = r.read()
                 data = json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
@@ -200,6 +225,8 @@ class FoundryClient:
                        or "")
             msg = str((err.get("message") if isinstance(err, dict) else err) or "")
             raise FoundryError(f"GET {path}: HTTP {e.code} {code} {msg[:300]}") from None
+        except Redirected as e:                # an address to put right, not a router that is away
+            raise FoundryError(f"GET {path}: {e}") from None
         except (urllib.error.URLError, TimeoutError, ConnectionError):
             return None
         except (ValueError, http.client.HTTPException, OSError) as e:
@@ -221,7 +248,7 @@ class FoundryClient:
         if etag:
             req.add_header("if-none-match", f'"{etag}"')
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with open_router(req, 20) as r:
                 raw = r.read()
                 data = json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
@@ -255,6 +282,67 @@ class FoundryClient:
             f"/v1/foundry/personas/{urllib.parse.quote(persona, safe='')}/routes",
             {"client": client} if client else None)
 
+    def persona_limits(self, persona: str) -> Optional[dict]:
+        """{context, output}: the persona's window and output cap as the router serves them
+        (v0.181.388). None when the router is older, unreachable, or knows no window."""
+        info = self.persona_info(persona) or {}
+        lim = info.get("limits")
+        try:
+            ctx = int((lim or {}).get("context") or 0)
+        except (TypeError, ValueError):
+            ctx = 0
+        if ctx <= 0:
+            return None
+        try:
+            out = int((lim or {}).get("output") or 0)
+        except (TypeError, ValueError):
+            out = 0
+        # (the first route's model: whose tokens a review packet is counted in)
+        first = next((r for r in info.get("routes") or [] if isinstance(r, dict)), {})
+        return {"context": ctx, "output": out,
+                **({"model": str(first["model"])} if first.get("model") else {})}
+
+    # -- the player walk (router: player_walk.py; coordinator: walk.py) -------------------
+
+    def walk_info(self, project_id: str, run_id: str = "") -> dict:
+        """The walk's numbers; for the walk that runs now, its list of steps too."""
+        return self._req("GET", "/v1/foundry/control/walk", query={
+            "project": project_id, **({"run_id": run_id} if run_id else {})}, timeout=20)[0]
+
+    def walk_post(self, what: str, **body) -> dict:
+        """what: run (its state), result (one step's), rows (new steps)."""
+        return self._req("POST", f"/v1/foundry/control/walk/{what}", body, timeout=60)[0]
+
+    # -- the pictures the owner decides on (router: pictures.py; coordinator: pictures.py) ---
+
+    def pictures_ask(self, project_id: str, items: list) -> dict:
+        return self._req("POST", "/v1/foundry/control/pictures/ask",
+                         {"project": project_id, "items": items}, timeout=60)[0]
+
+    def pictures_answers(self, project_id: str) -> dict:
+        return self._req("GET", "/v1/foundry/control/pictures",
+                         query={"project": project_id}, timeout=20)[0]
+
+    def pictures_taken(self, project_id: str, answers: list) -> dict:
+        return self._req("POST", "/v1/foundry/control/pictures/taken",
+                         {"project": project_id, "answers": answers}, timeout=20)[0]
+
+    def pictures_withdraw(self, project_id: str, ids: list) -> dict:
+        return self._req("POST", "/v1/foundry/control/pictures/withdraw",
+                         {"project": project_id, "ids": ids}, timeout=20)[0]
+
+    def labels_ask(self, project_id: str, items: list) -> dict:
+        return self._req("POST", "/v1/foundry/control/pictures/labels",
+                         {"project": project_id, "items": items}, timeout=60)[0]
+
+    def labels_answers(self, project_id: str) -> dict:
+        return self._req("GET", "/v1/foundry/control/pictures/labels",
+                         query={"project": project_id}, timeout=20)[0]
+
+    def labels_taken(self, project_id: str, answers: list) -> dict:
+        return self._req("POST", "/v1/foundry/control/pictures/labels/taken",
+                         {"project": project_id, "answers": answers}, timeout=20)[0]
+
     # -- control center (control_api.py) ----------------------------------------------
 
     def telemetry(self, batch: dict) -> dict:
@@ -283,9 +371,12 @@ class FoundryClient:
 
     def chat(self, persona: str, messages: list, *, session_id: str = "",
              max_tokens: int = 4000, schema: Optional[dict] = None,
-             timeout: Optional[float] = None) -> tuple[str, dict]:
+             timeout: Optional[float] = None, one_time: bool = True) -> tuple[str, dict]:
         """One non-streaming completion. session_id is sent as x-session-id so
-        the call is bound like any Kilo call (project/task/run/role)."""
+        the call is bound like any Kilo call (project/task/run/role). `one_time` (v0.181.406):
+        nobody goes on with this conversation, so its prompt is cached for five minutes (for a
+        repeat) and not for an hour, which costs more to write. A caller that sends the next
+        turn of the same conversation passes False."""
         body = {"model": persona, "messages": messages, "stream": False,
                 "max_tokens": max_tokens, "temperature": 0}
         if schema:
@@ -293,7 +384,8 @@ class FoundryClient:
                                        "json_schema": {"name": "review",
                                                        "schema": strict_schema(schema)}}
         data, headers = self._req("POST", "/v1/chat/completions", body,
-                                  headers={"x-session-id": session_id} if session_id else None,
+                                  headers={**({"x-session-id": session_id} if session_id else {}),
+                                           **({"x-foundry-one-time": "1"} if one_time else {})},
                                   timeout=timeout)
         choice = (data.get("choices") or [{}])[0]
         text = ((choice.get("message") or {}).get("content")) or ""

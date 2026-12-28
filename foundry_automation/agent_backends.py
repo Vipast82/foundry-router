@@ -16,7 +16,9 @@ A backend speaks an HTTP *dialect*:
   oc2   the OpenCode 2.x server (`/api/*`). A future Kilo on the 2.x base would be oc2.
 `dialect = "auto"` means: ask the server (`GET /api/info` answers on oc2 only).
 
-No imports from the coordinator or the client: this module is a leaf.
+No imports from the coordinator or the client: this module is a leaf (one guarded,
+lazy exception: client_opencode_port reads the Foundry Client's settings file when the
+client is importable).
 """
 
 from __future__ import annotations
@@ -86,15 +88,18 @@ KILO = BackendSpec(
     training_source="kilo", dialect="oc1", npm_package="@kilocode/cli",
 )
 
-# OpenCode (anomalyco/opencode, formerly sst/opencode). 2.x is the current line (2.3.2,
-# 2026-11-18, npm @opencode/cli); 1.19.x (npm opencode-ai) speaks oc1 like Kilo. The two
-# cannot be installed side by side (both are `opencode`), so the dialect is detected.
+# OpenCode (anomalyco/opencode, formerly sst/opencode). 2.x is the current line (2.5.1 is
+# pinned since v0.181.303, npm @opencode/cli); 1.19.x (npm opencode-ai) speaks oc1 like Kilo.
+# The two cannot be installed side by side (both are `opencode`), so the dialect is detected.
+# Port: 4120 since v0.181.303, outside the 4097-4116 a Kilo daemon / Kilo console started
+# with --port 0 scans (KILO_DAEMON_SCAN); setups made before keep 4097 (OPENCODE_LEGACY_PORT,
+# opencode_fallback_port and foundry_client.config.load).
 OPENCODE = BackendSpec(
     kind="opencode", label="OpenCode",
     binaries=("opencode", "opencode.cmd", "opencode.exe"),
     npm_fallbacks=("~/AppData/Roaming/npm/opencode.cmd", "~/.npm-global/bin/opencode",
                    "~/.opencode/bin/opencode"),
-    default_port=4097,
+    default_port=4120,
     # 2.x reads OPENCODE_PASSWORD and still accepts the 1.x name; we set both (see serve_env_for)
     password_env="OPENCODE_SERVER_PASSWORD", username_env="OPENCODE_SERVER_USERNAME",
     default_username="opencode",
@@ -185,6 +190,136 @@ OPENCODE_GUARD = (
        for p in ("*OPENCODE_SERVER_PASSWORD*", "*OPENCODE_PASSWORD*", "*FOUNDRY_KEY_OPENCODE*")])
 
 
+# v0.181.298: OpenCode 2.4+/2.5 built-in tools that its base policy allows ("*" allow is the
+# first rule of every agent: opencode.ai/v2/docs/permissions) and no coordinator session may
+# use. Names from the 2.4.0 / 2.5.0 release notes and the v2 tools / permissions docs
+# (checked 2026-12-12):
+#   generate_image    2.4.0 rename of experimental_image_generate; active while a provider
+#                     offers an image model (permission action generate_image)
+#   generate_video    2.4.0; active while a provider offers a video model
+#   artifact_publish  2.4.x/2.5.0; publishes to Vercel / Cloudflare when configured
+#   automation*       2.4.0 "the automation tools" (exact ids not documented: a glob)
+#   browser           the desktop app's attached browser ("a browser deny with * removes
+#                     the catalog")
+# Sent FIRST in every OpenCode 2.x session's rules, so a role that needs one allows it with an
+# `extra` rule in its role rules (last match wins). OpenCode 1.x and Kilo have none of these.
+# Not denied: Code Mode `execute` (denying it removes Code Mode) and its agent()/llm()/
+# classify (behind flags / decision models).
+OPENCODE_BUILTIN_DENY = tuple(
+    {"permission": p, "pattern": "*", "action": "deny"}
+    for p in ("generate_image", "generate_video", "artifact_publish", "automation*", "browser"))
+
+# v0.181.298: the versions each agent server / Studio MCP is installed and run with.
+# Preflight and doctor WARN (never fail) outside the range. v0.181.303 (Victor): raised to
+# the new pins with no separate pilot ("problems show up in normal sprints"); each range is
+# the pinned version and must equal it (tests/test_pins_agree_v303.py):
+#   kilo              install/pins.env KILO_VERSION
+#   opencode          install/pins.env OPENCODE_VERSION (2.x line)
+#   robloxstudio-mcp  install/pins.env MCP_VERSION = mcp_stdio.COMMUNITY_PACKAGE (and AU's
+#                     kilo.jsonc: Studio refuses mixed versions with HTTP 426)
+TESTED_VERSIONS: dict = {
+    "kilo": ("7.8.40", "7.8.40"),
+    "opencode": ("2.5.1", "2.5.1"),
+    "robloxstudio-mcp": ("3.6.0", "3.6.0"),
+}
+TESTED_LABELS = {"kilo": "Kilo", "opencode": "OpenCode", "robloxstudio-mcp": "robloxstudio-mcp"}
+
+# `kilo daemon` / `kilo console` started with --port 0 scan these ports (kilo.ai docs,
+# cli-runtime). OpenCode's default was 4097, the first of them, until v0.181.303; it is 4120
+# (OPENCODE.default_port) now, outside the range.
+KILO_DAEMON_SCAN = range(4097, 4117)
+
+# v0.181.303 (Victor: "his existing project keeps 4097 until he changes it in its
+# settings"): the OpenCode port of setups made before the default moved to 4120. The Foundry
+# Client keeps it for a client.toml whose [components.opencode] table names no port
+# (foundry_client.config.load), and passes its OpenCode port to the coordinator it starts in
+# OPENCODE_PORT_ENV, which a project with no client url and no [automation] opencode_port
+# connects to (opencode_fallback_port). An explicit port is never rewritten.
+OPENCODE_LEGACY_PORT = 4097
+OPENCODE_PORT_ENV = "FOUNDRY_OPENCODE_PORT"
+
+
+def _port(v) -> int:
+    try:
+        n = int(str(v).strip())
+    except (TypeError, ValueError):
+        return 0
+    return n if 1 <= n <= 65535 else 0
+
+
+def client_opencode_port(path=None) -> int:
+    """The OpenCode port in this machine's Foundry Client settings (client.toml at `path`,
+    default the client's own; foundry_client.config.peek, the legacy-4097 rule included,
+    never writes). 0 when there is no such file, it cannot be read, or the client package
+    is not importable here (the router image)."""
+    try:
+        from pathlib import Path
+        from foundry_client import config as client_config
+        p = Path(path) if path else client_config.config_path()
+        if not p.is_file():
+            return 0
+        return _port(((client_config.peek(p).get("components") or {}).get("opencode")
+                      or {}).get("port"))
+    except Exception:                                            # noqa: BLE001
+        return 0
+
+
+def opencode_fallback_port(setting=0, env=None, client_port=None) -> int:
+    """The OpenCode server port a project connects to when its client table names no url:
+    its [automation] opencode_port when set (1-65535); else the Foundry Client's OpenCode
+    port, which the client passes to the coordinator it starts (OPENCODE_PORT_ENV: 4120 on a
+    new install, 4097 on one set up before v0.181.303); else, for a coordinator started some
+    other way (the shell, a pilot, a pre-v0.181.303 client), the port in this machine's
+    client.toml (`client_port`, default client_opencode_port()); else OPENCODE_LEGACY_PORT,
+    the port every such project used before."""
+    import os
+    got = _port(setting)
+    if got:
+        return got
+    got = _port((os.environ if env is None else env).get(OPENCODE_PORT_ENV))
+    if got:
+        return got
+    got = _port(client_opencode_port() if client_port is None else client_port)
+    return got or OPENCODE_LEGACY_PORT
+
+
+def parse_version(v) -> tuple:
+    """(major, minor, patch) from '7.8.32', 'v2.3.2', 'opencode 2.5.1', '3.4.2-beta'; () when
+    there is no version in the text."""
+    import re
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", str(v or ""))
+    if not m:
+        return ()
+    return tuple(int(x or 0) for x in m.groups())
+
+
+def tested_version_check(product: str, version) -> tuple:
+    """(status, check, detail) for a product's installed version against TESTED_VERSIONS:
+    PASS inside the tested range, WARN older / newer / unknown (never FAIL)."""
+    lo, hi = TESTED_VERSIONS[product]
+    label = TESTED_LABELS.get(product, product)
+    name = f"{product} version"
+    got = parse_version(version)
+    tested = lo if lo == hi else f"{lo} .. {hi}"
+    if not got:
+        return ("WARN", name, f"{label} version unknown ({version!r}); tested with {tested}")
+    shown = ".".join(str(x) for x in got)
+    if got < parse_version(lo):
+        return ("WARN", name, f"{label} {shown} is older than the tested {tested}; "
+                              f"update it or expect differences")
+    if got > parse_version(hi):
+        return ("WARN", name, f"{label} {shown} is newer than the tested {tested}; it may "
+                              f"work, but nothing was piloted on it yet")
+    return ("PASS", name, f"{label} {shown} (tested)")
+
+
+def automations_default_on(version) -> bool:
+    """OpenCode 2.4.0 turned automations on by default (top-level "automations": false turns
+    them off); before that they were an opt-in experimental flag. Unknown version: True."""
+    got = parse_version(version)
+    return not got or got >= (2, 4, 0)
+
+
 def oc2_rules(rules) -> list[dict]:
     """1.x session rules -> 2.x rules, order kept (so the same rule still wins)."""
     out = []
@@ -211,7 +346,10 @@ def oc1_rules(rules) -> list[dict]:
     return out
 
 
-__all__ = ["OPENCODE_GUARD", "oc2_rules", "oc1_rules", "OC2_ACTION", "BackendSpec", "KILO", "OPENCODE", "SPECS", "DIALECTS", "KINDS", "spec",
+__all__ = ["OPENCODE_GUARD", "OPENCODE_BUILTIN_DENY", "TESTED_VERSIONS", "KILO_DAEMON_SCAN",
+           "OPENCODE_LEGACY_PORT", "OPENCODE_PORT_ENV", "opencode_fallback_port",
+           "client_opencode_port",
+           "parse_version", "tested_version_check", "automations_default_on", "oc2_rules", "oc1_rules", "OC2_ACTION", "BackendSpec", "KILO", "OPENCODE", "SPECS", "DIALECTS", "KINDS", "spec",
            "is_agent_kind", "serve_env_for", "all_protected", "all_config_names",
            "OPENCODE_LOCAL_MCP", "opencode_local_mcp_on", "is_opencode_config"]
 

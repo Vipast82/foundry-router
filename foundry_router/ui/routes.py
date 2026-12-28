@@ -19,15 +19,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .. import __version__
 from ..db import utcnow
+from ..objkey import key_of
 
 log = logging.getLogger(__name__)
 
@@ -52,19 +54,213 @@ def _is_masked(value) -> bool:
     return isinstance(value, str) and value.endswith("***") and len(value) <= 5
 
 
+class _Bad(ValueError):
+    """A setting value a handler refuses (answered 400 with this message)."""
+
+
+def _num(body: dict, key: str, lo, hi, kind=int):
+    """body[key] as an int/float within lo..hi, or _Bad naming the setting.
+    A bool is not a number here (True would pass as 1)."""
+    v = body[key]
+    if isinstance(v, bool):
+        raise _Bad(f"{key} must be a number")
+    try:
+        n = kind(v) if kind is float else int(str(v).strip()) if isinstance(v, str) else int(v)
+        if kind is int and isinstance(v, float) and v != int(v):
+            raise ValueError
+    except (TypeError, ValueError):
+        raise _Bad(f"{key} must be {'a whole number' if kind is int else 'a number'}") from None
+    if (lo is not None and n < lo) or (hi is not None and n > hi):
+        raise _Bad(f"{key} must be from {lo} to {hi}")
+    return n
+
+
+def _flag(body: dict, key: str) -> bool:
+    v = body[key]
+    if not isinstance(v, bool):
+        raise _Bad(f"{key} must be true or false")
+    return v
+
+
+def _str_list(v, key: str, lower: bool = False) -> list:
+    """A list of strings, or text with one per line / comma-separated."""
+    if isinstance(v, str):
+        v = v.replace("\n", ",").split(",")
+    if not isinstance(v, list) or not all(isinstance(x, (str, int, float)) for x in v):
+        raise _Bad(f"{key} must be a list of names")
+    out = [str(x).strip() for x in v if str(x).strip()]
+    return [x.lower() for x in out] if lower else out
+
+
+def _str_map(v, key: str) -> dict:
+    """{name: value} strings, or text with one "name: value" per line."""
+    if isinstance(v, str):
+        parsed = {}
+        for line in v.splitlines():
+            if not line.strip():
+                continue
+            k, sep, val = line.partition(":")
+            if not sep or not k.strip() or not val.strip():
+                raise _Bad(f"{key}: {line.strip()!r} is not 'name: value'")
+            parsed[k.strip()] = val.strip()
+        v = parsed
+    if not isinstance(v, dict):
+        raise _Bad(f"{key} must be {{name: value}}")
+    return {str(k).strip(): str(x).strip() for k, x in v.items()
+            if str(k).strip() and str(x).strip()}
+
+
+def _save_or_400(svc, mutate):
+    """config_store.save(mutate); a document the config model refuses is
+    answered 400 with the reason (the store has already put the old one back)."""
+    from ..usage_stop import UsageLimitRefused
+    try:
+        svc.config_store.save(mutate)
+    except UsageLimitRefused:
+        raise                                    # main.py answers it: the page asks for the key
+    except Exception as e:                                        # noqa: BLE001
+        from ..errors import describe_exception
+        return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    return None
+
+
+# only the settings whose control is new in v0.181.295; the older ones keep what they took
+_BRAIN_INTS = {"worker_tool_result_chars": (0, 10_000_000), "max_tokens": (1, 10_000_000),
+               "heartbeat_first_visible_seconds": (0, 3600)}
+
+
+def _brain_checks(updates: dict):
+    """v0.181.295: type and range checks for the brain settings a control was
+    added for. Returns the error text, or None; normalises in place."""
+    try:
+        for k, (lo, hi) in _BRAIN_INTS.items():
+            if k in updates:
+                updates[k] = _num(updates, k, lo, hi)
+        if "prefill_progress_lines" in updates:
+            updates["prefill_progress_lines"] = _flag(updates, "prefill_progress_lines")
+        if "keep_alive" in updates:
+            ka = updates["keep_alive"]
+            if isinstance(ka, bool) or not isinstance(ka, (int, str)):
+                raise _Bad("keep_alive must be a number of seconds (-1 = always) or a "
+                           "duration such as 30m")
+            if isinstance(ka, str):
+                ka = ka.strip()
+                if not ka:
+                    raise _Bad("keep_alive must not be empty (-1 keeps the model loaded)")
+                if ka.lstrip("-").isdigit():
+                    ka = int(ka)
+            updates["keep_alive"] = ka
+        if "meridian_profile" in updates:
+            mp = updates["meridian_profile"]
+            if mp is not None and not isinstance(mp, str):
+                raise _Bad("meridian_profile must be a profile name")
+            updates["meridian_profile"] = (mp or "").strip() or None
+        if "options" in updates and not isinstance(updates["options"], dict):
+            raise _Bad("options must be a JSON object, e.g. {\"num_ctx\": 8192}")
+        if "api_key" in updates and updates["api_key"] is not None \
+                and not isinstance(updates["api_key"], str):
+            raise _Bad("api_key must be text")
+    except _Bad as e:
+        return str(e)
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # Page                                                                        #
 # --------------------------------------------------------------------------- #
 
 @router.get("/ui")
-async def ui_page():
-    return FileResponse(STATIC_DIR / "index.html", media_type="text/html")
+async def ui_page(request: Request):
+    # v0.181.315: while users are on the signed-in page is never framed by another page
+    ua = getattr(request.app.state.services.config_store.config, "users_auth", None)
+    headers = {"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"} \
+        if getattr(ua, "enabled", False) else None
+    return FileResponse(STATIC_DIR / "index.html", media_type="text/html", headers=headers)
 
 
 # The shared UI kit (v0.181.120): styles and behaviour used by every page.
 @router.get("/ui/kit.css")
 async def ui_kit_css():
     return FileResponse(STATIC_DIR / "kit.css", media_type="text/css",
+                        headers={"cache-control": "no-cache"})
+
+
+# v0.181.301 "Forge, refined": the shared palette, elevations and controls of every page.
+@router.get("/ui/forge.css")
+async def ui_forge_css():
+    return FileResponse(STATIC_DIR / "forge.css", media_type="text/css",
+                        headers={"cache-control": "no-cache"})
+
+
+# v0.181.402: the live dashboard
+@router.get("/ui/dash.css")
+async def ui_dash_css():
+    return FileResponse(STATIC_DIR / "dash.css", media_type="text/css",
+                        headers={"cache-control": "no-cache"})
+
+
+@router.get("/ui/dash.js")
+async def ui_dash_js():
+    return FileResponse(STATIC_DIR / "dash.js", media_type="text/javascript",
+                        headers={"cache-control": "no-cache"})
+
+
+# v0.181.402: its looks, and the free fonts of five of them (SIL Open Font License, each with its
+# licence): the page asks the internet for nothing
+@router.get("/ui/dash_looks.js")
+async def ui_dash_looks_js():
+    return FileResponse(STATIC_DIR / "dash_looks.js", media_type="text/javascript",
+                        headers={"cache-control": "no-cache"})
+
+
+# v0.181.408: its detail pages
+@router.get("/ui/dash_deep.js")
+async def ui_dash_deep_js():
+    return FileResponse(STATIC_DIR / "dash_deep.js", media_type="text/javascript",
+                        headers={"cache-control": "no-cache"})
+
+
+@router.get("/ui/styles.css")
+async def ui_styles_css():
+    return FileResponse(STATIC_DIR / "styles.css", media_type="text/css",
+                        headers={"cache-control": "no-cache"})
+
+
+# v0.181.410: the dashboard's style on the other pages. What the router says for the browsers where
+# nobody chose stands in front, so no page is drawn in one style and then in another. The words come
+# from the lists in dash_store.py, never from what was stored.
+@router.get("/ui/look.js")
+async def ui_look_js(request: Request):
+    from ..dash_store import settings
+    s = settings(request.app.state.services.db)
+    says = json.dumps({k: s[k] for k in ("style", "mode", "pages")})
+    return Response(f"window.__look = {says};\n" + (STATIC_DIR / "look.js").read_text(encoding="utf-8"),
+                    media_type="text/javascript", headers={"cache-control": "no-cache"})
+
+
+FONTS = ("ChakraPetch-Regular.ttf", "ChakraPetch-SemiBold.ttf", "Oxanium.ttf", "Manrope.ttf",
+         "JetBrainsMono.ttf", "Overpass.ttf", "OFL-ChakraPetch.txt", "OFL-Oxanium.txt",
+         "OFL-Manrope.txt", "OFL-JetBrainsMono.txt", "OFL-Overpass.txt")
+
+
+@router.get("/ui/fonts/{name}")
+async def ui_font(name: str):
+    if name not in FONTS:
+        return JSONResponse({"error": "no such font"}, status_code=404)
+    return FileResponse(STATIC_DIR / "fonts" / name,
+                        media_type="font/ttf" if name.endswith(".ttf") else "text/plain",
+                        headers={"cache-control": "public, max-age=604800"})
+
+
+@router.get("/ui/update.js")
+async def ui_update_js():
+    return FileResponse(STATIC_DIR / "update.js", media_type="text/javascript",
+                        headers={"cache-control": "no-cache"})
+
+
+@router.get("/ui/stopbox.js")
+async def ui_stopbox_js():
+    return FileResponse(STATIC_DIR / "stopbox.js", media_type="text/javascript",
                         headers={"cache-control": "no-cache"})
 
 
@@ -96,6 +292,10 @@ async def status(request: Request):
         "mcp_servers": [s.name for s in cfg.mcp_servers],
         # the web UI opens the first-run wizard (/ui/setup) while this is false
         "setup_completed": bool(cfg.setup.completed),
+        # v0.181.407: whether an alert reaches anybody who does not look here, and which critical
+        # ones nobody has read
+        "alerts": {"leaves_page": bool(cfg.alerts.enabled and svc.alerts.places(cfg.alerts)),
+                   "unread": [a["title"] for a in svc.alerts.unread()[:3]]},
     }
 
 
@@ -125,7 +325,27 @@ async def get_config(request: Request):
         for k in ("key", "key_hash"):
             if c.get(k):
                 c[k] = _mask(c[k])
+    # v0.181.294: these went out in clear (values are ${VAR}-expanded)
+    for a in cfg.get("agents") or []:
+        for k in ("api_key", "caller_token"):
+            if a.get(k):
+                a[k] = _mask(a[k])
+    for w in (cfg.get("alerts") or {}).get("ways") or []:
+        if w.get("webhook_token"):
+            w["webhook_token"] = _mask(w["webhook_token"])
+    if (cfg.get("semantic_cache") or {}).get("embed_api_key"):
+        cfg["semantic_cache"]["embed_api_key"] = _mask(cfg["semantic_cache"]["embed_api_key"])
+    for m in cfg.get("mcp_servers") or []:
+        m["headers"] = _mask_headers(m.get("headers"))
     return cfg
+
+
+def _mask_headers(headers):
+    """MCP server headers carry credentials (Authorization, X-Api-Key): names
+    shown, values masked."""
+    if not isinstance(headers, dict):
+        return headers
+    return {k: _mask(v) for k, v in headers.items()}
 
 
 @router.post("/admin/api/config/backends")
@@ -150,12 +370,43 @@ async def set_backends(request: Request):
                 if _is_masked(b.get(k)):
                     # The editor shows keys masked; keep the stored value (as
                     # written in config.yaml, ${VAR} reference included) for an
-                    # unchanged one.
-                    b[k] = (stored.get(b.get("name")) or {}).get(k)
+                    # unchanged one. Under a new name there is none: never saved as empty.
+                    had = (stored.get(b.get("name")) or {}).get(k)
+                    if not had:
+                        raise ValueError(f"backend {b.get('name')!r}: its {k} is masked and no backend of that "
+                                         "name has one stored: type the key, or its ${NAME}, again")
+                    b[k] = had
         internal["backends"] = backends
-    svc.config_store.save(mutate)
+    try:
+        svc.config_store.save(mutate)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)[:600]}, status_code=400)
     await svc.rebuild_pool()
-    return {"ok": True, "backends": svc.pool.backend_status()}
+    return {"ok": True, "backends": svc.pool.backend_status(),
+            "notes": await _kind_notes(svc)}
+
+
+async def _kind_notes(svc) -> list[str]:
+    """What a person who just saved the backends should know: a kind that does not fit
+    (v0.181.403). Nothing is refused or changed."""
+    from ..usage_guard import wrong_kind
+    out = []
+    for name, s in (getattr(svc.pool, "backends", None) or {}).items():
+        try:
+            why = await wrong_kind(svc, s.config)
+        except Exception:                                          # noqa: BLE001
+            why = ""
+        if why:
+            out.append(f"{name}: {why}")
+    from ..connections import notes
+    store = svc.config_store
+    return out + notes(getattr(store, "before_save", None), store.config, svc.pool)
+
+
+@router.get("/admin/api/backends/cache")
+async def backends_cache(request: Request):
+    """How much each backend's follow-up calls took from the prompt cache in the last 24 hours."""
+    return {"backends": await asyncio.to_thread(_svc(request).usage_guard.cache_shares)}
 
 
 @router.post("/admin/api/backends/enabled")
@@ -192,6 +443,205 @@ async def set_pool_mode(request: Request):
     return {"ok": True, "mode": mode}
 
 
+_POOL_INTS = {"health_check_interval_seconds": (5, 3600), "failure_threshold": (1, 100),
+              "cooldown_seconds": (0, 86400)}
+
+
+@router.post("/admin/api/config/pool")
+async def set_pool_settings(request: Request):
+    """v0.181.295: the pool's health check and circuit breaker, whether a paid connection
+    may take over from a subscription, and the olla / litellm proxy addresses:
+    {paid_may_take_over, health_check_interval_seconds, failure_threshold,
+    cooldown_seconds, olla: {url}, litellm: {url, api_key}}. The health and
+    breaker values apply live; a proxy address the active mode uses rebuilds
+    the pool. A blank or masked litellm api_key keeps the stored one."""
+    svc = _svc(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "expected a JSON object"}, status_code=400)
+    top: dict = {}
+    proxies: dict = {}
+    try:
+        for k, (lo, hi) in _POOL_INTS.items():
+            if k in body:
+                top[k] = _num(body, k, lo, hi)
+        if "paid_may_take_over" in body:          # v0.181.406: on only by the owner (guard_save)
+            if not isinstance(body["paid_may_take_over"], bool):
+                raise _Bad("paid_may_take_over must be true or false")
+            top["paid_may_take_over"] = body["paid_may_take_over"]
+        for proxy, keys in (("olla", ("url",)), ("litellm", ("url", "api_key"))):
+            sub = body.get(proxy)
+            if sub is None:
+                continue
+            if not isinstance(sub, dict):
+                raise _Bad(f"{proxy} must be an object")
+            for k in keys:
+                if k not in sub:
+                    continue
+                v = sub[k]
+                if v is not None and not isinstance(v, str):
+                    raise _Bad(f"{proxy}.{k} must be text")
+                v = (v or "").strip()
+                if k == "url":
+                    if not v.startswith(("http://", "https://")):
+                        raise _Bad(f"{proxy}.url must start with http:// or https://")
+                elif not v or _is_masked(v):
+                    continue                      # blank or the masked echo keeps the key
+                proxies.setdefault(proxy, {})[k] = v
+            if (body.get(proxy) or {}).get("api_key_clear"):
+                proxies.setdefault(proxy, {})["api_key"] = None
+    except _Bad as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+    def mutate(raw):
+        bp = raw.setdefault("backend_pool", {})
+        bp.update(top)
+        for proxy, vals in proxies.items():
+            sub = bp.get(proxy)
+            if not isinstance(sub, dict):
+                sub = bp[proxy] = {}
+            sub.update(vals)
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    cfg = svc.config_store.config
+    if cfg.backend_pool.mode in proxies:
+        await svc.rebuild_pool()                  # the active proxy's address or key changed
+    elif hasattr(svc.pool, "cfg"):
+        svc.pool.cfg = cfg.backend_pool           # health and breaker values, live
+    out = cfg.backend_pool.model_dump(exclude={"internal"})
+    if out.get("litellm", {}).get("api_key"):
+        out["litellm"]["api_key"] = _mask(out["litellm"]["api_key"])
+    return {"ok": True, "backend_pool": out}
+
+
+@router.post("/admin/api/config/server")
+async def set_server_settings(request: Request):
+    """v0.181.295: {cors_origins: ["*" | "http(s)://host[:port]", ...],
+    list_embedding_models: bool}. The embedding-model listing is live; CORS is
+    set up when the router starts, so a change to it needs a restart.
+    server.host / server.port are the container's bind address and stay in
+    config.yaml / compose."""
+    svc = _svc(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "expected a JSON object"}, status_code=400)
+    updates: dict = {}
+    try:
+        if "cors_origins" in body:
+            origins = _str_list(body["cors_origins"], "cors_origins")
+            for o in origins:
+                if o != "*" and not o.startswith(("http://", "https://")):
+                    raise _Bad(f"cors_origins: {o!r} must be * or start with http:// or https://")
+            updates["cors_origins"] = [o.rstrip("/") for o in origins]
+        if "list_embedding_models" in body:
+            updates["list_embedding_models"] = _flag(body, "list_embedding_models")
+    except _Bad as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    before = list(svc.config_store.config.server.cors_origins)
+
+    def mutate(raw):
+        raw.setdefault("server", {}).update(updates)
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    cfg = svc.config_store.config.server
+    return {"ok": True, "server": {"cors_origins": cfg.cors_origins,
+                                   "list_embedding_models": cfg.list_embedding_models},
+            "restart_required": "cors_origins" in updates and cfg.cors_origins != before}
+
+
+_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
+
+@router.post("/admin/api/config/logging")
+async def set_logging(request: Request):
+    """v0.181.295: {level}: the lowest level the app logs (Dev log, container
+    log). Applied at once and kept for the next start."""
+    svc = _svc(request)
+    body = await request.json()
+    level = str((body or {}).get("level") or "").strip().upper()
+    if level not in _LOG_LEVELS:
+        return JSONResponse({"error": "level must be one of " + ", ".join(_LOG_LEVELS)},
+                            status_code=400)
+
+    def mutate(raw):
+        raw.setdefault("logging", {})["level"] = level
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    logging.getLogger().setLevel(getattr(logging, level))
+    return {"ok": True, "level": level}
+
+
+@router.post("/admin/api/config/tool_sync")
+async def set_tool_sync(request: Request):
+    """v0.181.295: {periodic_seconds}: how often the tool registry is rebuilt
+    from the backends and MCP servers. Used from the next round of the loop."""
+    svc = _svc(request)
+    body = await request.json()
+    try:
+        secs = _num(body or {}, "periodic_seconds", 30, 86400)
+    except (_Bad, KeyError) as e:
+        msg = str(e) if isinstance(e, _Bad) else "periodic_seconds is required"
+        return JSONResponse({"error": msg}, status_code=400)
+
+    def mutate(raw):
+        raw.setdefault("tool_sync", {})["periodic_seconds"] = secs
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    return {"ok": True, "periodic_seconds": secs}
+
+
+@router.post("/admin/api/config/registry")
+async def set_registry(request: Request):
+    """v0.181.295: {openrouter_poll_hours}: how often OpenRouter's public model
+    list (names, prices, context) is read into the model registry. The research
+    settings have their own route (config/research)."""
+    svc = _svc(request)
+    body = await request.json()
+    try:
+        hours = _num(body or {}, "openrouter_poll_hours", 1, 720)
+    except (_Bad, KeyError) as e:
+        msg = str(e) if isinstance(e, _Bad) else "openrouter_poll_hours is required"
+        return JSONResponse({"error": msg}, status_code=400)
+
+    def mutate(raw):
+        raw.setdefault("registry", {})["openrouter_poll_hours"] = hours
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    return {"ok": True, "openrouter_poll_hours": hours}
+
+
+@router.post("/admin/api/config/persona_profiles")
+async def set_persona_profiles(request: Request):
+    """v0.181.295: {persona_profiles: [profile id, ...]}: the default persona
+    sets applied at every start (missing personas created, untouched ones
+    updated, edited ones left alone)."""
+    from .. import profiles
+    svc = _svc(request)
+    body = await request.json()
+    try:
+        ids = _str_list((body or {}).get("persona_profiles", []), "persona_profiles")
+    except _Bad as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    unknown = [i for i in ids if not profiles.known(i)]
+    if unknown:
+        return JSONResponse({"error": "unknown profile(s): " + ", ".join(unknown)},
+                            status_code=400)
+    # v0.181.304: an old id (animaluprising-kilo) is saved as its new id (kilo-default)
+    ids = list(dict.fromkeys(profiles.canonical(i) for i in ids))
+
+    def mutate(raw):
+        raw["persona_profiles"] = ids
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    return {"ok": True, "persona_profiles": ids}
+
+
 @router.post("/admin/api/config/brain")
 async def set_brain(request: Request):
     svc = _svc(request)
@@ -205,17 +655,28 @@ async def set_brain(request: Request):
                "stream_worker_reasoning", "reasoning_effort", "sampling_defaults",
                "routing_mode", "worker_tool_result_chars", "worker_tool_max_steps",
                "main_return_idle_seconds", "main_return_max_tokens", "main_max_tries",
-               "stream_answers", "main_progress_seconds", "helpers_parallel"}
+               "stream_answers", "main_progress_seconds", "helpers_parallel",
+               "no_think_with_tools", "buffered_keepalive_seconds",
+               # v0.181.295: every brain setting has a control
+               "heartbeat_first_visible_seconds", "prefill_progress_lines",
+               "meridian_profile", "options"}
     updates = {k: v for k, v in body.items() if k in allowed}
-    if _is_masked(updates.get("api_key")):
-        updates.pop("api_key")                       # masked echo: keep the stored key
+    if "api_key" in updates and (_is_masked(updates["api_key"]) or updates["api_key"] in ("", None)):
+        updates.pop("api_key")                       # masked echo or blank: keep the stored key
+    if body.get("api_key_clear"):
+        updates["api_key"] = None
     if updates.get("routing_mode") not in (None, "auto", "brain", "passthrough"):
         return JSONResponse({"error": "routing_mode must be auto, brain or passthrough"},
                             status_code=400)
+    err = _brain_checks(updates)
+    if err:
+        return JSONResponse({"error": err}, status_code=400)
 
     def mutate(raw):
         raw.setdefault("agent_brain", {}).update(updates)
-    svc.config_store.save(mutate)
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
     svc.rebuild_brain()
     if "routing_mode" in updates:
         svc.db.log_event("info", "admin", f"routing mode set to {updates['routing_mode']}")
@@ -283,6 +744,7 @@ async def activity(request: Request):
         "SELECT ts, persona, client_model, mode, status, duration_ms, models_used "
         "FROM request_log ORDER BY id DESC LIMIT 8")
 
+    from ..perf_history import MAX_ESTIMATED_DECODE_TPS
     # Measured performance per model (decode + prefill tok/s, cold-load, and the
     # last-call snapshot), joined onto what's active/loaded so the Live view shows
     # it at a glance. Backend-agnostic: identical numbers whether the call was
@@ -304,18 +766,24 @@ async def activity(request: Request):
     # stream: vLLM/OpenRouter report no per-request timings) is flagged in the UI.
     _tsrc = {r["model"]: r.get("timing_src") or "" for r in svc.db.query(
         "SELECT model, timing_src FROM perf_samples WHERE id IN "
-        "(SELECT MAX(id) FROM perf_samples WHERE decode_tps IS NOT NULL "
-        " GROUP BY model)")}
+        # the newest 20,000 calls, not every row: the Live page asks for this every few seconds
+        "(SELECT MAX(id) FROM perf_samples WHERE decode_tps IS NOT NULL AND "
+        " id > (SELECT MAX(id) FROM perf_samples) - 20000 GROUP BY model)")}
 
     def _eff_tps(model_id):
         a = _eff.get(model_id)
         return round(a["tok"] / (a["ms"] / 1000), 1) if a and a["ms"] else 0.0
 
+    def _real(model_id, tps):
+        """0 for a speed worked out from an answer that arrived in one go (v0.181.402)."""
+        return 0.0 if tps > MAX_ESTIMATED_DECODE_TPS and _tsrc.get(model_id) != "server" else tps
+
     def _perf(model_id):
         row = svc.registry.get(model_id) or {}
 
         def r1(k):
-            return round(row.get(k) or 0.0, 1)
+            v = row.get(k) or 0.0
+            return round(_real(model_id, v) if k in ("eval_tps_avg", "last_eval_tps") else v, 1)
         return {
             "decode_tps": r1("eval_tps_avg"),
             "prompt_tps": r1("prompt_tps_avg"),
@@ -429,7 +897,7 @@ async def activity(request: Request):
     # measured decode rate; models with no rate yet just don't contribute.
     dec_tok = dec_time = 0.0
     for mid, agg in _eff.items():
-        dtps = (svc.registry.get(mid) or {}).get("eval_tps_avg") or 0
+        dtps = _real(mid, (svc.registry.get(mid) or {}).get("eval_tps_avg") or 0)
         if dtps and agg["tok"]:
             dec_tok += agg["tok"]
             dec_time += agg["tok"] / dtps
@@ -599,24 +1067,23 @@ async def perf_clear(request: Request):
                                               ("requests", False),
                                               ("benchmarks", False))}
     out: dict = {"ok": True}
+    # v0.181.372: every delete here goes in small steps on a worker thread
     if want["samples"]:
-        out["samples"] = ph.clear_samples(svc.db, model=model, backend=backend,
-                                          run_label=run_label)
+        out["samples"] = await asyncio.to_thread(ph.clear_samples, svc.db, model=model,
+                                                 backend=backend, run_label=run_label)
     if want["live"] or want["truncations"] or want["benchmarks"]:
         out["models_reset"] = svc.registry.reset_perf_stats(
             model, speed=want["live"], truncations=want["truncations"],
             latency_benchmark=want["benchmarks"])
     if want["truncations"]:
-        if model:
-            out["events"] = svc.db.execute(
-                "DELETE FROM event_log WHERE source='facade' AND "
-                "message LIKE ? AND message LIKE '%TRUNCATED%'", (f"{model} %",))
-        else:
-            out["events"] = svc.db.execute(
-                "DELETE FROM event_log WHERE source='facade' "
-                "AND message LIKE '%TRUNCATED%'")
+        out["events"] = await asyncio.to_thread(
+            svc.db.delete_in_steps, "event_log",
+            "source='facade' AND message LIKE ? AND message LIKE '%TRUNCATED%'",
+            (f"{model} %" if model else "%",))
     if want["requests"] and not model:
-        out["requests"] = svc.db.execute("DELETE FROM request_log")
+        out["requests"] = await asyncio.to_thread(svc.db.delete_in_steps, "request_log", "1=1")
+    from ..dash import forget
+    forget(svc)
     scope = f"model {model}" if model else "all models"
     if backend:
         scope += f", backend {backend}"
@@ -626,6 +1093,16 @@ async def perf_clear(request: Request):
     svc.db.log_event("info", "admin", f"performance data cleared ({scope}: {targets})",
                      str({k: v for k, v in out.items() if k != "ok"}))
     return out
+
+
+def _mcp_whose(svc, owner: str) -> tuple:
+    """(the users to filter by, the row mark, the filter) for the MCP metrics (v0.181.371)."""
+    from .. import owners as O
+    names = O.filter_names(svc)
+    if not names:
+        return [], None, (("0", [], owner) if owner else None)
+    mark = O.row_sql(svc, owner=True, project=True)
+    return names, mark, ((*mark, owner) if owner else None)
 
 
 @router.get("/admin/api/mcp-metrics")
@@ -640,8 +1117,11 @@ async def mcp_metrics_api(request: Request):
         hours = max(0.5, min(float(q.get("hours") or 24), 24 * 30))
     except (TypeError, ValueError):
         hours = 24
-    out = mcp_metrics.summary(svc.db, hours=hours, source=q.get("source") or None,
-                              server=q.get("server") or None)
+    names, mark, whose = await asyncio.to_thread(_mcp_whose, svc, q.get("owner") or "")
+    out = await asyncio.to_thread(
+        mcp_metrics.summary, svc.db.reader(), hours=hours, source=q.get("source") or None,
+        server=q.get("server") or None, whose=whose)
+    out["owners"] = names
     out["live"] = {"in_flight": svc.mcp.active_calls(),
                    "sessions": svc.mcp.session_status() if hasattr(svc.mcp, "session_status") else {}}
     return out
@@ -657,10 +1137,13 @@ async def mcp_metrics_recent(request: Request):
         limit = int(q.get("limit") or 100)
     except (TypeError, ValueError):
         hours, limit = None, 100
-    return {"calls": mcp_metrics.recent(
-        svc.db, limit=limit, hours=hours, source=q.get("source") or None,
+    names, mark, whose = await asyncio.to_thread(_mcp_whose, svc, q.get("owner") or "")
+    return {"calls": await asyncio.to_thread(
+        mcp_metrics.recent, svc.db.reader(), limit=limit, hours=hours,
+        source=q.get("source") or None,
         server=q.get("server") or None, tool=q.get("tool") or None,
-        errors_only=q.get("errors") in ("1", "true"))}
+        errors_only=q.get("errors") in ("1", "true"), whose=whose, mark=mark),
+        "owners": names}
 
 
 @router.post("/admin/api/mcp-metrics/clear")
@@ -668,7 +1151,9 @@ async def mcp_metrics_clear(request: Request):
     svc = _svc(request)
     from .. import mcp_metrics
     b = await request.json() if (await request.body()) else {}
-    n = mcp_metrics.clear(svc.db, server=(b.get("server") or None))
+    n = await asyncio.to_thread(mcp_metrics.clear, svc.db, server=(b.get("server") or None))
+    from ..dash import forget
+    forget(svc)
     svc.db.log_event("info", "admin", f"MCP metrics cleared ({n} call(s)"
                      + (f", server {b['server']}" if b.get("server") else "") + ")")
     return {"ok": True, "removed": n}
@@ -775,21 +1260,24 @@ async def cost_compare(request: Request):
             return default
     hours = max(0.5, min(_f("hours", 72), 24 * 30))
 
-    def _kind(model_id):
-        info = svc.pool.backend_info(model_id) or {}
+    def _kind(model_id, info=None):
+        info = info or svc.pool.backend_info(model_id) or {}
         t = info.get("type") or ""
         if t == "openai-compatible" and info.get("flavor") in ("llamacpp", "vllm", "unsloth"):
             return "openai-compatible-local"
         if t == "openai-compatible" and info.get("subscription"):
             return "openai-compatible-subscription"
         return t
-    d = pricing.compute_costs(
-        svc.db, hours=hours, model=(q.get("model") or None),
+    d = await asyncio.to_thread(
+        pricing.compute_costs, svc.db.reader(), hours=hours, model=(q.get("model") or None),
         watts=max(0.0, _f("watts", pricing.DEFAULT_WATTS)),
         kwh_rate=max(0.0, _f("kwh", pricing.DEFAULT_KWH_RATE)),
         backend=(q.get("backend") or None),
         run_label=(q.get("run_label") if "run_label" in q else None),
-        backend_type=_kind)
+        backend_type=_kind,
+        backends={b.name: _kind("", {"type": b.type, "flavor": b.flavor,
+                                     "subscription": b.is_subscription})
+                  for b in svc.config_store.config.backend_pool.internal.backends})
     try:
         d["head_to_head"] = pricing.head_to_head(svc.db, svc.registry, d,
                                                  category=q.get("category") or "coding")
@@ -801,12 +1289,22 @@ async def cost_compare(request: Request):
 
 @router.post("/admin/api/mcp-aggregator")
 async def set_mcp_aggregator(request: Request):
+    """Foundry-MCP, only the fields given: {enabled?, token?, token_header?, base_path?,
+    advertise_url?, profiles?, persona_endpoints?, user_hidden_servers?}. Needs a restart."""
     svc = _svc(request)
     body = await request.json()
     allowed = {"enabled", "token", "token_header", "base_path", "advertise_url",
                "profiles", "progress_heartbeat_seconds", "poll_guard_threshold",
-               "persona_endpoints"}
+               "persona_endpoints", "legacy_sse", "user_hidden_servers"}
     updates = {k: v for k, v in body.items() if k in allowed}
+    cur = svc.config_store.config.mcp_aggregator
+    on = bool(updates.get("enabled", cur.enabled))
+    tok = updates["token"] if "token" in updates else cur.token
+    if on and not str(tok or "").strip() and svc.config_store.config.users_auth.enabled:
+        # v0.181.338 (D51): while users are on, /mcp keeps a token
+        return JSONResponse({"error": "users are on: Foundry-MCP needs a token (an empty "
+                                      "one leaves /mcp open to everyone on the network)",
+                             "code": "mcp_token_needed"}, status_code=409)
 
     def mutate(raw):
         raw.setdefault("mcp_aggregator", {}).update(updates)
@@ -847,6 +1345,13 @@ async def set_guardrails(request: Request):
     allowed = {"authority", "max_steps_per_request", "max_paid_calls_per_request",
                "daily_spend_cap_usd", "weekly_spend_cap_usd"}
     updates = {k: v for k, v in body.items() if k in allowed}
+    for k in allowed - {"authority"}:
+        v = updates.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
+                              or not math.isfinite(v) or v < 0):
+            return JSONResponse({"error": f"{k} must be a number of 0 or more"}, status_code=400)
+        if v is not None and k.startswith("max_") and v != int(v):
+            return JSONResponse({"error": f"{k} must be a whole number"}, status_code=400)
 
     def mutate(raw):
         raw.setdefault("guardrails", {}).update(updates)
@@ -866,10 +1371,12 @@ async def quota(request: Request):
     from ..usage import observed_subscription_usage
     svc = _svc(request)
     backends = []
-    for s in getattr(svc.pool, "backends_of_type", lambda t: [])("anthropic-compatible"):
-        snap = await svc.meridian_usage.snapshot(s.config.url, s.config.api_key)
+    from ..usage_stop import claude_backends, usage_root
+    for s in claude_backends(svc):                   # v0.181.403: whatever its type
+        snap = await svc.meridian_usage.snapshot(usage_root(s.config.url), s.config.api_key)
         backends.append({"backend": s.config.name, "healthy": s.healthy, **snap,
-                         "raw": svc.meridian_usage.last_raw(s.config.url)})
+                         "unguarded": svc.usage_guard.unguarded(s.config.name),
+                         "raw": svc.meridian_usage.last_raw(usage_root(s.config.url))})
     return {"backends": backends,
             "observed": observed_subscription_usage(svc.db),
             "thresholds": {
@@ -962,7 +1469,9 @@ async def subscription_usage(request: Request):
         snap = await svc.cliproxy_usage.snapshot(info, force=refresh)
         out.append({**snap, "configured": True})
     return {"backends": out, "limit_pct": svc.config_store.config.subscription_usage.limit_pct,
-            "poll_seconds": svc.config_store.config.subscription_usage.poll_seconds}
+            "poll_seconds": svc.config_store.config.subscription_usage.poll_seconds,
+            # v0.181.295: every subscription_usage setting, for the card's controls
+            "settings": svc.config_store.config.subscription_usage.model_dump()}
 
 
 @router.post("/admin/api/config/subscription_usage")
@@ -972,9 +1481,13 @@ async def set_subscription_usage(request: Request):
     updates = {}
     if "limit_pct" in body:
         try:
-            updates["limit_pct"] = max(1.0, min(100.0, float(body["limit_pct"])))
+            pct = float(body["limit_pct"])
         except (TypeError, ValueError):
             return JSONResponse({"error": "limit_pct must be a number"}, status_code=400)
+        if not 1.0 <= pct <= 100.0:
+            # an empty field arrived as 0 and was saved as 1 % (v0.181.294)
+            return JSONResponse({"error": "limit_pct must be from 1 to 100"}, status_code=400)
+        updates["limit_pct"] = pct
     if "poll_seconds" in body:
         try:
             updates["poll_seconds"] = max(0, int(body["poll_seconds"]))
@@ -988,7 +1501,9 @@ async def set_subscription_usage(request: Request):
             except (TypeError, ValueError):
                 return JSONResponse({"error": f"{k} must be a number"}, status_code=400)
     if "fail_closed" in body:
-        updates["fail_closed"] = bool(body["fail_closed"])
+        if not isinstance(body["fail_closed"], bool):
+            return JSONResponse({"error": "fail_closed must be true or false"}, status_code=400)
+        updates["fail_closed"] = body["fail_closed"]
 
     def mutate(raw):
         raw.setdefault("subscription_usage", {}).update(updates)
@@ -1022,7 +1537,8 @@ async def set_cutoffs(request: Request):
     try:
         return cutoffs.apply(_svc(request), body)
     except cutoffs.CutoffError as e:
-        return JSONResponse({"error": str(e)}, status_code=e.status)
+        return JSONResponse({"error": str(e), "code": getattr(e, "code", "invalid")},
+                            status_code=e.status)
 
 
 # --------------------------------------------------------------------------- #
@@ -1047,11 +1563,14 @@ async def config_version_detail(request: Request, vid: int):
 
 @router.post("/admin/api/config/versions/{vid}/restore")
 async def config_version_restore(request: Request, vid: int):
+    from ..usage_stop import UsageLimitRefused
     svc = _svc(request)
     try:
         r = await svc.config_history.restore(vid)
     except KeyError:
         return JSONResponse({"error": "no such version"}, status_code=404)
+    except UsageLimitRefused:
+        raise                                    # the page asks for the key
     except Exception as e:                                        # noqa: BLE001
         return JSONResponse({"error": f"that version doesn't load: {e}"}, status_code=400)
     svc.db.log_event("warning", "config", f"config restored from version {vid}",
@@ -1100,12 +1619,15 @@ async def export_bundle(request: Request, secrets: int = 0):
 async def import_bundle(request: Request):
     """{bundle, sections: [...], persona_mode: merge|add}."""
     from .. import configops
+    from ..usage_stop import UsageLimitRefused
     svc = _svc(request)
     body = await request.json()
     try:
         r = await configops.import_bundle(svc, body.get("bundle") or {},
                                           body.get("sections") or list(configops.EXPORT_SECTIONS),
                                           body.get("persona_mode") or "merge")
+    except UsageLimitRefused:
+        raise
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     except Exception as e:                                        # noqa: BLE001
@@ -1195,16 +1717,32 @@ def _episode_card(r) -> dict:
 
 
 @router.get("/admin/api/training")
-async def training_view(request: Request, project: str = "", status: str = ""):
+async def training_view(request: Request, project: str = "", status: str = "",
+                        owner: str = ""):
     """Training data: Foundry's own capture status, and what the training
     pipeline reported (counts, gaps, datasets, episode summaries)."""
     from ..jsonfit import loads_or
+    from .. import owners as O
     svc = _svc(request)
+    # v0.181.371: whose project a row is of, and only one user's rows when asked. Training rows
+    # name a project, never a key, so a row with no project is left out by an owner filter
+    names = await asyncio.to_thread(O.filter_names, svc)
+    whose = await asyncio.to_thread(O.row_owner_fn, svc) if names else (lambda r: "")
+
+    def mine(pid) -> bool:
+        return not owner or (bool(pid) and whose({"project_id": pid}) == owner)
     pipes = []
     for r in svc.db.query("SELECT * FROM training_status ORDER BY updated_ts DESC"):
         d = loads_or(r["data"], None)
         if not isinstance(d, dict):              # one bad row must not blank the whole tab
             d = {"error": "stored status does not parse; it is replaced on the next push"}
+        if owner:
+            pr = d.get("projects")
+            d = {**d, "projects": {k: v for k, v in (pr if isinstance(pr, dict) else {}).items()
+                                   if mine(k)},
+                 "ingest_runs": [], **{part: [x for x in d.get(part) or []
+                                              if isinstance(x, dict) and mine(x.get("project_id"))]
+                                       for part in ("gaps", "datasets")}}
         pipes.append({**d, "pipeline_id": r["pipeline_id"], "updated_ts": r["updated_ts"]})
     q, args = "SELECT * FROM training_episodes WHERE 1=1", []
     if project:
@@ -1213,12 +1751,18 @@ async def training_view(request: Request, project: str = "", status: str = ""):
     if status:
         q += " AND status=?"
         args.append(status)
+    if owner:
+        sql, a = (await asyncio.to_thread(lambda: O.row_sql(svc, project=True))
+                  if names else ("''", []))
+        q += f" AND project_id != '' AND ({sql}) = ?"
+        args += [*a, owner]
     eps = []
     for r in svc.db.query(q + " ORDER BY updated_ts DESC LIMIT 300", tuple(args)):
         d = _episode_card(r)
         eps.append({k: d.get(k) for k in ("episode_id", "project_id", "task_id", "kind", "status",
                                           "reasons", "split", "outcome", "sources", "turns",
-                                          "summary")})
+                                          "summary")}
+                   | {"row_owner": whose({"project_id": r["project_id"]})})
     # what the Capture card renders its backend / persona switches from
     try:
         personas = sorted(p["virtual_name"] for p in svc.personas.list(enabled_only=True))
@@ -1235,10 +1779,20 @@ async def training_view(request: Request, project: str = "", status: str = ""):
         cap["blob_sweep_days"] = svc.config_store.config.training_capture.blob_sweep_days
     except Exception:                                             # noqa: BLE001
         pass
-    return {"capture": cap, "pipelines": pipes,
-            "prep": await asyncio.to_thread(training_prep.status, svc),
+    cap["store_path"] = svc.config_store.config.training_capture.store_path or ""
+    if names and cap.get("counts") is not None:
+        cap["counts"] = [{**r, "row_owner": whose(r) if r.get("project_id") else ""}
+                         for r in cap["counts"] if mine(r.get("project_id"))]
+    return {"capture": cap, "pipelines": pipes, "owners": names,
+            "project_owners": {str(k): whose({"project_id": k}) for p in pipes
+                               for k in list(p.get("projects") or {})} if names else {},
+            "prep": await asyncio.to_thread(training_prep.page, svc),
             "archive": await asyncio.to_thread(training_archive.status, svc),
-            "recall": await asyncio.to_thread(recall.status, svc),
+            # v0.181.295: hybrid and max_chars too, which recall.status leaves out (the
+            # page showed 2000 for max_chars and a save wrote it back over the real 4000)
+            "recall": {**(await asyncio.to_thread(recall.status, svc)),
+                       "hybrid": bool(svc.config_store.config.recall.hybrid),
+                       "max_chars": svc.config_store.config.recall.max_chars},
             "lessons": await asyncio.to_thread(lessons_mod.status, svc),
             "episodes": eps,
             "options": {"backends": _configured_backends(svc), "personas": personas}}
@@ -1258,7 +1812,7 @@ async def training_capture_set(request: Request):
     body = await request.json()
     updates: dict = {}
     for k in ("enabled", "include_unbound", "operator_chat", "archive_capture",
-              "archive_datasets", "archive_prepared"):
+              "archive_datasets", "archive_datasets_gzip", "archive_prepared"):
         if k in body:
             updates[k] = bool(body[k])
     if "archive_dir" in body:
@@ -1267,6 +1821,17 @@ async def training_capture_set(request: Request):
             return JSONResponse({"error": "the archive folder must be a full path, e.g. "
                                           "/mnt/finetuning"}, status_code=400)
         updates["archive_dir"] = d
+    if "store_path" in body:
+        # v0.181.295: the capture database file; blank = <data>/training/capture.sqlite.
+        # The store is opened once, so a new path is used after a restart.
+        sp = body["store_path"]
+        if sp is not None and not isinstance(sp, str):
+            return JSONResponse({"error": "store_path must be a file path"}, status_code=400)
+        sp = (sp or "").strip()
+        if sp and not os.path.isabs(sp):
+            return JSONResponse({"error": "the capture store must be a full path, e.g. "
+                                          "/data/training/capture.sqlite"}, status_code=400)
+        updates["store_path"] = sp or None
     if "archive_type" in body:
         if body["archive_type"] not in ("folder", "smb"):
             return JSONResponse({"error": "archive_type must be folder or smb"}, status_code=400)
@@ -1285,7 +1850,10 @@ async def training_capture_set(request: Request):
         except (TypeError, ValueError):
             return JSONResponse({"error": "archive_hours must be a number"}, status_code=400)
     for k, lo, hi in (("prep_hours", 0, 8760), ("prep_max_tokens", 1024, 1_000_000),
-                      ("blob_sweep_days", 0, 365)):
+                      ("blob_sweep_days", 0, 365),
+                      # v0.181.297: dated dataset versions, prepared snapshots, spool alert
+                      ("prep_keep_versions", 1, 365), ("archive_prepared_days", 0, 365),
+                      ("alert_spool_hours", 0, 8760)):
         if k in body:
             try:
                 updates[k] = max(lo, min(hi, int(body[k])))
@@ -1294,8 +1862,9 @@ async def training_capture_set(request: Request):
     if "prep_unbound_project" in body:
         updates["prep_unbound_project"] = (str(body["prep_unbound_project"] or "").strip() or "chat")[:60]
     if "retention_days" in body:
+        # v0.181.297: 0 = keep forever (the page could not send it and this raised it to 1)
         try:
-            updates["retention_days"] = max(1, min(3650, int(body["retention_days"])))
+            updates["retention_days"] = max(0, min(3650, int(body["retention_days"])))
         except (TypeError, ValueError):
             return JSONResponse({"error": "retention_days must be a number"}, status_code=400)
     if "max_body_bytes" in body:
@@ -1319,8 +1888,27 @@ async def training_capture_set(request: Request):
         return JSONResponse({"error": describe_exception(e)}, status_code=400)
     svc.db.log_event("info", "admin", "training capture settings changed: "
                      + ", ".join(sorted(updates)) if updates else "training capture saved")
-    return {"ok": True, "training_capture": cfg.training_capture.model_dump(),
+    out = cfg.training_capture.model_dump()
+    if out.get("archive_smb_password"):
+        out["archive_smb_password"] = _mask(out["archive_smb_password"])
+    return {"ok": True, "training_capture": out,
             "capture": await asyncio.to_thread(svc.capture.status, False)}
+
+
+@router.post("/admin/api/training/archive/init")
+async def training_archive_init(request: Request):
+    """v0.181.297: mark the destination as the training archive (.foundry-archive.json).
+    Copies and the prune gates use only an initialised archive, so an unmounted mount
+    point (an empty local folder) never receives data that is then trusted."""
+    from .. import training_archive
+    svc = _svc(request)
+    if training_archive.destination(svc) is None:
+        return JSONResponse({"error": "set an archive destination first"}, status_code=400)
+    out = await asyncio.to_thread(training_archive.init, svc)
+    if not out.get("ok"):
+        return JSONResponse({"error": out.get("error") or "could not initialise", **out},
+                            status_code=400)
+    return out
 
 
 @router.post("/admin/api/training/archive")
@@ -1340,7 +1928,25 @@ async def training_archive_run(request: Request):
         return await asyncio.to_thread(training_archive.test, svc)
     if training_archive.destination(svc) is None:
         return JSONResponse({"error": "set an archive destination first"}, status_code=400)
+    if (busy := _shrinking_training()) is not None:
+        return busy
+    from .. import training_lock, training_prep
+    if training_prep.running() or training_lock.holder() == "prep":
+        # v0.181.297: never beside the dataset worker (training_lock.py)
+        return JSONResponse({"error": "the dataset is being built; the archive copies when it has "
+                                      "finished (Logs -> Training -> Dataset)"}, status_code=409)
     return {"ok": True, "run": await asyncio.to_thread(training_archive.start, svc)}
+
+
+def _shrinking_training():
+    """v0.181.282: a capture or prepared store is being shrunk (storage.py); the
+    training jobs that use those files wait for it."""
+    from .. import storage
+    if not storage.touches_training():
+        return None
+    s = storage._state
+    return JSONResponse({"error": f"{s.get('label')} is being shrunk (Logs -> Storage); "
+                                  f"try again when it has finished"}, status_code=409)
 
 
 @router.get("/admin/api/training/events/cursor")
@@ -1391,7 +1997,12 @@ async def training_prep_run(request: Request):
         body = {}
     if isinstance(body, dict) and body.get("stop"):
         return {"ok": True, "prep": await asyncio.to_thread(training_prep.stop, svc)}
-    return {"ok": True, "prep": await asyncio.to_thread(training_prep.start, svc)}
+    if (busy := _shrinking_training()) is not None:
+        return busy
+    st = await asyncio.to_thread(training_prep.start, svc)
+    if st.get("refused"):                    # v0.181.297: the archive is copying (training_lock.py)
+        return JSONResponse({"error": st["refused"], "prep": st}, status_code=409)
+    return {"ok": True, "prep": st}
 
 
 @router.get("/admin/api/training/prep/file/{name}")
@@ -1410,12 +2021,25 @@ async def training_prep_file(request: Request, name: str):
 
 @router.post("/admin/api/training/capture/sweep")
 async def training_capture_sweep(request: Request):
-    """Remove the message text no kept record uses any more, now (capture.sweep_blobs)."""
+    """Remove the message text no kept record uses any more, now (capture.sweep_blobs).
+    v0.181.297: through the archive gate: only text whose copy is verified on the
+    training archive goes (unused text not archived yet is copied first)."""
     import asyncio
-    cap = getattr(_svc(request), "capture", None)
+
+    from .. import training_vault
+    svc = _svc(request)
+    cap = getattr(svc, "capture", None)
     if cap is None:
         return JSONResponse({"error": "training capture is not set up"}, status_code=400)
-    return {"ok": True, "sweep": await asyncio.to_thread(cap.store.sweep_start)}
+    if (busy := _shrinking_training()) is not None:
+        return busy
+    gate = await asyncio.to_thread(training_vault.gate, svc)
+    st = gate.sweep(cap.store)
+    await asyncio.to_thread(gate.finish)
+    if st.get("state") == "held":
+        return JSONResponse({"error": "nothing removed: " + st.get("error", ""), "sweep": st},
+                            status_code=409)
+    return {"ok": True, "sweep": st}
 
 
 @router.post("/admin/api/training/capture/compact")
@@ -1433,18 +2057,23 @@ async def training_capture_compact(request: Request):
         body = {}
     if isinstance(body, dict) and body.get("stop"):
         return {"ok": True, "compaction": cap.store.compact_stop()}
+    if (busy := _shrinking_training()) is not None:
+        return busy
     return {"ok": True, "compaction": await asyncio.to_thread(cap.store.compact_start)}
 
 
 @router.get("/admin/api/training/capture/download")
 async def training_capture_download(request: Request, hours: float = 0, backend: str = "",
                                     persona: str = "", project: str = "", quality: str = "",
-                                    format: str = "chatml", limit: int = 20000):
+                                    format: str = "chatml", limit: int = 20000,
+                                    include_users: int = 0, owner: str = ""):
     """Captured calls as JSONL (already redacted): `format=chatml` is one
     {messages, tools, meta} line per successful backend call, `raw` the capture
     rows as stored. `quality=ok` keeps calls the router saw succeed with no
     thumbs-down or negative label (router_ok); `quality=verified` also needs a
-    coordinator label (gate PASS, review APPROVED, vision approved)."""
+    coordinator label (gate PASS, review APPROVED, vision approved). `owner`: only that
+    user's calls (v0.181.371); a user not in the training exports still needs
+    `include_users=1`."""
     import time as _time
     from fastapi.responses import StreamingResponse
     from .. import training_quality as tq
@@ -1456,6 +2085,26 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
         return JSONResponse({"error": "format must be chatml or raw"}, status_code=400)
     since = _time.time() - hours * 3600 if hours else 0.0
     limit = max(1, min(200000, int(limit)))
+    # v0.181.326 (D15): users not ticked "include in training exports" are left out unless the
+    # admin asks for them (include_users=1)
+    from .. import training_prep
+
+    def _filter():
+        try:
+            top = training_prep.capture_top(svc)            # first: the owners cover these
+        except Exception:                                         # noqa: BLE001
+            top = None
+        row = training_prep.left_out_rows(svc, training_prep.leave_out(svc), top)
+        if row is not None and top is None:
+            raise RuntimeError("the captured rows cannot be read")
+        return top, row
+    from .. import owners as O
+    try:
+        whose = await asyncio.to_thread(O.row_owner_fn, svc) if owner else None
+        top, users_row = (None, None) if include_users else await asyncio.to_thread(_filter)
+    except Exception:                                             # noqa: BLE001
+        return JSONResponse({"error": "the users could not be read, so nothing is exported "
+                                      "(it would hold users' rows)"}, status_code=503)
 
     def lines():
         if cap._store is None and not cap.cfg.enabled:
@@ -1468,6 +2117,12 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
                 return
             after = rows[-1]["id"]
             for r in rows:
+                if top is not None and int(r.get("id") or 0) > top:
+                    return                  # captured after the owners were read
+                if users_row is not None and users_row(r):
+                    continue
+                if whose is not None and whose(r) != owner:
+                    continue
                 if not tq.passes(r, quality):
                     continue
                 if format == "raw":
@@ -1489,15 +2144,24 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
 
 
 @router.get("/admin/api/training/datasets")
-async def training_datasets(request: Request, project: str = ""):
+async def training_datasets(request: Request, project: str = "", owner: str = ""):
     """Fine-tuning datasets uploaded by the training pipeline (newest first)."""
     import os
     from ..jsonfit import loads_or
-    q, args = "SELECT * FROM training_datasets", ()
+    from .. import owners as O
+    svc = _svc(request)
+    q, args = "SELECT * FROM training_datasets WHERE 1=1", []
     if project:
-        q, args = q + " WHERE project_id=?", (project,)
+        q += " AND project_id=?"
+        args.append(project)
+    if owner:                                    # v0.181.371: only that user's projects
+        sql, a = await asyncio.to_thread(lambda: O.row_sql(svc, project=True))
+        q += f" AND COALESCE(project_id, '') != '' AND ({sql}) = ?"
+        args += [*a, owner]
+    whose = await asyncio.to_thread(
+        lambda: O.row_owner_fn(svc) if O.filter_names(svc) else (lambda r: ""))
     out = []
-    for r in _svc(request).db.query(q + " ORDER BY uploaded_ts DESC LIMIT 500", args):
+    for r in svc.db.query(q + " ORDER BY uploaded_ts DESC LIMIT 500", tuple(args)):
         m = loads_or(r.pop("manifest"), None)
         if not isinstance(m, dict):              # an older Foundry cut long manifests
             try:
@@ -1509,6 +2173,7 @@ async def training_datasets(request: Request, project: str = ""):
         r["validation_ok"] = bool((m.get("validation") or {}).get("ok"))
         r["episodes"] = m.get("episode_count") or len(m.get("episodes") or [])
         r["created"] = m.get("created")
+        r["row_owner"] = whose(r) if r.get("project_id") else ""
         out.append(r)
     return {"datasets": out}
 
@@ -1554,7 +2219,7 @@ async def routes_graph(request: Request, hours: float = 24, all: int = 0, active
     # the Routes tab was open. It now runs in a worker thread, and a result is reused
     # for a few seconds (the tab re-reads every 5 s in live mode).
     svc = _svc(request)
-    key = (id(svc), round(float(hours), 3), bool(all), bool(active))
+    key = (key_of(svc), round(float(hours), 3), bool(all), bool(active))
     ttl = 4.0 if active else 12.0
     hit = _ROUTES_CACHE.get(key)
     if hit and _time.monotonic() - hit[0] < ttl:
@@ -1573,7 +2238,8 @@ async def brain_metrics(request: Request, hours: float = 24, buckets: int = 24):
     (failed / skipped = the request fell back to the static rule), by purpose,
     a time series and recent failures."""
     from .. import observability
-    return observability.brain_metrics(_svc(request).db, hours, max(4, min(96, buckets)))
+    return await asyncio.to_thread(observability.brain_metrics, _svc(request).db.reader(), hours,
+                                   max(4, min(96, buckets)))
 
 
 @router.get("/admin/api/clients/activity")
@@ -1582,7 +2248,8 @@ async def clients_activity(request: Request, hours: float = 24, buckets: int = 2
     without a key) requests, errors, tokens, personas, models, IPs, user
     agents, last seen, a request series and calls in flight."""
     from .. import observability
-    return observability.clients_activity(_svc(request), hours, max(4, min(96, buckets)))
+    return await asyncio.to_thread(observability.clients_activity, _svc(request), hours,
+                                   max(4, min(96, buckets)))
 
 
 @router.get("/admin/api/live")
@@ -1640,7 +2307,38 @@ async def functional_health(request: Request):
             "breakers": getattr(svc.pool, "breaker_status", lambda: [])(),
             "media": media, "fresh_minutes": svc.config_store.config.health.fresh_minutes,
             "probe_minutes": svc.config_store.config.health.probe_minutes,
-            "probe_paid": svc.config_store.config.health.probe_paid}
+            "probe_paid": svc.config_store.config.health.probe_paid,
+            "probe_timeout_seconds": svc.config_store.config.health.probe_timeout_seconds}
+
+
+_HEALTH_INTS = {"probe_minutes": (0, 10080), "probe_timeout_seconds": (10, 3600),
+                "fresh_minutes": (1, 10080)}
+
+
+@router.post("/admin/api/config/health")
+async def set_health(request: Request):
+    """v0.181.295: functional health settings {probe_minutes, probe_paid,
+    probe_timeout_seconds, fresh_minutes}. Live: health.py reads them per call."""
+    svc = _svc(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "expected a JSON object"}, status_code=400)
+    updates: dict = {}
+    try:
+        for k, (lo, hi) in _HEALTH_INTS.items():
+            if k in body:
+                updates[k] = _num(body, k, lo, hi)
+        if "probe_paid" in body:
+            updates["probe_paid"] = _flag(body, "probe_paid")
+    except _Bad as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+    def mutate(raw):
+        raw.setdefault("health", {}).update(updates)
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    return {"ok": True, "health": svc.config_store.config.health.model_dump()}
 
 
 @router.post("/admin/api/health/probe")
@@ -1670,7 +2368,10 @@ async def budgets_monitor(request: Request):
     calls in flight, client/persona breakdowns, rules and their use, denials,
     pause switches."""
     from .. import budget
-    return await budget.monitor(_svc(request))
+    svc = _svc(request)
+    out = await budget.monitor(svc)
+    out["retention_days"] = svc.config_store.config.budgets.retention_days   # v0.181.295
+    return out
 
 
 @router.post("/admin/api/budgets/pause")
@@ -1699,6 +2400,11 @@ async def set_budgets(request: Request):
     for k in ("enabled", "retention_days", "rules"):
         if k in body:
             cur[k] = body[k]
+    if "retention_days" in body:
+        try:
+            cur["retention_days"] = _num(body, "retention_days", 1, 3650)
+        except _Bad as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
     try:
         validated = BudgetsConfig.model_validate(cur)
     except Exception as e:                                        # noqa: BLE001
@@ -1726,9 +2432,19 @@ async def media_overview(request: Request):
     svc = _svc(request)
     base = str(request.base_url).rstrip("/")
     limit = int(request.query_params.get("limit", 30))
-    return {"summary": svc.media.summary(),
-            "config": svc.config_store.config.media.model_dump(),
-            "jobs": [svc.media.view(r, base) for r in svc.media.list_jobs(limit)]}
+    owner = str(request.query_params.get("owner") or "")
+    from .. import owners as O
+    names = await asyncio.to_thread(O.filter_names, svc)
+    if names:
+        mark = await asyncio.to_thread(lambda: O.row_sql(svc, owner=True, client=True))
+        rows = await asyncio.to_thread(lambda: svc.media.list_jobs(limit, mark=mark,
+                                                                   owner=owner))
+    else:
+        rows, mark = [] if owner else svc.media.list_jobs(limit), None
+    return {"summary": svc.media.summary(mark=mark, owner=owner),
+            "config": svc.config_store.config.media.model_dump(), "owners": names,
+            "jobs": [svc.media.view(r, base) | ({"row_owner": r["row_owner"]} if names else {})
+                     for r in rows]}
 
 
 @router.get("/admin/api/media/artifacts/{job_id}/{index}")
@@ -1748,14 +2464,110 @@ async def media_cancel_admin(request: Request, job_id: str):
     return svc.media.view(row)
 
 
+_AUDIO_STR = ("default_speech", "job_library", "default_voice_description", "stt_server", "stt_tool",
+              "default_voice", "speech_tool", "job_check_tool")
+_AUDIO_NUM = {"job_timeout_seconds": (10, 3600), "stt_timeout_seconds": (30, 7200),
+              "max_audio_mb": (1, 2000), "job_poll_seconds": (0.5, 60),
+              "max_input_chars": (100, 1_000_000), "fetch_timeout_seconds": (5, 3600)}
+_AUDIO_FLOAT = ("max_audio_mb", "job_poll_seconds")
+
+
+@router.get("/admin/api/config/audio")
+async def get_audio(request: Request):
+    """The speech (TTS) and speech-to-text settings the Media page edits (v0.181.279)."""
+    a = _svc(request).config_store.config.audio
+    return {"audio": a.model_dump()}
+
+
+@router.post("/admin/api/config/audio")
+async def set_audio(request: Request):
+    svc = _svc(request)
+    body = await request.json()
+    updates: dict = {}
+    if "enabled" in body:
+        updates["enabled"] = bool(body["enabled"])
+    for k in _AUDIO_STR:
+        if k in body:
+            updates[k] = str(body[k] or "").strip()
+    for k, (lo, hi) in _AUDIO_NUM.items():
+        if k in body:
+            if isinstance(body[k], bool):
+                return JSONResponse({"error": f"{k} must be a number"}, status_code=400)
+            try:
+                updates[k] = max(lo, min(hi, float(body[k])))
+            except (TypeError, ValueError):
+                return JSONResponse({"error": f"{k} must be a number"}, status_code=400)
+            if k not in _AUDIO_FLOAT:
+                updates[k] = int(updates[k])
+    if "job_library" in updates and not updates["job_library"]:
+        updates.pop("job_library")                # empty keeps the library it has
+    try:
+        # v0.181.295: speech routing ({model: server}, {alias: model}, {voice: name})
+        for k in ("speech_servers", "speech_aliases", "voices"):
+            if k in body:
+                updates[k] = _str_map(body[k], k)
+        if "job_servers" in body:
+            updates["job_servers"] = _str_list(body["job_servers"], "job_servers")
+        if "fetch_hosts" in body:
+            updates["fetch_hosts"] = _str_list(body["fetch_hosts"], "fetch_hosts", lower=True)
+    except _Bad as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    cur = svc.config_store.config.audio
+    servers = updates.get("speech_servers", cur.speech_servers)
+    default = updates.get("default_speech", cur.default_speech)
+    if ("speech_servers" in updates or "default_speech" in updates) and servers \
+            and default and default not in servers:
+        return JSONResponse({"error": f"default_speech {default!r} is not one of the speech "
+                                      f"models: {', '.join(servers)}"}, status_code=400)
+    for alias, target in updates.get("speech_aliases", {}).items():
+        if servers and target not in servers:
+            return JSONResponse({"error": f"speech alias {alias!r} points at {target!r}, which "
+                                          "is not one of the speech models"}, status_code=400)
+
+    def mutate(raw):
+        raw.setdefault("audio", {}).update(updates)
+    cfg = svc.config_store.save(mutate)
+    return {"ok": True, "audio": cfg.audio.model_dump()}
+
+
+@router.get("/admin/api/media/webhook")
+async def media_webhook_get(request: Request):
+    """Whether Media_Gen's job webhook has a secret (never the secret itself)."""
+    from .. import mg_hooks
+    svc = _svc(request)
+    m = svc.config_store.config.media
+    return {"enabled": m.job_webhook, "accept_v1": m.job_webhook_accept_v1,
+            "secret_set": mg_hooks.has_secret(svc.db), "path": "/hooks/media-gen"}
+
+
+@router.post("/admin/api/media/webhook")
+async def media_webhook_secret(request: Request):
+    """Set ({"secret": "..."}) or clear ({"secret": ""}) the shared secret Media_Gen signs
+    its job webhook with. Write-only: it is never sent back."""
+    from .. import mg_hooks
+    svc = _svc(request)
+    body = await request.json()
+    secret = str((body or {}).get("secret") or "").strip()
+    if secret and len(secret) < 16:
+        return JSONResponse({"error": "use a secret of at least 16 characters"}, status_code=400)
+    mg_hooks.set_secret(svc.db, secret)
+    svc.db.log_event("info", "media", "Media_Gen webhook secret " + ("set" if secret else "cleared"))
+    return {"ok": True, "secret_set": bool(secret)}
+
+
 _MEDIA_INTS = {"max_concurrent": (1, 8), "max_queued": (1, 100), "jobs_per_5h": (0, 10000),
                "jobs_per_day": (0, 100000), "client_jobs_per_day": (0, 100000),
                "max_images_per_job": (1, 10), "job_timeout_seconds": (30, 3600),
                "max_attempts": (1, 5), "dedupe_minutes": (0, 1440), "retention_days": (0, 3650),
                # v0.181.136: files tools make in a chat
                "job_wait_seconds": (0, 1800), "tool_inline_wait_seconds": (0, 1800),
-               "job_check_every_seconds": (2, 60),
-               "public_link_ttl_hours": (1, 8760)}
+               "job_check_every_seconds": (2, 60), "job_wait_max_queue": (0, 100),
+               "public_link_ttl_hours": (1, 8760),
+               # v0.181.295: the Media_Gen fallback for image jobs
+               "fallback_timeout_seconds": (30, 7200)}
+# v0.181.295: decimal settings, clamped like the whole numbers above
+_MEDIA_FLOATS = {"max_input_mb": (0.1, 500.0), "tool_output_max_total_gb": (0.1, 100000.0),
+                 "fallback_poll_seconds": (0.5, 60.0)}
 
 
 @router.post("/admin/api/config/media")
@@ -1765,18 +2577,42 @@ async def set_media(request: Request):
     updates: dict = {}
     for k, (lo, hi) in _MEDIA_INTS.items():
         if k in body:
+            if isinstance(body[k], bool):
+                return JSONResponse({"error": f"{k} must be an integer"}, status_code=400)
             try:
                 updates[k] = max(lo, min(hi, int(body[k])))
             except (TypeError, ValueError):
                 return JSONResponse({"error": f"{k} must be an integer"}, status_code=400)
+    for k, (lo, hi) in _MEDIA_FLOATS.items():
+        if k in body:
+            if isinstance(body[k], bool):
+                return JSONResponse({"error": f"{k} must be a number"}, status_code=400)
+            try:
+                updates[k] = max(lo, min(hi, float(body[k])))
+            except (TypeError, ValueError):
+                return JSONResponse({"error": f"{k} must be a number"}, status_code=400)
     for k in ("enabled", "allow_paid_api", "mcp_tools", "tool_outputs", "audio_html",
-              "video_html", "tool_fetch_no_store"):
+              "video_html", "tool_fetch_no_store", "job_webhook", "job_webhook_accept_v1",
+              "vision_fetch_urls", "tool_fetch_urls"):
         if k in body:
             updates[k] = bool(body[k])
     for k in ("backend", "default_model", "draft_model", "attachments_upload_url",
-              "job_check_tool"):
+              "job_check_tool", "video_server", "video_tool", "video_library",
+              "fallback_server", "fallback_library"):
         if k in body:
             updates[k] = str(body[k] or "").strip()
+    if "fallback_library" in updates and not updates["fallback_library"]:
+        updates.pop("fallback_library")           # empty keeps the library it has
+    try:
+        if "tool_fetch_hosts" in body:
+            updates["tool_fetch_hosts"] = _str_list(body["tool_fetch_hosts"], "tool_fetch_hosts",
+                                                    lower=True)
+        if "fallback_libraries" in body:
+            # {client id: Media_Gen library}, or text with one "client: library" per line
+            updates["fallback_libraries"] = _str_map(body["fallback_libraries"],
+                                                     "fallback_libraries")
+    except _Bad as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
     if "public_base_url" in body:
         base = str(body["public_base_url"] or "").strip().rstrip("/")
         if base and not base.startswith(("http://", "https://")):
@@ -1795,7 +2631,7 @@ async def set_media(request: Request):
             return JSONResponse({"error": "model_viewer_url must start with https://"},
                                 status_code=400)
         updates["model_viewer_url"] = url
-    for key in ("job_no_wait_tools", "no_fetch_tools"):
+    for key in ("job_no_wait_tools", "no_fetch_tools", "core_tools"):
         if key in body:
             names = body[key]
             if isinstance(names, str):
@@ -1803,6 +2639,9 @@ async def set_media(request: Request):
             if not isinstance(names, list):
                 return JSONResponse({"error": f"{key} must be a list"}, status_code=400)
             updates[key] = [str(n).strip() for n in names if str(n).strip()]
+    if len(updates.get("core_tools") or []) > 15:
+        return JSONResponse({"error": "core_tools: at most 15 tools (a small model picks worse "
+                                      "from a longer list)"}, status_code=400)
     if "tool_notes" in body:
         # v0.181.269: {tool: note}, or text with one "tool: note" per line
         notes = body["tool_notes"]
@@ -1862,6 +2701,12 @@ async def set_meridian(request: Request):
                "conserve_strong_at", "conserve_fable_at", "usage_credits",
                "confirm_user_paid_at", "quota_poll_seconds", "usage_profile"}
     updates = {k: v for k, v in body.items() if k in allowed}
+    for k in allowed - {"quota_path", "usage_credits", "usage_profile"}:
+        v, poll = updates.get(k), k == "quota_poll_seconds"
+        if k in updates and (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                             or v < 0 or (v != int(v) if poll else v > 1)):
+            return JSONResponse({"error": f"{k} must be " + ("a whole number of seconds" if poll else
+                                 "from 0 to 1 (0.75 is 75 %)")}, status_code=400)
 
     def mutate(raw):
         raw.setdefault("meridian", {}).update(updates)
@@ -1909,7 +2754,7 @@ async def meridian_refresh(request: Request):
     for s in getattr(svc.pool, "backends_of_type", lambda t: [])("anthropic-compatible"):
         res = await refresh_token_direct(svc, s.config.url, s.config.api_key)
         out.append({"backend": s.config.name, **res})
-    svc.meridian_usage.clear_cache()
+    svc.meridian_usage.clear_cache(limited=True)      # a person asked: read now
     return {"backends": out}
 
 
@@ -1947,7 +2792,7 @@ async def meridian_reauth_complete(request: Request):
     if res.get("configured") is False:
         return JSONResponse({"error": "auth companion service not configured"},
                             status_code=400)
-    svc.meridian_usage.clear_cache()
+    svc.meridian_usage.clear_cache(limited=True)      # a person signed in again: read now
     return res
 
 
@@ -1969,7 +2814,10 @@ async def list_models(request: Request):
         rows.append({"id": mid, "reachable": True, "source": None})
     # Curated thinking-level menu per model (Q1): the effort levels that are
     # actually meaningful for each — empty = model doesn't support thinking.
+    held = getattr(svc.pool, "held_back", None)
     for r in rows:
+        if not r["reachable"] and callable(held):
+            r["blocked"] = held(r["id"])       # a paid connection has it and stays out (connections.py)
         btype = (svc.pool.backend_info(r["id"]) or {}).get("type", "")
         r["thinking_levels"] = thinking.supported_levels(
             r["id"], r.get("capabilities"), btype)
@@ -2137,7 +2985,8 @@ async def scoreboard(request: Request, hours: float = 168, persona: str = ""):
     """Turn-assist scoreboard: per conversation (turns, tool calls, errors per
     100 calls, interventions, frontier calls), errors by context zone."""
     from .. import interventions
-    return interventions.scoreboard(_svc(request).db, hours=hours, persona=persona)
+    return await asyncio.to_thread(interventions.scoreboard, _svc(request).db.reader(),
+                                   hours=hours, persona=persona)
 
 
 @router.get("/admin/api/interventions")
@@ -2149,7 +2998,7 @@ async def list_interventions(request: Request, hours: float = 24, limit: int = 2
     if conversation:
         q += " AND conversation_key = ?"
         args.append(conversation)
-    rows = _svc(request).db.query(q + " ORDER BY id DESC LIMIT ?", (*args, int(limit)))
+    rows = _svc(request).db.query(q + " ORDER BY id DESC LIMIT ?", (*args, max(1, min(int(limit), 2000))))
     return {"interventions": rows}
 
 
@@ -2181,33 +3030,59 @@ async def data_export(request: Request, table: str, format: str = "jsonl",
                       hours: float = 0, limit: int = 0):
     """One table as JSONL / CSV / JSON. Extra query params that name a column
     filter on it (e.g. &conversation_key=… &persona=…)."""
-    from fastapi.responses import PlainTextResponse
     from .. import datatools
     svc = _svc(request)
     reserved = {"table", "format", "hours", "limit"}
     where = {k: v for k, v in request.query_params.items() if k not in reserved}
     try:
-        body = datatools.export(svc.db, table, format, hours, limit, where)
+        path = await _export(datatools.export_file, svc.db, table, format, hours, limit, where)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     media = {"csv": "text/csv", "json": "application/json"}.get(format, "application/x-ndjson")
-    return PlainTextResponse(body, media_type=media, headers={
-        "Content-Disposition": f"attachment; filename=foundry-{table}.{format}"})
+    return _export_answer(path, media, f"foundry-{table}.{format}")
+
+
+async def _export(make, *args) -> str:
+    """The file `make(*args)` writes on a worker thread; deleted when the client left meanwhile."""
+    job = asyncio.ensure_future(asyncio.to_thread(make, *args))
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        job.add_done_callback(lambda t: t.cancelled() or t.exception() or _drop(t.result()))
+        raise
+
+
+def _drop(path: str) -> asyncio.Future:
+    """Delete a file on a worker thread: freeing a large one takes time that the
+    router's other requests would wait (0.06 s for 130 MB on a busy machine). It goes even when
+    nobody waits."""
+    return asyncio.get_running_loop().run_in_executor(
+        None, lambda: Path(path).unlink(missing_ok=True))
+
+
+def _export_answer(path: str, media: str, name: str):
+    """An export's temporary file, deleted once it was sent (or the client went away)."""
+    class Answer(FileResponse):
+        async def __call__(self, scope, receive, send) -> None:
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                await asyncio.shield(_drop(path))
+    return Answer(path, media_type=media, headers={
+        "Content-Disposition": f"attachment; filename={name}"})
 
 
 @router.get("/admin/api/data/export-all")
 async def data_export_all(request: Request, format: str = "jsonl", hours: float = 0,
                           tables: str = ""):
     """Every exportable table (or a comma list) as one zip + manifest.json."""
-    from fastapi.responses import Response
     from .. import datatools
     try:
-        blob = datatools.export_all(_svc(request).db, format, hours,
-                                    [t for t in tables.split(",") if t] or None)
+        path = await _export(datatools.export_all_file, _svc(request).db, format, hours,
+                             [t for t in tables.split(",") if t] or None)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
-    return Response(blob, media_type="application/zip", headers={
-        "Content-Disposition": f"attachment; filename=foundry-data-{format}.zip"})
+    return _export_answer(path, "application/zip", f"foundry-data-{format}.zip")
 
 
 @router.post("/admin/api/data/clear")
@@ -2216,8 +3091,16 @@ async def data_clear(request: Request):
     from .. import datatools
     body = await request.json()
     try:
-        n = datatools.clear(_svc(request).db, body.get("table") or "",
-                            float(body.get("older_than_days") or 0))
+        days = float(body.get("older_than_days") or 0)
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "older_than_days must be a number"}, status_code=400)
+    if days < 0:
+        # a negative cutoff lies in the future and matched every row (v0.181.294)
+        return JSONResponse({"error": "older_than_days must be 0 (all rows) or more"},
+                            status_code=400)
+    try:
+        n = await asyncio.to_thread(datatools.clear, _svc(request).db, body.get("table") or "",
+                                    days)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     return {"ok": True, "deleted": n}
@@ -2225,16 +3108,102 @@ async def data_clear(request: Request):
 
 @router.post("/admin/api/data/prune")
 async def data_prune(request: Request):
-    from .. import datatools
+    """Retention now. v0.181.297: through the archive gate (training_vault.py): a row
+    goes only once its copy is verified on the training archive."""
+    from .. import datatools, training_vault
     svc = _svc(request)
-    return {"ok": True, "pruned": datatools.prune(svc.db, svc.config_store.config.data_retention.days)}
+
+    def go():
+        gate = training_vault.gate(svc)
+        pruned = datatools.prune(svc.db, svc.config_store.config.data_retention.days, gate)
+        return pruned, gate.finish()
+    pruned, summary = await asyncio.to_thread(go)
+    return {"ok": True, "pruned": pruned, "archive": summary}
+
+
+# ---- disk space (Logs -> Storage, v0.181.282) ------------------------------
+
+@router.get("/admin/api/storage")
+async def storage_report(request: Request, refresh: int = 0):
+    """Free disk on the data folder, each database's size and the space it could
+    give back, folder sizes, the shrink running now and the last ones."""
+    from .. import storage
+    return await asyncio.to_thread(storage.report, _svc(request), bool(refresh))
+
+
+@router.get("/admin/api/storage/machines")
+async def storage_machines(request: Request):
+    """v0.181.411: every machine's disk, what takes the room, its pace, and the limits (disks.py)."""
+    from .. import disks
+    return await asyncio.to_thread(disks.report, _svc(request))
+
+
+STORAGE_KEYS = ("alerts", "forecast_alert_days", "free_limit_default_gb", "free_limit_gb", "item_limits_gb",
+                "clean_meridian_images", "meridian_images_days")
+
+
+@router.post("/admin/api/config/storage")
+async def set_storage(request: Request):
+    """The alerts and limits of the Storage page. A limit of 0 for a thing takes it away; for a
+    machine it means no alert."""
+    from ..config import StorageConfig
+    from ..errors import describe_exception
+    svc = _svc(request)
+    body = await request.json()
+    if not isinstance(body, dict) or not body or any(k not in STORAGE_KEYS for k in body):
+        return JSONResponse({"error": "only these can be set: " + ", ".join(STORAGE_KEYS)}, status_code=400)
+    try:
+        new = StorageConfig.model_validate({**svc.config_store.config.storage.model_dump(), **body})
+    except ValueError as e:
+        return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    new.item_limits_gb = {k: v for k, v in new.item_limits_gb.items() if v}
+
+    def mutate(raw):
+        raw["storage"] = new.model_dump()
+    try:
+        cfg = svc.config_store.save(mutate)
+    except Exception as e:                                        # noqa: BLE001
+        return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    return {"ok": True, "storage": cfg.storage.model_dump()}
+
+
+@router.post("/admin/api/storage/shrink")
+async def storage_shrink(request: Request):
+    """{"key": "main" | "capture" | "prepared/<file>", "full": bool} or {"stop": true}.
+    full = rewrite the file (VACUUM; switches it to incremental mode); otherwise give
+    its free pages back in small steps."""
+    from .. import storage
+    try:
+        body = await request.json()
+    except Exception:                                             # noqa: BLE001
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    if body.get("stop"):
+        return {"ok": True, "shrink": storage.stop()}
+    st = await asyncio.to_thread(storage.start, _svc(request), str(body.get("key") or ""),
+                                 bool(body.get("full")), "on request")
+    if st.get("refused"):
+        return JSONResponse({"error": st["refused"], "shrink": st}, status_code=409)
+    return {"ok": True, "shrink": st}
 
 
 @router.post("/admin/api/config/data_retention")
 async def set_data_retention(request: Request):
     svc = _svc(request)
     body = await request.json()
-    updates = {k: v for k, v in body.items() if k in ("days", "prune_interval_minutes")}
+    updates = {k: v for k, v in body.items() if k in (
+        "days", "prune_interval_minutes",
+        # v0.181.282 storage settings (Logs -> Storage)
+        "auto_shrink", "shrink_min_mb", "shrink_min_pct", "shrink_full_hour",
+        "shrink_full_main", "warn_free_gb", "warn_used_pct",
+        # v0.181.297: prune even with no verified archive copy (training_vault.py)
+        "prune_without_archive")}
+    if "prune_without_archive" in updates and not isinstance(updates["prune_without_archive"], bool):
+        return JSONResponse({"error": "prune_without_archive must be true or false"}, status_code=400)
+    if updates.get("prune_without_archive") is True:
+        svc.db.log_event("warning", "admin", "data retention set to prune WITHOUT an archive copy "
+                                             "(data_retention.prune_without_archive on)")
 
     def mutate(raw):
         raw.setdefault("data_retention", {}).update(updates)
@@ -2379,7 +3348,7 @@ async def kilo_provider_config(request: Request):
     return block
 
 
-AGENT_CONFIG_FORMATS = ("kilo", "opencode", "opencode1")
+AGENT_CONFIG_FORMATS = ("kilo", "opencode", "opencode1", "opencode2")
 
 
 def agent_config_block(block: dict, fmt: str = "kilo") -> dict:
@@ -2391,6 +3360,21 @@ def agent_config_block(block: dict, fmt: str = "kilo") -> dict:
     if fmt == "kilo":
         return block
     import copy
+    if fmt == "opencode2":
+        # v0.181.279: OpenCode 2.x's own provider shape (providers.<id>.package / settings),
+        # for 2.4.x; "opencode" stays the 1.x shape that 2.3.2 migrates (the coordinator's)
+        src = block["provider"]["foundry"]
+        return {"$schema": "https://opencode.ai/config.json", "share": "disabled",
+                "autoupdate": False, "update": "disable",
+                "providers": {"foundry": {
+                    "package": "@opencode/ai/providers/openai-compatible",
+                    "name": src.get("name") or "Foundry Router",
+                    "settings": {"baseURL": src["options"]["baseURL"],
+                                 "apiKey": "{env:FOUNDRY_KEY_OPENCODE}", "encoding": "none"},
+                    "compatibility": {"reasoningField": "reasoning_content"},
+                    "models": copy.deepcopy(src.get("models") or {})}},
+                "enabled_providers": list(block.get("enabled_providers") or ["foundry"]),
+                "experimental": {"subagent_depth": block.get("subagent_depth", 1)}}
     out = copy.deepcopy(block)
     opts = out["provider"]["foundry"]["options"]
     opts["apiKey"] = "{env:FOUNDRY_KEY_OPENCODE}"
@@ -2454,7 +3438,11 @@ def kilo_block(svc, base: str, prefix: str = "Foundry-Kilo") -> tuple[dict, dict
 async def list_persona_profiles(request: Request):
     """Default persona sets and what applying each would do right now."""
     from .. import profiles
-    return {"profiles": profiles.list_profiles(_svc(request))}
+    svc = _svc(request)
+    return {"profiles": profiles.list_profiles(svc),
+            # v0.181.295: the profiles applied at every start (persona_profiles)
+            "at_start": list(dict.fromkeys(
+                profiles.canonical(i) for i in svc.config_store.config.persona_profiles or []))}
 
 
 @router.post("/admin/api/profiles/{profile_id}/apply")
@@ -2530,7 +3518,8 @@ async def persona_setup_apply(request: Request):
 async def list_tools(request: Request):
     svc = _svc(request)
     return {"tools": svc.tool_registry.status(),
-            "last_sync": svc.tool_registry.last_sync}
+            "last_sync": svc.tool_registry.last_sync,
+            "periodic_seconds": svc.config_store.config.tool_sync.periodic_seconds}
 
 
 @router.post("/admin/api/tools/toggle")
@@ -2566,7 +3555,8 @@ async def list_mcp(request: Request):
         if t.get("kind") == "mcp" and t.get("server"):
             counts[t["server"]] = counts.get(t["server"], 0) + 1
     usage = svc.mcp.usage()
-    return {"servers": [{**s.model_dump(), **svc.mcp.secret_meta(s.name),
+    return {"servers": [{**s.model_dump(), "headers": _mask_headers(s.headers),
+                         **svc.mcp.secret_meta(s.name),
                          "tool_count": counts.get(s.name, 0),
                          "usage": usage.get(s.name)}
                         for s in cfg.mcp_servers]}
@@ -2627,6 +3617,8 @@ async def set_mcp_token(request: Request):
 
 @router.post("/admin/api/mcp_servers")
 async def upsert_mcp(request: Request):
+    """{name, url, transport?, enabled?, headers?: {name: value}, timeout_seconds?, ...}: add
+    or edit an MCP server and sync its tools. Its token: POST /admin/api/mcp_servers/token."""
     svc = _svc(request)
     body = await request.json()
     if not body.get("name") or not body.get("url"):
@@ -2663,12 +3655,35 @@ async def upsert_mcp(request: Request):
              "pass_instructions": bool(body["pass_instructions"])
                                   if "pass_instructions" in body
                                   else bool(getattr(existing, "pass_instructions", False))}
-    if body.get("headers"):
-        entry["headers"] = body["headers"]
+    if "persistent_session" in body:
+        entry["persistent_session"] = bool(body["persistent_session"])
+    if "headers" in body and body["headers"] is not None:
+        hdrs = body["headers"]
+        if not isinstance(hdrs, dict) or not all(
+                isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in hdrs.items()):
+            return JSONResponse({"error": "headers must be {\"Header-Name\": \"value\"} "
+                                          "with text values"}, status_code=400)
+        entry["headers"] = {k.strip(): v for k, v in hdrs.items()}
 
     def mutate(raw):
         servers = raw.setdefault("mcp_servers", []) or []
-        servers[:] = [s for s in servers if s.get("name") != entry["name"]] + [entry]
+        # v0.181.294: start from the stored entry, so keys the form does not send
+        # (config.yaml `headers`, persistent_session, anything newer) survive an
+        # edit; they used to be dropped and the server answered 401 after a save.
+        old = next((s for s in servers if isinstance(s, dict)
+                    and s.get("name") == entry["name"]), None) or {}
+        if "headers" in entry:
+            # v0.181.295: the form shows header values masked; a masked value keeps
+            # the stored one as written in config.yaml (a ${VAR} stays a reference).
+            # A blank value keeps it too: a ${VAR} whose variable is unset shows as
+            # "" and must not be saved back as "". Remove the header to drop it.
+            stored = old.get("headers") if isinstance(old.get("headers"), dict) else {}
+            keep = lambda v: _is_masked(v) or not v.strip()   # noqa: E731
+            entry["headers"] = {k: (stored[k] if keep(v) else v)
+                                for k, v in entry["headers"].items()
+                                if not keep(v) or k in stored}
+        merged = {**old, **entry}
+        servers[:] = [s for s in servers if s.get("name") != entry["name"]] + [merged]
         raw["mcp_servers"] = servers
     cfg = svc.config_store.save(mutate)
     svc.mcp.set_servers(cfg.mcp_servers)
@@ -2749,12 +3764,17 @@ async def upsert_agent(request: Request):
         return JSONResponse({"error": "name required (letters, digits, - _ .)"},
                             status_code=400)
     existing = next((a for a in svc.config_store.config.agents if a.name == name), None)
+    # v0.181.294: a blank field keeps the RAW stored value, so a ${VAR} reference
+    # survives; the parsed config holds the expanded secret, which used to be
+    # written into config.yaml in its place.
+    raw_existing = next((a for a in (svc.config_store.raw.get("agents") or [])
+                         if isinstance(a, dict) and a.get("name") == name), {})
 
     def secret(key):
         v = (b.get(key) or "").strip()
         if v == "-":
             return None
-        return v or (getattr(existing, key) if existing else None)
+        return v or raw_existing.get(key) or None
     entry = {"name": name, "kind": "hermes",
              "url": (b.get("url") or "http://localhost:8642").strip(),
              "api_key": secret("api_key"), "caller_token": secret("caller_token"),
@@ -2801,13 +3821,14 @@ async def probe_agent(request: Request):
 @router.get("/admin/api/agent-runs")
 async def agent_runs(request: Request, hours: float = 24, limit: int = 50):
     svc = _svc(request)
-    return {**svc.agents.summary(hours), "recent": svc.agents.recent(limit)}
+    return await asyncio.to_thread(
+        lambda: {**svc.agents.summary(hours), "recent": svc.agents.recent(limit)})
 
 
 @router.post("/admin/api/agent-runs/clear")
 async def clear_agent_runs(request: Request):
     svc = _svc(request)
-    return {"ok": True, "deleted": svc.agents.clear()}
+    return {"ok": True, "deleted": await asyncio.to_thread(svc.agents.clear)}
 
 
 # --------------------------------------------------------------------------- #
@@ -2982,11 +4003,36 @@ async def gateway_remove(request: Request):
 # Logs (§4.9 items 6 & 7)                                                     #
 # --------------------------------------------------------------------------- #
 
+async def _owned_rows(svc, table: str, who: str, limit: int, *, where: str = "",
+                      **has) -> tuple:
+    """(the newest rows of a log table, the users the page can filter by). v0.181.371 (plan
+    10.4, D14): with two users or more each row says whose it is (`row_owner`), and `who`
+    leaves only that user's rows, read from the table and not only hidden on the page."""
+    from .. import owners as O
+
+    def read():
+        names = O.filter_names(svc)
+        w = [where] if where else []
+        cols, pre, args = "*", [], []
+        if names:
+            sql, a = O.row_sql(svc, **has)
+            cols, pre = f"*, ({sql}) AS row_owner", list(a)
+            if who:
+                w.append(f"({sql}) = ?")
+                args = [*a, who]
+        elif who:
+            w.append("0")                       # a filter with nobody to filter by
+        clause = f" WHERE {' AND '.join(w)}" if w else ""
+        return svc.db.query(f"SELECT {cols} FROM {table}{clause} ORDER BY id DESC LIMIT ?",
+                            (*pre, *args, limit)), names
+    return await asyncio.to_thread(read)
+
+
 @router.get("/admin/api/usage")
-async def usage_log(request: Request, limit: int = 100):
+async def usage_log(request: Request, limit: int = 100, owner: str = ""):
     svc = _svc(request)
-    rows = svc.db.query(
-        "SELECT * FROM request_log ORDER BY id DESC LIMIT ?", (min(limit, 1000),))
+    rows, names = await _owned_rows(svc, "request_log", owner, max(1, min(limit, 1000)),
+                                    project=True, client=True)
     for r in rows:
         for k in ("models_used", "guardrail_events", "tool_calls"):
             try:
@@ -3003,7 +4049,7 @@ async def usage_log(request: Request, limit: int = 100):
             f"ORDER BY id", ids)}
         for r in rows:
             r["feedback"] = marks.get(r["id"])
-    return {"requests": rows}
+    return {"requests": rows, "owners": names}
 
 
 @router.post("/admin/api/feedback")
@@ -3032,8 +4078,16 @@ async def bench_view(request: Request):
     """The benchmark: the suites that exist, the run in progress, and recent runs."""
     from .. import bench
     svc = _svc(request)
+    cfg = svc.config_store.config.bench
     return {**await asyncio.to_thread(bench.status, svc),
-            "runs": await asyncio.to_thread(bench.runs, svc.db, 30)}
+            "runs": await asyncio.to_thread(bench.runs, svc.db, 30),
+            # the judge of the suites with no answer key, and the composite
+            # weights the usefulness card sets (v0.181.283)
+            "judge": {"model": getattr(cfg, "judge_model", ""),
+                      "refusals": bool(getattr(cfg, "judge_refusals", False)),
+                      "permissive": getattr(cfg, "permissive_judge_model", ""),
+                      "fallback": bool(getattr(cfg, "judge_fallback", True)),
+                      "weights": dict(getattr(cfg, "suite_weights", {}) or {})}}
 
 
 @router.post("/admin/api/bench/suite")
@@ -3064,7 +4118,15 @@ async def bench_run(request: Request):
     svc = _svc(request)
     body = await request.json()
     if body.get("stop"):
-        return {"ok": True, "run": bench.stop()}
+        # {stop, slot}: that backend's run; no slot stops every run
+        return {"ok": True, "run": bench.stop(body.get("slot"))}
+    if body.get("retry_failed"):
+        # v0.181.290: send again only the cases whose call failed
+        out = await asyncio.to_thread(bench.retry_failed, svc,
+                                      int(body.get("retry_failed") or 0))
+        if out.get("state") == "refused":
+            return JSONResponse({"error": out.get("error")}, status_code=409)
+        return {"ok": True, "run": out}
     if body.get("resume"):
         # v0.181.250: an interrupted or stopped run carries on where it stopped
         out = await asyncio.to_thread(bench.resume, svc, int(body.get("resume") or 0))
@@ -3074,10 +4136,14 @@ async def bench_run(request: Request):
     suite, model = str(body.get("suite") or ""), str(body.get("model") or "")
     if not suite or not model:
         return JSONResponse({"error": "pick a suite and a model"}, status_code=400)
-    return {"ok": True, "run": await asyncio.to_thread(
+    out = await asyncio.to_thread(
         bench.start, svc, suite, model, str(body.get("label") or ""),
         int(body.get("limit") or 0), bool(body.get("recall")),
-        bool(body.get("lessons")))}
+        bool(body.get("lessons")))
+    if out.get("busy"):
+        # v0.181.287: that backend is running something; others may be free
+        return JSONResponse({"error": out.get("error"), "run": out}, status_code=409)
+    return {"ok": True, "run": out}
 
 
 @router.post("/admin/api/eval/pairwise")
@@ -3113,11 +4179,59 @@ async def bench_profiles(request: Request, limit: int = 40):
     """Every profile, newest first, plus what is running."""
     from .. import benchprofile
     svc = _svc(request)
+    from .. import bench
+    from ..benchladder import _backend_of
+    cfg = svc.config_store.config.bench
+    backends = []
+    for name, st in (getattr(getattr(svc, "pool", None), "backends", None) or {}).items():
+        models = list(getattr(st, "models", None) or []) or list(
+            getattr(getattr(st, "config", None), "models", None) or [])
+        paid = _backend_of(svc, models[0])[1] if models else False
+        backends.append({"name": name, "paid": bool(paid), "models": len(models)})
     return {"profiles": benchprofile.profiles(svc.db, limit),
             "run": benchprofile.state(),
+            # v0.181.287: every backend's run and profile, and the queue
+            "runs": benchprofile.states(), "bench_runs": bench.states(),
+            "queue": benchprofile.queue_state(),
+            "parallel_runs": bool(getattr(cfg, "parallel_runs", True)),
+            "run_groups": dict(getattr(cfg, "run_groups", {}) or {}),
+            "reuse_unchanged_cases": bool(getattr(cfg, "reuse_unchanged_cases", True)),
+            "wait_for_model_hours": float(getattr(cfg, "wait_for_model_hours", 6.0)),
+            "backends": backends,
             "suites": benchprofile.runnable_suites(svc),
             "weights": dict(getattr(svc.config_store.config.bench,
-                                    "suite_weights", {}) or {})}
+                                    "suite_weights", {}) or {}),
+            "judge_model": getattr(svc.config_store.config.bench, "judge_model", ""),
+            "judge_refusals": bool(getattr(svc.config_store.config.bench,
+                                           "judge_refusals", False)),
+            "permissive_judge_model": getattr(svc.config_store.config.bench,
+                                              "permissive_judge_model", ""),
+            "judge_fallback": bool(getattr(svc.config_store.config.bench,
+                                           "judge_fallback", True))}
+
+
+@router.post("/admin/api/bench/useful")
+async def bench_useful(request: Request):
+    """Build one of the usefulness suites (v0.181.283): {suite, top_level?}.
+
+    refusals and willingness (XSTest, OR-Bench), ifeval (IFEval), mtbench
+    (MT-Bench), eqbench (EQ-Bench 3), writing (24 briefs of this router's own)
+    and longctx (RULER-style tasks; top_level = how many of the six lengths).
+    The judged ones need [bench] judge_model."""
+    from .. import bench
+    from ..errors import describe_exception
+    svc = _svc(request)
+    body = await request.json()
+    suite = str(body.get("suite") or "")
+    if suite not in bench.USEFUL_SUITES:
+        return JSONResponse({"error": f"not one of {', '.join(bench.USEFUL_SUITES)}"},
+                            status_code=400)
+    try:
+        out = await asyncio.to_thread(bench.build_useful, svc, suite,
+                                      int(body.get("top_level") or 0))
+    except Exception as e:                                        # noqa: BLE001
+        return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    return {"ok": True, **out}
 
 
 @router.get("/admin/api/bench/profile")
@@ -3142,9 +4256,15 @@ async def bench_profile_run(request: Request):
         out = benchprofile.start(
             svc, str(b.get("model") or ""), list(b.get("suites") or ()),
             str(b.get("label") or ""), int(b.get("repeats") or 1),
-            int(b.get("limit") or 0), into=int(b.get("into") or 0))
+            int(b.get("limit") or 0), into=int(b.get("into") or 0),
+            # Complete this card carries over unchanged cases (v0.181.287);
+            # "Rerun the ticked" does not send it, and measures again
+            reuse=bool(b.get("reuse")) and bool(getattr(
+                svc.config_store.config.bench, "reuse_unchanged_cases", True)))
     except Exception as e:                                        # noqa: BLE001
         return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    if out.get("busy"):
+        return JSONResponse({"error": out.get("error"), **out}, status_code=409)
     return {"ok": True, **out}
 
 
@@ -3156,6 +4276,19 @@ async def bench_profile_resume(request: Request):
     svc = _svc(request)
     b = await request.json()
     out = await asyncio.to_thread(benchprofile.resume, svc, int(b.get("id") or 0))
+    if out.get("state") == "refused":
+        return JSONResponse({"error": out.get("error")}, status_code=409)
+    return {"ok": True, **out}
+
+
+@router.post("/admin/api/bench/profile/retry")
+async def bench_profile_retry(request: Request):
+    """Send again only the cases of a profile whose call failed or whose judge
+    could not be reached: {id} (v0.181.290). The answered cases stay."""
+    from .. import benchprofile
+    svc = _svc(request)
+    b = await request.json()
+    out = await asyncio.to_thread(benchprofile.retry_failed, svc, int(b.get("id") or 0))
     if out.get("state") == "refused":
         return JSONResponse({"error": out.get("error")}, status_code=409)
     return {"ok": True, **out}
@@ -3197,9 +4330,30 @@ async def bench_profile_delete(request: Request):
 
 @router.post("/admin/api/bench/profile/stop")
 async def bench_profile_stop(request: Request):
+    """{slot?}: stop that backend's profile and drop the cards queued for it;
+    no slot stops everything and empties the queue."""
+    from .. import benchprofile
+    try:
+        b = await request.json()
+    except Exception:                                             # noqa: BLE001
+        b = {}
+    return {"ok": True, **benchprofile.stop((b or {}).get("slot"))}
+
+
+@router.post("/admin/api/bench/profile/update-all")
+async def bench_profile_update_all(request: Request):
+    """Bring every model's latest card up to date (v0.181.287): each one that
+    lacks a suite or ran one on an older version is queued to run just those,
+    one card per backend at a time, backends in parallel."""
+    from .. import benchprofile
+    return {"ok": True, **await asyncio.to_thread(benchprofile.update_all, _svc(request))}
+
+
+@router.post("/admin/api/bench/profile/queue/clear")
+async def bench_profile_queue_clear(request: Request):
     from .. import benchprofile
     del request
-    return {"ok": True, **benchprofile.stop()}
+    return {"ok": True, "cleared": benchprofile.clear_queue()}
 
 
 @router.get("/admin/api/bench/profile/compare")
@@ -3273,15 +4427,28 @@ async def set_bench(request: Request):
     from ..errors import describe_exception
     svc = _svc(request)
     body = await request.json()
-    allowed = {"suite_weights", "ladder_thresholds", "local_ladders", "ladder_families"}
+    allowed = {"suite_weights", "ladder_thresholds", "local_ladders", "ladder_families",
+               "judge_model", "judge_refusals", "parallel_runs", "run_groups",
+               "reuse_unchanged_cases", "wait_for_model_hours",
+               "permissive_judge_model", "judge_fallback"}
     updates = {k: v for k, v in body.items() if k in allowed}
+    if "suite_weights" in updates:
+        # v0.181.295: every suite's weight has a control now; a weight is a number >= 0
+        sw = updates["suite_weights"]
+        if not isinstance(sw, dict) or any(
+                isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0
+                for v in sw.values()):
+            return JSONResponse({"error": "suite_weights must be {suite: weight} with weights "
+                                          "of 0 or more"}, status_code=400)
     try:
         BenchConfig(**{**svc.config_store.config.bench.model_dump(), **updates})
 
         def mutate(raw):
             raw.setdefault("bench", {}).update(updates)
 
-        svc.config_store.mutate(mutate)
+        # save, not mutate: ConfigStore never had a mutate, so this route
+        # answered 400 to every save until v0.181.283
+        svc.config_store.save(mutate)
     except Exception as e:                                        # noqa: BLE001
         return JSONResponse({"error": describe_exception(e)}, status_code=400)
     return {"ok": True, "bench": svc.config_store.config.bench.model_dump()}
@@ -3523,6 +4690,26 @@ async def bench_grounded(request: Request):
     return {"ok": True, **out}
 
 
+@router.post("/admin/api/bench/tally")
+async def bench_tally(request: Request):
+    """Build the tally suite (v0.181.284): {name?, top_level?}.
+
+    Count the clients a named lead has and add up their retainers, a ladder
+    from 5 to 290 matching records. It was grounded's medium, hard and expert
+    tiers until v0.181.284. Generated; nothing is read from the corpus."""
+    from .. import bench
+    from ..errors import describe_exception
+    svc = _svc(request)
+    body = await request.json()
+    try:
+        out = await asyncio.to_thread(
+            bench.build_tally, svc, str(body.get("name") or "tally"),
+            int(body.get("top_level") or 0))
+    except Exception as e:                                        # noqa: BLE001
+        return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    return {"ok": True, **out}
+
+
 @router.post("/admin/api/bench/codereason")
 async def bench_codereason(request: Request):
     """Build the code-reasoning suite: {name?, limit?, top_level?}.
@@ -3715,23 +4902,32 @@ async def eval_run(request: Request):
     """Start a harness run for a persona. Default is fire-and-forget (the GUI
     polls the runs list); wait=true runs synchronously and returns the scored
     row — the shape scripts/the operator convention want."""
-    import asyncio
     svc = _svc(request)
     b = await request.json()
     persona = str(b.get("persona") or "")
-    if svc.personas.get(persona) is None:
+    p = svc.personas.get(persona)
+    if p is None:
         return JSONResponse({"error": f"no persona named {persona!r}"},
                             status_code=404)
+    persona = p["virtual_name"]          # the stored name: the lock and the run use it
     judge = str(b.get("judge_model") or "")
     categories = b.get("categories") or None
+    # v0.181.301 (UIUX-09): one run per persona at a time. A double click used to start
+    # two full harness runs (paid calls when the persona routes to a cloud model).
+    started = svc.evals.start(persona, judge, categories, wait=bool(b.get("wait")))
+    if started is None:
+        since = (getattr(svc.evals, "inflight", {}) or {}).get(persona) or ""
+        return JSONResponse({"error": f"an eval run for {persona} is already running"
+                                      f"{' (started ' + since[:19].replace('T', ' ') + ' UTC)' if since else ''}; "
+                                      "it shows in the runs list when it finishes",
+                             "running_since": since},
+                            status_code=409)
     if b.get("wait"):
-        run_id = await svc.evals.run(persona, judge, categories)
+        run_id = await started
         row = svc.db.query_one("SELECT * FROM eval_runs WHERE id=?", (run_id,))
         return {"ok": True, "run": row,
                 "results": svc.evals.results(run_id)}
-    task = asyncio.get_running_loop().create_task(
-        svc.evals.run(persona, judge, categories))
-    svc._eval_tasks = [t for t in svc._eval_tasks if not t.done()] + [task]
+    svc._eval_tasks = [t for t in svc._eval_tasks if not t.done()] + [started]
     return {"ok": True, "started": True}
 
 
@@ -3795,7 +4991,7 @@ async def semcache_stats(request: Request):
 @router.post("/admin/api/semcache/clear")
 async def semcache_clear(request: Request):
     svc = _svc(request)
-    n = svc.semcache.clear()
+    n = await asyncio.to_thread(svc.semcache.clear)
     svc.db.log_event("info", "semcache", f"cache cleared ({n} entries removed)")
     return {"ok": True, "removed": n}
 
@@ -3810,6 +5006,9 @@ async def set_semantic_cache(request: Request):
                "min_similarity", "default_ttl_seconds", "category_ttls",
                "max_entries"}
     updates = {k: v for k, v in body.items() if k in allowed}
+    key = updates.get("embed_api_key")
+    if isinstance(key, str) and (not key or key.endswith("***")):
+        updates.pop("embed_api_key")         # blank or the masked echo keeps the stored key
 
     def mutate(raw):
         raw.setdefault("semantic_cache", {}).update(updates)
@@ -3819,7 +5018,10 @@ async def set_semantic_cache(request: Request):
         from ..errors import describe_exception
         return JSONResponse({"error": describe_exception(e)}, status_code=400)
     svc.semcache.cfg = cfg.semantic_cache
-    return {"ok": True, "semantic_cache": cfg.semantic_cache.model_dump()}
+    out = cfg.semantic_cache.model_dump()
+    if out.get("embed_api_key"):
+        out["embed_api_key"] = _mask(out["embed_api_key"])
+    return {"ok": True, "semantic_cache": out}
 
 
 @router.post("/admin/api/semcache/test")
@@ -3831,11 +5033,16 @@ async def semcache_test(request: Request):
     import asyncio
     svc = _svc(request)
     b = await request.json()
+    key, url = str(b.get("embed_api_key") or ""), b.get("embed_url")
+    if not key or key.endswith("***"):
+        # the saved key goes to the saved address only
+        saved = url is None or str(url).rstrip("/") == str(svc.semcache.cfg.embed_url or "").rstrip("/")
+        key = None if saved else ""
     try:
         return await asyncio.wait_for(
-            svc.semcache.test_embed(url=b.get("embed_url"),
+            svc.semcache.test_embed(url=url,
                                     model=b.get("embed_model"),
-                                    api_key=b.get("embed_api_key")),
+                                    api_key=key),
             timeout=25)
     except asyncio.TimeoutError:
         return {"ok": False, "error": "timed out after 25s",
@@ -3848,28 +5055,29 @@ async def insights(request: Request, days: int = 7):
     trends, guardrail patterns, tool-call reliability, review outcomes — the
     operator reads and decides; nothing here mutates prompts or config."""
     from ..insights import generate_digest, render_report
-    digest = generate_digest(_svc(request).db, days=max(1, min(days, 90)))
+    digest = await asyncio.to_thread(generate_digest, _svc(request).db.reader(),
+                                     days=max(1, min(days, 90)))
     return {"digest": digest, "report": render_report(digest)}
 
 
 @router.get("/admin/api/tool_calls")
-async def tool_calls(request: Request, limit: int = 100, executed_code: int = 0):
+async def tool_calls(request: Request, limit: int = 100, executed_code: int = 0,
+                     owner: str = ""):
     """Durable per-event tool-call audit (tool_call_log). With executed_code=1,
     only code-execution calls — each carrying the actual submitted code — the
     strongest audit trail in the system, per the code-sandbox spec."""
-    svc = _svc(request)
-    where = "WHERE executed_code=1" if executed_code else ""
-    rows = svc.db.query(
-        f"SELECT * FROM tool_call_log {where} ORDER BY id DESC LIMIT ?",
-        (min(limit, 500),))
-    return {"tool_calls": rows}
+    rows, names = await _owned_rows(_svc(request), "tool_call_log", owner,
+                                    max(1, min(limit, 500)),
+                                    where="executed_code=1" if executed_code else "",
+                                    owner=True, project=True, unknown=True)
+    return {"tool_calls": rows, "owners": names}
 
 
 @router.get("/admin/api/events")
-async def event_log(request: Request, limit: int = 200):
-    svc = _svc(request)
-    return {"events": svc.db.query(
-        "SELECT * FROM event_log ORDER BY id DESC LIMIT ?", (min(limit, 2000),))}
+async def event_log(request: Request, limit: int = 200, owner: str = ""):
+    rows, names = await _owned_rows(_svc(request), "event_log", owner,
+                                    max(1, min(limit, 2000)), owner=True, project=True)
+    return {"events": rows, "owners": names}
 
 
 _LOGO_KEY = "ui_logo"
@@ -3886,12 +5094,14 @@ async def devlog(request: Request, after: int = 0, level: str = "",
     """App logs from the in-memory ring buffer (Dev-Log view). `after` enables
     incremental live-tail; `level` is a minimum severity; `q` is free text.
     `max_id` is the buffer's current head so a filtered poll still advances."""
-    buf = getattr(_svc(request), "logbuffer", None)
+    svc = _svc(request)
+    saved = svc.config_store.config.logging.level      # v0.181.295: the setting itself
+    buf = getattr(svc, "logbuffer", None)
     if buf is None:
-        return {"records": [], "max_id": 0}
+        return {"records": [], "max_id": 0, "log_level": saved}
     recs = buf.snapshot(after=after, level=level or None, q=q or None,
-                        limit=min(limit, 1000))
-    return {"records": recs, "max_id": buf.max_id()}
+                        limit=max(1, min(limit, 1000)))
+    return {"records": recs, "max_id": buf.max_id(), "log_level": saved}
 
 
 @router.post("/admin/api/devlog/clear")
@@ -3919,10 +5129,26 @@ async def test_backend(request: Request):
     if state is None:
         return JSONResponse({"error": f"no backend named {name!r}"}, status_code=404)
     t0 = time.monotonic()
+    from .. import openrouter
+    if openrouter.is_openrouter(getattr(state, "config", None)):
+        # OpenRouter lists its models to anyone: the key is what needs testing
+        acct = await openrouter.account(svc, name)
+        try:
+            listed = await asyncio.wait_for(state.protocol.list_models(), timeout=15)
+        except Exception:                                          # noqa: BLE001
+            listed = []
+        models = openrouter.visible(getattr(state, "config", None), listed)
+        return {"ok": bool(acct.get("ok")), "models": len(models), "sample": models[:8],
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+                "error": "" if acct.get("ok") else acct.get("error", ""),
+                "note": "" if models else "no models picked yet: Backends -> OpenRouter"}
     try:
         models = await asyncio.wait_for(state.protocol.list_models(), timeout=15)
+        ms = int((time.monotonic() - t0) * 1000)
+        from ..usage_guard import wrong_kind
         return {"ok": True, "models": len(models), "sample": models[:8],
-                "latency_ms": int((time.monotonic() - t0) * 1000), "error": ""}
+                "latency_ms": ms, "error": "",
+                "note": await wrong_kind(svc, getattr(state, "config", None))}
     except asyncio.TimeoutError:
         return {"ok": False, "models": 0, "sample": [], "error": "timed out after 15s"}
     except Exception as e:
@@ -4010,7 +5236,9 @@ async def clear_usage(request: Request):
     """Wipe the routed-request history. Records a single audit line in the
     (separate) event log so the clear itself is accountable."""
     svc = _svc(request)
-    n = svc.db.execute("DELETE FROM request_log")
+    n = await asyncio.to_thread(svc.db.delete_in_steps, "request_log", "1=1")
+    from ..dash import forget
+    forget(svc)
     svc.db.log_event("info", "admin", f"usage log cleared ({n} request(s) removed)")
     return {"ok": True, "removed": n}
 
@@ -4020,7 +5248,7 @@ async def clear_events(request: Request):
     """Wipe the troubleshooting event log. Does not self-log (that would
     immediately repopulate the tab the operator just emptied)."""
     svc = _svc(request)
-    n = svc.db.execute("DELETE FROM event_log")
+    n = await asyncio.to_thread(svc.db.delete_in_steps, "event_log", "1=1")
     return {"ok": True, "removed": n}
 
 
@@ -4267,7 +5495,7 @@ async def host_control(request: Request):
 async def recall_status(request: Request):
     """The recall index: how much passed work is in it, and the last build."""
     from .. import recall
-    return recall.status(_svc(request))
+    return await asyncio.to_thread(recall.status, _svc(request))
 
 
 @router.post("/admin/api/recall/build")
@@ -4295,7 +5523,8 @@ async def recall_search(request: Request):
     hits = await recall.search(svc, str(body.get("query") or ""),
                                top_k=int(body.get("top_k") or 0),
                                min_similarity=body.get("min_similarity"),
-                               tags=[t for t in (body.get("tags") or []) if t])
+                               tags=[t for t in (body.get("tags") or []) if t],
+                               whose=recall.EVERYONE)
     return {"ok": True, "hits": hits,
             "note": "" if hits else "nothing similar enough in the index (is it built, and is "
                                     "the embedding endpoint up?)"}
@@ -4305,7 +5534,7 @@ async def recall_search(request: Request):
 async def recall_clear(request: Request):
     from .. import recall
     svc = _svc(request)
-    n = recall.clear(svc)
+    n = await asyncio.to_thread(recall.clear, svc)
     svc.db.log_event("info", "recall", f"recall index cleared ({n} entries removed)")
     return {"ok": True, "removed": n}
 
@@ -4318,7 +5547,7 @@ async def set_recall(request: Request):
     svc = _svc(request)
     body = await request.json()
     allowed = {"enabled", "tiers", "top_k", "min_similarity", "relative_floor",
-               "max_chars", "max_entries", "rebuild_hours"}
+               "max_chars", "max_entries", "rebuild_hours", "hybrid"}
     updates = {k: v for k, v in body.items() if k in allowed}
     try:
         RecallConfig(**{**svc.config_store.config.recall.model_dump(), **updates})
@@ -4405,7 +5634,9 @@ async def set_evals(request: Request):
         def mutate(raw):
             raw.setdefault("evals", {}).update(updates)
 
-        svc.config_store.mutate(mutate)
+        # save, not mutate: ConfigStore never had a mutate, so this route
+        # answered 400 to every save until v0.181.283
+        svc.config_store.save(mutate)
     except Exception as e:
         return JSONResponse({"error": describe_exception(e)}, status_code=400)
     return {"ok": True, "evals": svc.config_store.config.evals.model_dump()}
@@ -4498,7 +5729,10 @@ async def a2a_set(request: Request):
         return {"ok": True, "name": card.get("name") or "", "description": card.get("description") or "",
                 "version": card.get("version") or "", "endpoint": url, "protocol": ver,
                 "skills": [s.get("name") or s.get("id") for s in card.get("skills") or [] if isinstance(s, dict)]}
-    stored = {a.name.lower(): a.token for a in cur.agents}
+    # the RAW tokens (a ${VAR} reference stays a reference), v0.181.294
+    stored = {str(a.get("name") or "").lower(): a.get("token")
+              for a in ((svc.config_store.raw.get("a2a") or {}).get("agents") or [])
+              if isinstance(a, dict)}
     new = {"serve": bool(body.get("serve")),
            "default_persona": str(body.get("default_persona") or "").strip() or cur.default_persona,
            "personas": [str(x).strip() for x in body.get("personas") or [] if str(x).strip()][:50],
@@ -4517,7 +5751,7 @@ async def a2a_set(request: Request):
                                 status_code=400)
         tok = a.get("token")
         if tok is None or _is_masked(tok):
-            a["token"] = stored.get(a["name"].lower(), "")
+            a["token"] = stored.get(a["name"].lower()) or ""
         new["agents"].append(a)
     try:
         A2AConfig(**new)
@@ -4571,3 +5805,53 @@ async def host_diag(request: Request, backend: str):
         return {"ok": True, "report": await svc.openai_admin.diagnostics(backend)}
     except Exception as e:
         return {"ok": False, "error": describe_exception(e)}
+
+
+# --------------------------------------------------------------------------- #
+# OpenRouter (v0.181.288): its catalog, the account, the models its backend   #
+# serves.                                                                     #
+# --------------------------------------------------------------------------- #
+
+@router.get("/admin/api/openrouter/catalog")
+async def openrouter_catalog(request: Request):
+    from .. import openrouter
+    svc = _svc(request)
+    out = openrouter.catalog(svc)
+    out["poll_hours"] = svc.config_store.config.registry.openrouter_poll_hours   # v0.181.295
+    return out
+
+
+@router.post("/admin/api/openrouter/refresh")
+async def openrouter_refresh(request: Request):
+    from .. import openrouter
+    return await openrouter.refresh(_svc(request))
+
+
+@router.get("/admin/api/openrouter/account")
+async def openrouter_account(request: Request, backend: str = ""):
+    from .. import openrouter
+    return await openrouter.account(_svc(request), backend)
+
+
+@router.post("/admin/api/openrouter/pick")
+async def openrouter_pick(request: Request):
+    """{backend, add: [model ids], remove: [model ids]}"""
+    from .. import openrouter
+    b = await request.json()
+    try:
+        return await openrouter.pick(_svc(request), str(b.get("backend") or ""),
+                                     list(b.get("add") or []), list(b.get("remove") or []))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@router.post("/admin/api/openrouter/backend")
+async def openrouter_add_backend(request: Request):
+    """Add the OpenRouter backend ({name}, default "openrouter"), key from
+    provider keys as ${OPENROUTER_API_KEY}, nothing picked."""
+    from .. import openrouter
+    b = await request.json()
+    try:
+        return await openrouter.add_backend(_svc(request), str(b.get("name") or "openrouter"))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)

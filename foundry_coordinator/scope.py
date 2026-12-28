@@ -139,6 +139,80 @@ def grants(t: dict) -> list[dict]:
     return list(((t or {}).get("data") or {}).get("scope_grants") or [])
 
 
+# ------------------------------------------------------------------ whose file list
+
+START_KEY = "scope_start"            # the file list the sprint's first session started with
+
+
+def list_file(P, spec) -> str:
+    """The file that holds the sprint's file list ('' = not known)."""
+    return str((spec.data or {}).get("plan")
+               or (getattr(P.profile, "tasks", None) or {}).get("file") or "")
+
+
+def widened(store, P, t: dict, spec, base: str = "", head: str = "") -> list[str]:
+    """The entries of the sprint's file list that its own sessions put there (v0.181.372). The
+    plan holds both the checklist a session ticks and the list of files it may change, so one
+    added line passed the scope check. An entry counts as approved when the list had it at the
+    sprint's start (START_KEY), when a scope grant names it, or when a commit that is neither a
+    session's nor the coordinator's added it (the owner's). A sprint that started before this
+    rule has no START_KEY and keeps its list."""
+    data = (t or {}).get("data") or {}
+    tid = spec.task_id
+    try:
+        ws = P.ws
+        head = head or ws.head()
+        base = str(data.get("task_base") or base or "")
+        have = data.get(START_KEY)
+        if not isinstance(have, list):
+            return []
+
+        def at(rev: str) -> set:
+            try:
+                return set(P.adapter.describe_at(tid, rev, ws).scope)
+            except Exception:                                     # noqa: BLE001
+                return set()
+        ok = set(have) | {str(g.get("path")) for g in grants(t)}
+        new = [s for s in spec.scope if s not in ok]
+        if not new or not base:
+            return new
+        from . import bookkeeping as BK
+        from . import prep_queue as PQ
+        rel = list_file(P, spec)
+        shas = [x for x in ws.run("log", "--format=%H", f"{base}..{head}",
+                                  *(["--", rel] if rel else [])).split() if x]
+        rng = BK._Range(store, P, t, base, head)
+        claims = BK._claims(P, t, base, head, PQ.messages(store, P.id))
+        others = (set(shas) - rng.window(t)) | rng.spoken_for() | rng.foreign(claims)
+        # a commit of the coordinator's takes the plan as it lies there, with a line a session
+        # wrote and did not commit: what it adds counts by its grant (`ok` above), not by itself
+        # (landed prep and track work is on that list as well: that one is someone else's)
+        own = (BK.commits(t) - rng._landed() - PQ.landed(store, P.id)) | \
+            {str(g.get("commit") or "") for g in grants(t)}
+        own = [x for x in own if len(x) >= 7]
+        others = {x for x in others if not any(x.startswith(o) or o.startswith(x) for o in own)}
+        for sha in shas:
+            if not new:
+                break
+            if sha in others:
+                came = at(sha) - at(sha + "^")
+                new = [s for s in new if s not in came]
+        return new
+    except Exception:                                             # noqa: BLE001
+        # git or the records do not answer: what the list did not have at the start and no grant
+        # names is not approved (before, a failed read approved it)
+        if not isinstance(data.get(START_KEY), list):
+            return []
+        ok = set(data[START_KEY]) | {str(g.get("path")) for g in grants(t)}
+        return [s for s in spec.scope if s not in ok]
+
+
+def approved_scope(store, P, t: dict, spec, base: str = "", head: str = "") -> list[str]:
+    """spec.scope without what the sprint's own sessions added to it."""
+    own = set(widened(store, P, t, spec, base, head))
+    return [s for s in spec.scope if s not in own]
+
+
 # ------------------------------------------------------------------ the flow
 
 def _edits_allow_listed(P, spec) -> bool:
@@ -162,9 +236,10 @@ def handle(c, P, t: dict, spec, reqs: list[dict]) -> Optional[str]:
     pid, tid = P.id, t["task_id"]
     from .profile import matches_any
     granted, pending, denied, failed = [], [], [], []
+    approved = approved_scope(c.store, P, t, spec)
     for r in reqs:
         path = r["path"]
-        if matches_any(path, list(spec.scope)):
+        if matches_any(path, approved):
             granted.append({**r, "rule": "already in scope"})
             continue
         forbidden = never_grant(path)
@@ -286,6 +361,18 @@ def _grant(c, P, t: dict, spec, path: str, reason: str, rule_name: str, rule: di
     """Add `path` to the task source's file list and commit it. Returns the
     commit sha ('' when the adapter can't, or the commit failed)."""
     pid, tid = P.id, t["task_id"]
+    if path in list(spec.scope):
+        # the session had already written the line itself: the grant is what it lacked, for the
+        # line and for the file it stands in
+        g = {"path": path, "reason": reason, "rule": rule_name, "actor": actor, "commit": "",
+             "file": list_file(P, spec), "ts": c.clock(),
+             "constraints": {k: rule[k] for k in ("blocks", "lines", "json_paths_in_plan")
+                             if rule.get(k)}}
+        cur = c.store.task(pid, tid) or t
+        c.store.merge_data(pid, tid, scope_grants=grants(cur) + [g])
+        c.store.event(pid, tid, "scope_granted", session_id=t.get("session_id"),
+                      detail={**g, "note": "the file list already had the line"})
+        return "recorded"
     fn = getattr(P.adapter, "grant_scope", None)
     if not callable(fn):
         return ""
@@ -355,7 +442,7 @@ def auto_grant_changed(c, P, t: dict, spec, path: str) -> dict:
     return g
 
 
-def grant_checks(P, t: dict, spec, base: str, head: str) -> list:
+def grant_checks(P, t: dict, spec, base: str, head: str, store=None) -> list:
     """coordinator.scope_grant results: each granted file with constraints
     changed only the way its rule allows (base..head)."""
     from .adapters.base import FAIL, PASS, VerificationResult
@@ -366,10 +453,10 @@ def grant_checks(P, t: dict, spec, base: str, head: str) -> list:
             continue
         path = g["path"]
         try:
-            ranges = _own_ranges(P, t, path, base, head)
+            ranges = _own_ranges(P, t, path, base, head, store)
             problems = []
-            for a, b in ranges:
-                problems += check_change(P.ws, path, a, b, cons, list(spec.scope))
+            for a, b, *other in ranges:
+                problems += check_change(P.ws, path, a, b, cons, list(spec.scope), *other)
         except Exception as e:                                   # noqa: BLE001
             problems = [f"could not read the change: {e}"]
         out.append(VerificationResult(
@@ -381,15 +468,15 @@ def grant_checks(P, t: dict, spec, base: str, head: str) -> list:
     return out
 
 
-def _own_ranges(P, t: dict, path: str, base: str, head: str) -> list:
+def _own_ranges(P, t: dict, path: str, base: str, head: str, store=None) -> list:
     """The diff ranges a grant is judged on: base..head, unless another sprint (a track
     merge, a prep landing) also changed `path` in that range; then only this sprint's own
-    commits that touched it, each as (commit^, commit). 2026-10-30 AS-P7: the pt and mv2-2
+    commits that touched it, each as (commit^, commit), and its own merges that changed it in the
+    merge itself, each as (first side, merge, second side). 2026-10-30 AS-P7: the pt and mv2-2
     merges added their check mounts to default.project.json after AS-P7's base, and its
     rojo_mapping grant failed on their lines ("tests/PT_1_check.lua is not a file the plan
     lists"), sending a finished sprint back until its session budget ran out."""
     from . import bookkeeping as BK
-    tid = str(t.get("task_id") or "")
     try:
         subj = dict(P.ws.commits(base, head))
         per = P.ws.commit_files(base, head)
@@ -398,10 +485,29 @@ def _own_ranges(P, t: dict, path: str, base: str, head: str) -> list:
     norm = path.replace("\\", "/")
     touching = [sha for sha, files in per
                 if norm in {f.replace("\\", "/") for f in files}]
-    foreign = [sha for sha in touching if BK.other_sprint(subj.get(sha, ""), tid)]
+    foreign = set(BK.other_sprints(store, P, t, base, head,
+                                   [(sha, subj.get(sha, "")) for sha in touching]) or ())
+    foreign |= BK.cleared(store, P, t) & set(touching)
+    # the owner's commit from a chat names no sprint: its trailer says so, and the records agree
+    try:
+        from . import prep_queue as PQ
+        claims = BK._claims(P, t, base, head, PQ.messages(store, P.id) if store else ())
+        foreign |= BK.foreign(store, P, t, base, head,
+                              {s: who for s, who in claims.items() if s in touching}) or set()
+    except Exception:                                             # noqa: BLE001
+        pass
     if not foreign:
         return [(base, head)]
-    return [(f"{sha}^", sha) for sha in touching if sha not in foreign]
+    # a merge of this sprint's own that changed the file itself is in no commit's own list
+    # (v0.181.368): what differs from both its sides is judged
+    edits = BK._merge_edits(P, t, base, head, store, foreign | BK.commits(t))
+    if edits is None:
+        return [(base, head)]
+    merges = [sha for sha, files in edits.items() if norm in files]
+    if any(P.ws.run("rev-parse", "--verify", "-q", f"{sha}^3", check=False) for sha in merges):
+        return [(base, head)]
+    return ([(f"{sha}^", sha) for sha in touching if sha not in foreign]
+            + [(f"{sha}^1", sha, f"{sha}^2") for sha in merges])
 
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -410,13 +516,13 @@ _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 def changed_lines(ws, path: str, base: str, head: str) -> list[tuple[str, int, str]]:
     """[(sign, line number in its version, text)] of `git diff -U0 base head -- path`."""
     diff = ws.run("diff", "-U0", "--no-color", base, head, "--", path, check=False) or ""
-    out, old_no, new_no = [], 0, 0
+    out, old_no, new_no, body = [], 0, 0, False
     for line in diff.splitlines():
         m = _HUNK.match(line)
         if m:
-            old_no, new_no = int(m.group(1)), int(m.group(3))
+            old_no, new_no, body = int(m.group(1)), int(m.group(3)), True
             continue
-        if line.startswith(("---", "+++", "diff ", "index ")):
+        if not body:            # the file's header (below it, "--- x" is a removed "-- x")
             continue
         if line.startswith("-"):
             out.append(("-", old_no, line[1:]))
@@ -458,9 +564,16 @@ _JSON_CLASS = re.compile(r'^\s*"\$className"\s*:\s*"[^"]+"\s*,?\s*$')
 
 
 def check_change(ws, path: str, base: str, head: str, cons: dict,
-                 plan_scope: list[str]) -> list[str]:
-    """Problems with the change of a granted file against its constraints."""
+                 plan_scope: list[str], other: str = "") -> list[str]:
+    """Problems with the change of a granted file against its constraints. `other`: the second
+    side of a merge; only what differs from both sides is the merge's own."""
     lines = changed_lines(ws, path, base, head)
+    if other:
+        second = changed_lines(ws, path, other, head)
+        added = {(n, text) for sign, n, text in second if sign == "+"}
+        gone = {text for sign, _, text in second if sign == "-"}
+        lines = [(sign, n, text) for sign, n, text in lines
+                 if ((n, text) in added if sign == "+" else text in gone)]
     if not lines:
         return []
     problems = []

@@ -3,8 +3,20 @@
 # on the workstation). Studio is closed by killing it: a slot's place content comes from Rojo,
 # and auto-recovery is off (entrypoint.sh). The plugin settings are re-applied while Studio is
 # closed, so Rojo reconnects and syncs on open without a prompt, and missing plugins are put back.
-#   studio-reopen [--wait]     --wait: block until the slot's window is back (max 240 s)
+#   studio-reopen [--wait] [--expect-project <id>]
+#     --wait: block until the slot's window is back (max 240 s)
+#     --expect-project (v0.181.337): refuse (exit 9, "SLOT-GUARD ...") when this slot serves
+#     another project (SLOT_PROJECT; none set = animaluprising)
 set -u
+_x=""
+for ((i = 1; i <= $#; i++)); do
+    if [ "${!i}" = "--expect-project" ]; then j=$((i + 1)); _x="${!j:-}"; fi
+done
+_g="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-animaluprising}}"
+if [ -n "$_x" ] && [ "${_g,,}" != "${_x,,}" ]; then
+    echo "SLOT-GUARD this slot serves $_g, not $_x: it was moved to another project (Access → Machines)"
+    exit 9
+fi
 # the router's slot settings (slot-secrets): this slot's place link and never-sync places
 [ -f "$HOME/.config/foundry-slot/slot.env" ] && . "$HOME/.config/foundry-slot/slot.env"
 PREFIX="$HOME/.local/share/vinegar/prefixes/studio"

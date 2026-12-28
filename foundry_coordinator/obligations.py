@@ -57,7 +57,8 @@ AUTHORITIES = ("operator", "delegated_policy", "lead_policy", "timeout_default")
 LEAD_ACTOR_PREFIX = "lead_manager:"
 # A delegated policy may never answer these (they need the operator).
 OPERATOR_ONLY_KINDS = frozenset({"scope_change", "approval", "expectation_change",
-                                 "quarantine_check", "policy", "playbook_promotion"})
+                                 "quarantine_check", "policy", "playbook_promotion",
+                                 "sprint_limit"})
 # An extra layer only: operator authority is a POSITIVE rule (the control
 # channel or an operator allowlist, see Obligations._check_authority).
 MODEL_ACTOR_PREFIXES = ("model", "session", "helper", "assistant", "persona", "kilo",
@@ -71,7 +72,7 @@ OPERATOR_CHANNEL = "control"
 DECISION_KINDS = ("budget_extension", "reset", "obligation_phase", "obligation_conflict",
                   "recovery_escalation", "no_progress", "review_access", "scope_change",
                   "approval", "expectation_change", "quarantine_check", "policy", "flaky_check",
-                  "implementer_blocked")
+                  "implementer_blocked", "commit_owner", "sprint_limit")
 BUDGET_KINDS = ("budget_extension", "reset")
 
 # Ledger counters (raw usage, only ever charged upward).
@@ -195,8 +196,8 @@ class DecisionConflict(ValueError):
 # GF-NAME1). A different question (qhash) is never a contradiction here:
 #   accumulate: each approves its own subject (one test file); all stay active
 #   newest_wins: each describes the situation now; the newer answer supersedes
-ACCUMULATING_KINDS = frozenset({"lead_test_change"})
-NEWEST_WINS_KINDS = frozenset({"implementer_blocked"})
+ACCUMULATING_KINDS = frozenset({"lead_test_change", "commit_owner"})
+NEWEST_WINS_KINDS = frozenset({"implementer_blocked", "sprint_limit"})
 
 
 class PhaseLocked(ValueError):
@@ -250,7 +251,8 @@ def visual_round_allowance(P, trow) -> int:
     try:
         rounds = max(0, int(d.get("visual_changes_rounds") or 0))
         cfg = (getattr(getattr(P, "profile", None), "raw", None) or {}).get("approval") or {}
-        cap = int(cfg.get("visual_rounds_max") or 0)
+        from . import pictures
+        cap = pictures.ROUNDS if pictures.on(P) else int(cfg.get("visual_rounds_max") or 0)
     except (TypeError, ValueError):
         return 0
     return min(rounds, cap) if cap else 0
@@ -433,7 +435,7 @@ def _ob_categories(ob: dict) -> set[str]:
                      " ".join(str(e.get("ref", "")) for e in ob.get("required_evidence") or [])]
                     ).lower()
     cats = set()
-    if any(w in blob for w in ("cap-", "capture", "screenshot", "frame", ".png", ".jpg",
+    if any(w in blob for w in ("cap-", "capture", "screenshot", "frame", ".png", ".jpg", ".webp",
                                "docs/evidence/")):
         cats.add("capture")
     kinds = {e.get("kind") for e in ob.get("required_evidence") or []}
@@ -886,54 +888,68 @@ class Obligations:
                        if isinstance(m, dict)}
         verified, open_, regressed = [], [], []
         now = self.clock()
+        # v0.181.372 (12/C3): the evidence is read (git blobs, the workspace's status) BEFORE
+        # the write lock; inside it only the verdicts are written, and only for obligations
+        # no one changed meanwhile (those are decided again on the next pass).
+        plan = []
+        for ob in self.all(P.id, task):
+            if ob["status"] not in LIVE or (phases and ob["phase"] not in phases):
+                continue
+            if ob["obligation_id"] == "approval.visual":
+                # Screenshot existence is a BUILD capture obligation. The
+                # APPROVAL row needs a separately recorded, current verdict.
+                candidates = [a for a in self.store.approvals(P.id, task, "visual")
+                              if a["revision"] == revision]
+                approved = False
+                if candidates:
+                    from .asset_judge import rule_for
+                    spec = P.adapter.describe(task)
+                    rule = rule_for(P, spec, "visual")
+                    arts = (P.adapter.approval_artifacts(spec, rule.artifacts)
+                            if rule else {})
+                    required = {e["ref"] for e in ob["required_evidence"]
+                                if e["kind"] == "path"}
+                    committed = (bool(required) and
+                                 all(P.ws.blob_at(revision, path) for path in required) and
+                                 not (required & {path for _, path in P.ws.status()}))
+                    approved = (committed and required <= set(arts) and
+                                any(a["artifacts"] == arts for a in candidates))
+                unmet = [] if approved else ["no current revision-bound visual approval"]
+            elif not ob["required_evidence"]:
+                (verified if ob["status"] == "verified" else open_).append(ob["obligation_id"])
+                continue
+            else:
+                unmet = []
+                for e in ob["required_evidence"]:
+                    ok, why = self._evidence_met(P, t, ob, e, revision, current,
+                                                  missing_ids)
+                    if not ok:
+                        unmet.append(why)
+            plan.append((ob, unmet))
         with self.store.tx():
-            for ob in self.all(P.id, task):
-                if ob["status"] not in LIVE or (phases and ob["phase"] not in phases):
+            now_rows = {o["obligation_id"]: o for o in self.all(P.id, task)}
+            for ob, unmet in plan:
+                oid = ob["obligation_id"]
+                cur = now_rows.get(oid)
+                if cur is None or (cur["status"], cur.get("updated_ts")) != \
+                        (ob["status"], ob.get("updated_ts")):
+                    if cur is not None and cur["status"] in LIVE:
+                        (verified if cur["status"] == "verified" else open_).append(oid)
                     continue
-                if ob["obligation_id"] == "approval.visual":
-                    # Screenshot existence is a BUILD capture obligation. The
-                    # APPROVAL row needs a separately recorded, current verdict.
-                    candidates = [a for a in self.store.approvals(P.id, task, "visual")
-                                  if a["revision"] == revision]
-                    approved = False
-                    if candidates:
-                        from .asset_judge import rule_for
-                        spec = P.adapter.describe(task)
-                        rule = rule_for(P, spec, "visual")
-                        arts = (P.adapter.approval_artifacts(spec, rule.artifacts)
-                                if rule else {})
-                        required = {e["ref"] for e in ob["required_evidence"]
-                                    if e["kind"] == "path"}
-                        committed = (bool(required) and
-                                     all(P.ws.blob_at(revision, path) for path in required) and
-                                     not (required & {path for _, path in P.ws.status()}))
-                        approved = (committed and required <= set(arts) and
-                                    any(a["artifacts"] == arts for a in candidates))
-                    unmet = [] if approved else ["no current revision-bound visual approval"]
-                elif not ob["required_evidence"]:
-                    (verified if ob["status"] == "verified" else open_).append(ob["obligation_id"])
-                    continue
-                else:
-                    unmet = []
-                    for e in ob["required_evidence"]:
-                        ok, why = self._evidence_met(P, t, ob, e, revision, current,
-                                                      missing_ids)
-                        if not ok:
-                            unmet.append(why)
                 if not unmet:
-                    verified.append(ob["obligation_id"])
+                    verified.append(oid)
                     self.store.x("UPDATE obligations SET status='verified', verified_rev=?, "
                                  "verified_by=?, blocking_reason='', updated_ts=? WHERE "
                                  "project_id=? AND task_id=? AND obligation_id=?",
-                                 (revision, "evidence", now, P.id, task, ob["obligation_id"]))
+                                 (revision, "evidence", now, P.id, task, oid))
                 else:
-                    open_.append(ob["obligation_id"])
+                    open_.append(oid)
                     if ob["status"] == "verified":
-                        regressed.append(ob["obligation_id"])
+                        regressed.append(oid)
                     self.store.x("UPDATE obligations SET status='open', blocking_reason=?, "
                                  "updated_ts=? WHERE project_id=? AND task_id=? AND "
                                  "obligation_id=?", ("; ".join(unmet)[:2000], now, P.id, task,
-                                                     ob["obligation_id"]))
+                                                     oid))
         return {"verified": verified, "open": open_, "regressed": regressed}
 
     def review_link(self, P, t, review_id: str, verdict: str, revision: str,
@@ -1120,6 +1136,9 @@ class Obligations:
             # as in the engine's resolve_decision
             if d["kind"] in OPERATOR_ONLY_KINDS or d["kind"] == "lead_escalation":
                 raise DecisionRefused(f"the lead manager cannot answer {d['kind']}")
+            if (d.get("evidence") or {}).get("lead_session"):
+                raise DecisionRefused("the question is about a commit made while the lead's own "
+                                      "session had the checkout; the owner answers it")
             ok = False
             if str(actor or "").startswith(LEAD_ACTOR_PREFIX) and callable(self.lead_validator):
                 try:
@@ -1236,7 +1255,8 @@ class Obligations:
             "decision_id", (project, task))]
 
     def decisions_block(self, project, task, cap: int = 3000) -> str:
-        """'Authorized decisions' for every prompt of the task (answered, active)."""
+        """'Authorized decisions' for every prompt of the task (answered, active). What does not
+        fit in `cap` is left out from the oldest on."""
         ans = [d for d in self.active_decisions(project, task) if d["status"] == "answered"]
         if not ans:
             return ""
@@ -1244,7 +1264,12 @@ class Obligations:
         for d in ans:
             lines.append(f"- [{d['kind']}] {d['question'][:300]} -> {_j(d['answer'])[:300]} "
                          f"({d['authority']}, {d['decision_id']})")
-        return "\n".join(lines)[:cap]
+        text, n = "\n".join(lines), 0
+        while len(text) > cap and n < len(ans) - 1:
+            n += 1
+            text = "\n".join([lines[0], f"- ({n} older decision(s) left out here; they stand too)",
+                              *lines[1 + n:]])
+        return text[:cap]
 
     # -- budget ledger -------------------------------------------------------------------
 

@@ -34,15 +34,39 @@ from typing import Optional
 STAGING = "foundry-push"
 CHUNK_TIMEOUT_S = 3600
 MB = 1024 * 1024
-# what a remote says when one push is too big (GitHub: "pack exceeds maximum allowed size")
+# what a remote says when one push is too big (GitHub: "pack exceeds maximum allowed size";
+# v0.181.305, Forgejo / Gitea behind a proxy: the proxy's body limit. A repository quota or
+# a per-file limit is not here: chunking cannot get under either, so it stays a plain error)
 SIZE_REFUSALS = re.compile(r"pack exceeds|exceeds maximum allowed size|HTTP 413|"
                            r"Request Entity Too Large|RPC failed; HTTP 5\d\d|unpack failed|"
-                           r"timed out", re.I)
+                           r"timed out|client_max_body_size|body (is )?too large", re.I)
 JOBS: dict = {}                  # (workspace path, remote, branch) -> job
 
 
 def size_refusal(error: str) -> bool:
     return bool(SIZE_REFUSALS.search(error or ""))
+
+
+def chunk_mb(P, auto_get=None) -> int:
+    """The project's push chunk size in MB (0 = never chunk): [workspace] push_chunk_mb when it
+    is 0 or more (the Git hosting card, v0.181.305), else 0 for a Forgejo or Gitea primary (it
+    has no per-push limit; v0.181.371, plan 12.2), else [automation] push_chunk_mb. A server
+    whose proxy refuses a push for its size is set by hand: chunking there is not guessed."""
+    ws = (getattr(getattr(P, "profile", None), "raw", None) or {}).get("workspace") or {}
+    try:
+        v = int(ws.get("push_chunk_mb", -1))
+    except (TypeError, ValueError):
+        v = -1
+    if v >= 0:
+        return v
+    if str(ws.get("git_provider") or "").strip().lower() == "forgejo":
+        return 0
+    if auto_get is None:
+        from .automation import get as auto_get
+    try:
+        return max(0, int(auto_get(P, "push_chunk_mb") or 0))
+    except Exception:                                             # noqa: BLE001
+        return 0
 
 
 def _known(ws, sha: str) -> bool:
@@ -140,6 +164,8 @@ def start(ws, remote: str, branch: str, head: str, m: dict, chunk_bytes: int,
                 job["sent"] = n
             ws.run("push", remote, f"{head}:refs/heads/{branch}", timeout=CHUNK_TIMEOUT_S)
             job["sent"] = len(steps)
+            from .adapters.git import note_push
+            note_push(ws.path, branch)
             deleted, kept = sweep(ws, remote, head)
             job.update(deleted=deleted, kept=kept, state="done")
         except Exception as e:                                   # noqa: BLE001

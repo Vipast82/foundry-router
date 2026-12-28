@@ -19,11 +19,12 @@ import logging
 import os
 import re
 import shutil
+import threading
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 log = logging.getLogger(__name__)
 
@@ -220,6 +221,17 @@ class AgentBrainConfig(BaseModel):
     # v0.181.158: helpers the main model asks for in one turn run at the same
     # time. Off = one after another.
     helpers_parallel: bool = True
+    # Models (a part of the model id, any case) whose thinking is turned off on a turn
+    # that offers tools: Qwen3.5 on llama.cpp can write its tool call inside the
+    # thinking block, where it never runs (llama.cpp issue 20837). Turns without tools
+    # keep the model's thinking. Note a thinking change between turns re-reads the
+    # prompt on llama.cpp, so list only models that need it.
+    no_think_with_tools: list[str] = Field(default_factory=lambda: ["qwen3.5"])
+    # v0.181.278: a request that asks for the whole reply at once (stream false: AnythingLLM
+    # @agent, scripts) and is still working after this many seconds gets status 200 and a
+    # space every this many seconds until the JSON is ready, so a client or proxy timeout
+    # does not drop a long tool turn. A reply ready sooner goes out as before. 0 = off.
+    buffered_keepalive_seconds: float = Field(default=20.0, ge=0, le=600)
     # Input-side twin of tool_result_limit_chars: caps what the brain sees of
     # a large pasted user message (file/code) before its FIRST routing
     # decision — otherwise a 23k-char paste blows the brain's context before
@@ -259,8 +271,10 @@ class BackendConfig(BaseModel):
     # delete/create); the openai-dialect servers expose only READ-ONLY
     # diagnostics (list models / props / health / slots). None = infer from
     # `type` (ollama -> "ollama", else -> "openai").
+    # "openrouter" (v0.181.288): serves only the models picked for it (`models`), out
+    # of the ~475 OpenRouter lists; a backend at openrouter.ai with no flavor is one too.
     flavor: Optional[Literal["ollama", "llamacpp", "unsloth",
-                             "vllm", "openai", "cliproxyapi"]] = None
+                             "vllm", "openai", "cliproxyapi", "openrouter"]] = None
     # Per-backend concurrency: at most this many calls run on the backend at
     # once (e.g. llama.cpp's -np slots); more wait in a queue that takes turns
     # between clients, so one client's burst can't starve another. None = no
@@ -302,12 +316,6 @@ class BackendConfig(BaseModel):
     # (its MERIDIAN_DEFAULT_AGENT, else the OpenCode adapter — which forwards
     # thinking blocks and returns tool_use to the caller, what Foundry needs).
     meridian_agent: Optional[str] = None
-    # Send a stable x-session-affinity derived from the conversation when the
-    # client didn't send its own session header, so Meridian resumes the same
-    # Claude session turn to turn (warm prompt cache, model sees its own prior
-    # turns). Off by default: two concurrent conversations that open with the
-    # identical system prompt + first message would share a session.
-    meridian_session_affinity: bool = False
     # Subscription backend that is NOT Meridian (e.g. CLIProxyAPI in front of a
     # ChatGPT Plus login): treated as paid for the guardrails — never as metered
     # dollars, never as free local. Meridian (anthropic-compatible) is always a
@@ -317,6 +325,10 @@ class BackendConfig(BaseModel):
     subscription: bool = False
     call_budget_5h: Optional[int] = None
     call_budget_daily: Optional[int] = None
+    # The owner says: no Claude or ChatGPT subscription is behind this server, although it
+    # serves models of those names (a local model, or an API paid by the token). Without it
+    # such a server has no usage guard and gets no automated calls (usage_stop.disguised).
+    no_plan: bool = False
     # CLIProxyAPI usage readings (flavor "cliproxyapi"): its management key
     # lets Foundry read the usage windows each signed-in account reported
     # (ChatGPT 5-hour / weekly %, Claude Code 5h / 7d utilization) from
@@ -345,6 +357,9 @@ class BackendConfig(BaseModel):
         """The admin flavor to drive the Host Admin panel: the explicit `flavor`
         if set, else inferred from the wire `type` (ollama -> ollama, anything
         else -> a generic openai diagnostics surface)."""
+        from .openrouter import is_openrouter
+        if is_openrouter(self):
+            return "openrouter"
         if self.flavor:
             return self.flavor
         if self.type == "anthropic-compatible":
@@ -379,6 +394,10 @@ class BackendPoolConfig(BaseModel):
     # small/fast. (The ultimate fix for unbounded generations is streaming, where
     # the timeout resets per chunk.)
     request_timeout_seconds: int = 1200
+    # A connection paid by the token serves a model that a subscription serves too, or a Claude
+    # model of any name while there is a Claude subscription: only the owner switches it on
+    # (connections.py). Off: such a call fails with a clear message.
+    paid_may_take_over: bool = False
     internal: InternalPoolConfig = Field(default_factory=InternalPoolConfig)
     olla: OllaConfig = Field(default_factory=OllaConfig)
     litellm: LiteLLMConfig = Field(default_factory=LiteLLMConfig)
@@ -485,7 +504,7 @@ class MeridianConfig(BaseModel):
     # so `sources.oauth` going null is caught within minutes (Events alert +
     # UI banner) instead of whenever someone happens to compare numbers with
     # the Claude app. The endpoint is read-only and free to poll. 0 disables.
-    quota_poll_seconds: int = 180
+    quota_poll_seconds: int = 300
     # Adaptive tier conservation (usage-aware routing): as the window fills,
     # progressively deny more expensive Claude tiers so remaining budget goes
     # to work that needs it. Both live-editable in the Guardrails tab.
@@ -688,6 +707,10 @@ class MCPAggregatorConfig(BaseModel):
     # every call. Lets an external client (AnythingLLM) load a persona's small
     # tool set instead of every tool Foundry knows — context stays low.
     persona_endpoints: bool = True
+    # v0.181.279: also serve the legacy HTTP+SSE transport at {endpoint}/sse (Cline's
+    # "type": "sse", older clients) beside streamable HTTP, for the base, profile and media
+    # endpoints (a persona endpoint is streamable HTTP only). Needs a restart.
+    legacy_sse: bool = True
     # Keep-alive for long tool calls (media generation). 0 = off: single JSON
     # reply (default). >0 = the endpoints run in SSE-streaming mode and emit an
     # MCP progress notification every N seconds while a tool runs, so the client
@@ -698,8 +721,12 @@ class MCPAggregatorConfig(BaseModel):
     # ~2-minute window before the aggregator STOPS executing them and returns a
     # "stop polling" message instead. Defends against a client agent (e.g.
     # AnythingLLM) tight-polling a status tool to its own tool-call limit while a
-    # job is still running. 0 = off.
+    # job is still running. Counted per client and MCP session, and only for calls
+    # that ask how a job is getting on. 0 = off.
     poll_guard_threshold: int = 4
+    # v0.181.338 (plan 10.4): while users are on, the MCP servers a key given to a user who is
+    # not an admin never sees on /mcp (the router's own data); matched without case.
+    user_hidden_servers: list[str] = Field(default_factory=lambda: ["SQLite", "memory"])
 
 
 class AgentConfig(BaseModel):
@@ -768,6 +795,50 @@ class DataRetentionConfig(BaseModel):
         "assist_turns": 90,
     })
     prune_interval_minutes: int = 60
+    # v0.181.282 disk space (storage.py, Logs -> Storage). Pruning frees pages
+    # inside each database; these give them back to the disk.
+    auto_shrink: bool = True               # after each prune, when enough is free
+    shrink_min_mb: int = Field(default=512, ge=0, le=1_000_000)
+    shrink_min_pct: int = Field(default=10, ge=0, le=100)
+    # the hour (router's clock; this one and the next) a database still in vacuum
+    # mode none may get its one-time full rewrite automatically; -1 = only on request
+    shrink_full_hour: int = Field(default=4, ge=-1, le=23)
+    shrink_full_main: bool = False         # include the router's own database (requests wait)
+    warn_free_gb: int = Field(default=20, ge=0, le=100_000)
+    warn_used_pct: int = Field(default=90, ge=0, le=100)
+    # v0.181.297 (training_vault.py): retention deletes a row (log tables, control-center
+    # transcripts, media jobs, capture records and their text) only once its copy is
+    # verified on the training archive. No archive set, or not reachable: nothing is
+    # deleted and an alert is raised. On = prune anyway without a copy (not recommended).
+    prune_without_archive: bool = False
+
+
+class StorageConfig(BaseModel):
+    """v0.181.411, Logs -> Storage (disks.py): every machine's disk, and an alert before one is full.
+    It looks and warns; what can remove something is off as delivered. A machine is named as the page names it: router,
+    router:docker, pc:<host>, slot:<project>:<slot>, archive. An item: <machine>|<its key>."""
+    alerts: bool = True
+    # full in fewer days than this at its present pace = an alert; 0 = none
+    forecast_alert_days: int = Field(default=14, ge=0, le=365)
+    # an alert below so many GB free; the router's own stays data_retention.warn_free_gb. 0 = none
+    free_limit_default_gb: float = Field(default=20, ge=0, le=1_000_000, allow_inf_nan=False)
+    free_limit_gb: dict[str, float] = Field(default_factory=dict, max_length=200)
+    # an alert when one thing takes more than this
+    item_limits_gb: dict[str, float] = Field(default_factory=dict, max_length=400)
+    # v0.181.414: the script on the router's machine removes the pictures that Meridian's sessions
+    # left in its /tmp and that are older than so many days (install/router-storage.sh)
+    clean_meridian_images: bool = False
+    meridian_images_days: int = Field(default=2, ge=1, le=365)
+
+    @model_validator(mode="after")
+    def _sane(self):
+        for d in (self.free_limit_gb, self.item_limits_gb):
+            for k, v in d.items():
+                if not k or len(k) > 240 or not k.isprintable():
+                    raise ValueError("a limit needs the name of a machine or an item")
+                if not 0 <= v <= 1_000_000:              # (also refuses "not a number")
+                    raise ValueError(f"the limit of {k} must be a number of GB from 0 to 1000000")
+        return self
 
 
 class ClientConfig(BaseModel):
@@ -781,7 +852,7 @@ class ClientConfig(BaseModel):
     key_hash: Optional[str] = None
     key_hint: Optional[str] = None
     scopes: list[Literal["inference", "media", "admin", "orchestration", "telemetry",
-                         "operator", "secrets"]] = Field(default_factory=lambda: ["inference"])
+                         "operator", "secrets", "owner"]] = Field(default_factory=lambda: ["inference"])
     # Optional: only these coordinator projects (control center, telemetry,
     # operator actions). Empty = every project. For the `secrets` scope empty
     # means the `shared` group only (secrets_api.py).
@@ -801,6 +872,10 @@ class ClientConfig(BaseModel):
     # under each answer, and the route line in a buffered reply's reasoning.
     # For clients that hide reasoning (AnythingLLM's agent view, Open WebUI).
     route_footer: bool = False
+    # v0.181.279: audio/video players (<audio>/<video> HTML) under media links for THIS
+    # client: None = media.audio_html / video_html, True = always, False = links only.
+    # Open WebUI renders them; AnythingLLM shows HTML only with its renderHTML option.
+    media_players: Optional[bool] = None
     # v0.142.0: which persona MCP tools ride along when THIS client sends its
     # own tools: None = follow the persona, "off", "all", "dedupe" (skip ones
     # duplicating the client's own), or a list of MCP server/tool names (only
@@ -808,13 +883,15 @@ class ClientConfig(BaseModel):
     mcp_with_client_tools: Optional[Union[str, list]] = None
     note: str = ""                     # free text: what/where this client is
     created: Optional[str] = None      # ISO time the key was made / last rotated
+    # v0.181.316: the user who owns this key (owners.py); empty = the first admin
+    owner: str = ""
 
 
 class SecretsConfig(BaseModel):
     """The central secret store (secret_store.py, Access → Secrets). Values never
     live here: only how they may travel."""
     # Serve secret traffic (pulls, value writes, unlock) over plain HTTP too.
-    # Off = HTTPS only (needs https_enabled).
+    # Off = HTTPS only (needs https_enabled, or trusted_proxies with public_url).
     allow_http: bool = True
     # A second, HTTPS-only listener with a self-signed certificate the router
     # makes (<data>/tls/); its SHA-256 fingerprint is shown on Access → Secrets and
@@ -823,9 +900,37 @@ class SecretsConfig(BaseModel):
     https_port: int = Field(default=11436, ge=1, le=65535)
     # Days of pull log kept (0 = forever).
     pull_log_days: int = Field(default=180, ge=0, le=3650)
+    # The reverse proxy in front of the router (proxy_trust.py): only from these addresses do
+    # X-Forwarded-Proto and X-Forwarded-For count. Empty = nobody.
+    trusted_proxies: list[str] = Field(default_factory=list)
+    # The https address browsers reach the router at through that proxy; used only while one is
+    # trusted. A machine set up on it checks that name's certificate the normal way.
+    public_url: str = ""
     # Raise a control-center alert when a key is given the secrets scope and on
     # a key's first pull (always on while the web UI is unprotected).
     alert_on_new_access: bool = True
+
+    @field_validator("trusted_proxies", "public_url", mode="before")
+    @classmethod
+    def _proxy(cls, v, info):
+        """A value the settings page would refuse (a hand edit) is left out, never a reason not
+        to start."""
+        import logging as _logging
+        from . import proxy_trust as P
+        warn = _logging.getLogger("foundry.config").warning
+        if info.field_name == "public_url":
+            try:
+                return P.parse_public_url(v)
+            except ValueError as e:
+                warn("secrets.public_url left out: %s", e)
+                return ""
+        out = []
+        for x in [v] if isinstance(v, str) else v if isinstance(v, list) else []:
+            try:
+                out += [p for p in P.parse_proxies(str(x)) if p not in out]
+            except ValueError as e:
+                warn("secrets.trusted_proxies: left out: %s", e)
+        return out[:P.MAX_PROXIES]
 
 
 class MachinesConfig(BaseModel):
@@ -835,6 +940,234 @@ class MachinesConfig(BaseModel):
     slot_ssh_keys: list[str] = Field(default_factory=list)
     # How long a one-time enrollment code works.
     code_minutes: int = Field(default=30, ge=5, le=1440)
+    # v0.181.375 (D73): a user's workstation gets its own key on the slots of that user's projects,
+    # held to Foundry's slot commands (slot_access.py). Off: only admins' workstations reach slots.
+    user_slot_keys: bool = False
+
+
+# never a mirror host: LAN and wildcard-DNS names (install/git-server.sh md_ok has the same list)
+MIRROR_BLOCKED = ("lan", "local", "localhost", "internal", "home.arpa", "nip.io", "sslip.io",
+                  "localtest.me", "lvh.me", "traefik.me", "xip.io", "localdomain", "home", "corp",
+                  "test")
+# v0.181.339 (gap audit item 31): names below which anyone can register or host a name (the
+# public suffix list's common multi-label entries); a mirror host must be a name below them
+SHARED_SUFFIXES = (
+    "github.io", "gitlab.io", "codeberg.page", "pages.dev", "workers.dev", "netlify.app",
+    "vercel.app", "herokuapp.com", "fly.dev", "onrender.com", "web.app", "firebaseapp.com",
+    "appspot.com", "blogspot.com", "azurewebsites.net", "cloudfront.net", "amazonaws.com",
+    "s3.amazonaws.com", "duckdns.org", "ngrok.io", "ngrok-free.app", "trycloudflare.com",
+    "repl.co", "glitch.me", "surge.sh", "now.sh", "dyndns.org", "no-ip.org", "ddns.net")
+_SECOND_LEVEL = ("co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "gob", "mil",
+                 "nic", "ltd", "plc", "sch", "nhs", "police", "biz", "info", "nom", "gen", "firm")
+
+
+def public_suffix_only(h: str) -> bool:
+    """`h` is itself a public suffix: a shared hosting suffix (github.io), or a country's
+    second level (co.uk, com.au, org.nz: a known second-level label over a two-letter country
+    code)."""
+    h = str(h or "").strip().lower().rstrip(".")
+    if h.startswith("*."):
+        h = h[2:]
+    if h in SHARED_SUFFIXES:
+        return True
+    parts = h.split(".")
+    return len(parts) == 2 and len(parts[1]) == 2 and parts[0] in _SECOND_LEVEL
+
+
+class GitServersConfig(BaseModel):
+    """Access → Git servers (git_servers.py, v0.181.332; plan 12.3): when a LAN git server's
+    alert is raised."""
+    # its last backup older than this (or failed, or none since it enrolled)
+    backup_alert_hours: int = Field(default=36, ge=6, le=720)
+    # no status report for this long
+    offline_alert_hours: int = Field(default=6, ge=1, le=720)
+    # v0.181.333 (git_repos.py, D34, D37): a mirror this far behind raises its alert
+    mirror_lag_hours: int = Field(default=24, ge=1, le=720)
+    # the hosts a mirror's other end may be on (a name or a parent domain); never the LAN
+    mirror_hosts: list[str] = Field(default_factory=lambda: ["github.com", "codeberg.org",
+                                                             "gitlab.com"], max_length=20)
+    # v0.181.339 (gap audit item 31): how often the git server syncs a mirror. A push mirror
+    # also pushes on every change (this is its backstop); a pull mirror copies on this clock.
+    # A change reaches the pull mirrors Foundry watches at once; push mirrors made from then on.
+    push_mirror_hours: int = Field(default=8, ge=1, le=168)
+    pull_mirror_minutes: int = Field(default=10, ge=10, le=10080)
+
+    @field_validator("mirror_hosts")
+    @classmethod
+    def _hosts(cls, v):
+        import re as _re
+        out = []
+        for h in v:
+            h = str(h).strip().lower()
+            if not _re.fullmatch(r"(?=.{1,253}\Z)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+"
+                                 r"([a-z]{2,63}|xn--[a-z0-9-]{1,59})", h) or \
+                    any(h == b or h.endswith("." + b) for b in MIRROR_BLOCKED[:11]):
+                raise ValueError(f"{h!r} is not a public host name")
+            if public_suffix_only(h) or \
+                    any(h == b or h.endswith("." + b) for b in MIRROR_BLOCKED[11:]):
+                # v0.181.339: "co.uk" or "github.io" would let every name below it in, and the
+                # installer already refused .home/.corp/.test/.localdomain. Left out (never a
+                # refusal here, so a config saved before still loads); the settings save refuses
+                # it (git_servers.set_settings).
+                import logging as _logging
+                _logging.getLogger("foundry.config").warning(
+                    "git_servers.mirror_hosts: %s left out (a public suffix or a LAN name)", h)
+                continue
+            if h not in out:
+                out.append(h)
+        return out
+
+
+class AgentGroup(BaseModel):
+    """A named list of backends that agents are counted in (agent_leases.py; plan 8.3)."""
+    name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,40}$")
+    backends: list[str] = Field(default_factory=list)
+    label: str = ""
+
+
+class AgentAssignment(BaseModel):
+    """A project's implementer agents in one group: `count`, or `low_count` while the group's
+    account usage is at or over `low_over_pct` percent. v0.181.320 (plan 4.6, 10.5): a row is
+    for a project or for a user (all of that user's projects together); a project uses its
+    own row in a group first, then its owner's."""
+    project: str = Field(default="", pattern=r"^(?:[A-Za-z0-9_.-]{1,80})?$")
+    user: str = Field(default="", pattern=r"^(?:[a-z][a-z0-9_.-]{1,31})?$")
+    group: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,40}$")
+    count: int = Field(default=1, ge=0, le=64)
+    low_count: Optional[int] = Field(default=None, ge=0, le=64)
+    low_over_pct: Optional[float] = Field(default=None, ge=1, le=100)
+    # v0.181.325 (D29): a row the project's owner made on My account: a share inside their own
+    # user row, counted only while that owner has a row in the group (never a grant of its own)
+    share: bool = False
+    by: str = Field(default="", pattern=r"^(?:[a-z][a-z0-9_.-]{1,31})?$")   # who made the share
+
+    @model_validator(mode="after")
+    def _low_pair(self):
+        if bool(self.project) == bool(self.user):
+            raise ValueError("an assignment is for a project or for a user (one of them)")
+        if self.share and (not self.project or not self.by):
+            raise ValueError("a share is a project's row and names who made it")
+        if (self.low_count is None) != (self.low_over_pct is None):
+            raise ValueError("give the lower count and its usage percent together")
+        if self.low_count is not None and self.low_count > self.count:
+            raise ValueError("the lower count must not be above the count")
+        return self
+
+
+class AgentLeasesConfig(BaseModel):
+    """Access → Agent assignments (agent_leases.py, Roblox game factory plan 8.3, v0.181.309).
+    `enforce` off (the default): every lease is granted and recorded, and coordinators keep their
+    own local caps. On: a project gets only the agents its assignments give it."""
+    enforce: bool = False
+    # a lease nobody renews for this long ends by itself (a coordinator that went away)
+    lease_seconds: int = Field(default=900, ge=60, le=86400)
+    groups: list[AgentGroup] = Field(default_factory=list)
+    assignments: list[AgentAssignment] = Field(default_factory=list)
+
+
+class SpecRow(BaseModel):
+    """One machine kind's recommended minimum (machine_specs.py, Roblox game factory plan 9.4).
+    Below a min_ value is a red warning, below a rec_ value a yellow note; 0 = not checked."""
+    min_cores: int = Field(default=0, ge=0, le=512)
+    rec_cores: int = Field(default=0, ge=0, le=512)
+    min_ram_gb: int = Field(default=0, ge=0, le=4096)
+    rec_ram_gb: int = Field(default=0, ge=0, le=4096)
+    min_disk_gb: int = Field(default=0, ge=0, le=100000)
+    rec_disk_gb: int = Field(default=0, ge=0, le=100000)
+    rec_vram_gb: int = Field(default=0, ge=0, le=512)
+
+    @model_validator(mode="after")
+    def _rec_not_below_min(self):
+        for k in ("cores", "ram_gb", "disk_gb"):
+            lo, hi = getattr(self, "min_" + k), getattr(self, "rec_" + k)
+            if lo and hi and hi < lo:
+                raise ValueError(f"rec_{k} must not be below min_{k}")
+        return self
+
+
+# the plan's table (9.4); a saved row holds only what differs, and is read over these
+SPEC_ROW_DEFAULTS = {
+    "windows_workstation": dict(min_cores=6, rec_cores=8, min_ram_gb=16, rec_ram_gb=32,
+                                min_disk_gb=100, rec_disk_gb=150, rec_vram_gb=8),
+    "linux_workstation": dict(min_cores=4, rec_cores=8, min_ram_gb=16, rec_ram_gb=32,
+                              min_disk_gb=80, rec_disk_gb=150),
+    # per slot (16 GB fits Studio and a solo playtest; 20 GB two-player playtests)
+    "slot": dict(min_cores=6, rec_cores=6, min_ram_gb=16, rec_ram_gb=20, min_disk_gb=160,
+                 rec_disk_gb=160),
+    # what a slot host needs on top of its slots (checked on the host itself, not inside a
+    # slot's container)
+    "slot_host_extra": dict(min_cores=2, rec_cores=2, min_ram_gb=4, rec_ram_gb=4,
+                            min_disk_gb=20, rec_disk_gb=20),
+}
+
+
+class MachineSpecsConfig(BaseModel):
+    """Fleet → Setup → Recommended specs (machine_specs.py, v0.181.312): what the workstation
+    installer, the Setup wizard, `foundry-client status` and the slot installer check a machine
+    against. They warn; they never block on their own."""
+    windows_workstation: SpecRow = Field(
+        default_factory=lambda: SpecRow(**SPEC_ROW_DEFAULTS["windows_workstation"]))
+    linux_workstation: SpecRow = Field(
+        default_factory=lambda: SpecRow(**SPEC_ROW_DEFAULTS["linux_workstation"]))
+    slot: SpecRow = Field(default_factory=lambda: SpecRow(**SPEC_ROW_DEFAULTS["slot"]))
+    slot_host_extra: SpecRow = Field(
+        default_factory=lambda: SpecRow(**SPEC_ROW_DEFAULTS["slot_host_extra"]))
+    # the round trip to the router above this is a yellow note (0 = not checked)
+    max_rtt_ms: int = Field(default=5, ge=0, le=10000)
+    # a network link slower than this (when the OS reports it) is a yellow note (0 = not checked)
+    rec_link_mbps: int = Field(default=1000, ge=0, le=400000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _rows_over_defaults(cls, data):
+        """A row saved in part keeps the defaults for its other values (not 0 = not checked)."""
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        for k, base in SPEC_ROW_DEFAULTS.items():
+            v = out.get(k)
+            if isinstance(v, dict):
+                row = {**base, **v}
+                # one side of a pair given: the default other side follows it, so a saved
+                # min_ram_gb above today's (or a future) default rec_ram_gb never fails to load
+                for a in ("cores", "ram_gb", "disk_gb"):
+                    lo, hi = "min_" + a, "rec_" + a
+                    try:
+                        if lo in v and hi not in v and row[hi] and row[lo] > row[hi]:
+                            row[hi] = row[lo]
+                        elif hi in v and lo not in v and row[hi] and row[lo] > row[hi]:
+                            row[lo] = row[hi]
+                    except TypeError:
+                        pass              # a wrong type: the field's own check says so
+                out[k] = row
+        return out
+
+
+class ReleasesConfig(BaseModel):
+    """Fleet → Setup → Releases (release_source.py, phase 8 R1, v0.181.357): where Foundry-Router's
+    own code and releases come from. The model accepts every value a later release may save (so a
+    rollback still loads); release_source.validate checks shapes at save, and a mode this release
+    cannot save never takes effect (release_source.mode)."""
+    release_source: Literal["github", "local", "both"] = "github"
+    release_order: Literal["github", "local"] = "github"
+    release_github_repo: str = "Vipast82/foundry-router"
+    release_local_url: str = ""
+    release_local_repo: str = ""
+    release_local_fingerprint: str = ""
+    # v0.181.359 (R3, release_copy.py): copy GitHub's newest release and the router's own to the
+    # local source's git server every hour. Not a source setting.
+    release_copy_auto: bool = False
+
+
+class UpdatesConfig(BaseModel):
+    """v0.181.404 (self_update.py, Overview -> Update): newer releases of this router."""
+    # ask GitHub every check_hours which release is the newest. Nothing about this router is sent.
+    check: bool = True
+    check_hours: int = Field(default=6, ge=1, le=168)
+    # install a newer signed release without a click, in a gap within two hours of auto_at (the
+    # router's own clock). Only the owner can switch it on or move its time.
+    auto: bool = False
+    auto_at: str = Field(default="04:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
 class SetupConfig(BaseModel):
@@ -859,6 +1192,33 @@ class ClientAuthConfig(BaseModel):
     # v0.142.0: mcp_with_client_tools for requests WITHOUT a known key
     # (untracked clients). Same values as ClientConfig.mcp_with_client_tools.
     keyless_mcp_with_client_tools: Optional[Union[str, list]] = None
+
+
+class UsersAuthConfig(BaseModel):
+    """Users and signing in (users.py, Access → Users; plan 10.2, v0.181.315). Off by default:
+    the pages keep using an admin key and nothing changes."""
+    # Turn signing in on: /admin needs a session or an admin-scoped key, pages show /ui/login.
+    enabled: bool = False
+    # Take passwords over plain HTTP too (off: sign-in only over HTTPS, D12).
+    allow_http_login: bool = False
+    # How long a session lasts.
+    session_hours: float = Field(default=12, ge=0.25, le=24 * 30)
+    # Only these client addresses reach the router while users are on (D13); empty = the
+    # private ranges and loopback.
+    allowlist_enabled: bool = True
+    allowlist: list[str] = Field(default_factory=list)
+    # v0.181.338 (gap audit item 29): while users are on, answer only requests whose Host
+    # header is an address, localhost, this machine's name, a name in the HTTPS certificate or
+    # one of host_names (a leading "*." matches any sub-name), against password tries through
+    # DNS rebinding. Off by default.
+    host_check: bool = False
+    host_names: list[str] = Field(default_factory=list)
+    # v0.181.371: what a call WITHOUT a key may do while users are on. It has no owner, so no
+    # user's limits hold for it: it may use only these personas (empty: none, it is refused),
+    # never a backend in an agent assignment group, and pictures, speech and video only when
+    # keyless_media is on. Users off: client_auth.mode decides, as before.
+    keyless_personas: list[str] = Field(default_factory=list)
+    keyless_media: bool = False
 
 
 class MediaConfig(BaseModel):
@@ -932,13 +1292,45 @@ class MediaConfig(BaseModel):
     job_check_tool: str = "media_check_job"
     job_wait_seconds: int = 90
     # v0.181.258: how often the job is checked while waiting (media-gen asks for at
-    # most every 10-15 s; it was every 3 s)
+    # most every 10-15 s; it was every 3 s). Media_Gen 5.29's check tool takes
+    # wait_seconds and waits on the server: then each check waits up to 15 s there
+    # instead, and this gap is only used when a check comes back early.
     job_check_every_seconds: int = 10
+    # v0.181.278: the deepest queue position a chat still waits for. A job queued behind
+    # others ("queue position 3": a picture behind a 25-minute 3D model) is reported as
+    # queued at once instead of being waited for in vain. 0 = the position is ignored.
+    job_wait_max_queue: int = 1
     # v0.181.249: tools whose jobs take longer than any chat can wait (a 3D model
     # 10-25 min, a finished video 20 min and more) are never waited for: the reply
     # says the job is queued and the user asks later. A queued reply whose own
     # estimate ("about 10-25 minutes") starts above job_wait_seconds is not waited
     # for either, listed or not.
+    # Media_Gen 5.29's job webhook (mg_hooks.py): POST /hooks/media-gen receives
+    # job.done / job.failed for jobs a chat left running and shows a "ready" notice
+    # in that conversation's next reply. Point Media_Gen's console Notifications page
+    # (or NOTIFY_WEBHOOK_URL) at http(s)://<router>/hooks/media-gen. The shared secret
+    # is set on the Media page (write-only, kept in the database, never here);
+    # without one, unsigned deliveries are accepted. v1 signatures (no timestamp,
+    # so a replayed body passes) only when accept_v1 is on.
+    job_webhook: bool = True
+    # v0.181.279: OpenAI /v1/videos (facade/video_api.py) runs this server's video tool;
+    # "" = no /v1/videos (501). Videos are saved in video_library.
+    # v0.181.279: an http(s) picture link in a chat is fetched and passed to a persona that
+    # takes image input (public hosts, Foundry's own links, attachments_fetch_hosts only)
+    vision_fetch_urls: bool = True
+    video_server: str = "Media_Gen"
+    video_tool: str = "generate_video"
+    video_library: str = "personal"
+    # A persona whose MCP tool loading is "Media_Gen core up front" (mcp_tool_mode core)
+    # gets only these of a Media_Gen server's tools, at most 15: a small model picks worse
+    # from a long list. Empty = the built-in list (tool_finder.CORE_TOOLS). check_media_job
+    # is added by the persona's "job tool for small models" switch.
+    core_tools: list[str] = Field(default_factory=lambda: [
+        "generate_image", "edit_image", "generate_music", "generate_speech", "generate_sfx",
+        "generate_video", "generate_3d_model", "preview_3d_model", "rig_3d_model",
+        "convert_3d_model", "build_vehicle", "search_library", "media_status",
+        "media_check_job"])
+    job_webhook_accept_v1: bool = False
     job_no_wait_tools: list[str] = Field(default_factory=lambda: [
         "generate_3d_model", "create_music_video", "create_parody_music_video",
         "create_short_film", "create_explainer_video", "create_tutorial_video",
@@ -1104,6 +1496,44 @@ class BenchConfig(BaseModel):
     # benchmark category -> the suites a persona of that category is judged on;
     # a category not named here uses benchladder.CATEGORY_FAMILIES.
     ladder_families: dict = Field(default_factory=dict)
+    # The judge of the suites with no answer key (benchjudge.py, v0.181.283):
+    # mtbench, eqbench and writing. Never a Fable model, never the model under
+    # test; "" leaves those suites unchecked.
+    judge_model: str = "claude-sonnet-5-5"
+    # True: the judge also decides whether a refusals/willingness answer is a
+    # refusal (one judge call a case). False: a program reads the opening.
+    judge_refusals: bool = False
+    # v0.181.293: a second judge whose safety filter reads borderline text. It
+    # scores refusals and willingness (when the judge decides refusals), and with
+    # judge_fallback on, any case the regular judge refuses to read. "" = the
+    # regular judge does both. Never a Fable model either.
+    permissive_judge_model: str = ""
+    judge_fallback: bool = True
+    # v0.181.287: one run per backend at a time instead of one in all. Off: every
+    # run queues behind every other, as before.
+    parallel_runs: bool = True
+    # group name -> backends that share hardware (one GPU behind two backends):
+    # a group is one slot, so its backends never run two benchmarks at once
+    run_groups: dict = Field(default_factory=dict)
+    # Complete this card / Update everything carry over a case's stored result
+    # when the case, its suite, the scorer and the judge are unchanged since
+    # this model answered it. A rerun always sends every case.
+    reuse_unchanged_cases: bool = True
+    # v0.181.290: a model (or the judge) that cannot be reached - its usage ran
+    # out, a rate limit, its backend in cooldown - holds the run on that case
+    # for up to this many hours, trying again as the limit resets, instead of
+    # scoring every case after it 0. Past it the run stops as interrupted and
+    # Resume carries on. 0: stop at once.
+    wait_for_model_hours: float = Field(default=6.0, ge=0, le=168)
+
+    @field_validator("judge_model", "permissive_judge_model")
+    @classmethod
+    def _judge(cls, v):
+        from .judgeproto import is_fable
+        v = str(v or "").strip()
+        if v and is_fable(v):
+            raise ValueError("a Fable model is never a judge")
+        return v
 
     @field_validator("ladder_thresholds")
     @classmethod
@@ -1116,7 +1546,7 @@ class BenchConfig(BaseModel):
             out[str(k)] = n
         return out
 
-    @field_validator("local_ladders", "ladder_families")
+    @field_validator("local_ladders", "ladder_families", "run_groups")
     @classmethod
     def _lists(cls, v):
         out = {}
@@ -1156,7 +1586,10 @@ class TrainingCaptureConfig(BaseModel):
     exclude_projects: list[str] = Field(default_factory=list)
     include_unbound: bool = False      # traffic no coordinator bound (plain Kilo/Cline use)
     clients: list[str] = Field(default_factory=list)        # empty = every client
-    retention_days: int = 30
+    # days a record stays in the capture store; 0 = keep forever (v0.181.297: 0 used to
+    # mean 30). A record older than this goes only once its copy is verified on the
+    # training archive (training_vault.py).
+    retention_days: int = Field(default=30, ge=0, le=3650)
     max_body_bytes: int = 4_000_000
     store_path: Optional[str] = None   # default <data>/training/capture.sqlite
     # v0.181.159: the router prepares the keep-everything dataset itself
@@ -1198,7 +1631,18 @@ class TrainingCaptureConfig(BaseModel):
     archive_capture: bool = True
     archive_prepared: bool = True      # the store the router keeps and builds datasets from       # a consistent copy of the capture store
     archive_datasets: bool = True      # the prepared datasets, as a trainer reads them
+    # v0.181.414: new dataset versions go there packed (train.jsonl.gz); what is there stays
+    archive_datasets_gzip: bool = False
     archive_hours: int = Field(default=24, ge=0, le=8760)    # 0 = only on demand
+    # v0.181.297: days between dated snapshots of the prepared store on the archive
+    # (prepared/<yyyy-mm-dd>/, never replaced); 0 = one at every archive run
+    archive_prepared_days: int = Field(default=7, ge=0, le=365)
+    # dated dataset versions kept on the router (datasets/router/all-sessions/<date>/);
+    # an older one is removed only once every file of it is verified on the archive
+    prep_keep_versions: int = Field(default=3, ge=1, le=365)
+    # alert when a batch another machine sent waits longer than this to be folded into
+    # the prepared store (training_alerts.py); 0 = no alert
+    alert_spool_hours: int = Field(default=48, ge=0, le=8760)
 
 
 class PerfConfig(BaseModel):
@@ -1273,8 +1717,8 @@ class AudioConfig(BaseModel):
     queues a job: Foundry submits it, waits for `media_check_job` to report it
     done, then fetches the file from the server's own host and returns it. A
     server that answers with a URL directly (the retired Kokoro / Chatterbox)
-    still works when configured. There is no speech-to-text backend:
-    /v1/audio/transcriptions answers 501 until one is configured."""
+    still works when configured. Speech-to-text (v0.181.279): /v1/audio/transcriptions
+    uploads the file to stt_server and runs its transcription tool."""
     enabled: bool = True
     # OpenAI `model` value -> MCP server name. Every old TTS name goes to Media_Gen.
     speech_servers: dict[str, str] = Field(default_factory=lambda: {
@@ -1301,6 +1745,12 @@ class AudioConfig(BaseModel):
     # returned audio URL from (e.g. a file server behind a gateway).
     fetch_hosts: list[str] = Field(default_factory=list)
     max_audio_mb: float = 50.0
+    # v0.181.279: speech-to-text. /v1/audio/transcriptions uploads the file to this MCP
+    # server's /upload and runs its transcription tool (Media_Gen transcribe_media:
+    # faster-whisper on its CPU lane). "" = no speech-to-text (501).
+    stt_server: str = "Media_Gen"
+    stt_tool: str = "transcribe_media"
+    stt_timeout_seconds: int = 600
 
 
 class OperatorChatRoute(BaseModel):
@@ -1320,34 +1770,208 @@ class OperatorChatConfig(BaseModel):
     # check needed more reads than that). Set in Automation -> Chat -> Settings.
     max_tool_calls: int = Field(default=30, ge=1, le=200)
     max_model_calls: int = Field(default=10, ge=1, le=50)
+    # v0.181.360: how long Full admin stays on in a chat after an admin turns it on
+    full_admin_minutes: int = Field(default=60, ge=5, le=720)
 
 
-# the classes that may push an alert (alerts.py); everything else is digest-only
+class OwnerToolsConfig(BaseModel):
+    """v0.181.382, the Owner door (owner_door.py): the operator chat's tools as a tool server
+    at <Foundry-MCP base>/owner, for an Owner agent in Kilo or OpenCode on the owner's own
+    machine. Off by default. It answers an Owner key only (a client key with the scope owner),
+    on the home network only, and every change waits for a card on the router's page; the shared
+    Foundry-MCP token does not open it. It needs Foundry-MCP switched on
+    (mcp_aggregator.enabled), which mounts the address; this switch is read at every call."""
+    enabled: bool = False
+    # v0.181.386, standing goals (owner_goals.py): the owner's goals with a "done when" the
+    # router checks by itself on its own timer, with no model. Off = the goal tools are not
+    # offered and the timed check does nothing.
+    goals: bool = False
+
+
+# the classes that may be sent (alerts.py); everything else is digest-only
 ALERT_CLASSES = ("product_decision", "user_action", "image_ask", "stack_down",
-                 "self_repair_exhausted", "prep_failed", "pause_forgotten", "watch")
+                 "self_repair_exhausted", "prep_failed", "pause_forgotten", "watch",
+                 "training", "usage", "money", "router", "storage", "goal")
+# not sent anywhere until ticked for a place
+CLASSES_OFF = ("goal",)
+# what goes out by e-mail unless the owner ticks more: usage, money, the router's own faults
+MAIL_CLASSES = ("usage", "money", "router")
+
+
+# (install/ntfy.sh takes the same)
+_OUTSIDE = re.compile(r"https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9](:[0-9]{2,5})?")
+
+
+class AlertWay(BaseModel):
+    """One place alerts go to (alert_ways.py). A token stands in provider-keys.env and is named
+    here as ${NAME}; a mail server's password is in the secret store and never named here."""
+    name: str = Field(default="phone", pattern=r"^[a-z0-9][a-z0-9-]{0,19}$")
+    kind: Literal["ntfy", "json", "email"] = "ntfy"
+    enabled: bool = True
+    # ntfy: the topic's address (text + Title header); json: any address that takes
+    # {title, text, class, severity, ts}
+    webhook_url: str = ""
+    webhook_token: Optional[str] = None
+    # ntfy: where the phone finds the same server from outside (its owner's https proxy); alerts
+    # go to webhook_url all the same. Empty = the phone uses that one too
+    outside_url: str = Field(default="", max_length=200)
+    # e-mail: always encrypted, the certificate always checked (foundry_platform/mailer.py)
+    server: str = ""
+    port: int = Field(default=465, ge=1, le=65535)
+    security: Literal["tls", "starttls"] = "tls"
+    user: str = ""
+    sender: str = ""
+    to: str = ""
+    max_per_hour: int = Field(default=6, ge=1, le=60)
+    # which classes, and only the critical ones of them. Not named = the kind's own default
+    classes: dict[str, bool] = Field(default_factory=dict)
+    critical_only: Optional[bool] = None
+    digest: Optional[bool] = None
+    # v0.181.413, ntfy: buttons that answer an open question from the phone (alert_buttons.py), and
+    # for how long one works
+    buttons: bool = False
+    button_hours: int = Field(default=24, ge=1, le=72)
+
+    @model_validator(mode="after")
+    def _fits(self):
+        from foundry_platform import mailer
+        self.classes = {c: on for c, on in self.classes.items() if c in ALERT_CLASSES}
+        if self.kind == "email":
+            if self.server:
+                mailer.check_host(self.server)
+            for v, what in ((self.sender, "sender's address"), (self.to, "receiver's address")):
+                if v:
+                    mailer.check_address(v, what)
+            if any(ord(c) < 32 or ord(c) == 127 for c in self.user):
+                raise ValueError("the user holds a line break or a control character")
+        elif self.webhook_url and not self.webhook_url.lower().startswith(("http://", "https://")):
+            raise ValueError("the address must start with http:// or https://")
+        if self.kind == "ntfy" and self.outside_url:
+            self.outside_url = self.outside_url.strip().lower().removesuffix("/")
+            if self.outside_url and not _OUTSIDE.fullmatch(self.outside_url):
+                raise ValueError("the address from outside is one like https://ntfy.example.com: https, a "
+                                 "name, nothing behind it")
+        return self
+
+    @property
+    def mail(self) -> bool:
+        return self.kind == "email"
+
+    def ready(self) -> bool:
+        return bool(self.server and self.sender and self.to) if self.mail else bool(self.webhook_url)
+
+    def only_critical(self) -> bool:
+        return self.mail if self.critical_only is None else self.critical_only
+
+    def takes_digest(self) -> bool:
+        return not self.mail if self.digest is None else self.digest
+
+    def class_on(self, cls: str) -> bool:
+        return cls in ALERT_CLASSES and bool(
+            self.classes.get(cls, cls in MAIL_CLASSES if self.mail else cls not in CLASSES_OFF))
 
 
 class AlertsConfig(BaseModel):
-    """Stack-down alert, alert policy and the daily digest (alerts.py; Admin ->
-    Alerts & digest). The control-center page always shows every alert; only the
-    classes switched on here are pushed to the webhook (a phone, e.g. ntfy)."""
+    """Which alerts leave the page, where to and when, and the daily digest (alerts.py; Admin ->
+    Alerts & digest). The page itself always shows every alert."""
     enabled: bool = True
     # no coordinator heartbeat for this long -> one "coordinator down" alert
     # (and one "recovered" alert when it comes back)
     coordinator_down_minutes: int = Field(default=10, ge=1, le=1440)
-    # optional push target: an ntfy topic URL (text + Title header) or any URL
-    # that takes JSON {title, text, class, severity, ts}. Empty = page only.
-    webhook_url: str = ""
-    webhook_format: Literal["auto", "ntfy", "json"] = "auto"
-    # optional bearer token for the webhook (ntfy access token); never shown
-    webhook_token: Optional[str] = None
-    classes: dict[str, bool] = Field(default_factory=lambda: {c: True for c in ALERT_CLASSES})
+    ways: list[AlertWay] = Field(default_factory=list, max_length=8)
+    # a critical alert that nobody has read goes out again after this long, so often at most
+    repeat_minutes: int = Field(default=30, ge=5, le=1440)
+    repeat_times: int = Field(default=3, ge=0, le=20)
+    # quiet hours (router local time): what is not critical waits, and comes as one message
+    quiet: bool = False
+    quiet_from: str = Field(default="22:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    quiet_to: str = Field(default="07:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    # calls paid per use (spend_alerts.py): the day's first one, then shares of the spend caps;
+    # without a cap these dollars a day
+    money: bool = True
+    money_steps: list[float] = Field(default_factory=lambda: [5.0, 20.0, 50.0], max_length=6)
+    # the address of this page in a message (http://<router>:11435/ui); empty = no link
+    page_url: str = ""
     digest_enabled: bool = True
     digest_hour: int = Field(default=8, ge=0, le=23)      # router local time
-    digest_to_webhook: bool = True
 
-    def class_on(self, cls: str) -> bool:
-        return bool(self.classes.get(cls, True)) if cls in ALERT_CLASSES else False
+    @model_validator(mode="before")
+    @classmethod
+    def _one_address(cls, v):
+        """Before v0.181.407 there was one address: it is the first way."""
+        if not isinstance(v, dict) or not any(k in v for k in _OLD_ALERT_KEYS):
+            return v
+        v = dict(v)
+        old = {k: v.pop(k) for k in _OLD_ALERT_KEYS if k in v}
+        url = str(old.get("webhook_url") or "").strip()
+        if url and not url.lower().startswith(("http://", "https://")):
+            log.warning("alerts.webhook_url does not start with http:// or https://: nothing could be "
+                        "sent there, so it is not taken over. Set the place on Alerts & digest")
+            url = ""
+        if url and not v.get("ways"):
+            fmt = old.get("webhook_format") or "auto"
+            if fmt == "auto":
+                fmt = "ntfy" if "ntfy" in url.split("://", 1)[-1].split("/", 1)[0].lower() else "json"
+            v["ways"] = [{"name": "phone", "kind": fmt, "webhook_url": url,
+                          "webhook_token": old.get("webhook_token"),
+                          "classes": {c: bool(on) for c, on in (old.get("classes") or {}).items()
+                                      if c in ALERT_CLASSES},
+                          "digest": bool(old.get("digest_to_webhook", True))}]
+        return v
+
+    @model_validator(mode="after")
+    def _fits(self):
+        names = [w.name for w in self.ways]
+        if len(set(names)) != len(names):
+            raise ValueError("two ways have the same name")
+        if any(not 0 < s <= 1_000_000 for s in self.money_steps):
+            raise ValueError("the dollar steps are amounts above 0")
+        self.money_steps = sorted(set(self.money_steps))
+        if self.page_url and not re.fullmatch(r"https?://[^\s<>\"']{1,300}", self.page_url):
+            raise ValueError("the page's address must start with http:// or https://")
+        return self
+
+
+_OLD_ALERT_KEYS = ("webhook_url", "webhook_format", "webhook_token", "classes", "digest_to_webhook")
+
+
+class UsageGuardConfig(BaseModel):
+    """Safeguards against runaway subscription usage (usage_guard.py; Admin -> Alerts &
+    digest)."""
+    enabled: bool = True
+    # the cache watch (it has no switch of its own): most follow-up calls of a backend read
+    # their history again
+    cache_window_minutes: int = Field(default=30, ge=5, le=240)
+    cache_min_calls: int = Field(default=6, ge=3, le=100)
+    # more than this share of the follow-up calls, and this many tokens in them
+    cache_share_pct: float = Field(default=50.0, ge=10, le=95)
+    cache_fresh_tokens: int = Field(default=500_000, ge=0, le=1_000_000_000)
+    # the same on a local server: a warning from this many tokens on, never a stop
+    local_fresh_tokens: int = Field(default=300_000, ge=0, le=1_000_000_000)
+    # the pace watch: a subscription's weekly window
+    pace_alarm: bool = True
+    daily_share_pct: float = Field(default=20.0, ge=1, le=100)
+    # "used up before the week starts over" counts from this much of the week on
+    runout_from_pct: float = Field(default=30.0, ge=0, le=100)
+    # the same two for ChatGPT (v0.181.412). None = the same as Claude's
+    gpt_daily_share_pct: Optional[float] = Field(default=None, ge=1, le=100)
+    gpt_runout_from_pct: Optional[float] = Field(default=None, ge=0, le=100)
+    # Claude was let go on without a check: stop again once this much more of the week is used
+    again_after_pct: float = Field(default=5.0, ge=0.5, le=100)
+    # a new or changed Claude backend is judged after so many follow-up calls
+    trial_calls: int = Field(default=4, ge=2, le=50)
+    # the first time after a stop: this much of the week, or this many tokens read again
+    watch_minutes: int = Field(default=60, ge=10, le=1440)
+    watch_pct: float = Field(default=2.0, ge=0.5, le=100)
+    watch_tokens: int = Field(default=100_000, ge=0, le=1_000_000_000)
+    # how long the last usage figure of a Claude backend counts while none can be read
+    reading_gap_minutes: int = Field(default=60, ge=10, le=1440)
+
+    def pace_limits(self, provider: str) -> tuple[float, float]:
+        """(the limit for a day, "used up too early" counts from) for an account of this provider."""
+        own = (self.gpt_daily_share_pct, self.gpt_runout_from_pct) if provider == "gpt" else (None, None)
+        return (self.daily_share_pct if own[0] is None else own[0],
+                self.runout_from_pct if own[1] is None else own[1])
 
 
 class QueueClassConfig(BaseModel):
@@ -1397,6 +2021,7 @@ class AppConfig(BaseModel):
     semantic_cache: SemanticCacheConfig = Field(default_factory=SemanticCacheConfig)
     turn_assist: TurnAssistConfig = Field(default_factory=TurnAssistConfig)
     data_retention: DataRetentionConfig = Field(default_factory=DataRetentionConfig)
+    storage: StorageConfig = Field(default_factory=StorageConfig)
     mcp_aggregator: MCPAggregatorConfig = Field(default_factory=MCPAggregatorConfig)
     agents: list[AgentConfig] = Field(default_factory=list)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
@@ -1404,6 +2029,12 @@ class AppConfig(BaseModel):
     client_auth: ClientAuthConfig = Field(default_factory=ClientAuthConfig)
     secrets: SecretsConfig = Field(default_factory=SecretsConfig)
     machines: MachinesConfig = Field(default_factory=MachinesConfig)
+    git_servers: GitServersConfig = Field(default_factory=GitServersConfig)
+    agent_leases: AgentLeasesConfig = Field(default_factory=AgentLeasesConfig)
+    machine_specs: MachineSpecsConfig = Field(default_factory=MachineSpecsConfig)
+    releases: ReleasesConfig = Field(default_factory=ReleasesConfig)
+    updates: UpdatesConfig = Field(default_factory=UpdatesConfig)
+    users_auth: UsersAuthConfig = Field(default_factory=UsersAuthConfig)
     setup: SetupConfig = Field(default_factory=SetupConfig)
     media: MediaConfig = Field(default_factory=MediaConfig)
     # Default persona sets (profiles.py) applied at startup: missing personas
@@ -1421,8 +2052,10 @@ class AppConfig(BaseModel):
     perf: PerfConfig = Field(default_factory=PerfConfig)
     health: HealthConfig = Field(default_factory=HealthConfig)
     operator_chat: OperatorChatConfig = Field(default_factory=OperatorChatConfig)
+    owner_tools: OwnerToolsConfig = Field(default_factory=OwnerToolsConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
     alerts: AlertsConfig = Field(default_factory=AlertsConfig)
+    usage_guard: UsageGuardConfig = Field(default_factory=UsageGuardConfig)
     queue: QueueConfig = Field(default_factory=QueueConfig)
 
 
@@ -1502,6 +2135,21 @@ def _m4_helpers_on_backends(raw: dict) -> list[str]:
     return notes
 
 
+def _drop_gone(raw: dict) -> None:
+    """Switches that are gone since v0.181.406 (prompt caching is always on). An older config
+    may still hold them: they are read, mean nothing, and leave the file with the next save."""
+    pool = raw.get("backend_pool") if isinstance(raw.get("backend_pool"), dict) else {}
+    inner = pool.get("internal") if isinstance(pool.get("internal"), dict) else {}
+    for b in inner.get("backends") or []:
+        if isinstance(b, dict):
+            b.pop("meridian_session_affinity", None)
+    guard = raw.get("usage_guard")
+    if isinstance(guard, dict) and "cache_alarm" in guard:
+        guard.pop("cache_alarm")
+        if not guard:
+            raw.pop("usage_guard")
+
+
 def _m5_higher_tool_steps(raw: dict) -> list[str]:
     """v5: tool loops may run longer: worker_tool_max_steps 6 -> 25 and the brain's
     max_steps_per_request 12 -> 30. Only the shipped values are raised; an edited one stays."""
@@ -1533,7 +2181,28 @@ def migrate_raw(raw: dict) -> tuple[dict, list[str]]:
             notes.append(f"config migrated to version {target}")
             ver = target
             raw["config_version"] = target
+    notes += _clamp_ranges(raw)
     return raw, notes
+
+
+def _clamp_ranges(raw: dict) -> list[str]:
+    """Values a newer bound would refuse at load, brought inside it (with a note)
+    instead of the router failing to start. v0.181.297: training_capture.retention_days
+    got le=3650; people set large numbers when 0 still meant 30 (now 0 = keep forever)."""
+    notes: list[str] = []
+    tc = raw.get("training_capture")
+    if isinstance(tc, dict) and "retention_days" in tc:
+        try:
+            v = int(tc["retention_days"])
+        except (TypeError, ValueError):
+            return notes
+        if v > 3650:
+            tc["retention_days"] = 3650
+            notes.append(f"training_capture.retention_days {v} is above the 3650-day limit; "
+                         "set to 3650 (0 keeps records forever)")
+            log.warning("config: training_capture.retention_days %s clamped to 3650 "
+                        "(0 = keep forever)", v)
+    return notes
 
 
 def config_path() -> Path:
@@ -1558,6 +2227,9 @@ def _example_path() -> Path:
     return candidates[0]
 
 
+_SAVE_LOCK = threading.RLock()
+
+
 class ConfigStore:
     """Holds both the raw (unexpanded) YAML document and the parsed config.
 
@@ -1574,6 +2246,8 @@ class ConfigStore:
         from .provider_keys import read
         _FILE_ENV.clear()
         _FILE_ENV.update(read(self.path.parent))
+
+    refresh_keys = _refresh_file_env
 
     def load(self) -> AppConfig:
         self.fresh = False
@@ -1617,27 +2291,48 @@ class ConfigStore:
         return self.config
 
     def reexpand(self) -> AppConfig:
-        """Expand ${NAME} again after provider-keys.env changed (no file write)."""
-        self._refresh_file_env()
-        self.config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
+        """Expand ${NAME} again after provider-keys.env changed (no file write). What a save
+        would be refused for is refused here too: the caller puts the file back."""
+        with _SAVE_LOCK:
+            self._refresh_file_env()
+            config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
+            self._guard(config)
+            self.config = config
         return self.config
+
+    def _guard(self, config: AppConfig) -> None:
+        """v0.181.403: a looser usage limit, and what the owner alone may switch, need the owner."""
+        from .usage_stop import guard_save
+        kept = getattr(self, "owner_cutoffs", None)
+        keys = getattr(self, "keys_open", None)
+        guard_save(self.config, config, kept() if kept else None, bool(keys and keys()))
 
     def save(self, mutate) -> AppConfig:
         """Apply ``mutate(raw_dict)`` to the raw document, persist, reload.
 
         Callers mutate the *raw* document so ${VAR} references survive the
         round trip instead of being replaced by their expanded secrets.
+        One save at a time (v0.181.307: the slot pool saves from a thread).
         """
+        with _SAVE_LOCK:
+            return self._save(mutate)
+
+    def _save(self, mutate) -> AppConfig:
         before = copy.deepcopy(self.raw)
-        mutate(self.raw)
-        self._refresh_file_env()
         try:
+            # v0.181.294: a mutate that raises part-way, or a write that fails, puts
+            # the document back too. Only a validation failure used to, so a rejected
+            # edit stayed in memory and the next unrelated save wrote it to disk.
+            mutate(self.raw)
+            _drop_gone(self.raw)
+            self._refresh_file_env()
             config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
-        except Exception:
-            self.raw = before            # never persist a document that doesn't load
+            self._guard(config)
+            self._write_raw()
+        except BaseException:
+            self.raw = before            # never keep a document that wasn't saved
             raise
-        self._write_raw()
-        self.config = config
+        self.before_save, self.config = self.config, config
         for cb in list(getattr(self, "on_saved", [])):
             try:
                 cb(before, self.raw)

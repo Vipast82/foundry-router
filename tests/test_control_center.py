@@ -29,13 +29,17 @@ SECRET_BYTES = ("abcdefghijklmnop123456", "sk-proj-AAAAAAAAAAAAAAAAAAAAAAAA", "h
 @pytest.fixture()
 def cc(app):
     svc = app.state.services
-    svc.config_store.config.clients.extend([
+    keys = [
         ClientConfig(name="victor", key=OP_KEY, scopes=["operator"]),
         ClientConfig(name="op-b", key=OP_B_KEY, scopes=["operator"], projects=["other"]),
         ClientConfig(name="coordinator", key=COORD_KEY, scopes=["inference", "orchestration"]),
         ClientConfig(name="bridge-a", key=BRIDGE_A_KEY, scopes=["telemetry"], projects=["proj"]),
         ClientConfig(name="kilo", key=INF_KEY, scopes=["inference"]),
-    ])
+    ]
+    # in the saved config, as real keys are: a control-center session made with a key ends
+    # when its key is gone (v0.181.319), and a settings save reloads the config from it
+    svc.config_store.save(lambda raw: raw.update(clients=list(raw.get("clients") or []) + [
+        k.model_dump(exclude_defaults=True) for k in keys]))
     return svc.control
 
 

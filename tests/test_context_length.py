@@ -211,7 +211,8 @@ class StreamPool:
     def backend_info(self, m):
         return {"name": "b", "type": "ollama", "url": "http://x", "api_key": None}
 
-    async def chat_stream(self, model, messages, tools=None, options=None, keep_alive=None, think=None, fmt=None):
+    async def chat_stream(self, model, messages, tools=None, options=None, keep_alive=None, think=None, fmt=None,
+                          max_tokens=None):
         for th in ("Let me think… ", "checking the facts… "):
             yield {"thinking": th, "done": False}
         for c in ("Hel", "lo"):

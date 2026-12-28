@@ -134,7 +134,7 @@ async def call_frontier(svc, cfg: dict, persona: dict, conversation_key: str,
     """(answer, why-not). Tries cfg.frontier_models in order, each through the
     paid-call guardrail; respects the per-conversation frontier budget."""
     from .guardrails import RequestGuardState
-    from .usage import log_subscription_usage
+    from .usage import account_alone
     max_tokens = int(max_tokens or cfg.get("frontier_max_tokens") or 1500)
     models = [m for m in (cfg.get("frontier_models") or []) if m]
     if not models:
@@ -149,13 +149,16 @@ async def call_frontier(svc, cfg: dict, persona: dict, conversation_key: str,
     avail = set(svc.pool.available_models())
     for m in models:
         if m not in avail:
-            reasons.append(f"{m}: not available")
+            from .connections import why_held
+            reasons.append(f"{m}: not available{why_held(svc.pool, m)}")
             continue
         info = svc.pool.backend_info(m)
         v = await svc.guardrails.check_paid_call(m, info, svc.registry.get(m),
                                                  RequestGuardState(), eff)
         if not v.allowed:
             reasons.append(f"{m}: {v.reason}")
+            if getattr(v, "code", "") == "usage_hold":   # v0.181.403: a stopped call goes to no other model
+                break
             continue
         try:
             from . import capture as _capture
@@ -166,8 +169,7 @@ async def call_frontier(svc, cfg: dict, persona: dict, conversation_key: str,
         except Exception as e:                                     # noqa: BLE001
             reasons.append(f"{m}: {str(e)[:120]}")
             continue
-        if (info or {}).get("subscription") or (info or {}).get("type") == "anthropic-compatible":
-            log_subscription_usage(svc.db, m, backend, res.prompt_tokens, res.completion_tokens)
+        account_alone(svc.db, svc.registry, svc.pool, m, backend, res, "assist")
         from . import request_context, telemetry
         telemetry.record_call(svc.db, svc.registry, model=m, backend=backend, result=res,
                               persona=request_context.route().get("persona") or "",

@@ -1,8 +1,10 @@
 """AnimalUprising adapter against the real project (read-only).
 
-Needs a clone of the AnimalUprising repository with history (AU_REPO, default
-/home/user/animaluprising); skipped otherwise. Everything runs in a throwaway
-`git clone --shared` so the real clone is never written to."""
+Needs a clone of the AnimalUprising repository with history, named by AU_REPO; skipped
+otherwise. Most tests work in a throwaway `git clone --shared`. Two read the named checkout
+itself and run its own guard tools from it (the plan as the task source, the audit of a
+Kilo transcript), so AU_REPO must name a copy made for tests, never a checkout that sprints
+work in."""
 
 import os
 import shutil
@@ -14,12 +16,10 @@ from foundry_coordinator.adapters.base import FAIL, PASS
 from foundry_coordinator.profile import load
 from tests.coordinator.helpers import GIT_ENV
 
-# the operator's own checkout on the workstation, when there is one (read and
-# cloned with --shared, never written to)
-AU = os.environ.get("AU_REPO") or next(
-    (p for p in ("C:/Roblox/AnimalUprising", "/home/user/animaluprising")
-     if os.path.isfile(os.path.join(p, "tools", "guard", "done_check.py"))),
-    "/home/user/animaluprising")
+# v0.181.390: only the checkout AU_REPO names. These tests clone it and run its own guard
+# tools; with no AU_REPO they found the game's working checkout on the machine by its usual
+# path, where the game's sprints are at work.
+AU = os.environ.get("AU_REPO") or "/nonexistent/animaluprising"
 _AU_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "foundry_coordinator", "projects",
                        "animaluprising")
 # the local profile (git-ignored) when present, else the committed example
@@ -35,9 +35,13 @@ def _git(cwd, *a):
                           env=GIT_ENV, check=True).stdout.strip()
 
 
-def _clone_at(tmp, rev):
+def _clone_at(tmp, rev, *leave_out):
+    """A clone with `rev` checked out, without the folders in `leave_out`. The clone itself checks
+    nothing out: HEAD is 20 GB, most of it pictures, and cost every test here minutes."""
     dst = tmp / "au"
-    subprocess.run(["git", "clone", "-q", "--shared", AU, str(dst)], check=True)
+    subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", AU, str(dst)], check=True)
+    if leave_out:
+        _git(dst, "sparse-checkout", "set", "--no-cone", "/*", *(f"!{d}" for d in leave_out))
     _git(dst, "checkout", "-q", "--detach", rev)
     return dst
 
@@ -177,7 +181,7 @@ def test_kilo_transcript_is_audited_with_the_projects_checkpoint_rules(tmp_path)
 
 def test_live_checkpoint_file_is_read_only_and_ignored(tmp_path):
     import stat
-    ws = _clone_at(tmp_path, _git(AU, "rev-parse", "HEAD"))
+    ws = _clone_at(tmp_path, _git(AU, "rev-parse", "HEAD"), "/docs/evidence/", "/assets/")
     a = _adapter(tmp_path, ws)
     turn = {"info": {"role": "assistant", "id": "m0", "time": {"created": 1792000000000},
                      "tokens": {"input": 1000, "output": 10, "cache": {"read": 0}}},

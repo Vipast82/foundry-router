@@ -1,14 +1,15 @@
-## Unreleased - native operator helpers (five switches, all off)
+## v0.181.417 - Five helpers for a running game, built in (all switched off)
 
 On 2026-11-27/28 five operator-side scripts kept the AnimalUprising sprints moving: sprint-hours spent BLOCKED fell
 from 52 in a day to about 4, and all three slots stayed busy. They only worked while an operator session was open.
 Each is now a coordinator feature behind its own `[automation]` switch, **off by default**, so this release changes
 nothing until a switch is turned on. Design, rollout order and rollback: `docs/NATIVE_OPERATOR_HELPERS.md`.
 
-- **Merge window (`merge_window`), replacing `merge_window.py`.** The landing drain timed a waiting merge from the
-  track row's last change, and every change of its wait reason ("main sprint busy: FIN-6 IMPLEMENTING" -> "...
-  VERIFYING") restarted that clock. A lane merge now carries `merge_wait_since`, stamped once. With the switch on, the
-  main line yields at its next session boundary after 10 minutes, for at most 25, then goes on with one notice.
+- **Merge window (`merge_window`), replacing `merge_window.py`.** The landing drain lets a lane's merge go first after
+  30 minutes, without a limit on how long the main line then waits. With this switch a merge that waits for its turn
+  has a clock of its own: the main line yields at its next session boundary after 10 minutes, for at most 25, then goes
+  on with one notice, and that lane does not hold it again for an hour. A gate or a Studio batch that waits is the
+  landing drain's, as before. Off: the landing drain exactly as it was.
 - **Standing budget orders (`standing_budget_orders`), replacing `budget_keeper.py`.** `orders add PROJECT
   standing_budget --sprints ...`: a named sprint out of sessions or attempts gets its budget back, and one over its
   minutes gets 360 more, only when it ticked a plan step or passed a scripted Studio gate since the last grant. It acts
@@ -21,7 +22,5219 @@ nothing until a switch is turned on. Design, rollout order and rollback: `docs/N
 - **Lane drift (`lane_drift_check`).** A trial `git merge-tree` per running lane; real conflicts (not memory files,
   union files or count pins) queue one next-session note telling the lane to merge master now.
 
-38 tests.
+With the newer switches: a merge that is tested before main has its code (`merge_test_first`) keeps its repair on its own lane, and `merge_red_repair_slot` does nothing for it. The limits that end only when nothing moves (`progress_limits`) and their ceiling come before a standing order.
+
+Tests: 38 written with it, and two more for its place beside the landing drain of today. Not run: any of the five on a real project. v0.181.417
+Gate: the whole suite on GitHub's Linux runners (Ubuntu 24.04, Python 3.12), started by hand on the branch before the merge. v0.181.417
+
+## v0.181.415 - One step to let a stopped Claude go on, and long sessions are not cut off
+
+**When Claude or ChatGPT was stopped because the week was used up too fast,** a box at the top of the router's page, on every tab, lets it go on: type your password, press *Go on for 5% more* or *Go on for 10% more*, done (docs/USAGE_GUARD.md, "In one step"). It says at how much of the week it stops again.
+
+- **The password every time,** also when you are signed in. It is kept nowhere. With users off it is the admin key; a page that is open to everyone has no buttons.
+- **Only for a stop because of speed.** When the prompt cache had anything to do with it, the box says so and leads to the long way: find the cause, run the check. The router decides that, not the page.
+- **Your cutoff always holds,** and the button says so when less is left. Pressed twice, it counts once.
+- **No session, chat, coordinator or phone button can do it.** An alert about a stop has a link to the page, when you gave its address.
+- The long way and the command on the router's machine stay as they are.
+
+**In the coordinator** (docs/COORDINATOR.md, "Sessions and recovery" and the table of checks) there is no new setting, and **the limits stay as they are.** These changes work after its next restart.
+
+- **A session that reaches its size line is asked to commit and report while it works.** Its running step ends by itself, so the next call can read what the model has cached. A fresh session goes on from the commit, as before, and no attempt is used. 15 minutes before its time limit it is asked the same way. The Lead's own sessions are asked for their report at the size line.
+- **It is still stopped where asking does not help:** its step has not ended after 10 minutes, the size reached the hard stop, the project is paused, or the message could not be sent. Then it is asked when it stands still, as before.
+- **A track's Studio run at its merge does not count against the main sprint** that is checked in the same folder. Only the files this run writes are left out, only while it runs. Any other new or changed file fails the check, as before.
+- **Lines from the allow-list are written before a revision is checked,** so a sprint in review is not sent back to be checked again because of them.
+- **A check in Studio that takes longer than its tool waits** is not sent again: the coordinator asks for its result, up to the check's own time limit. Only a result that says it succeeded counts.
+- **The review of a repair sees the results of the tests** that ran before it. An approval that only names evidence it did not see counts when these tests passed. With a blocker, a major finding, a repair it asks for or a finding whose weight is not clear, it is no approval.
+- **On a Linux slot, a window of Studio that covers the game's picture** is put away before a picture is taken; it is not answered or closed. When that fails, the picture fails.
+- **The tests of a repair** run with the console version of Python on Windows, also when they run side by side.
+
+Tests: the one step for a stop because of speed, with 5 and 10 and no other amount; every kind of stop that has to do with the cache, before, beside and since, also after going back a version and with rows of an older version; the cutoff, two accounts, pressed twice at the same moment, a stop that changed. Who is refused: nobody signed in, a wrong or an empty password, a key that is only sent along, a coordinator's and a project's key, a chat, another site's page, too many tries, a password over plain HTTP. The password is looked for in every table and log. The box as a page of its own and in a real browser with made-up data: wide and as on a phone, light and dark, the five styles of the dashboard, by keyboard alone. In the coordinator: a session asked while a step runs, a step that does not end, the hard stop, a message that cannot be sent or never arrived, a pause in between, a session that writes checks, the time limit, the Lead's sessions; a merge run beside a sprint that is being checked; a Studio check that takes longer than its tool waits; approvals of a repair with every kind of objection; Studio's window that cannot be put away. On throwaway copies of Kilo 7.8.32 and OpenCode 2.3.2 with a made-up model it was measured that a message sent during a step is read by the next one, and that every request starts exactly like the one before. Not tested: a real stop of a real subscription, a phone's password manager, a screen reader, how much a real Claude session reads from its cache after it was asked, and other versions of the two programs; there the ten minutes hold. v0.181.415
+Independent review: two readings by one reviewer each. The first read how sessions are asked to finish and the merge's files: eight points, two of them important. The second read the one step and the other four changes: sixteen points, six of them important. All are fixed or answered, those in the code with a test; ten of the fixes were taken out again one by one, and a test failed each time. The fixes were not read by a reviewer again; the session that publishes reads the whole change. v0.181.415
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on e8a2df7: 15511 passed, 340 skipped, 4 failed, in 1 h 16 min. Three were the three tests of tests/coordinator/test_history_base.py: their stand-in for the coordinator did not have two functions that are functions of their own now; it has them, and what the tests check is unchanged. The fourth is a rule for the code in tests/platform_layer/test_foundry_platform.py: the coordinator asks which system it runs on through one module only, and the Studio gate asked by itself in one line; it asks through that module now. Both are fixed in 776ff3d (one line of code, two lines of a test). On 776ff3d, on Linux, these ran again: these two files, the 140 test files that name the Studio gate or use a test helper that does, and the platform layer's other test file, 143 in all: 3547 passed, 106 skipped, none failed. On Windows, on 776ff3d, the 259 test files that name a changed file or use a helper that does: 7315 passed, 9 skipped, none failed. The whole suite was not run on Windows, and not again on Linux after that fix. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.415
+
+## v0.181.414 - Clean-ups, each with a list first
+
+The Storage page has a new card, **Clean-ups** (docs/STORAGE.md). It lists what could go on each machine, with name, size, age and the reason. **Everything is off: nothing is removed until you switch it on, and each has its own switch.**
+
+- **Old copies of the coordinator's database** that updates made: the newest two stay. The older ones go after the newest was opened and checked, never during an update. Switch: the Foundry Client's Settings, Updates.
+- **Folders of finished sprints** that stayed in `.tracks`: only when the main branch holds all of their work, git finds nothing else in them, no link leads outside and no program uses them. One at a time, never during a merge. The branch stays. Switch: Automation, Settings, `clean_sprint_folders`.
+- **Old pictures in Meridian's container** (`/tmp`): the script on the router's machine removes those older than two days. Switch and days: on the Storage page.
+- **New dataset versions can go to the archive packed** (`train.jsonl.gz`; Logs, Training, Archive). Both checksums are compared after reading back. What is there already stays as it is.
+- **Every removal is an event.** Files saved from slots, copies made by hand and training data are only listed.
+
+**On the router's machine, once after the update:** `bash install/router-storage.sh setup`. The page asks for it.
+
+Tests: what each list says and why, each switch on and off, the newest copy that does not open, an update that is running or could not be put back, sprint folders with other work in them, a link, a repository inside or a program that uses them, a merge at the same time, a restart half way, and a removal that cannot begin. The router's script with stand-ins that know only what BusyBox knows: links, other folders, a container that is not there, figures that could not be taken. Packed versions and both checksums. In a real browser with made-up data: the page wide and as on a phone, light and dark. Nothing was removed on a real machine. Not tested: a real `.tracks` folder, a real Meridian container and a real BusyBox. v0.181.414
+Independent review: one reviewer read the whole change and found ten points, two of them important. All are fixed, each with a test. One more point came up while the fixes were checked; it is fixed too, with a test. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.414
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on b4ae7b2: 15368 passed, 340 skipped, none failed, in 1 h 27 min. On Windows the 438 test files that name a changed file or use a helper that does, on 905cc5c: 10152 passed, 12 skipped, 2 failed. One needed the packing folder's path to be written out in the code; the other finds the page's save code by an exact line, and the page has two save buttons now, so it looks at both. Both are fixed in b4ae7b2, and the 8 files that this touches ran again there: 321 passed, 1 skipped, none failed. The whole suite was not run on Windows. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.414
+
+## v0.181.413 - Answer a question from the phone
+
+An alert about an open question can now carry buttons: one press on the phone is your answer (docs/CONTROL_CENTER.md, "Answer from the phone"). **It is off until you switch it on:** Alerts & digest, your phone's place, "buttons that answer a question". "This page's address" has to be filled in below, because the phone answers there. Then press "Send a test": its button "It reached me" shows whether the way back works.
+
+- **Which questions:** those with one to three fixed answers. The message holds the whole question and every answer in full. Everything else opens the page, as before: pictures, permissions, approvals with evidence, Owner cards, usage stops, money.
+- **One press, one answer.** It goes the same way as an answer on the page. When the question changed or was answered already, the button is refused and the message stays.
+- **No sign-in and no key on the phone.** Each button holds a code for this one answer. It works once, for 24 hours (you can set 1 to 72), and opens nothing else. Whoever holds the phone can answer.
+- **On your home network only.** Away from home the message comes, but the button fails. The router is not opened to the internet.
+- **Answered on the page?** Then the message disappears from the phone.
+- **An alert when a goal is reached** (Automation, Chat, Owner). It is on the page while goals are on. To get it on your phone, tick "goal" under "Which alerts".
+- **Titles arrive as written,** also with letters like ü or é and with emoji.
+
+Tests: which questions get buttons and which do not, one press and one answer, a press that comes twice, late, with another code or after an answer on the page, requests from outside the home network and through a proxy, taking the message off the phone, titles with other letters, the goal alert and who sees it, the settings and their limits. In a real browser with made-up data: the page wide and as on a phone, light and dark. Not tested: a real phone and a real ntfy server. v0.181.413
+Independent review: one reviewer read the whole change and found nine points and one small one. All are fixed, with tests. Five of the fixes were taken out again one by one, and the tests failed each time. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.413
+Gate: on 7950ba5 the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 15224 passed, 340 skipped, 1 failed, in 1 h 19 min; and on Windows the 320 test files that name a changed file or use a helper that does: 7776 passed, 9 skipped, 1 failed. It was the same test both times: it reads the router's paths from the source and could not read the new one, which was written as a name. The path is now written out (41d5d79); the test is unchanged. The 47 test files that this touches ran again on 41d5d79: 1463 passed, 1 skipped, none failed on Windows, 1428 passed, 32 skipped, none failed on Linux. The whole suite was not run on Windows, and not again on Linux after that one line. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.413
+
+## v0.181.412 - ChatGPT can use more of its week in a day than Claude
+
+The two limits for "The week used up too fast" (Alerts & digest, Usage safeguards) now have a line for Claude and a line for ChatGPT (docs/USAGE_GUARD.md). **After the update nothing is different: an empty ChatGPT field means the same as Claude.** You type your values there, with the admin key.
+
+- **To let ChatGPT use up to 50% of its week in one day,** set both of its fields, for example 50 and 80. With only the first one, a fast day still stops ChatGPT from 30% used on, because at that pace the week would not last.
+- **Claude's limits stay exactly as they are,** and each of the two is still stopped alone.
+- **Every ChatGPT account** is held to ChatGPT's limits.
+- **An alarm ends when you raise its limit** and the day's use is within the new one, within a minute. The stop stays until you let it go on, as always.
+- **Only you can loosen it.** A higher limit for ChatGPT needs your admin key, also when it goes up only because Claude's does. An update and a going back with its copy keep the stricter of the two; restoring a backup needs you.
+
+Tests: the same as Claude while the fields are empty, one field or both set, Claude's own limits untouched, each of the two stopped alone, two ChatGPT accounts. An alarm that ends when its limit goes up, and a stop that stays. Who may loosen it: someone who is not the owner is refused. An update with and without a copy, and going back to a version with one limit and to one with both. A zero and a number below zero are refused. In the browser also letters in a number field. In a real browser with made-up data: the page wide and as on a phone, light and dark. Not tested: real usage figures of a real ChatGPT account. v0.181.412
+Independent review: one reviewer read the whole change and found five points. All are fixed, four of them with a test or a look at the page; one is a sentence in the docs. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.412
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on e41e3c0: 15156 passed, 340 skipped, none failed, in 1 h 22 min. On Windows, on the same commit, the 280 test files that name a changed file or use a helper that does: 6998 passed, 111 skipped, 3 not passed. These three start the PowerShell of the Microsoft Store: two could not open it (WinError 1920), one hung for ten minutes and was ended by hand. Why it could not be started then is not known; this release touches neither those tests nor what they test. Their two files ran again alone: 89 passed, 1 skipped, none failed. The whole suite was not run on Windows for this release. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.412
+
+## v0.181.411 - Every machine's disk on one page
+
+A new tab, **Logs, Storage** (docs/STORAGE.md): for the router, the workstation, each slot and the training archive it says how much is free, what takes the room, how fast it grows and when it is full. **It looks and warns. It deletes nothing.**
+
+To see Docker's part of the router's disk too, run this once after the update, as root in the router's folder:
+
+```bash
+bash install/router-storage.sh setup
+```
+
+- **What takes the room, by name:** the router's databases and training files, Docker's images and build cache, what each container wrote, each sprint's folder, the game's history, Kilo's sessions, Docker's disk file. With the change of a week beside it.
+- **What cannot be measured says so,** with the reason, and is never shown as 0.
+- **When it is full:** a date after 14 days with a reading. A dataset that comes and goes, one large folder or one large clean-up makes no date.
+- **Alerts** as the new class "storage", on your phone if you have it connected: less than two weeks left, under the limit for free room, or something over a limit you gave it. They are on. Only a fresh reading raises one, never an old or a missing one.
+- **The workstation is measured by the Foundry Client** once a day, in small steps with a rest after each. It needs the Client of this release; until then only its free room is shown.
+- **No new port and no new key** on any machine, and the router does not get Docker's socket. The script on the router's machine only measures; `remove` takes it away again.
+- **The Storage card of the Data tab is here now,** with the same buttons and settings.
+
+Tests: a machine that is silent, a file of the script that is missing, old, half written or too large, a full disk, one day that jumps. The date over 90 days with many random starts: a dataset that comes and goes, a large folder that appears, a large clean-up, alone and all together. The script with stand-ins for Docker, systemd and a `du` that knows little, set up twice and removed. The Foundry Client's walk on real folders: links, long paths, folders that cannot be read, a share that does not answer. Every setting through the page's own address. In a real browser with made-up data: the page set up and not set up, light and dark, wide and on a phone. Not tested: a real router machine, a real archive that hangs. v0.181.411
+Independent review: one reviewer read the whole change. What was found is fixed and has tests. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.411
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on aeba27b: 15097 passed, 340 skipped, 1 failed, in 1 h 46 min. The one that failed is a rule for the code: the Foundry Client asks which system it runs on through one module only, and the new file asked by itself. It asks through that module now (7bbf352, four lines), and the 26 test files that name it, the Foundry Client's manager or the new page ran again on both systems: Linux 688 passed, 2 skipped, Windows 689 passed, 1 skipped, none failed. On Windows, on aeba27b, the 393 test files that name a changed file or use a helper that does: 9339 passed, 114 skipped, none failed. The whole suite was not run on Windows for this release. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.411
+
+## v0.181.410 - The style on the router's other pages too
+
+The style you chose for the live dashboard can now be on the whole router: every tab of its page, Automation, Setup and the Control center (docs/DASHBOARD.md). **It is off until you switch it on: Dashboard, *Style*, "On the router's other pages too".**
+
+- **Colours and fonts only.** Tables, forms and the order of a page stay as they are. Good, warning and bad keep their green, yellow and red.
+- **All ten versions can be read:** the words, the links and the status colours are held to one measure on every ground, by a test.
+- **Light and dark:** the page's own button now changes the version of the style that is shown. Reactor and Night City are dark only, and the button says so.
+- **For every browser:** Customize has the same switch for the browsers where nobody chose. A page opens in its style at once.
+- **What stays Forge:** the sign-in page, the pages for other accounts, and the Foundry Client's own page. High contrast in the Control center stays high contrast.
+- **All open tabs agree:** a style or its version chosen in one tab is shown in the others, the live dashboard included. With "Match the system" the Control center follows the device at once, not only when it is opened.
+
+There is nothing to set up. Until you use the switch, every page looks as before.
+
+Tests: every word, link and status colour on every ground of a page in all ten versions of the styles, held to one measure. The code that chooses a page's style against the dashboard's own, for every combination of choices. The pages' theme code in Node with a stand-in browser: a style on and off, light and dark, two tabs, Back, the device's own change, a browser that keeps nothing. The switch in the Style menu and in Customize, and what the router accepts for it. In a real browser with made-up data: two tabs open at once, and every tab of the router's page, Automation, Setup and the Control center in the styles. Not tested: a real router's data. v0.181.410
+Independent review: one reviewer read the whole change. What was found is fixed and has tests. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.410
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on ff2d350: 15006 passed, 339 skipped, none failed, in 66 min 2 s. On Windows, on the same commit, the 156 test files that name a changed file or use a helper that does: 4542 passed, 3 skipped, none failed. The whole suite was not run on Windows for this release. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.410
+
+## v0.181.409 - Alerts reach the phone away from home
+
+Your own ntfy can have a second address, one from outside, through a proxy of your own (docs/CONTROL_CENTER.md). **It is optional: without it everything stays as it is.** Nothing has to be connected again: topic, user, password and the tokens of the router and the Foundry Client stay.
+
+To set it up, after the update (as root in the router's folder: `bash install/router-update.sh now`, or the button on the Update page):
+
+1. On the router's machine, as root: `bash <router's folder>/app/install/ntfy.sh` (or `install/ntfy.sh` in a checkout) `--outside https://ntfy.example.com`, with your own name. It asks for nothing and shows what goes into the proxy.
+2. On the router's page, Monitor, *Alerts & digest*: **Take it over**.
+3. In Nginx Proxy Manager, a new proxy host as the page shows it under *Alerts when the phone is not at home*: the machine's home address and port, *Websockets Support* and *Force SSL* on, and the short text for *Advanced*. **Do not forward ntfy's own port in your internet router.**
+4. On the phone, change the server under *Manage users* and subscribe again with the new QR code. Then **Send a test**.
+
+What is new:
+
+- **The router and the Client keep using the home address.** Only the phone uses the outside one, and the QR code and the steps on the page name it.
+- **ntfy itself still answers on the machine's home address only**, and nobody reads or writes without a sign-in. The script checks both on the running ntfy, and what each of the three users may do, before it says that it is done.
+- **Every caller counts under its own address** when ntfy counts wrong passwords, also behind the proxy. The text for *Advanced* does that.
+- **`--no-outside`** forgets the address; delete the proxy host too. It can also be typed or removed on the page, which says when ntfy itself does not know it yet. While the Owner seat is on, only the owner changes it.
+- **Help for the phone:** the page says what the app's message "WebSocket not supported" usually means and where to look.
+- **No `sudo`** in the commands for the router's machine: they say "as root", because not every machine has it.
+
+Tests: install/ntfy.sh with stand-ins for docker and curl: a first install, an existing one, `--again`, taking the address away, wrong names, and every check that must stop it. The router with made-up setup files: taking a change over without new tokens, older files, who may change the address. The page's texts, with and without the address. In a real browser with made-up data: the page before and after the address, also as wide as a phone. Not tested: a real ntfy or a real Nginx Proxy Manager with this setting; what they do with it was read in their own sources. v0.181.409
+Independent review: one reviewer read the whole change. What was found is fixed and has tests. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.409
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on ef453f9: 14975 passed, 339 skipped, none failed, in 65 min 24 s. On Windows, on the same commit, the 280 test files that name a changed file or use a helper that does: 6918 passed, 110 skipped (nearly all for the router's Linux script, which ran on Linux), none failed. The whole suite was not run on Windows for this release. After the runs only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.409
+
+## v0.181.408 - A closer look: Engines, Journey and Tools
+
+The live dashboard has three more pages, in all six styles (docs/DASHBOARD.md). **You find them as buttons under the dashboard's title, or by a click on a name that is underlined with dots.**
+
+- **Engines:** a card for every model: its speed now and usually, seats, its longest prompt, how much of the prompts its service had in memory, and what it works on. Below, one model over the last 30 minutes or 24 hours: how fast it writes, how fast it reads, how long until the first word.
+- **Journey:** one request from start to end on one time axis: prepared, waiting, reading, writing, tools, helpers. A click on a step shows its figures, *Play* runs through it, and while the request runs the journey grows.
+- **Tools:** every tool server hour by hour. A click on an hour shows who called, how long it took and what failed, and leads from a call to its request. Below, which reference data the answers were built on, and who used it last.
+- **The same rules for hiding:** *Hide controls*, the H key and the minimize buttons work on these pages too, and one click brings everything back. The page buttons have a switch in Customize; with it off, *Back to the dashboard* stays.
+- **Back works**, and each page has an address you can keep.
+- **What the router does not know is said, or left out:** which part of a prompt was instructions, chat or web pages, for which request a program used a tool by itself, and the memory of a graphics card.
+- **Subscription use** shows the fullest window first, and four fit beside each other.
+- The place where the Foundry Client tells you that the router is down goes to a key that may act as the Client, and to no other.
+
+There is nothing to set up. Your layouts stay as they are.
+
+Tests: what the router answers for the three pages, from made-up records: every step of a request, tries that were refused, stopped or never reached a model, long ids, and that each read uses an index. The pages in Node with a stand-in browser: clicks, addresses, Back, Play, hiding, names that carry code. In a real browser with made-up data: ten versions of the styles on three pages at three widths. Not tested: a real router's data. v0.181.408
+Independent review: one reviewer read the whole change. Everything found is fixed and has tests. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.408
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on e1e25ff: 14932 passed, 339 skipped, none failed, in 71 min 23 s. On Windows, on the same commit, the 203 test files that name a changed file or use a helper that does: 5347 passed, 7 skipped, none failed. The whole suite was not run on Windows for this release. After the runs only these three lines changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.408
+
+## v0.181.407 - Alerts that reach you: phone, e-mail, and when the router is down
+
+Alerts can go to your phone and your mailbox, a critical one comes again until you read it, and the Foundry Client tells you when the router itself is down (docs/CONTROL_CENTER.md). **Until you connect a place, the page says so on top: "No alert leaves this page".** An address that was set before stays and is the first place, `phone`.
+
+To set it up, after the update:
+
+1. **Phone:** on the router's machine, as root, `bash <router's folder>/app/install/ntfy.sh` (or `install/ntfy.sh` in a checkout). Then Monitor, *Alerts & digest*, **Connect it**, scan the QR code with the ntfy app, **Send a test**, and say whether it arrived.
+2. **E-mail:** on the same page, add *E-mail* and type the server, user, an app password and the address.
+3. **When the router is down:** the Client uses the same ntfy by itself. ntfy runs on the router's machine: when all of that machine is off, only an e-mail reaches you. For that, type the mail settings on the Foundry Client's page too (Settings, *Router down*, and the password on *Secrets*).
+
+What is new:
+
+- **Several places**, each with its own kinds of alerts: ntfy, a JSON address, e-mail. Each shows whether it is connected (only after you said that a test arrived), the last result and what waits.
+- **Your own ntfy** is one small container in your home network, closed to everybody without a sign-in. The router and the Client can only write to it, the phone can only read. Messages wait three days for a phone that is away. An iPhone shows them late: only a server on the internet can wake an app there.
+- **E-mail says less than the page**: the kind of alert, the provider or connection, figures, the time, what to do, and the link. Always encrypted, with the server's certificate checked, at most six an hour. The password lies in the secret store.
+- **A critical alert nobody has read comes again** after 30 minutes, at most three times. The page and the Overview show the unread ones first, with *I have read it*.
+- **Quiet hours** (off at first): critical alerts come at once, the others afterwards as one message.
+- **Calls paid per use:** an alert for the first one of a day, at 50, 80 and 100% of the daily and weekly limit, and without a daily limit at $5, $20 and $50 a day. A Claude model whose price is not known counts as Claude Opus 5.5 on Anthropic's own API, and the page names it.
+- **The router does not answer for ten minutes:** the Client on the workstation says so, once, and again when it is back: through ntfy, else by e-mail, else as a notification on that PC. When the PC is off as well, nobody notices.
+- **Usage safeguards** show when the figures were read, have **Read now**, and estimate how much of the week went through Foundry and how much was used outside it.
+- **The cache watch** also follows a client that sends no session id and changes its instructions on every call.
+- **A place that does not answer** is tried again for a day, for a critical alert a week.
+- While the Owner seat is on, only the owner changes where alerts go, switches them off or changes the link in them.
+
+After going back to an older release, set the alert address again: it does not know the new list of places.
+
+Tests: the ways an alert goes out, with stand-in servers: a phone message, an e-mail over TLS and STARTTLS, a refused sign-in, a wrong certificate, a server without encryption; reminders, quiet hours, a restart in the middle of sending, and what a failed save leaves behind. The money alerts, the watch on the router in the Client, and the ntfy script with stand-ins for docker and curl. The pages in a real browser with made-up data. Not tested: the real ntfy container, a real mail server, a real phone. v0.181.407
+Independent review: one reviewer read the whole change. Everything found is fixed. The fixes were not read by that reviewer again; the session that publishes reads the whole change. v0.181.407
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on c01acb0: 14869 passed, 339 skipped, 1 failed, in 79 min 46 s. The failure was in a test's stand-in mail server, which took one more connection after it was closed; the fix is four lines of that test file and changes the test only, and that file was run again on Linux on 5abbf05, three times: 73 of 73 passed. After the whole run only that file and these three lines changed. On Windows the 395 test files that name a changed file or use a helper that does: 9312 passed, 111 skipped, 1 failed; that one was corrected, and the 17 files the correction touches passed after it (1292 passed, 1 skipped). The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.407
+
+## v0.181.406 - The prompt cache is always on
+
+Every call to every kind of server now carries what its prompt cache needs, and nothing switches that off (docs/PROMPT_CACHE.md).
+
+**Look at this first:** a connection that is paid by the token no longer takes over a model that a subscription serves too, also not while the subscription is full, stopped or down. And while you have a Claude subscription, such a connection serves no Claude model at all, under whatever name (`anthropic/claude-...` at OpenRouter, an older Claude at Anthropic's own API), also where a persona lists it: the persona goes on with the next model of its own list, or stops with a message that says why. The page marks such a model as blocked, with the reason. That stays so when the subscription is switched off, renamed or taken out of the list, also over a restart, an update and a restore of an older backup. Models of other makers at OpenRouter work as always. If you want to pay for them, switch on *Paid connections may take over* on Backends, Add or edit; only the owner can.
+
+- **Every conversation has a name.** The client's own session id, or one that the router makes from fingerprints (no text is kept). Meridian, CLIProxyAPI, OpenRouter and OpenAI get it in the form that each of them reads; Claude models at OpenRouter get their cache marks; llama.cpp is always asked to keep the prompt. It is put on last, so no persona option or client field takes it away. Two conversations that begin the same get two names, also when a client uses one id for both.
+- **The switch for it at a Meridian backend is gone**, and so is the one for the cache watch. Older configurations are read as always; both leave the file at the next save.
+- **Single questions are kept for five minutes**, not for an hour, which costs more to write: reviews, judged pictures, the coordinator's other one-time calls.
+- **The size of a conversation is no sum.** When a server makes several calls inside one and answers with their sum, that sum counts for usage and cost, and the client is told the real size. One odd reading does not stop a session; the next turn decides.
+- **Review packets are counted in the reviewer's own tokens**, measured on its last reviews. A packet for Claude Opus is smaller where it would not have fitted the window; Coverage names what was left out, and code is never cut. The router's own estimate for budgets and token limits uses the same figures, so for Claude a very large request can meet a limit earlier.
+- **Backends, Add or edit shows the share from the cache** for each connection over the last 24 hours. A local model that reads its history again raises a warning, never a stop, and once a day a connection with less than half from the cache is named.
+- **Every added, changed or removed connection is an alert**: who, and which settings by name, never a key. Saving the list says when an address is in it twice and when a paid connection comes before a subscription.
+- **Prices** of Claude Fable 5.2, Opus 5.6 and Sonnet 5.6 on Anthropic's own API, and of long prompts to Haiku 5.5.
+
+Every backend with Claude or ChatGPT models is on trial once after this update, as after each one.
+
+Tests: the prompt cache for every kind of server, looked at in the request that goes out, with stand-in servers: streamed and not, with a client's own session id and without, after a tool call, a cut, a repeat and a branch. The cache watch through the pool and into the stop: an alarm when the instructions, the first message or a message in between change on every call of a client that names its session, and none for a healthy conversation or for single questions. The block for Claude at paid connections: with the subscription full, down, well, switched off, renamed and removed, after a restart, a restore and an update; on every path that picks a model; opened only by the owner's own switch; a router that never had a subscription and models of other makers answer as always. The pages in a real browser with made-up data. Not tested: real servers. v0.181.406
+Independent review: one reviewer for the prompt cache, one for the block at paid connections, who then read the fixes twice. Everything found is fixed and tested. The fixes for the prompt cache, the last change to what the router remembers of a subscription, and the last change to the cache watch were not read by those reviewers again; the session that publishes reads the whole change. Not looked at: prices against another source, and how real servers treat the names. v0.181.406
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on the final code: 14709 passed, 339 skipped, none failed, in 67 min 16 s. On Windows, on the final code, the 489 test files that name a changed file or use a helper that does: 10793 passed, 13 skipped, none failed. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.406
+
+## v0.181.405 - Light and dark for the dashboard's styles
+
+Metro has a dark version now, and Glass and Terminal a light one. **Apart from the new button, nothing looks different after the update until you click.**
+
+- **One button beside Style**, *Dark* or *Light*, changes the style that is shown with one click. Each style keeps its own choice in each browser: Metro can be dark on the wall screen and light on the PC.
+- **Metro, dark:** a map at night. The five lines keep their hues in lighter steps, and the trains have lit windows.
+- **Terminal, light:** the striped paper of a line printer, with dark ink on it.
+- **Glass, light:** white glass over pale blue, pink and sea green; what runs now is a stream of strong colour with white glints in it.
+- **Reactor and Night City stay dark only**, and the Style menu says so: they are made of light in the dark.
+- **Same as the device**, in the first row of the Style menu, follows the device's own light and dark, also while the page is open. *As the router says* gives a choice up again.
+- **In Forge the button changes the whole page**, menu and all, as the page's theme button does; both always say the same. New there: Same as the device; Automation and Setup follow it too. A theme changed in another tab shows at once on the main page too.
+- **Under Customize:** light or dark for every browser where nobody chose (at the start: as each style was drawn), and a switch that hides the new button. The small pictures in the Style menu show the version that opens.
+
+`/admin/api/dash/settings` has a new field `mode` (`own`, `light`, `dark` or `device`). After a going back to an older release the styles are as they were drawn. A choice kept in a browser or in this setting can be lost there when something else is saved, and a layout of your own with the new button switched off is not listed there, but kept.
+
+**The update helper** (`install/router-update.sh`) was run for real, on a throwaway machine with systemd and Docker, through good releases and bad ones, power cuts and the way back. What it does now:
+
+- **The copy before an update leaves out the empty pages of the router's own database too**, so it is quicker and takes the room that the page shows. In the run it was 56 MB for a file of 333 MB.
+- **The router counts as running only when its port on the machine is open.** When another program took the port while the router was stopped, the helper says so, with Docker's own words, and `back` works as soon as the port is free.
+- After an update made by hand with `now`, the service goes on with the helper of that release.
+- `status` says when the router does not answer.
+
+Update to this release the way you did until now, then run `sudo bash install/router-update.sh setup` once in the router's folder. Where v0.181.404's helper is set up already, run `setup` again after the update.
+
+Tests: every version of every style is held to the rules of v0.181.402: text at least 4.5 to 1 and lines at least 3 to 1 on each ground, the kinds of traffic and Metro's five lines told apart by people who see no red or no green, no line of the map through the words of a box, nothing drawn in the other version's colours. The switch, with a stand-in browser: each choice, per style, after a reload, the device changing while the page is open, what the map is drawn in after a click, the router's setting and a refused one, notes of the browser that are damaged or not readable, Automation and Setup following the device until somebody clicks there. In a real browser (Edge) with made-up data: all ten versions in the five ready-made layouts at 1600, 1366 and 390 pixels, 150 pictures without an overlap, cut text or an error, and the new ones again after the last changes. The update helper on a throwaway machine (Ubuntu 24.04, systemd, Docker 29.1, Compose 2.40), with made-up data and every row counted and compared: the published v0.181.403 to v0.181.404 with the real signature; under a throwaway key a good release, one signed by another key, one that does not build, one that ruins the data and does not start, a port that another program took, `back` by hand, a gap install, the machine cut off during the copy and during the start, `remove` and `setup` again. Not tested: other browsers, a screen reader, the helper on other distributions, a full disk outside the test suite. v0.181.405
+Independent review: one reviewer for code and looks together. What was found is fixed: lines showed through the boxes in Terminal's light version, two pages did not know Same as the device, a theme changed in another tab was not noticed, and small points of contrast, tests and wording. The fixes were tested and not read by that reviewer again; the changes to the update helper and to the copy before an update came after that review and were read by their builder only; the session that publishes reads the whole change. v0.181.405
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on the final code: 14548 passed, 339 skipped, none failed, in 66 min 21 s. On Windows, on the final code, the 137 test files that name a changed file or use a helper that does: 4106 passed, 107 skipped, none failed. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.405
+
+## v0.181.404 - The router updates itself from its own page
+
+A new tab, **Overview -> Update**: it says when a newer signed release is out, with its notes, and installs it with one click (docs/ROUTER_UPDATE.md). This release itself is installed the way you did until now. Then run this once in the router's folder on its own machine, and from the next release on it is a click:
+
+    sudo bash install/router-update.sh setup
+
+The page:
+
+- **A line under the header** says when a newer release is out, for admins, on the admin page, the control center, Automation and the two wizards. The router looks every six hours, and when you press Check now.
+- Before the click it shows what would be interrupted (sprints and calls by name), what the copy holds and leaves out, how large it is and what is free. **Update now**, or **Wait for a gap**: then it starts as soon as nothing runs.
+- It shows each step, waits while the router is away, loads itself again when the new version answers, and says how it ended, with the last lines of the log.
+- **Install it by itself** is a switch with a time of day, off until you turn it on. Only when nothing runs, there is room, and neither Claude nor ChatGPT is stopped; a release that failed is not tried again by itself.
+
+What does the work:
+
+- **A small helper on the router's machine**, a systemd service. The router can hand it a version number and nothing else, and gets no Docker socket. The helper checks the release key's signature itself, that the release is newer, and that its tag is the one signed commit. It works for an install with `router.sh` and for a git checkout with `docker compose`.
+- It builds the new version beside the running router and tries it without data and without network. Until then nothing has changed.
+- Then it stops the router, copies its databases and settings, and starts the new version with the same ports, folders, networks and settings. **When that one does not come back, the version before starts again with its databases as they were.** If the machine goes off in the middle, it goes on or goes back when it is on again; a router that was changed by hand meanwhile is left as it is. If even going back fails, `router-update.sh back` does it again.
+- **No update from the page without a copy.** Without room the page says how much is missing. Databases are copied without their empty pages where that changes nothing in them, which is quicker and smaller.
+- The copy is made and put back by a container without network, as the user the router runs as. What the helper runs as root must not lie where the router can write; it says so and stops.
+- It keeps the image of the version before and removes the older ones it built itself.
+- On a machine without systemd the page shows the command for it: `sudo bash install/router-update.sh now`.
+
+Who may:
+
+- **Only the owner starts an update or lets it install by itself**: an admin signed in on the page, or the admin key typed again on a protected page. On a page that is open to everyone there is no button; it says how to protect it. No session, coordinator, chat or Full admin chat can, whichever way they save the configuration.
+- **Restoring a backup asks for the owner on every protected page**, as it already did with a subscription, and so does a provider key's value where the configuration uses it for a limit or a switch of theirs. A restored backup starts no update and does not switch "by itself" on.
+- **A stop of Claude or ChatGPT outlives an update and a going back**, and so do the stricter of the limits and cutoffs. After a new version every backend with Claude or ChatGPT models is on trial again.
+
+And:
+
+- The router's image holds the folders that the Releases and New game pages use, and a test runs the router with exactly the folders of the image.
+- After an update the secret store is locked until you unlock it, as after every restart. The page says so.
+
+Tests: the helper's script runs as shipped, with real git and real signatures of a throwaway key; Docker, systemd and the network are stand-ins. Refused with nothing changed: an unsigned release, one signed by another key or for another version, a tag on another commit, an older release (also when the router names a false version of itself), a build that fails, an image that does not load, no room, a checkout with its own commits, a file changed on both sides, folders that the router or everybody can write, compose files that name others. A new version that is dead, crashes or does not start: the version before runs again with its databases, settings and checkout. The machine switched off at nine points of an update and in the way back; Ctrl-C, a lost connection and a stop signal at four points, and a second Ctrl-C at five points of the way back; a router changed by hand in between; a copy that is too old to be put back by itself. The copy: every row keeps its number, a full-text table and a damaged database, links and pipes, a full disk, a way back that is cut off and run again. A usage stop, a cutoff and a limit through an update, a going back and a restored backup, each time the stricter one. Starting one: refused for a key, a wrong key, the chat and Full admin chat, on an open page, and for each way to save a configuration; waiting for a gap, by itself in its time only, a stop in between, a result told once. The page with a stand-in browser, and by hand in a browser with made-up data on a wide and a narrow screen, light and dark. **The helper has not run against a real Docker yet**: every Docker and compose command in these tests met a stand-in. Not tested either: other kinds of Linux, a screen reader. v0.181.404
+Independent review: two reviewers, one for who may start an update and the page (two rounds), one for the helper, the copy and the way back (three rounds). Everything they found is fixed in this release, each with a test, or said in docs/ROUTER_UPDATE.md. The fixes after the last round (what a second Ctrl-C reaches, a file of settings outside the checkout, and small points of the page) were tested and then read once more by the session that publishes, which found nothing to change. v0.181.404
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 14512 passed, 339 skipped, 3 failed, in 64 min 16 s. The three were rules for the tests themselves (a list of the scripts that carry the release key, a stand-in script, a way to take a patch back); after them only tests and one line of a document's list changed, and the 29 test files concerned ran again on Linux on the final tree: 1231 passed, 92 skipped, none failed. On Windows, on the final tree, the 322 test files that name a changed file or use a helper that does: 7711 passed, 107 skipped, none failed. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.404
+
+## v0.181.403 - Usage safeguards: Claude or ChatGPT stops when usage goes wrong, and only the owner lets it go on
+
+On after the update. Two watches over the subscriptions, and a hard stop for each provider (docs/USAGE_GUARD.md). Everything is on **Alerts & digest**, under Usage safeguards. Before the update: have the page protected with an admin key, or users and sign-in on, because letting it go on needs one of the two. ChatGPT accounts behind CLIProxyAPI need the backend's management key, a ChatGPT subscription behind another server a call budget, and a server of no known kind with Claude's or ChatGPT's own models its right kind or the owner's tick *no subscription behind it*, or their usage cannot be read and what runs by itself gets no ChatGPT.
+
+What it watches:
+
+- **History read again.** The router compares each call of a conversation with the one before it. When most follow-up calls of a backend take less than half of the earlier prompt from the prompt cache, and that adds up to 500,000 tokens in half an hour, it is an alarm. A first call, a compaction, another model, a long pause and calls side by side do not count.
+- **The week used up too fast**, whatever the reason: more than a set share (20%) of a subscription's week within 24 hours, or a pace that uses it up before it starts over. The alert says what went through Foundry in the same 24 hours and who used the most; the week also counts chats outside Foundry.
+- **A new or changed backend or persona route is on trial:** its first follow-up calls are judged before the next one goes out, without the 500,000 tokens. With five sprints side by side on a Claude backend that caches nothing, Claude stops after 9 calls and about 330,000 tokens; on a backend that was not changed, after about 840,000.
+
+What an alarm does:
+
+- **One stop per provider.** The router refuses every call to that provider that runs by itself, on every backend, the ones paid by the token too: sprints, reviews, helpers, Lead sessions, evaluation runs and its own timed work. A Claude stop leaves ChatGPT open, and the other way round. The answer says `Claude is stopped` or `ChatGPT is stopped` and why. Nothing is sent, no other model is tried, no attempt of a sprint is used. Your own chats go on.
+- **It never ends by itself**, not with better numbers, a new week, a restart or a restored backup. The page shows what the router found: the backend and its kind, the cached share, who used the most, what was changed in the 48 hours before, and what Meridian's log says. Stops that are over stay readable with all of that.
+- **To go on:** write down the cause, run a check of four short calls that must read their history from the cache (about 45,000 tokens), and click. For the first hour the limits are tighter. Without the check it takes a typed sentence, is written down, and stops again after a further 5% of the week.
+- **Only the owner can do that**, or set a looser limit: an admin who signed in on the page, or, on a router without users, the admin key of the protected page, typed again for each step. No session, chat or Full admin chat can. When neither is set, the stop works all the same and the page says how to protect it first. A coordinator's own key is no proof, and nothing that a coordinator, a session or a chat makes is one. When the sign-in is lost, a command on the router's own machine does it; the page names it. The same command with `--new-key` lets the page make an admin key for ten minutes, for a router whose only one is a coordinator's.
+- **The owner is also needed** to switch users off, to change the pool mode and to restore a backup on a router with subscriptions, and, while something is stopped, to change an admin's account.
+- **Sprints wait with their work:** one that runs finishes its call, then waits with its session, context and files, and later goes on in the same session. The time does not count. It keeps its checkout, so sprints that need the same one wait behind it. An older coordinator is stopped too and asks every half hour; update it together with the router.
+
+Cutoffs:
+
+- **The Claude cutoff holds for every backend in front of a Claude plan, whatever its kind says**, also in a project's saving mode, on the usage pages and for helpers.
+- **A backend whose weekly usage cannot be read is shown as unguarded**, with an alert, and gets no work of that plan that runs by itself until it can be read. The last figure counts for 60 minutes (a setting). A new ChatGPT sign-in has no figure yet: its first 10 calls go through to bring it.
+- When a project's saving mode ends, the cutoff goes back to what you had set last, and never above.
+
+And:
+
+- **Every call to an address that is not Anthropic's own names its conversation** (`x-session-affinity`), also for a backend of the kind Anthropic API, so that a proxy that keeps sessions goes on with the same one. Calls to Anthropic's own address are as they were.
+- **When Meridian answers at a backend of the kind Anthropic API,** Save and Test say which kind fits, and the Performance advisor shows it for one that is already saved. Nothing is changed by itself.
+- **Tokens written to the prompt cache are kept as their own number** with each call (`cache_write_tokens`), with a hash that says which calls belong to one conversation. No text is kept.
+- A new class of alerts, `usage`, can be pushed to the webhook or not, like the others.
+
+Tests: the pattern of that night (the cached part stays the same while the prompt grows, five sprints side by side) from its first call to the stop, for a changed backend and for one that was not; the healthy pattern, first calls, a compaction, another model, a long pause, calls side by side, a first reading and a single odd reading raise nothing. A stop of each provider leaves the other open. The stop through a restart, a new week, good numbers and a restored backup; sprints, sub-agents, the coordinator, evaluation runs and the router's timed work refused through the router's own app, a person's chat not, with no call to another model and no attempt or minute of a sprint used; a running session that waits between two calls and goes on in the same session, also when its agent server is away just then. Letting it go on tried with an open page, a key that is only sent along, a wrong key, a key of another kind, a key that signed in on the page, the chat and Full admin chat: all refused; with an admin's sign-in, with the admin key typed again and with the command: cause, check, resume, the first hour, the typed sentence, the further 5% and the history. Every setting made looser without the owner is refused where the configuration is saved. The cutoff for a Claude backend of each kind, plans without figures, the saving mode. The page was used in a browser on a test router with made-up data, protected and open, on a desktop and a phone. No model was called, no Meridian was asked, and the check and the command were never run against a real router. Two small later changes of the page (typed text that stays, the tick for a server without a subscription) were tested without a browser. v0.181.403
+Independent review: two reviewers, four rounds each, one for the watches and the stop and one for who may let it go on. Everything they found is fixed in this release, each with a test, or said in docs/USAGE_GUARD.md. The last two small fixes (which calls count for ChatGPT's first figure, and how old a coordinator's key may be to still count as one) were tested, not reviewed again. v0.181.403
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers), on the final code: 14308 passed, 339 skipped, in 58 min 54 s. On Windows the 582 test files that name a changed file or use a helper that does: 11728 passed, 24 skipped, 4 failed: tests in two files that did not know this release yet. They were corrected, and with the last two fixes the 16 files these touch ran again: 523 passed. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.403
+
+## v0.181.402 - A live dashboard in six styles, and read-only release checks
+
+A new tab, **Dashboard**, in the router's own page; Overview and Live stay as they are. It needs nothing from you: the first page stays Overview until you change it. (There is no v0.181.401: its release checks are in this release.)
+
+The page:
+
+- **A moving map of the traffic:** programs, personas, models and their services, tools and the reference data they bring. What runs now moves; a click on a box lights its whole route. With very many models or tools the busiest are shown and the rest is one box with its number.
+- **Thirteen panels with graphs** beside it: running requests, writing speed, models, tools, reference data, subscription use, services, Studio slots, the wait for the first word, tokens by persona, memory and disk, the sprint queue and what just happened. Each says so when it has nothing to show or its source does not answer.
+- **A Style button** opens six styles as small pictures: Forge (light and dark), Reactor (everything around a dial), Night City (towers that grow with the work), Glass (streams of light), Terminal (wires with bytes, and a moving line of figures) and Metro (a light map of lines and stations). A click changes the page at once. The choice belongs to the browser; the style for browsers where nobody chose one is a setting under Customize, and is Forge until you change it.
+- **Customize:** panels on and off, four widths, moved by dragging or with buttons; layers and single models on and off; roomy or compact. Five layouts come ready (Everything, Speed, Tools and data, Sprints, Wall screen); up to 30 of your own are kept on the router by name for every browser, and work in every style. Each browser remembers which one it shows.
+- **Everything can be hidden and comes back with one click:** Hide controls (or the H key) leaves only the data and a Show controls button, also without the router's menu; a panel can be minimized to a strip and returns to its place; each part of the top has a switch; Show everything undoes it all.
+- **Which page opens first** is a setting under Customize, for every browser: Overview (as before) or Dashboard.
+- Motion can be paused, starts paused where the device asks for less motion, and the map stops while the page is not in sight. The page asks the router every two seconds, and nothing else of anybody.
+- **The same rules for every style, held by tests:** text and lines have enough contrast, models, tools and reference data can be told apart by people who see no red or no green and are never marked by colour alone, and no box of the map covers another at any size.
+- **Five free fonts are part of the router now** (1 MB, SIL Open Font License, each with its licence): Chakra Petch, Oxanium, Manrope, JetBrains Mono and Overpass. A browser loads a font only for the style that uses it.
+
+What it reads (docs/DASHBOARD.md):
+
+- **`GET /admin/api/dash`** answers everything a dashboard shows in one piece of at most 60 KB. It is kept for a second for everyone who asks. Slow figures are read in the background on timers of their own, and only while somebody asks. The logs of the last 24 hours are read once, then only their new rows.
+- **Words are counted while they are written**, for cloud models too: a number per running call and ten minutes of speed per model, in memory. No text is kept. `/admin/api/activity` has it as `written` and `tps` of each running call, and says who started each running tool call.
+- **A speed is shown only where the stream gives one.** An answer that arrived in one go, or with a hidden part, is kept with its times and without a writing speed (`timing_src` = `burst`). Tokens over the whole call are kept for every call. The clients that read `timing_source` in the router's own statistics can see the new value.
+- **On the update:** the average writing speed on the Live page starts over, once, for models whose speed the router works out itself (the cloud models). The recorded calls stay as they are.
+- New addresses for admins beside it: `/admin/api/dash/layouts` (read, save, delete) and `/admin/api/dash/settings` (`first_page`, `style`). They are kept in the router's database; an older release leaves them alone. The router's chat does not change them; a Full admin chat may, with a card.
+
+Release checks for the Foundry repository itself. Nothing is switched on, nothing is enforced, and nothing in how releases are made changes:
+
+- **`python -m foundry_selfbuild guarded <base> <head>`** lists the guarded files that differ between two commits: the files that decide what passes, that package or sign, that install, or that carry the owner's answer. The list is in code, in five groups (docs/SELFBUILD.md), and it only reports.
+- **`python -m foundry_selfbuild relcheck <base> <head>`** checks what is checked by hand before a push today: the new version follows the old one, the three version places agree, the notes have one new entry at the top with its three paragraphs. It also prints the guarded files that differ and what the guards on tests say.
+- **`python -m foundry_selfbuild count`** goes over past releases. Of the 50 up to v0.181.400, 44 changed a guarded file other than the version places and the notes, 42 tripped a guard on tests, and 49 did one or both. With this list, nearly every release has something to look at.
+- The package imports the standard library and itself, nothing else, and reads the commits it is given with git only; it never imports or runs their files. It writes nothing, fetches nothing, tags nothing, pushes nothing.
+- No setting. The package is used from a checkout; it is not part of the installed parts yet.
+
+And one thing for new games: what Python leaves beside a tool of the game kit (`__pycache__`, `*.pyc`) is no kit file. `new-game` and `kit upgrade` neither copy nor count it.
+
+Tests: the answer of the dashboard's address from made-up logs, calls and stand-in services, through the router's own app: every field, its size with 40 models and 200 tools, one reading for many who ask, a source that fails or hangs, users on and off. The count of words with streams of every kind the router passes on. The page's own functions in Node: every click on every state of a layout, that nothing hidden is ever without a visible way back, the boxes and lines of the map at six sizes in every style, every style's colours on every ground it has for ordinary and for colour-blind eyes, the open page on a small stand-in for a browser. In a real browser, on a test router with made-up data: every style with every ready layout on desktop, laptop and phone, also with 40 models; every hidden or minimized state brought back by mouse and by keyboard in all six styles; an hour open while the style changed. No model was called and no live router was asked. The release checks on small git repositories and on the releases of this one; the game kit with cache files in it. v0.181.402
+Independent review: the data behind the dashboard, its page and its styles were each read by two independent reviewers, the release checks by two and then a third, who also read the kit fix. All of them asked for changes first; the answers were read again until each said ready. Not read again after that: the map's smallest width, two pixels of space in front of the services' marks, the renaming of files and versions when the parts were joined, the last wording of the release checks' document, and the three lines that put the dashboard's addresses on the list of what the chat may not change. v0.181.402
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 14162 passed, 339 skipped, in 63 min 40 s. On Windows the 430 test files that name a changed file or use a helper that does: 9383 passed, 10 skipped. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.402
+
+## v0.181.400 - Checks first: a building session is held to the agreed checks (switched off)
+
+Part 3 of docs/plans/CHECKS_FIRST_PLAN.md, the lock. It acts only for a sprint whose checks were agreed, so only where `checks_first` is `trial` or `on`; that setting stays off by default. The measurement of part 1 has still not been run.
+
+- **The session's rules.** After the checks are agreed, the building session's edit tools are denied the agreed check files (not the test index, where the build adds its own rows). A shell command is not stopped by a rule, so:
+- **When a session's work is verified** the coordinator compares each agreed file at the session's commit with the agreed text (`coordinator.checks_lock`). Adding checks is allowed. A changed, moved or removed line of an agreed check, or a removed file, sends the sprint back with the way to put the agreed text back. Of the test index the sprint's own row is held: it may expect more passes, never fewer.
+- **The second look**, where it is on, no longer treats an agreed check file as the sprint's own for what is changed in it after it was agreed.
+- **A check that is wrong** is not worked around: the session ends its turn with a `CHECK_CHANGE_REQUEST` block. One model call decides, by a persona that wrote nothing for the sprint and is not the Lead's. Yes: the session ends, a checks session changes that one file, the record takes the file again, and a new session builds on. No: the reason goes back and the same session builds on. A request is put to somebody only while the agreed files are exactly as agreed and committed. Two requests a sprint; the third is a decision for you, answered on the control center's page, and the sprint waits for it; after that one, further requests are refused. Each request that is put to somebody, and its answer, is an event and is on the sprint's page.
+- **What it does not do** is in docs/COORDINATOR.md: it compares lines and takes the changed file as it is after a yes; it does not judge what a change means.
+- **A checks session that is lost or meets a busy model** before the checks were read is started once more, then the sprint builds without the step. A note you queued for the sprint reaches the building session as well as the checks session.
+- No new setting.
+
+Tests: the lock through the coordinator's own functions on small git repositories: which files it holds, what a change of one leads to, the owner's answer, a start that is resumed, the files put back; the check step before a build; the page's route and its texts. Everything with the switch on, and that with it off nothing is held. No agent built anything under the lock and no real project was used. v0.181.400
+Independent review: two passes, then three more reads, each of the answers to the one before. After the change was moved onto v0.181.399 one reviewer read it again and then the answers to that read. v0.181.400
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 13885 passed, 337 skipped, in 71 min 43 s. On Windows the 191 test files that name a changed file or use a helper that does: 4643 passed, 5 skipped. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.400
+
+## v0.181.399 - An Owner key: it asks, an admin confirms
+
+- **A new kind of client key, with the scope `owner`.** It opens the Owner tools (`/mcp/owner`) and, with `inference`, the model. It signs in nowhere, reaches no admin address, and has at most `inference` and `media` beside it: the router makes no other mix, and the door and both sign-ins refuse one. Make one under Access, Clients & Keys, Add a client, for: owner.
+- **The Owner tools take an Owner key only.** An admin key is refused there with a sentence that says how to make the right one.
+- **Reads, drafts and previews run at once; every change waits for a card on the Automation page.** The card shows the whole call, all changed settings and all steps of a plan. It runs with the rights of the admin who confirms it, and a deploy runs only the draft its card was made for. The chat's own cards keep that rule for a deploy too; they shorten a long list of changes and say how many more there are. The list of kinds that could run at once (`owner_tools.direct_classes`) is gone, and a value left in `config.yaml` has no effect.
+- The Owner drawer names the keys that open the door. A user who is not an admin cannot be given an Owner key.
+- **On the update:** an agent set up with an admin key needs an Owner key in `FOUNDRY_OWNER_KEY`. The entries the Foundry Client wrote stay as they are. A deploy card that waits during the update has to be asked for again.
+- **On the way back to an older release:** take the Owner key out first (Access, Clients & Keys). A release before this one does not start with a key that has the scope `owner`.
+
+Tests: the Owner key at the Owner door, at both sign-ins, at admin addresses with protection off and on, with users off and on, at the ordinary tool server and at the model; keys with another scope refused at the door and when they are made; every tool of the catalog that is no read, draft or preview waits for a card, and a confirmed one runs with the scopes of the admin who confirmed it; a list of kinds left in the config has no effect. A deploy card runs the draft it was made for and no other, also behind a roll back of the same card and with the draft changed meanwhile. The cards hold the whole call, every changed setting, the steps of a plan and the tracks that start; the page's own functions were run in Node. No model was asked, Kilo and OpenCode were not run, and nothing was seen in a browser. v0.181.399
+Independent review: two passes (can the key do more than ask; does it do what it says), two more reads of the answers to their points, and a read of the last corrections by a third reviewer, who read the answers too. Only tests changed after that: their made-up release numbers. v0.181.399
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 13842 passed, 337 skipped, in 80 min 2 s. On Windows the 329 test files that name a changed file or use a helper that does: 7495 passed, 8 skipped. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.399
+
+## v0.181.398 - Components, checks and tools get the keys they name
+
+- **The Foundry Client starts a component with the keys it declares** (its `secrets`, now a field on the Settings page). Of the keys set as variables of the user, Kilo and OpenCode get their own, those their config files name as `{env:NAME}`, and `FOUNDRY_KEY` for the media adapter; the coordinator and the upgrade supervisor get those the project profiles name and the usual four (docs/CLIENT_MANAGER.md). The component's log names the keys that were not passed on, never a value, and the Doctor lists those no component gets.
+- **The coordinator keeps its own keys in memory.** The checks, hooks, gate scripts and commands it starts get an environment without them, while it runs and for a single `tick`. The training import gets them.
+- **The lane agent of a slot and the Studio relay** start git, Lune, the tools and the Studio servers without keys.
+- **The Owner tools are denied to the sessions a coordinator runs.** The Owner agent works in the Kilo panel of the editor, and in Kilo and OpenCode started from a terminal. No component gets its key, and the settings refuse it as one.
+- **On the update:** a key kept only as a variable of the user, under a name that no config file and no profile holds, no longer reaches a component. The Doctor row "Keys of the user" shows the names that no enabled component gets; add such a name to the component's keys and store the value on the Secrets tab. A command of the project that needs a key loads it from its own file or store.
+- The page says how to give the coordinator its key without a variable for every program.
+
+Tests: which variable names hold a key; what each component, a check of a project, the training import, the lane agent and a Studio server started by the relay find in their environment, with made-up values, through the client's and the coordinator's own functions; config files of Kilo and OpenCode in each place that counts; a profile's own names; the log and the Doctor name keys and show no value; the settings page has the field for every component. No component was started for real and no key of a real installation was read. v0.181.398
+Independent review: two passes (does it do what it says; who still needs a key and loses it), and two more reads of the answers to their points. One check of the settings (a value that is no list) and two tests changed after the last read. v0.181.398
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 13814 passed, 337 skipped, in 73 min 26 s. On Windows the 410 test files that name a changed file or use a helper that does: 9405 passed, 98 skipped, and one failure in an older test that built its manager without settings; the test was corrected and its file passed. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.398
+
+## v0.181.397 - The router's dataset no longer fills its disk: one version a day, only with room for it, and the archive has its turn
+
+- **Records other machines send are taken in when they arrive, and no dataset version is written for them.** A full version is written at most every `prep_hours`, counted from the last build. A run that only takes records in and fails, or is interrupted, does not count as a build.
+- **No version is written without room for it**: the size of the newest one, a tenth more, and 2 GB. The worker looks again before it writes and while it writes, and stops when less than 1 GB is left. "Prepare now" says so too. The page shows that a build is held and why, and one alert is raised; records are still taken in while 1 GB is free.
+- **The archive copy goes first.** When it is due, the hourly pass lets that one copy run before the dataset worker ("Prepare now" does not wait); when it is due at every pass the two take turns. On a low disk (the warning of the Storage card) with more versions than `prep_keep_versions` it runs an hour after the last one, six after one that failed, and a build waits for it (not when `archive_hours` is 0). Older versions that are verified on the archive leave at the start of a copy too.
+- **What an unfinished build leaves is removed**: by the build itself when it fails, and for a killed one at the next hourly pass, when no build runs and nothing has been written there for an hour. Finished versions leave the router as before: only the older ones, and only once every file of them is verified on the archive.
+- A build that was killed while it wrote is tried once more after half an hour and then at the usual time; when that fails too, an alert says so.
+
+Tests: the hourly pass with records of another machine that wait, over days: they are taken in and a version is written every prep_hours only. A build that does not fit is held and says so, on the page and in one alert; a disk that fills up while a version is written ends it and leaves no folder. Unfinished folders go, a finished version, another file and a folder still written to stay. An older version leaves after its files are verified on the archive, before the copy and after it. The archive and the worker take turns. The router's own functions run on small stores with a made-up free space; nothing was tried on a full disk or on a live router. v0.181.397
+Independent review: two passes (the schedule and the turns; what is removed, the disk and the page), and two more reads of the answers to their points. Two tests changed after the last read. v0.181.397
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 13774 passed, 335 skipped, in 71 min 31 s. On Windows the 158 test files that name a changed file or use a helper that does: 4360 passed, 5 skipped. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.397
+
+## v0.181.396 - A chain's order counts a suite's later passes, and the reviewer sees the operator instructions a sprint was given
+
+- **A suite of a chain is in order when any of its passes that count ran at or after one of its prerequisite's.** Before, only the pass that decided the suite was compared. A suite that passed again after a newer run of its prerequisite is in order; one that has no pass after any of its prerequisite's is refused as before.
+- **The review packet has a section with the operator instructions that were delivered for the sprint**, read from the coordinator's own store: the text, who it was sent under, when, and the session that got it, the newest first. Known secrets, token shapes and e-mail addresses are taken out; the rest goes to the reviewer's model provider with the packet. The section does not widen the task, skip a check or settle the verdict, and it says that.
+- **The reviewer is told in the system message which instructions are real**, by the ids the coordinator gave them. Any other text in the packet that looks like such a section is data to it.
+- **Left out:** instructions that are queued, withdrawn or refused, those of other sprints, and the notes the coordinator writes when a sprint is unblocked or allowed to go on; for a blind second look also what was sent after the review it checks. A long text is cut and older ones are omitted for space, and the section says so. When a packet does not fit, the section gives way before the review is split or the sprint is blocked.
+- Two older tests ask a stand-in for a tool server's list of tools, with an address kept for examples.
+
+Tests: a suite whose prerequisite passed again later is refused, and in order once it has passed again itself, also when an older pass of it is the stronger one. The section with operator instructions: who, when, which session, newest first, cut and left out with a line that says so; not for queued, withdrawn or refused ones, nor another sprint's, nor after the review for a blind second look; a known secret taken out with the Lead off, and no text at all when that cannot be done; a heading copied into the plan or the diff is not among the ids of the system message; a packet that is too long loses the section before it is split. The stand-ins are asked in the two older tests. v0.181.396
+Independent review: two passes over the ported changes and the code around them, and a read of the fixes that answered them. The points of that last read are fixed and were not read again, nor were the changed stand-ins of the older tests. v0.181.396
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 13744 passed, 335 skipped, and two failures of tests that still named an address the release's stand-ins no longer use; both are corrected, and these two files, the others that share the stand-ins and the tests of v0.181.395's last change passed after that, 198 passed. The whole suite was not run again on Linux. The whole suite on Windows, in five parts: 14183 passed, 115 skipped, and one failure in a file and in code that this release does not change (test_supervisor.py::test_cli_once: the process number of the old coordinator was in use at the check; most likely Windows had given it to another process, which was not proven); that file then passed three times in a row, 48 passed each time. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.396
+
+## v0.181.395 - A setting for how a sprint that waits for its Studio run counts against max_agents, off by default
+
+- **The default goes back to the counting of v0.181.388.** A sprint that waits for the Studio run it asked for is counted against `max_agents` like any other. v0.181.389 to v0.181.394 did not count it, for every project and with no setting; whoever runs one of them gets the old counting with this release.
+- **New project setting `max_agents_skip_gate_waits` (off).** On, such a sprint is not counted while it waits, as in v0.181.389 to v0.181.394: another sprint may start meanwhile, and when the run is back more sprints than `max_agents` can be at work for a while. Each sprint is counted by the setting of its own project. The status, the agents figure on the page and in the chat, the slot auto-fill and the main checkout's own start all follow it.
+- **It can be changed while sprints are at work.** No session at work is stopped. No sprint's session takes a new seat, neither a new sprint's nor the next one of a sprint already begun, until the count is under `max_agents`.
+- **One difference to v0.181.388 stays in both positions:** when `max_agents` is lowered to the number at work or below it, by hand or by the budget mode "save all", a sprint waits even if a lower seat is free, the main checkout's included. v0.181.388 could start it.
+- The limits on Claude sessions, on the GPU and of the router's agent assignments are the same in both positions.
+
+Tests: with the setting off a sprint that waits in its gate is counted, by the track manager, the engine's own seat taking, the slot auto-fill and the status alike, and keeps its seat; the tests of v0.181.389 with it on. Switched on while a sprint waits, the next one starts; switched off over the cap, nobody loses a seat, a session at work is not asked again, and nobody new starts until the count is under it, whatever seat is free. A cap lowered below the number at work holds the main checkout too. A track's own sprint is judged by the main project's setting, a lock of a project that is not here and a setting that cannot be read count as off. The setting on the page's own save route and its check, with a wrong value. Nothing was seen in a browser. v0.181.395
+Independent review: two passes over code, tests and wording. The second found it ready but for small points in the wording and one more test, which are made and were not read again. v0.181.395
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 13724 passed, 335 skipped. After that run the setting's help text, the documents and one test file changed; that file and the settings tests ran again on both systems, 57 passed on Windows and 59 on Linux. On Windows, in two parts, the 125 test files that name a changed file or use a helper that does: 3661 passed, 8 skipped. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.395
+
+## v0.181.394 - Tests only: no test starts ssh towards another machine
+
+- **`ssh`, `scp` and `sftp` towards a host other than the test machine are not started by the test process.** What the suite's own Python starts through `subprocess` goes past a guard; such a start raises, and the test fails at its end even when the product swallowed that. A program a test wrote itself is a stand-in and is started. What a started script starts in its turn is not read.
+- **git started by the suite's own Python gets an ssh that refuses**, also when the product hands git an ssh command of its own, unless the test has set a stand-in for it (`GIT_SSH_COMMAND`, `core.sshCommand` or `GIT_SSH`).
+- **Two older tests could start ssh from the machine they run on.** They have stand-ins now, and an address kept for examples. A refusal names the test and the lines the start came from.
+- A variable of the starting shell that would win over a guard is shown to be gone for the run, and the gate runner's own doctor is run with connecting forbidden.
+- No product code changes; the version is the only change outside `tests/` and `docs/`.
+
+Tests: the refusal of ssh, scp and sftp with a harmless program of that name in their place, the note it leaves and the failure at the test's end; the reading of some thirty command lines, with jump hosts, options that change the host and hosts of this machine; what counts as a test's own program. For git, first the guard's answer for the very command and only then the real git: with no ssh set, one of the product's, one of the repository's, and a stand-in given in each of the ways a test can. The variable of the starting shell and the guard itself as a module fixture finds them. The gate runner's real doctor with connecting forbidden. No other machine was reached. v0.181.394
+Independent review: two passes (does the guard hold and what does it break; the tests and the wording) and a re-read of the reworked guard. Both asked for more: the suite's own ssh stand-ins kept, one option list per program, no trust in a bare name on Windows, tests that could reach nothing real when the guard has a hole, and wording. The re-read of the rework found it ready and named small points, which are made. Those, the stand-ins the gate asked for and the lines named in a refusal were not reviewed again. v0.181.394
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 13,716 passed, 335 skipped, 1 failed, in 57 min 31 s. The one was refused by the new guard: a test whose way to a slot's host lacked a stand-in. It got one; that file, the other changed test files and the guards' own then passed on Linux (132 passed). On Windows the 43 test files that name a changed file or use a helper that does: 1844 passed, 7 skipped. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.394
+
+## v0.181.393 - A Studio check file rides in the call that runs it, and a conflict review that approves is an approval
+
+- **A bridge suite's check file is sent inside the call that runs it.** The gate runner reads the file from the commit under test and puts its text into the Studio call; Studio no longer fetches it from the runner over HTTP, a request Studio 0.751 refused for every bridge suite. A check file that is not UTF-8 text is not run and is recorded `UNKNOWN` with that reason.
+- **A merge-conflict review that says APPROVED and lists evidence it was not shown, such as a test run, counts as approved** when it has no blocker or major finding and asks for no repair. That review is given a diff and nothing else; the merge gate runs after it. With `merge_test_first` off, the default, the merge lands on main before the merge gate runs, as after any approved resolution: a gate that fails then leaves the merge on main. What the reviewer was not shown is kept on the review's record and is not sent to the Lead as something to repair. A blocker or major finding refuses the resolution as before, and so does such an approval that also asks for a repair. A sprint's own review is judged as before.
+
+Tests: a bridge suite through the gate runner's own run_bridge, in the server VM and the Edit VM: the committed text arrives whole, with a first empty line, a long-bracket end and words that look like the template's blanks, and not the working tree's; no server of the runner's is started; a file that is no UTF-8 text and a client-VM suite are not run, with the reason; a file name that holds a blank stays a name. The same through the whole gate with stand-in Studio servers. The conflict review through the engine's real track merge: an approval with only info or minor findings that lists a missing test run merges without a second round and keeps that list on the review's record; an approval that also asks for a repair, the reviewer's own no and a blocked answer are refused, and the Lead is sent the findings without the list. No Studio was used: how Studio 0.751 treats the request, a byte order mark or a very long call was not tried. v0.181.393
+Independent review: two passes (correctness and safety; tests, documents and wording) and a re-read of their fixes. Neither found a fault in the two fixes themselves. They asked for more: only the one reason for a refusal is lifted, what the reviewer was not shown stays off the Lead's list of repairs, the template is filled around the check file's text, a file that is no UTF-8 text is refused, tests through the gate runner and for each refusal, and corrections to wording. The re-read asked for the file name to be filled in alone. All of it is in this release. The re-read's fixes, and one sentence of these notes added after the gate, were not reviewed again. v0.181.393
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers) but for one test, left out until the next tests-only release (tests/test_slot_access_v375.py::test_a_gate_says_why_the_host_refuses): 13,668 passed, 335 skipped, no failure, in 78 min 21 s. On Windows, in three parts, the 75 test files that name a changed file or use a helper that does: 2652 passed, 6 skipped. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.393
+
+## v0.181.392 - Tests only: guards for seven more places of the machine the suite runs on
+
+- **The Foundry Client's secret store.** In a test there is no keyring of the operating system, the store is the file, and the client's config folder is an empty one unless the test names its own. A test of the keyring brings a stand-in.
+- **The user's own ssh keys.** The ssh options for a slot leave out every key under the real `~/.ssh`; a test that makes a home of its own keeps its keys.
+- **The coordinator's Studio MCP servers** (`FOUNDRY_MCP_OFFICIAL`, `FOUNDRY_MCP_COMMUNITY`) are a program that ends at once, not Studio's own launcher or a download.
+- **Folders of the test's own** for the game's `studio.lock` (`AU_LOCK_DIR`, `GAME_LOCK_DIR`), the Blender drop-ins and their locks (`FOUNDRY_BLENDER_DIR`) and the router's data (`FOUNDRY_DATA_DIR`).
+- **The endpoints a project lists** (`[automation] preflight_endpoints`), the router's health address and a Roblox project's own question whether Rojo answers (the adapter's check, the gate runner's `rojo_answers` and its doctor) are asked only on the test machine itself and off Foundry's usual ports, where a test's own stand-in listens; any other counts as not reachable. The Rojo questions are also asked when a test has put its own stand-in in place of `urlopen`.
+- All of them hold from the first fixture of a run on (one set for the run), and each test gets its own. Each guard has a test in `tests/test_suite_guards_v392.py` that fails when the guard is taken away, without reaching the real thing.
+- **Two more test files use the game's checkout only when it is named** (`AU_REPO`, `AU_INDEX_REPO`): one ran git in it while tests were collected, the other read its plans. That makes four such files, with the two of v0.181.390.
+- The guards of v0.181.390 that need the client's own modules do nothing where the client extra is not installed, so a router-only test run works again. The check for a patcher's undo also reads a file that starts with a byte order mark, and a file that does not parse fails it.
+- No product code changes; the version is the only change outside `tests/` and `docs/`.
+
+Tests: for each of the seven guards a test that fails when the guard is taken away, on both systems, and reaches nothing real when it does: stand-ins for a keyring that is there, a file check that finds every key, the exact command of the program that ends at once, the folders' variables before anything is made, endpoints asked with connecting forbidden, and Rojo's three questions with connecting forbidden and with a stand-in of the test's own. A module fixture finds the run-wide set, and a test of the variables of the starting shell that would win. The check for a patcher's undo on a file with a byte order mark and on one that does not parse; the port guard through a fresh set-up of a workstation, with its keys in a folder of its own. The four test files of the game's checkout did not run: no test machine names one. v0.181.392
+Independent review: two passes (do the guards hold; the tests and the wording) and a re-read of their fixes. The first asked for the adapter's Rojo check, more usual ports, every form of the user's config folder and a reserved port in one test. The second asked for tests that fail without their guard on both systems and reach nothing real when they do, and for wording. The re-read asked for the doctor's Rojo question and for the port test to keep its keys in a folder of its own. All of it is in this release, with the points of the review made of v0.181.390 before its push. The re-read's fixes were not reviewed again. v0.181.392
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 13,662 passed, 335 skipped, no failure, in 55 min 53 s. On Windows the whole suite as well, in five parts with two workers: 14099 passed, 115 skipped, with the time stamp of the user's git credentials file the same before and after each part. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.392
+
+## v0.181.391 - Updating a workstation that is at work: the Lead's retry and the end of a crash guard's hold after a new release have a switch and wait while the project is paused; the client says when the coordinator runs another release than its checkout
+
+- **New project setting `retry_after_upgrade` (on, as it was).** When a new release starts running, a blocked sprint whose open Lead case is of the class coordinator has that case cancelled and is tried once on the new code, and a sprint the crash guard held under the old release goes on. With the setting off neither is done: the case takes its usual route, and the held sprint waits until you resume it. The sprint and the board say so, and one notice is raised. The setting can be set once this release runs; for the update to this release itself, pause the project.
+- **Neither is done while the project is paused; both are when it goes on.** The Lead's retry is asked before the case's time limits, so a pause or a stop that outlasted them does not turn the retry into an escalation; a case past its time is retried also with a Lead call still in flight, which is ended. When the pause cannot be read, neither is done at that pass.
+- **The Foundry Client says when the coordinator it took up runs another release than the checkout it starts from holds**, on the coordinator's card, with a button that restarts it (at a safe point when the coordinator's safe restart is on). The checkout's code runs only after that restart. Nothing is shown while a restart is pending or the client updates itself.
+
+Tests: the Lead's retry through the engine's own tick with a real Lead and its tables: retried once on a new release; left on its usual route with the setting off; not asked in a paused project and retried when it goes on, though the case's time had passed, also with a Lead call in flight, which is ended; a case past its time with no new release goes to the owner as before. The crash guard's hold through the self-repair pass: it ends with the next release, stays in a paused project and with the setting off, says why on the sprint and on the board, tells the owner once, loses its mark when the reason is gone, and a sprint resumed meanwhile gets no hold back. The setting on the page's own save route and its check, with a wrong value and with a name it does not know. The client: the heartbeat's release against the tree a coordinator would start from, for an installed client with and without its venv and for a source install with and without the packages in the deploy checkout; each reason for which it says nothing; the status row of a real manager, a pending restart, the client's own update, the files read at most every five seconds, the button's two labels. Nothing was seen in a browser; no real coordinator, client or checkout was used. v0.181.391
+Independent review: two passes (correctness and safety; tests, settings and wording) and a re-read of their fixes. The two passes asked for more: the Lead's retry before the case's time limits, a kept hold that says why and tells the owner, a pause that cannot be read counting as one, the tree a coordinator really starts from, the files read outside the manager's lock, tests through the entry points, and corrections to wording. The re-read asked for more again: a case past its time retried with a call in flight too, the deploy checkout for a source install that starts there, and the kept mark going with its reason. All of it is in this release. The re-read's fixes were not reviewed again. v0.181.391
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 13,640 passed, 335 skipped, no failure, in 57 min 22 s. On Windows, in two parts, the 160 test files that name a changed file or use a helper that does: 4486 passed, 8 skipped. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.391
+
+## v0.181.390 - Tests only: no test takes the suite's guards away or looks at the coordinator on the test machine
+
+- **No test calls `monkeypatch.undo()`.** The suite's guards (no live Foundry Client, no live services, no real client.toml, no real Kilo or OpenCode config, no slot clean-up) are autouse fixtures that patch through the test's own `monkeypatch`, so that call takes them away for the rest of the test. The tests that used it keep their own patches in `with monkeypatch.context()`, and `tests/test_suite_guards_v390.py` fails when a test file uses `.undo` at all.
+- **A new guard: no test looks in the coordinator's state folder of the machine it runs on.** `FOUNDRY_COORD_STATE` names an empty folder for every test that does not set it itself, so the command line, the slot keys and the Blender runs never read or write `~/.foundry-coordinator` in a test.
+- **More guards:** a test that enrols a workstation with the user's own home folder, or with none, has the repo key and the pinned host key written into an empty folder; a fresh set-up finds every usual port free without asking the machine; and one fixture ends only the stand-in process it started. Six guards hold from the first fixture of a run on, since two module fixtures tick a coordinator before the per-test guards exist: the coordinator's state folder, the client's config folder, the client's OpenCode port, the global Kilo paths, the slot clean-up and the weekly copy. The two test files that used the game's own checkout by its usual path now run only when `AU_REPO` names a checkout.
+- Example names in tests and in the documents.
+- No product code changes; the version is the only change outside `tests/` and `docs/`.
+
+Tests: every file under tests/ is read as a syntax tree for a call or a use of a patcher's undo, and that check is tried on files that have one. The command line with no state folder ends in the guard's empty one. The two functions that write a repo key and a pinned host key get an empty folder in place of the user's own home in eight spellings of it (eleven on Windows), and a test's own home as it is; stand-ins take what they would be given, so nothing is written. A fresh set-up is told that every usual port is free without a connection being made. A module fixture finds the six run-wide values. The Setup wizard's tests ran on Windows with the time stamp of the user's git credentials file the same before and after. The two test files of the game's checkout did not run: no test machine names one with AU_REPO. v0.181.390
+Independent review: two passes (the guards and their tests; a search for what a test can still reach on the machine it runs on) and a re-read of their fixes. The first asked for a patcher made by hand to be covered too, and for wording. The second asked for four more guards (the user's home folder for a workstation's repo key, the machine's ports, the fixtures that run before a test's own, the game's checkout) and for one fixture to end only its own process. The re-read asked for the guard on both functions that write, a test of it that writes nothing, and tests that the port guard and the run-wide guard act. All of it is in this release. The re-read's fixes were not reviewed again. v0.181.390
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,607 passed, 335 skipped, no failure, in 37 min 49 s. On Windows first the guards' own test file with the Setup wizard's (34 passed, 0 skipped), then, in two parts, the 70 test files that name a changed file or use a helper that does: 2507 passed, 23 skipped. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.390
+
+## v0.181.389 - Fewer false alarms and idle seats for a running project; each Claude model gets the thinking it takes
+
+- **A sprint that waits for its own Studio run is not counted against `max_agents`.** It keeps its writer slot, and another sprint may start meanwhile. When the run is back its session goes on at once, so for a while more sessions than `max_agents` can be at work, by at most the number of runs that came back; no new sprint starts until the count is under `max_agents` again, on whatever seat (with `max_agents` 1 the main checkout's next sprint also waits for a track that started during a gate). The caps on Claude sessions and on the GPU hold as before.
+- **The lower-model alert knows a route by its model.** The persona's first model served under another backend's name is the first route; a lower model under another backend's name is told with its own place on the list.
+- **The slot clean-up leaves every evidence file on the slot** unless the new project setting `slot_cleanup_evidence` is on (off by default). A checkout that an earlier clean-up thinned is made whole again at the next gate or clean-up; when it cannot be (a full disk), the clean-up still does its other steps and the status board says that the files are not back. With the setting on it works as the clean-up did since v0.181.378.
+- **A paused project** gets no rerun after an upgrade until it goes on (the reruns come then), and none of its slots is cleaned by itself.
+- **A Studio run that ends while its project is paused is read.** Its lines are committed and its slot is given back as after any run; nothing is started and no session is prompted. The session gets the result when the project goes on (event `studio_calls_result_waits`); a result that cannot be sent is tried again at every look and dropped with a warning after a week. A run that ends in an error of the tooling during a pause stops its sprint as it does at any time; no result waits then.
+- **Each Claude model is sent the thinking block it takes**, on the Meridian path and with an API key: adaptive thinking for every current model, a token budget only for the models up to 4.5. The effort level goes to every model that takes one (of the budget models that is Opus 4.5 alone).
+- **A model that did not answer, or refused the request, is a line in the event log** (source `routing`) when the next model is asked instead, where the request is dispatched directly.
+- **A subscription backend with no usage source of its own is judged by the reading of the Meridian or CLIProxyAPI backend at the same address** (a Meridian reading for Claude models only). With none there it says so, and the Backends page says what such a backend gets.
+- **After the usage endpoint answers "too many requests"** the router leaves it alone for 2 minutes, then 5, then 10, until a reading comes back, or you press "Refresh token" on the Meridian panel or sign in again there; the router's own refreshes do not shorten that wait.
+- **For a persona with a model list that the router model is not on:** an answer asked for with the last result forwards the last result, also a tool's; a question of the router model's own gives what the persona's model said, and the router model is not offered the question tool; a handover to the next own model counts as a call in flight.
+
+Tests: the agent cap through the track manager and the engine's own seat taking: a sprint that waits in its gate is not counted, the cap holds by count after seats past it were taken, and only a working sprint's own run counts. The lower-model alert with the first model under another backend name, a lower one under another name, and a model no route names. The slot clean-up on a made-up slot with real git: every evidence file stays by default, a thinned checkout is whole again after the next clean-up and before a gate, a checkout that cannot get its files back does not end the clean-up and the board says so; the setting on the page's own save route. A paused project: no rerun after an upgrade until it goes on, no clean-up by itself, and a Studio run that ends during the pause is read, its slot given back, its result kept and sent once after the pause, kept when the send fails, counted as made when it was journaled, dropped after a week, gone with a cancelled sprint. The thinking block and the effort level per model on the Meridian path and with an API key, against the request each stand-in server received. The event for a model that did not answer or refused, with and without streaming. The usage reader's waits after a 429 with a clock of its own. A subscription backend judged by the reading at its address, and a Claude reading that judges no other model. The router model's path for a persona with a model list. No real slot, Studio, router, Meridian or Anthropic endpoint was used: the thinking and effort rules are from Anthropic's pages as read on 2026-12-23 and were not sent to a real model; nothing was seen in a browser. v0.181.389
+Independent review: two passes (correctness and safety; tests, settings and wording) and a re-read of their fixes. The two passes asked for more: the agent cap holds by count on whatever seat, a waiting result goes with a cancelled sprint, the thinking tests follow the rule per model, and corrections to tests and wording; all of it is in this release. The re-read asked for one more thing (a result whose send was already journaled counts as sent); it is in this release. That one, with the single warning and the one-week limit beside it, and the test-only change after the gate were not reviewed again. v0.181.389
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,588 passed, 335 skipped, 1 failed, in 35 min 22 s. The one, here and on Windows, was an older test of the engine that stood in for another check than the one the engine asks before it gives a slot back (a Studio run still going); the test was corrected, nothing else changed after the runs, and its file passed on both systems (91 passed). On Windows, in two parts, 387 of the 388 test files that name a changed file or use a helper that does: 8858 passed, 87 skipped (run with the coordinator's state folder pointed at an empty one, since a coordinator runs on the test machine). The one left out on Windows is tests/client/test_setup_wizard.py, which is kept off the test machine until the guard release; it ran on Linux. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.389
+
+## v0.181.388 - A running project is held back less: restarts, track starts, context limits, slot tools
+
+- **A restart does not wait for a Lead call that cannot run.** The Foundry Client's safe point counts a Lead or repair call as in flight only while its case is open and its session, when it names one, is not recorded as over. A case that is cancelled, resolved or superseded settles its own calls.
+- **`tracks start` gives a track's first checkout an hour**, and a folder left by a start that was cut short is taken when its checkout is whole (on the track's branch, no index lock, no tracked file missing). A folder with nothing but missing files is finished first; anything else is refused with what to do.
+- **A session's context limit follows the router.** Before a sprint's or a Lead's session starts, the persona's `limit` in the project's Kilo or OpenCode config is set to the window and output cap the router serves, when the two differ, and the client reads the file again once the folder is free. A track's file and the main checkout's are both set. This holds for a strict persona and for one with a context window set. Events `context_limit_updated` and `context_limit_reloaded`.
+- **A slot installs the tools the game's `rokit.toml` pins whenever that list moved**, on both the Linux and the Windows slot. A newer version from a source the slot has used installs by itself. A tool from a new source stops the checkout before anything changes, the gate names the source, and it installs once you add the source to the new project setting `slot_tool_sources` (empty by default). A commit that changes a tool list is also refused, until the commit is put right, when it makes `rokit.toml` anything but comments, `[tools]` and lines `name = "owner/repo@version"`, or when the game holds `aftman.toml` or `foreman.toml`; no setting lifts that. A tool list under a file name that is not in small letters (`Rokit.toml`) is refused at every move.
+- **A Studio slot is given back as soon as a session's run is over**, not at the session's end (event `slot_released_after_run`). A run that took frames keeps the slot, and so does a second run of red rows. The session is told that the slot may be at another lane's commit; its next run takes a slot again.
+- **A review's packet is sized by the router's figure for the reviewer persona** when the router gives one, else by the coding client's own config; the figure is read at most every ten minutes.
+- The tools rule is in the slots' own checkout script: a slot has it once it is upgraded to this release (a Linux slot's image, a Windows slot's `install\slot.ps1`). Until then a slot behaves as before, Fleet and the status board say that it is behind, and an "Assign to" that changes the user of a Windows slot waits for its upgrade.
+
+Tests: the client's safe point against a database with the coordinator's own table shapes (a call whose case is closed, whose session is over, that names no session yet, whose session has no record, and what cannot be read still counts), and against the Lead's real tables after a cancel, a resolve and a superseded case. A track's first checkout through the manager with real git: the hour, a checkout that outlived the limit, one cut short, a whole folder, a folder of missing files alone, missing and changed files, a staged file gone from the folder, an index lock, another branch. The context limit: the router's answer over HTTP, the adapter, the file with its comments, a figure that goes down, no answer, a persona the file does not name, the reload that waits for a busy folder and for a helper or a Lead, a row that can no longer be a session, a reload the client did not take, a track's and the main file, a lane on another machine, a sprint's own start and a Lead's. Both slot checkout scripts through bash with stand-ins for rokit, wally, Studio and Rojo: a newer version from a used source, a new source that waits and is then allowed, entries and files that cannot be read, another tool list, a name in another case, a list that did not move, a failed install, a slot from before this release. The setting on the page's own save route, the gate's command and the reseed's. No real slot, Studio, router or coding client was used; rokit itself was a stand-in, and which other tool lists rokit reads (aftman.toml, foreman.toml) was not checked against rokit itself; nothing was seen in a browser. v0.181.388
+Independent review: two passes (correctness and safety; tests, settings and wording), a re-read of their fixes, and a last re-read. The first two asked for more: a Lead session with no record counts as at work, no config reload under a working helper or Lead, a strict reading of the whole tool list, and corrections to tests and wording; all of it is in this release. The re-read asked for two more things (a finished subagent's row does not hold the reload, a tool list under a file name in another case is refused), and the last re-read for one (a helper unit still at work counts); they are in this release. That last one, and the test-only change to six files after it, were not reviewed again. v0.181.388
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,552 passed, 335 skipped, no failure, in 34 min 12 s. After that run six test files changed and nothing else (two tests of the slot release and tests in five older files keep the suite's guards now); those six files run again on Linux: 412 passed, 4 skipped. On Windows, in two parts, the 250 test files that name a changed file or use a helper that does: 6214 passed, 12 skipped. Three of them failed in the first run and passed in a second: older tests that call the command line with no state folder, so they read the coordinator that runs on the test machine and were refused by the version guard; run again with the state folder pointed at an empty one, their two files passed (65 passed). They passed on Linux. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.388
+
+## v0.181.387 - A persona with a model list never leaves it, and a picture stays on its own models when they can see
+
+- **A persona with a fixed model list never answers from a model outside it.** A list is "Only these models", or, without one, a route set by pinned models. This holds on every path: main-model mode, the router model's path, the direct path, their failovers and the route for pictures. When none of the persona's own models can answer, the request fails with one message that names the persona and says why (none reachable, none can take pictures, none allowed right now), and the event log records it.
+- **What changes for a persona you have:** one whose listed models all sit on one provider now fails while that provider is down, where it was answered by another model before. Of the personas Foundry makes itself this touches Foundry-Local (no answer from an online model while the local backend is down), Foundry-Max (stays on its route) and Foundry-Owner (Claude Sonnet, then GPT, and no local model behind them unless you add one to its route). The strict Kilo personas were held to their lists already. A persona without a list is routed as before. The whole of it, and what can still take a request elsewhere because you switch it on for a persona ("Divert when busy" to a free lane, a review model, an agent backend), is in docs/COMPATIBILITY.md, "A persona's fixed model list".
+- **"Escalate when local busy" is held to the list too:** for a persona with a pinned route and no allow-list it no longer reaches a paid model that is not pinned.
+- **On the router model's path** the router model is offered only the persona's own models, a call of another one is refused, and its own words (an answer or a question of its own) are never sent for a persona with a list: what one of the persona's models said is sent, else what a tool returned, or the failure.
+- **A route of pinned models with no allow-list is tried in the order you pinned them** (a local pin first, as always), and a persona tells a chat program only what its own models can do (pictures, thinking).
+- **Foundry-Owner:** the plan's answer for it was "Sonnet, then GPT, then local". Its route as made holds the two paid models, so under this rule nothing answers behind them. Add your local model to its route on the Personas page to have that third step back.
+- **One rule for "this model takes pictures".** A model takes pictures when its own backend reports it or when it carries the `vision` tag. Every place that routes or attaches a picture asks that one rule, so a picture sent to a persona whose own models can see is answered by those models. A persona with a mixed route sends a picture to its models that see. On the direct path a picture none of them can take gets the plain reply it always got, and no model is asked.
+- No setting.
+
+Tests: through the chat routes and the router model's own loop, with stand-in backends. A persona with an allow-list, and one with pinned models alone, is answered only by its own models: when they are down, on the retry after a refusal, on the single pick and its failover list, in the ranking, in what the router model is offered and may call, and for a conversation that sat on another model. When none of its own can answer, the request fails with the one message and a known code, no backend is asked, and the event log has it. A model the guardrail refuses hands over to another of the persona's own. The router model's own words and its own question are not sent for such a persona. A picture sent to a persona whose models see is answered by those models, on a mixed route by the ones that see, and one whose models cannot see asks no model. Escalate when local busy stays on the list. A persona without a list answers as before. Not covered by a test of their own: the handover after a refused pinned route, the divert lane's list of own models, and the context window a pins-only persona reports. No real router or model was used, and nothing was seen in a browser. v0.181.387
+
+Independent review: three passes (the rule on every path; tests, pages and wording; a re-read of their fixes) and a last re-read of the final fixes, which said ready. Four of its smaller points are not in this release and are planned for the next router release: on the router model's path, for a persona whose router model is not on its list, an answer asked for with the last tool result sends what the persona's model said before it, and a question of the router model ends in the failure message also when a model had answered; a handover to the next own model is not counted as a call in flight; two more tests. Its fifth point, one paragraph of docs/COMPATIBILITY.md, is in this release and was not reviewed again. v0.181.387
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,471 passed, 335 skipped and 2 failed, in 32 min 11 s. The two that failed are older tests whose stand-in world gave the facade and the router model's runner two different pools; in a running router they are one pool. The two tests were corrected, and their files run again on Linux: 39 passed. On Windows, in two parts, the 287 test files that name a changed file or use a helper that does: 6025 passed, 6 skipped. After the whole Linux run only docs/COMPATIBILITY.md (one paragraph) and those two test files changed; the Windows run has all of it. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.387
+
+## v0.181.386 - The owner's standing goals, checked on the router's own timer (switched off)
+
+The first part of phase 2 of the Owner seat (docs/plans/OWNER_SEAT_PLAN.md). Nothing changes until you switch it on: `owner_tools.goals`, in the Owner drawer.
+
+- **A standing goal** is your own words plus a "done when" the router can read from its own records: the sprints you name are all complete, every sprint of a project is complete or cancelled, or "closed by me". Your words are a label; no model judges them.
+- **The timed check** is its own step on the router's timer, about once a minute. It looks only when a sprint changed since its last look, reads the control center's sprint table, asks no model and sends nothing. A reached goal is marked, logged, and waits in the Owner's inbox and in the drawer until you close it.
+- **At the Owner door:** `owner_goals` (reads), `owner_goal_add` and `owner_goal_close` (changes of the class "memory", so each waits for your OK unless you ticked that class). They are listed only while goals are on. `owner_brief` carries the goals.
+- **In the drawer:** the switch, the list with where each goal stands, a form to add one, a button to close one.
+- Not in this release: nothing is pushed to a screen or a phone, and "a release was pushed" is not a "done when" yet. Both come with the owner server.
+- After this upgrade, press Write again in the Foundry Client (whether or not you use goals): the Owner agent's list of reading tools has one more name, so the client shows the written entry as differing from this version until you do.
+
+Tests: through the door's own address, the page's own routes and the function the router's timer calls, with sprints sent in as the coordinator sends them: off by default and then nothing is offered, checked or listed; a goal is a change that waits for a card unless its class is ticked; what is refused and why; named sprints complete, a cancelled sprint, a goal that holds already, every sprint of a project finished, a goal closed by hand; the check looks only when a sprint moved, writes none of the control center's tables and goes nowhere on the network; a goal that cannot be read does not stop the others and is read again; a goal closed while the check ran is not called reached; the drawer's switch, list and form. Not seen in a browser, and no real coordinator fed it. v0.181.386
+
+Independent review: two passes (correctness and security; tests, page and wording) and a third that read their fixes. The first two asked for a bounded read of the feed, an honest log line, a close that makes no card for a goal that is not there, and several tests that proved too little; all of it is in this release. The third pass said ready; the two things it still asked for (a goal that could not be read is read again at the next look, one more test) were made and not reviewed again. v0.181.386
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,443 passed, 335 skipped, no failure, in 36 min 39 s. On Windows, in two parts, the 221 test files that name a changed file or use a helper that does: 4884 passed, 6 skipped. Both ran on the final tree, with the fixes of every review. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.386
+
+## v0.181.385 - A change asked through the Owner door is confirmed by a different sign-in than the key that asked
+
+- **A card asked under a key is confirmed by a different sign-in.** A page that is signed in with the very key the Owner agent uses can see that key's cards and decline them. It cannot confirm them: "Run it" cannot be pressed there, and the router refuses the confirm and writes the refusal into the door's audit. Another admin key, or your own user sign-in while users are on, confirms as before. The rule goes by the key's name, and it is about the drawer's yes: the agent's key is still an admin key everywhere else.
+- For you nothing changes if the agent has a key of its own, as docs/OWNER.md asks: you sign in on the router's page as you do today and confirm there. If the agent uses the one key you sign in with, make a second admin key first.
+- The card says why "Run it" cannot be pressed.
+- No setting.
+- A test helper waits as the product does. One test of the upgrade supervisor failed once in the gate of v0.181.384: its helper read the coordinator's heartbeat file at the instant the stand-in coordinator replaced it, which Windows refuses for a moment. The supervisor's own read takes a refused read as "no heartbeat yet" and asks again; the helper now does too. No product change.
+
+Tests: through the drawer's own route: the key that asked is refused with its reason and the refusal is in the audit, the card stays and another admin key confirms it, the asking key declines it; with users on, the key signed in where users sign in is refused too and an admin's own sign-in confirms; the drawer marks the card for that sign-in only. A key with no name does not open the door. The supervisor test file ran with its corrected helper. Not seen in a browser. v0.181.385
+
+Independent review: two passes and a third that read their fixes. The first two asked that the rule cover both ways a key can sign in on the page, and that the documents say exactly what the rule covers; both are in this release, with a test through the real routes. The third pass said ready. What it asked for after that (one sentence of these notes, one more assertion in a test, and that a key with no name does not open the door) was made and not reviewed again. v0.181.385
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,423 passed, 335 skipped, no failure, in 40 min 49 s. On Windows, in two parts, the test files that name a changed file or use a helper that does: 1774 passed, 6 skipped. Both ran on the final tree, with the fixes of every review. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.385
+
+## v0.181.384 - A sprint's checks can be written and read before its build (switched off)
+
+- **Checks first, the step.** This is part 2 of docs/plans/CHECKS_FIRST_PLAN.md. With `[automation] checks_first` on, a code sprint's first session writes the sprint's checks and nothing else: one check for each acceptance line of the plan, and a negative control. Then the build starts as today, told where the checks are.
+- **The coordinator looks first, without a model:** the session committed, changed only check files, every acceptance line is named in what it wrote, a negative control is there, and where the project can run its new checks they fail before anything is built. What is wrong goes back into the same session, at most twice.
+- **One read by someone else.** The reviewer's persona reads the plan beside the checks and says what is missing or backwards. Its remarks go back once. It is never the persona that wrote the checks. No answer in time: the checks stand as they are and the record says so.
+- **The record:** the commit, a hash of each check file and of the acceptance lines, and what the test index expects of the sprint's check. The sprint's page in the control center has a new section, "Checks agreed before the build".
+- **The step is built never to stop a sprint.** When the checks cannot be put right, or the checks session ends in any other way before they are agreed, the sprint builds as today and its record says why.
+- **Who takes part:** sprints of tier A or B with acceptance lines that have not started. Not tier C, not fast-lane sprints, not sprints with a picture approval. A plan line `Checks first: no` takes one sprint out. `trial` takes every second sprint that could take part and records its group.
+- **Four settings,** all on the Automation settings page: `checks_first` (off, trial, on; off), `checks_first_persona` (the reader; empty = the project's reviewer), and for projects that are not Roblox games `checks_first_files` and `checks_first_command`.
+- **What is not there yet, so leave it off.** This version records the checks and tells the building session not to change them; nothing stops it yet. The lock is the next part. The measurement the plan asks for before this step is switched on (its part 1, v0.181.381) has not been run: it needs Foundry on the workstation.
+- Cost when on: one more session and one model call for each sprint that takes part. The checks session and the first building session are one attempt, unless the checks session fails as any session can.
+- With the setting off, a sprint's prompts, rules and states are what they were.
+
+Tests: sprints run through the coordinator's own ticks with scripted sessions and a stand-in for the router: the whole step; what each session is told and may edit; every sprint that does not take part, with its reason; a line without a check, no negative control, a file that is no check, a deleted check, a file changed through the shell; a reader that says nothing, never answers or is the writer; a message that cannot be sent; a checks session that fails; a slow run of the new checks; a start that is resumed; a coordinator that restarts in the middle; the trial's two groups. The Roblox side on the kit's own plan and test index, with a stand-in for Lune. The settings through the page's endpoint, and the sprint page's section in Node. No real session, no real model and no real Lune ran the step, and it has not run on a game. v0.181.384
+
+Independent review: two passes and a third that read their fixes. All three found faults, fixed in this release, each with a test: a checks session that broke off and a building session then taken for it, a run of the new checks that was forgotten and started again at every tick, a plan line that widened what counts as the sprint's own files, the reader's remarks lost when they could not be sent, checks for labels and a negative control that read old text, a record that said checks were run when none were, and a message that told a session to delete files that were the owner's. The fixes after the third pass were tested, not reviewed again. v0.181.384
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,417 passed, 335 skipped, no failure, in 41 min 12 s. On Windows, in four parts, the test files that name a changed file or use a helper that does: 4941 passed, 6 skipped, 1 failed: a test of the upgrade supervisor could not write its own heartbeat file. Four helper processes left by a test run two days earlier were still alive on the workstation; that test file had also failed once in four runs at v0.181.383. With them stopped it passed seven times in a row alone (48 passed, 1 skipped). Neither the supervisor nor its tests are in this release, and the Linux run passed them. Both runs were on the final tree, with the fixes of every review. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.384
+
+## v0.181.383 - The Foundry Client writes the Owner agent into your own Kilo and OpenCode config (nothing is written until you ask)
+
+- **An agent called "owner" for Kilo's chat panel in Visual Studio Code and for OpenCode.** This is the workstation side of phase 1 of docs/plans/OWNER_SEAT_PLAN.md; v0.181.382 brought the router side. How to use it: docs/OWNER.md.
+- **Three entries, in your own config, not a game's:** the router as a model provider with the persona `Foundry-Owner`, the Owner tools (`<the router>/mcp/owner`), and the agent with its prompt. They go into `kilo.jsonc` and `opencode.jsonc` of your config folder. Everything else in the file stays as it is, comments included.
+- **Preview, Write, Remove.** On the Foundry Client's page, Status, "Owner agent", or with `foundry-client owner-agent [--dry-run] [--remove] [--kilo] [--opencode] [--router URL]`, which needs no running client. Preview shows the change and writes nothing; of your own lines it shows only the names, every value of yours as `***`. `--path` gives the Owner tools' path when the router's Foundry-MCP base path is not `/mcp`. Remove takes Foundry's entries out again: a file in which nothing else changed since is given back byte for byte as it was before; otherwise only the three entries go, and the white space around them can differ.
+- **A backup first.** Before a file is changed a copy is put beside it, with the file's own rights; the last five are kept. The file is read again after the write and put back as it was if it differs. A file that is not valid, or that cannot be edited safely, is left alone and the reason is said. A file that is a link stays a link.
+- **The key is never written.** The files say `{env:FOUNDRY_OWNER_KEY}`; you set that variable yourself. Foundry's code looks only at whether it is set. The key needs the scopes admin and inference: the same key calls the model. (docs/OWNER.md said "admin" for v0.181.382; a key made that way needs the inference scope added.)
+- **What the agent does unasked:** it reads files, searches, and calls the Owner tools that only read. Every file edit, every command, every other tool and every Owner tool that changes something asks you first. The router's own rule stands behind that: a change still waits for a card on the router's page unless you ticked its kind there.
+- **Checked with the programs themselves** in a throwaway config folder: Kilo 7.8.32 and OpenCode 2.3.2 read the files, show the rules in the order written, and connect to the Owner tools of a throwaway router. Kilo 7.8.40 and OpenCode 2.5.1, the versions on the slots, were checked against their source and documentation only.
+- No new setting. Nothing changes on a machine until Write is pressed or the command is run.
+- Not done here: no model has called the Owner tools through Kilo or OpenCode yet, and OpenCode's desktop and phone apps were not tried; the steps for trying them are in docs/OWNER.md.
+
+Tests: the writer through its own entry points, the client's routes, the command and the page's script: a first write, a file with comments, Windows line ends and trailing commas, fifteen shapes of file written and given back byte for byte, a file changed in between, entries in another order, a key that stands twice, a write that breaks off, a file that cannot be replaced, a read-only file, a link, file rights (on Linux), a preview that shows none of your own values, and every address that could carry a key. The list of reading tools is compared with the router's own catalog. Kilo 7.8.32 and OpenCode 2.3.2 read the written files in a throwaway folder, resolved the rules as meant, and connected to the Owner tools of a throwaway router; the page section was seen as a static copy with real answers of the client's routes. Not run: Kilo 7.8.40 and OpenCode 2.5.1, a model calling the tools, the client's page on a running client, and OpenCode's desktop and phone apps. v0.181.383
+
+Independent review: two passes. The first found faults that are fixed in this release, each with a test: a removal that did not give every shape of file back as it was, file rights lost on Linux and macOS, an unreadable address that ended in an error page, a failed write that could touch a file it had not changed, a link replaced by a file, rules in another order counted as the same, and a page that could write another address than the one shown. The second read the fixes and found one more fault of that kind (a file that was empty before could not be given back) and smaller points: a temp file readable for a moment, a preview that still showed keys under other names, a read-only file on Windows. Those are fixed here, were tested, and were not reviewed again. v0.181.383
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,332 passed, 335 skipped, no failure, in 31 min 59 s. On Windows, in four parts, the test files that name a changed file or use a helper that does: 6464 passed, 9 skipped. Both ran on the final tree, with the fixes of every review. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.383
+
+## v0.181.382 - The operator chat's tools can be offered to an Owner agent in Kilo or OpenCode (switched off)
+
+v0.181.381 has no signed packages. Its tag and its code are on GitHub, but a release is signed only after the packaging run has repeated the tests, and one test failed there each time. The fault was in the test, not in the product: it depended on which test had run before it in the same process, and is corrected here. So nothing was signed or published for v0.181.381, as intended. Go from v0.181.380 to this release. It holds everything of v0.181.381.
+
+- **The Owner door.** The tools of the chat on the Automation page, as a tool server at `<the router>/mcp/owner/`, for an "Owner" agent in Kilo's chat panel or in OpenCode on your own machine. This is the router side of phase 1 of docs/plans/OWNER_SEAT_PLAN.md. How to use it: docs/OWNER.md. It is switched off; nothing changes until you switch it on.
+- **Who may come in.** Only a client key that has the admin scope, is not limited to projects or personas and is not a user's key, and only from the home network (a loopback or private address), with users on or off. The shared Foundry-MCP token does not open it. A request that carries a proxy's headers and did not come through one of the router's trusted proxies is refused, and so are one with a second proxy in front of a trusted one and one from the router container's Docker gateway address (Docker can show every caller as that address). The switch, the key and its owner are read at every request, so switching it off or revoking the key holds at once.
+- **Reads run at once, changes wait for you.** A reading, drafting or previewing tool answers at once. Every other tool makes a card; the reply tells the agent that nothing has changed yet and gives the link `<the router>/ui/automation#owner`, which opens the new Owner drawer, where an admin confirms or declines. The call is checked again when it runs. The agent asks what became of a card with `owner_card`. At most 50 changes wait at once. The drawer shows every card that waits and says so when one arrives while it is open.
+- **"Run at once, without a card here":** a kind of change you tick in the drawer runs at the door at once, for an agent that itself asks before each changing tool. Nothing is ticked. Admin actions and router settings can never be ticked.
+- **Full admin is not at the door.** `admin_call` is not offered, and a call that needs Full admin is refused. `ask_operator` is not offered either: the agent asks you itself.
+- **Every call is in the audit** under the name of the key that called, and every decision under the admin who decided: Owner drawer, Audit. A card of the door is decided only in that drawer; no chat can decide it.
+- **The owner's memory:** a short list of how you want things done, standing approvals, things never to do and decisions taken. The agent reads it at the start of a conversation (`owner_brief`). You edit it in the Owner drawer; nothing is deleted, an entry is switched off. The import box takes one entry per line, `kind: text`, with the kinds `preference`, `approval`, `never`, `decision`; one line that does not fit refuses the whole import and names the line. An entry that is there already, switched on or off, is left alone.
+- **The inbox for the agent** (`owner_inbox`, and inside `owner_brief`): open decisions, questions and permission requests of a session, approvals, sprints stopped on a person, slot sign-ins, Studio hand edits, games with no agents, new alerts, and changes that wait at the door. Each item names the tool that answers it, or says that it is answered on the page (an approval is). It is read anew at every call; nothing is pushed yet.
+- **A persona `Foundry-Owner`** is added once, switched off: Claude Sonnet, then GPT, then the local model. A persona of that name that exists is left alone.
+- **Two settings,** both on Automation, Chat, "Owner...": the switch (`owner_tools.enabled`, off) and the kinds that run at once (`owner_tools.direct_classes`, none). An admin saves them; they apply at the next request. No chat changes them without Full admin, and a config restore or import leaves them as they are. The address itself is there only while Foundry-MCP is on; the drawer says so when it is not.
+- The chat on the router's own page is unchanged: it does not get the six `owner_*` tools, and its prompt is the same.
+- Not in this release: the agent files for Kilo and OpenCode (the next release writes them from the Foundry Client), and no message is pushed into an open screen.
+- **Tests no longer find what another test left in the router's memory.** The router keeps some things between requests for as long as it runs: where a conversation was cut, the characters per token learned for a model, lane pins, rate limits and a few more. The tests of one worker share a process, in no fixed order, so a test of the context guard that ran after its neighbour found the neighbour's cut and failed. These tables are now emptied before every test, and what a single request carries (a persona's thinking level, for one) is put back to its default (tests/conftest.py); three tests of the thinking level failed the same way when the order was turned round. No product change.
+
+Tests: every caller at the address itself, in a real app: an admin's key, and each key and address that must stay out, with users off and on, through a trusted proxy and past one; reads, cards, confirm and decline on the page, the check again when a card runs, the memory and its import box, the inbox, the settings. Seen in a browser on a throwaway router started from this version with empty data: the drawer, a card that arrives while it is open, confirm, the import box and the audit. The MCP SDK's own client called the tools there, and OpenCode 2.3.2 connected. No model has called the tools yet, Kilo was not tried, and nothing ran on a live router. The test that failed on GitHub was made to fail here by running its neighbour first in the same process, and passes in both orders now. v0.181.382
+
+Independent review: two passes. The first found faults that are fixed in this release, each with a test: a chat on the page that could have switched the door on without an admin, the address without its last slash answered by the other tool server, cards that could not be seen or confirmed once many waited, an inbox that named the wrong tool for an approval and read every sprint ever, and an import that was not all or nothing. The second read the fixes, found them sound and named smaller points: a second proxy in front of a trusted one, Docker's gateway address, and a config restore that could have switched the door on. Those are fixed here, were tested, and were not reviewed again; neither was the change to the tests' shared set-up. v0.181.382
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,207 passed, 335 skipped, no failure, in 32 min 52 s. On Windows, in three parts, the test files that name a changed file or use a helper that does: 6774 passed, 6 skipped. Both ran on the final tree, with the fixes of every review. Also on Windows, on that tree, every test but the coordinator's in reversed order (before the last correction: 9,128 passed, 3 failed, the three of the thinking level) and in a shuffled order after it (9,131 passed, 92 skipped). Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.382
+
+## v0.181.381 - The replay set can ask whether checks agreed before the build would have helped
+
+- **A third thing to compare on Automation -> Quality, Replay set:** "Checks agreed before the build". It is the measurement of docs/plans/CHECKS_FIRST_PLAN.md, part 1. It changes no sprint and no game; nothing starts by itself.
+- **How one case goes.** One side builds it as "who builds" does. For the other the builder first writes, from the sprint's plan alone, the checks the finished work must pass; the project's reviewer reads them against the plan and adds what is missing, once; the build gets that list. The reviewer that judges the two builds is not told of the list.
+- **The list is written from the plan as it was before the work:** the sprint's plan file as it stood before its first commit, whole, without the ticks and notes that came later. A project without plan files gives the short spec; the row says how many lists came from which.
+- **Does the list name the fault?** For a case with a known fault a judge persona gets the list and the faults the review found later, and says whether a check on that list would have failed on one. The judge is the project's deep reviewer, or its reviewer, or the persona you name in the form; never the builder.
+- **The judge is checked by you, and you answer first.** When the comparison has ended, "Label the judge's answers" under the table shows the judged lists four at a time, with the checks and the faults exactly as the judge got them, in an order that says nothing of its answer. An answer cannot be changed, because the judge's answer shows with it. The share of fault cases whose list names the fault (give or take twice its standard error) shows after 8 answers, with how many of them the judge agreed with. Before that the coordinator sends it to nobody.
+- **The row of a run shows:** the two build sides with their difference and the margin it must pass, the checks of a list and how many the reader added, and the tokens of one build with and without the checks, of all lists and of the judge.
+- **What is paid for is kept.** A failed call is asked again alone: the builder's list stays when the reader fails, the list and the judge's answer when the build fails, the build when its review fails. A judge that fails leaves its list without an answer and takes no build with it; six such lists in a row stop the comparison, so the builds are not paid to the end for a judge that never answers. A stop keeps the agreed lists and asks nothing more.
+- **The plan is read as a sprint is told today** in "who builds" and in the new comparison: with its acceptance lines, also where the heading has a note (v0.181.380). So for a sprint that started before v0.181.380, a "who builds" result of this version is not comparable with one of an earlier version: the prompt has more in it.
+- **A case whose stored start is not a commit before its work is left out,** in "who builds" too (a track that was rebased and opened again). At that start stand the finished sprint's files, so both sides were shown the answer. The comparison says which cases it left out, as it does for one too big for one answer.
+- Two comparisons started in the same second (one stopped, the next started at once) no longer fail on the same name.
+- Cost: for each case and time two calls for the side as today, four for the side with the checks, one more for a case with a known fault.
+- A coordinator of an earlier version is not offered the new comparison on the page.
+- No setting. The run itself needs the coordinator on the workstation and `replay_set` on for the game; it has not been run on AnimalUprising yet, and the prompts have met no real model.
+
+Tests: a whole comparison against a stand-in for the router, with real git repositories: the list from the plan file before the work, the reader, the judge, both builds and their grading; every call failing alone, at a usage limit and unreadable, and what is then asked again; a stop with calls under way; the labels (blind until eight are given, each given once, the sample's order); the router's view and the page's own script in Node. No real model has answered these prompts, and no comparison was run on a game. v0.181.381
+
+Independent review: three passes. The first two found faults that are fixed in this release, each with a test: labels that were not blind, an owner who saw less than the judge, a list written from the finished sprint's text, paid answers lost or paid again when a later call failed or the comparison stopped, a judge that never answers and never stopped the comparison, and a label block that a newer comparison took away. The third pass read the last fixes, found them sound and named small points; those are fixed here, were tested, and were not reviewed again. v0.181.381
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,125 passed, 335 skipped, 1 failed: a new test that also read the events of another test. It is corrected and passed on Linux together with the two other replay test files (64 passed) and on Windows (32 passed). On Windows, in three parts, the test files that name a changed file or use a helper that does: 2965 passed, 4 skipped. After these runs only that test file, two lines of these notes and one line of the plan document changed; no code. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.381
+
+## v0.181.380 - A plan's acceptance lines are read when their heading has a note in brackets, and all of them count
+
+- **What was wrong.** The coordinator read a plan's acceptance section only when the heading stood alone (`## Acceptance`, `## Acceptance lines`, `## Acceptance criteria`). The kit's own `plan_new.py` writes `## Acceptance lines (each = one PASS:/FAIL: line in tests/checks/<id>_check.lua)`. Such a sprint had no acceptance lines in its prompt and no duty per line, and its lines could not ask for a picture or a visual review. And of a long section only the first 3,000 characters counted.
+- **Now a note in brackets after the heading is fine.** Other words after it still make another section (`## Acceptance tests of the old gate`). In AnimalUprising 362 of the 470 plans with an acceptance section have such a heading.
+- **What a sprint gets from now on:** its acceptance lines in the short spec of its prompt and of the review, one duty per item (the review settles an item that names no machine evidence), a required picture for each evidence picture a line names, and the visual review when a line ends at one.
+- **The whole section counts, up to 8,000 characters.** The prompt, the review and the duties read the same lines, so no duty is settled by a review that was not shown its line. In AnimalUprising 62 plans have a section longer than 3,000 characters, and in 20 of them the line that asks for the visual review stands after them. A section longer than 8,000 characters (four old plans of AnimalUprising) ends at a whole line, and the prompt says that the rest is not read.
+- **A sprint that an earlier version started keeps what it had,** for good: its prompt, its tags and its duties are read as before. `plans_read_before.json` in the coordinator's state folder holds those sprints, and the sprints that this version started. A sprint goes on the second list right before the first thing of its start is written. A sprint with a duty, a start time, an attempt or a session that is on neither list is one of before: that is looked at when a coordinator starts (the service or a command) and before each step of a sprint in work. So a sprint that an earlier version starts after a step back is read as that version read it. Do not delete the file; one that cannot be read keeps the coordinator and its commands from starting and says what to do.
+- A sprint of AnimalUprising that has not started gets its acceptance lines from its next session on. The recorded outputs of AnimalUprising's four past sprints (the golden test) are unchanged: the test now says that an earlier version started them.
+- The Lead's list of a sprint's duties is cut at 40 rows and at 5,000 characters. It now shows the plan's acceptance lines last, and the required pictures before them, after the suites, the gate, the close and the approval, so a plan with many lines or pictures does not push those out. Where the 40 rows leave some out, a row says how many.
+- Not read, as before: `## Done when`, a numbered heading (`## 6. Acceptance`), and a bold `**Acceptance:**` paragraph. A line that is not a bullet in a section with bullets belongs to the bullet above it, as before.
+- No setting. This is part 0 of docs/plans/CHECKS_FIRST_PLAN.md.
+
+Tests: every heading form of AnimalUprising's plans, with both line endings; the reading of an earlier version compared with that version's own function; the prompt, the tags, the pictures and the duties through the adapter; the two lists through the coordinator's own start, its first session of a sprint, a start that fails and a review of a sprint that is in work; three processes writing the list at once; the Lead's list with many lines and many pictures. Counted on AnimalUprising's 559 plans, read only. Not run on a live coordinator, and no step back to an earlier version was done for real. v0.181.380
+
+Independent review: four passes. Each of the first three found faults that are fixed in this release, each with a test: a step back to an earlier version that was not covered, duties of late lines that a review never saw, two processes that could lose a write, a command that could change how a sprint is read, and the Lead's list that lost the gate, the close and the approval. The fourth pass read the last fixes alone, found them sound and named five small points; those are fixed or said in the docs here, were tested, and were not reviewed again. v0.181.380
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,090 passed, 335 skipped. On Windows, in three parts, the test files that name a changed file or use a helper that does: 4041 passed, 5 skipped. Both ran on the final tree, with the fixes of every review. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.380
+
+## v0.181.379 - New machines take only the recent history of a game, evidence pictures can be WebP, and machines can use your own https name
+
+### Recent history on new machines
+
+- **A new workstation** clones the game with all its commits but only today's files, when another workstation already holds the whole history. Git fetches an old file when it is opened. `--full-copy` (Linux), `-FullCopy` (Windows) or the tick in the setup wizard takes everything.
+- **A new slot** gets the last `slot_history_days` (21) of the history, or more when an open sprint started earlier. Existing machines and slots stay as they are.
+- **Fleet says which machine holds the whole history**, and warns when none does. It looks at every workstation of the project.
+- **Once a week git reads the whole copy** at the lowest priority and says what is missing or damaged (`full_copy_check_days`, 7; 0 turns it off). It changes nothing.
+- "Run this build again" also works on a slot with a shortened history.
+
+### Evidence pictures as lossless WebP
+
+- **A game can write its new evidence pictures as WebP** with `picture_format = "webp"` under `[gate]`. They are smaller and show exactly the same picture. New games from the kit (1.7.2) do; a game without the line keeps PNG, and old pictures stay as they are.
+- A reviewer model still gets PNG or JPEG. A picture that cannot be read is named and not sent.
+
+### Your own https name for machines
+
+- **Workstations, slots and git servers can use your DNS name** through your reverse proxy, without a fingerprint. They check the certificate as a browser does: who signed it, the name and the dates. A renewed certificate changes nothing.
+- **A fingerprint still decides alone.** A machine that has one keeps it, also after an update.
+- **When the check fails, nothing is sent.** The installer shows the reason and the fingerprint and asks. Unattended, it stops. If it asks at your DNS name, something is wrong: say no.
+- **The install commands come in two kinds** when both proxy fields are filled in: through your DNS name, and in your own network.
+- **The router's own HTTPS port may stay off.** On the page opened through your proxy you can turn users on with machines set up, and refuse plain HTTP for secrets.
+- **To move a machine that has a fingerprint,** update it, then run its installer with the new address and `--fingerprint none` (docs/INSTALL_ROUTER.md, section 6). Then only a trusted certificate counts.
+- **Your own certificate authority** works when the machine's system trusts it. A Linux slot needs the new image for that.
+- **A name typed without `https://`** is taken as https, and so is any address with port 443 or 11436. A home name alone (`router.lan`), or a public name with another port, is asked about. An IP address, a single word and every address with port 11435 are as before.
+- **No key follows a redirect.** A machine whose router address answers with another address stops and says so. A sign-in page on your proxy must leave out the paths machines use (section 6).
+- The setup wizard lets Windows fetch a public authority before it says that a certificate is not trusted. A junction that enrols again keeps its fingerprint. The command for a git server says when the router's HTTPS port is off.
+- **Turning the router's HTTPS port off** names the machines that use it, also when your proxy calls that port, and saves only after you confirm. It is refused while it is the only way to sign in.
+
+### Small
+
+- A chat reply that is cut at its output limit now says so under the answer, in plain text. It names a tool call only when one was cut, there is no stray `<think>`, and the route line no longer lands inside the code. This needs the route line to be on; without it the note stays in the reasoning, as before.
+
+The scripts of Windows slots, the slot image and the kit changed. Fleet names slots that need them; the update is the usual one. AU's personas, routes, packets and pictures do not change; the weekly check of its full copy is new.
+
+Tests: the recent history with the real git, the real slot scripts and a git server on throwaway repositories, on Linux and on Windows; the weekly check once on a real copy of 57 GB (read only, 13 minutes, no fault). The certificates against small servers with certificates of a throwaway authority: trusted, wrong name, out of date, changed between two calls, and a proxy that redirects. Not tried on a real proxy, a new container or a real slot. v0.181.379
+
+Independent review: the recent history and WebP in two passes, the certificates in two passes for security. Everything they rated high or medium is fixed in this release, each with a test. The fixes after the last pass of each were tested, not reviewed again. v0.181.379
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 12973 passed, 335 skipped, in 33 min 24 s. On Windows, in four parts, the test files that name a changed file or use a helper that does: 11612 passed, 91 skipped, with one corrected test (two cases) run again. After these runs only that test file changed; it passed on Linux too. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.379
+
+## v0.181.378 - An idle Studio slot cleans itself up, and the router works behind your own reverse proxy
+
+### The clean-up of an idle slot
+
+- **What it is.** A slot's disk filled with the game's whole history, the branches of finished sprints and old evidence pictures. The coordinator now clears an idle remote slot (Linux or Windows) once a day and after a sprint on it ended. The first slot of a project is cleaned alone, the others a day later.
+- **Nothing is removed before the copy on your machine is checked.** Changed and untracked files go to `slot-saves` there and are compared by number, size and hash. Every commit on the slot must be there with its whole history; one that the main branch does not hold goes into a backup file first, which is read back. That includes commits nothing leads to any more, such as a branch that was pushed over or a dropped stash.
+- **What goes:** branches of finished sprints, old evidence in the slot's checkouts, the scratch folders `.plan/tmp` and `tmp` (these two are not saved), and history older than 21 days. Never less history than back to the first start of every open sprint. The full copy on your machine keeps everything; the clean-up only reads it.
+- **The new copy is made beside the old one and checked by git before the old one goes.** Cut off at any point, the slot's copy is whole. Without room for both, the other steps are done and the board says how much is missing.
+- **A branch from before the cut still works.** The coordinator sees that the slot lacks its older commits and sends them along; no gate stops for it.
+- **It gives way** to a sprint, a gate or a Blender job that needs the slot, between two steps. When the connection breaks, the slot stays locked until nothing of the clean-up runs there any more.
+- **What a slot answers is checked** like any input: full commit ids only, limits on what it may send, ordinary file names in what is saved, and no commit goes into the slot's copy that the slot's checkouts did not send in full. It sends only what your machine lacks.
+- **The backup files belong together.** `slot-saves/<slot>` holds them, with a list beside each. A new one holds only new commits, and each is checked by its hash before it counts. When 40 GB are full, move the slot's whole folder; the next clean-up starts a new one.
+- **The status board** says when a slot was cleaned and how much that freed, or at which step it stopped and why. After a failed step the slot works as before; it is tried again a day later, with a notice to the Lead.
+- **Settings** (project settings, Automation): `slot_cleanup` (on) and `slot_history_days` (21). To choose the moment of the first clean-up, turn the first one off when the router is updated and before Foundry starts on your PC (an older router does not have the switch). By hand: `slot-keep <project> clean --slot <id> --yes`.
+- **A user's own slots** are cleaned by that user's coordinator and saved on their machine. The slot's host needs this release's scripts once: `setup-host.sh --repair`.
+- The slot image changed (its start script reads a shortened history). Fleet names slots with an older image; the image update is the usual one.
+- A script edited by hand in Studio keeps its "accept" and "merge" answers when it was last pushed before the slot's history starts.
+- A test of the review evidence failed about once in a thousand runs, when a commit's short id held no digit. The test now makes one that does.
+
+### The router behind your own reverse proxy
+
+- **What it is.** The router can be reached under your own DNS name with https, through your reverse proxy, as well as on its own port 11436. Signing in, secrets and the address allow-list then work through it as they do in your network.
+- **Two new fields** on Access → Secrets → Transport: the trusted proxy's address and the router's public https address. Both are empty by default, and then nothing changes. docs/INSTALL_ROUTER.md, section 6, has the settings for nginx, Caddy and Traefik.
+- **Only the trusted proxy may say** that a request came over https, and from whom. Broad address ranges and Docker's own gateway are refused, with the reason.
+- **The public address is for browsers.** The install commands for workstations, slots and git servers name the router's own address, as before. On a page opened through the proxy they say `ROUTER-ADDRESS.invalid`: write the router's address there. The installers say so when they show a certificate (the Windows slot installer does not yet).
+- **Before the router can be reached from outside your network, turn users on.**
+- A change that would shut out the page you save it from is refused, with the reason, also in the Full admin chat. A restore or an import never changes the two fields, and every change of them is logged.
+- Wrong sign-in tries and wrong enrolment codes are counted per `/64` network for public IPv6 addresses. Devices with home addresses (`fe80::`, `fd..`) count one by one, as before.
+- The workstation and slot container scripts accept an https router address without a port.
+
+AU's personas, routes and packets do not change. Its slots are cleaned from this release on, unless `slot_cleanup` is off.
+
+Tests: the clean-up ran with the real scripts and the real git on throwaway repositories, on Linux and on Windows: stopped at every step, with a full disk, a push in the middle, damaged and deleted backup files, and in 256 clean-ups of random histories. It has not run on a real slot yet, nor on a copy as big as a real game. The proxy settings were tested at each route that asks whether a request came over https, and about 58,000 requests to the old and the new version with both fields empty gave the same answers. No real nginx, Caddy or Traefik was used. v0.181.378
+
+Independent review: the clean-up in one pass for security and five for the safety of the data, the last of which found no lost data; the proxy in two passes for security. Found and fixed before release, among others: commits nothing leads to that would have gone without a backup, a store of the agent lanes that would have lost files it borrows, a slot that sent the whole game when only one commit was new, a damaged backup file that counted as good, and a setting that could shut out the page it was saved from. The fixes of the last pass of each were tested, not reviewed again. v0.181.378
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 12773 passed, 330 skipped, in 33 min 26 s. On Windows, in four parts, the test files that name a changed file or use a helper that does: 10039 passed, 82 skipped. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.378
+
+## v0.181.377 - The Active Use page no longer stops the router for a moment on a busy log, and the test that measures it judges its best round
+
+- **Monitor → Active Use.** The page reloads every 10 seconds. Its figures read every request of the time shown into memory at once. The read ran beside the router's other work, but while so many rows were there, Python's memory clean-up stopped everything for as long as it walked them: up to 0.36 s, more than once per load, for 200,000 requests on a loaded Linux machine. The rows are now read a few at a time and the longest wait there was 0.07 s. The page shows the same figures.
+- **Data → Export.** The temporary file of an export was deleted in the router's main loop once it was sent. That stopped everything for 0.06 s for a file of 130 MB on the same machine, and longer for a larger one. It is now deleted beside it, also when the browser went away.
+- The other long reads for pages keep less in memory while they read, and a row that cannot be read leaves no read open.
+- **The test of large reads** failed now and then on a busy test machine and could hold up a release's signing. What it measured was partly the first fault above and partly how busy the machine was. It now repeats a slow round, three at most, and judges the best one. It is also stricter: the router may never wait for half of the job's own time, and no such read may take more than 1,000 rows at once under the lock that every request uses. A new test shows that a read in the wrong place still fails every round.
+
+AU's settings, personas, routes and packets do not change. No owner step beyond the update of the router.
+
+Tests: the corrected test ran in Docker on two processors beside eight busy processes; the old and the new page were measured there side by side. The control cases (a read in the main loop, a read under the shared lock) fail in every round, on Linux and on Windows. New tests cover the memory a read takes, reads in slices, rows that cannot be read, and an export's file that is deleted although nobody waits for it. v0.181.377
+
+Independent review (correctness and security in one pass, then a check of the fixes). Found and fixed before release: a large read under the shared lock that the test did not see, an error in a repeated round that it did not show, reads left open after an error, and two sentences of these notes. No security finding. v0.181.377
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 12485 passed, 330 skipped, in 18 min 48 s. On Windows, in two parts, the test files that name a changed file or use a helper that does: 3764 passed, 2 skipped. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.377
+
+## v0.181.376 - The low findings: smaller faults in the pages, the router, the coordinator, the client, the installers, the benchmark and the Roblox kit
+
+The last list of the review of 2026-12-21. AU's settings, personas, routes and packets do not change.
+
+**Pages.**
+- A number field that holds no number is refused, on the page and in the router: before, a typo could remove a spend cap.
+- A slow save no longer draws into another tab or drops what you typed in other rows, a second click makes no second request, and a sign-in key is asked for once.
+- A secret's mask can never be saved over the secret. A new key is tested only when typed; the saved one goes to the saved address alone.
+
+**Router.**
+- Saved versions of the settings hold no secret, only that one was set, and the newest 500 are kept. Versions that older releases saved still hold theirs until they age out. A restore takes secrets from the current settings and names those to enter again.
+- A restore or an import never gives a saved key to another address than the one it is for; it names the key to enter again.
+- **A restore never changes who may sign in:** client keys and the sign-in settings stay as they are, so a revoked key stays revoked.
+- Wrong keys at the pages' key sign-in count against the address, as wrong passwords do. Repository keys are handed out over HTTPS only. A secret cannot take another one's file name.
+- A slot move that a restart cut in half is finished or put back, moves run one at a time, and the page says when the new coordinator could not be told. A roll-back leaves the slots where they are now.
+- A fallback model gets the same rules, precedent and notes as the first, and a reply limit that fits its own window. A model that was only considered does not count as a call.
+- Saving the backends no longer interrupts requests: the new pool is checked first, and a backend whose settings did not change keeps its state.
+- Links in a chat are fetched only from this router's own address or a host an admin named. Files behind links this router signed come straight from its store.
+- An action taken by a workstation that is gone expires. A failed daily digest is tried again. The activity graph shows the checks of every live coordinator.
+
+**Coordinator.**
+- A database that is busy for a moment costs one tick, no longer the process. Two writers of a sprint's data no longer undo each other, and a long event is shortened so that it can still be read.
+- The Lead's own approval of a test change never counts as the operator's. When the decisions no longer fit in a prompt, the newest stay.
+- A repair too big for its review packet is not reviewed on half of it. A file name with an accent, a removed comment line and half an emoji no longer hide a change or the evidence after them. Quoted text in a change is named as data to the reviewers.
+- "The reviewer could not read it" is told apart from a finding about the game's own permissions.
+- A check of an older commit never shows as the newest one's, and one that hangs keeps its place for an hour at most.
+- A stop that the agent server did not confirm is tried again. ssh tunnels are closed when their slot goes or the coordinator stops. One record the router refuses no longer holds up the others.
+- A picture whose stored copy expired is stored again, and old file copies of finished sprints are deleted.
+- A changed key is hidden from the Lead's texts from then on. Two projects no longer share one research answer or one timer.
+
+**The player walk.**
+- **A fault of Studio, of an input or of a picture is "not walked".** It neither fails a step nor counts as repaired. It still holds a milestone. So does a step for both screens when the walk ended after one of them.
+- **Your word, with a reason.** To remove, reword, lower or switch off a step that is on, and to let a milestone sprint start with steps open. The page keeps who, when and why. The coordinator and the Lead have no route for it.
+- A step that still does not work at two walks after the sprint that was to repair it is named to you, before another sprint tries.
+- When the two readers say the opposite, you decide on the page. How often that happens, and what you decided, is counted there.
+- The kit's profile script refuses a store whose key does not name the player.
+
+**Client and installers.**
+- **An upgrade of the router that does not start goes back by itself.** The databases and settings are copied first, to `/opt/foundry-router/before-upgrade`; without room for the copy nothing is upgraded. The training records are not in the copy. A version still converting its databases is waited for. A run that was broken off is known to the next one, which never replaces the only good copy. `--no-backup` leaves the copy out (docs/INSTALL_ROUTER.md).
+- A tool's download is unpacked beside the old one and swapped in when it is whole, and the unpacked files keep the rights of their folder. A state or secrets file that cannot be read is never saved over.
+- The client's own token file is private from its first byte. After a move to another router the client uses that router's key. Large logs start anew, and a restart says so when it cannot find the process it stopped.
+- The Client page keeps your edits when the settings changed meanwhile.
+- The two companion services keep their token in a file only root reads, and a new install listens on this machine only unless you give an address. Existing installs keep their address and token.
+- The git commands of a lane are read as git reads them: a short form of a refused option, or one placed after another option's value, is refused. The lane's git folder cannot be reached by another spelling of its name.
+- Windows slot scripts: a reopen says when Rojo did not start again, and tasks stopped for a move are started again when the run stops.
+
+**Benchmark, judge and training.**
+- A checker no longer gives the point for a reply that names several exceptions, repeats the value with something else in it, or repeats the whole long text. Past runs are not marked stale: only odd replies score differently.
+- A comparison of two runs leaves out cases that one of them has no score for. A run that stops on an error can be resumed.
+- Model names are blanked for the judge only as whole words, so ordinary text reaches it unchanged. An answer the judge took back when the sides were swapped counts against its calibration.
+- A client can rate its own requests only, and can name the exact one with `request_id`.
+- Power cost counts calls answered on this machine, once while several overlap.
+- A backup survives files that vanish or shrink while it runs and names them. Downloads that nobody fetched are deleted.
+- Training: changed labels make a new dataset, a very large tool call is shortened instead of losing its turn, a locked store keeps its batch for the next run, and an export is blanked with the secrets known now. `retention` deletes old records only when `--archive DIR` names a copy that holds them; without it, it counts.
+
+**Roblox kit 1.7.1 and skills.**
+- A step that waits for a run goes by the run's own mark, never by a line the tool printed.
+- Sounds and badges need their approved ledger row, as pictures and models do. The asset check measures the pivot a model came with.
+- A regression in which no suite ran says so instead of reading as a failure without a verdict. The scripted Studio run shows new console errors; they do not change its verdict.
+- A lock names the agent that holds it on Linux too. The skills' links, names and code samples are corrected.
+- An existing kit game gets it with `foundry-coordinator kit upgrade`.
+
+**Tests.** The release's test run stops when a tool it needs is missing, instead of skipping its tests.
+
+Owner steps:
+1. The router first, then the workstation.
+2. This upgrade of the router still runs the old installer script. The copy and the way back work from the next upgrade on.
+3. A Windows slot gets the changed scripts with `foundry-slot upgrade`.
+
+Known:
+- Saved settings versions of older releases still hold their secrets until they age out.
+- A scheduled `retention` without `--archive` now deletes nothing.
+- A second image adapter process on the same folder can cost one download twice.
+
+Tests through the entry points: each finding has a test at the route, page, command or hook where it showed. The router's upgrade and its way back ran in the installer's own script on Linux and on Windows' Git Bash, with stand-ins for Docker: a version that does not start, a slow one, no room, a run broken off at several points and a second upgrade. No real router was upgraded with it. The player walk ran with stand-ins for Studio and the models. v0.181.376
+
+Independent review (correctness of each part, security, then a check of the fixes; its findings were fixed and tested, not reviewed again). Found and fixed before release, among others: a way back that shut the router out of its own data, a broken-off upgrade that gave up the only good copy, half a walk that marked a step as working, a git option hidden behind another one's value, a saved key that could go to another address, and faults of the game read as faults of the reviewer. v0.181.376
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 12463 passed, 330 skipped, in 18 min 2 s; six tests failed: four still expected the code of before, one showed an old small fault in the wait for a media job, which is fixed, and one measured speed on a busy machine; the files changed after that run passed (1592). On Windows, in five parts, the test files that name a changed file or use a helper that does: 12369 passed, 93 skipped, with one corrected test (two cases) run again. After these runs only that test file changed. AU's golden test is unchanged. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.376
+
+## v0.181.375 - A user's own workstation reaches the slots of that user's projects with its own limited key, behind a switch that is off
+
+Nothing changes until an admin turns on **Access -> Machines -> Users' own slot keys**. AU's slots, keys and settings stay as they are.
+
+**What it does when on (plan 17.1, D73).**
+- A user's workstation registers its own ssh key. A slot's host allows it only while the slot serves a project of that user, and only with a forced command: Foundry's slot commands for that slot, a git push into the user's own game copies, and any script inside that slot's own container, as its normal user. No login on the host, no forwarding, no other container, no image update, no lanes. The admins' shared key still never goes to a user's machine.
+- The host takes the key out when the slot goes to another user, the workstation is revoked or removed, the user is switched off, or the switch is turned off. It ends the key's connections, starts the container again and, when that workstation has no key there any more, **signs the slot out**: its home volume goes, because a program left in it would start again with the container. Then it reports. A gate that any workstation has running there is stopped too. Whoever uses the slot next signs in to Roblox again on its desktop; a workstation that only got a new key keeps the sign-in.
+- **Only the host can report.** Its enrolment gives it a credential of its own, kept where only its root reads it. The slot's key, which the container can read, is not enough.
+- **A slot that changes users waits for that report**, a forced move too. The page says what it waits for, and after 15 minutes an alert does. The wait can be cancelled; for a host that is gone for good, remove the slot on Access -> Machines.
+- **Each use is in the host's journal** with the workstation's name, never the script (`journalctl -t foundry-slot-access`).
+- **The container stays closed off from its host.** Tests hold the compose files to an exact list of what the container gets from its host, and the host refuses a container that has more.
+- **A slot host of the user's own:** My account -> My slots -> Add. It is a Linux machine or a Proxmox container, belongs to that user from the start and never serves anyone else.
+- Machines and My slots show whose key is allowed, waits, or needs the host updated. `foundry_client status` on the user's PC shows it too.
+
+A gate and the Studio tools run inside the slot's container, so the user's key starts commands there. Victor's answer (2026-12-21): "Yes, his slot only".
+
+**Also fixed.**
+- A wrong lane or client token could be reported as "lane agent unreachable" on Windows, because the client closed the connection before it had read the whole request. It now reads the request (32 MB and 10 seconds at most), then answers 401.
+- Some of the router's memory (whether a table was made, who owns a project, a user's usage) was kept under a number that a later object can get again. Only a process that opens more than one database could meet it, as the tests do; it failed one signing run.
+
+Owner steps:
+1. The router first, then the workstation.
+2. Before the switch, on each slot host: Access -> Machines -> New code, then `setup-host.sh` with that code. `--repair` alone is not enough, because the host's credential comes with a code. Until then the host works as before and takes no user's key.
+
+Known:
+- Not for Windows slots, nor for a slot with lanes on.
+- A move to another user still needs an admin's coordinator of the new project online, for the sign-out.
+- A slot that leaves a user needs a new code before the next user's key works on it, because its own key gets a new value.
+- A user's key that somebody also added to the host by hand is not limited. Take that line out.
+- A key is added or taken out at the host's next refresh, so within 5 minutes.
+
+Tests through the entry points: the host's command and its refresh on Linux with stand-ins for Docker and sshd (each of the six conditions by a test of its own, with a script that tries to leave the container, a file name that holds a command and a run that goes on after its key is gone), the router's routes for keys, hosts and moves as an admin, a user, a workstation and a stranger, and both halves together. No real slot host has run it yet. v0.181.375
+
+Independent review (two passes for correctness and security, then a check of the fixes and a second review). Found and fixed before release: an idle connection that stayed open after its key was gone, a Roblox sign-in the leaving user could still have used, two refreshes of one host at the same time, a container that was given more of its host than the allowed list, and a value from the caller in the host's log. v0.181.375
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 12155 passed, 316 skipped, in 18 min 5 s; five tests failed, one for the order of two steps in the host's script and four that still expected older rules; corrected, and their files passed (220). On Windows, in three parts, the test files that name a changed file or use a helper that does: 7835 passed, 78 skipped, with the same four corrected tests run again. After these runs only the host's script and test files changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.375
+
+## v0.181.374 - Test a change before it ships: past sprints asked again, testers that are tested, and shorter rules behind a switch
+
+The last items of the improvement plan. Each one is a switch and is off for a deployed game, so AU's settings and behaviour do not change. All are in Automation -> Settings, Coordinator policy. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**1. A replay set** (`replay_set`, `replay_cases`, `replay_runs`; on for a new Roblox game).
+- It keeps finished sprints whose review found a real fault that was then fixed, and some that were clean, as the reviewer gets them (without the project's memory, which may name the fault).
+- On Automation -> Quality an admin compares two personas, or the long rules with the short ones, on the same cases, several times each. The page says better, worse or "no difference shown", with the margin a difference must pass.
+- Nothing starts by itself, and no persona, prompt or model order is changed by it. Comparing reviewers costs cases x times x 2 model calls, comparing builders twice that. Two run at a time. A used-up budget, a pause or a router that does not answer only makes it wait.
+
+**2. The testers are tested.**
+- **Known-bad samples.** Every checker of a kit game must refuse a sample that is known to be bad. `tools/guard/known_bad.py` runs them; the commit hook starts it when a commit changes a checker, and blocks the commit when one lets its sample pass. Foundry's own tests do the same for each step of the gate's host half and for the release build check.
+- **`broken_lines`** (lines per finished sprint; 0 = off, 3 for a new Roblox game). After a sprint is done, some of the lines it changed are broken on purpose in a scratch copy, and the Lune specs run on each. The Quality tab shows how many a test noticed, the files no fast test reads, the lines whose break nobody noticed, and why a sprint could not be tried. No sprint waits for it.
+- **`picture_labels`** (0 = off). Automation -> Pictures shows past pictures without what the picture reviewer said; you answer "looks right" or "has a fault". The Quality tab then shows both kinds of mistake, per model.
+
+**3. Shorter rules** (`short_rules`; off, also for a new game).
+- The kit has a short version of its two longest rule files, in `docs/rules/short/`: 2,448 words in place of 8,334. With the switch on, the sessions read those. The long files stay the reference.
+- Not compared yet: that needs the replay set of a running game. Compare the two before you turn it on.
+- Four places where the kit's rules contradicted each other or its own tools are fixed in the long files too, and the guard scripts' own texts use the same words on Windows and Linux.
+
+Kit 1.7.0. An existing kit game gets it with `foundry-coordinator kit upgrade`.
+
+Docs: COORDINATOR.md ("The replay set", "Short rules", "Testing the testers"), ROBLOX_KIT.md, PB9_GUARDRAILS.md.
+
+Owner steps: none. When you want them: collect the cases of the replay set once (Quality tab), and set `picture_labels` to 100 and answer the pictures.
+
+Known:
+- Broken lines cover what the Lune specs can read. What only Studio plays is not covered; such files are counted as "no fast test reads".
+- A broken line that changes nothing (a log, a limit nobody reaches) counts as not noticed. The figure is a trend, not a grade.
+- The replay set's cases are what the reviewer of that time found or passed. A new reviewer that finds a real fault in a "clean" case counts as wrong there: look at such a case before you decide.
+- Pictures judged before this release count only where the record says for certain what was said about that picture.
+- The known-bad samples test the checkers as they are in the folder, not as they are staged.
+- The known-bad samples take about 20 seconds in a commit that changes a checker.
+
+Independent review: two passes (security; correctness and Lead coverage), fixes, a code review and a check of the fixes. Security, all low: the page showed parts of an answer without a type check, a link in the scratch copy was followed, a label row could be of a sprint whose reviewer's words the page already shows. Correctness: a finished build was paid for again when only its review was refused, two big sprints ended a comparison, a short router outage ended it too, a persona that never answers went on being compared, a run that never ended counted as noticed, a switch turned off in mid-run blocked the other games' broken lines, a paused project lost its cases, old picture reviews named pictures they had not looked at, a build without a needed file could count as good, a fault counted as found when only its file was named, and the short rules left out seven lines and pointed back to the long file. The check of the fixes: an outage at the moment a call is registered still ended a comparison, and a slow but healthy run could count as one that never ended. All fixed.
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7 and Chrome, in Docker; without Node, whose page tests ran on Windows): 11904 passed, 456 skipped, in 19 min 18 s; one test, here and on Windows, still expected an older text, was corrected and passed. On Windows, in three parts, the test files that name a changed file or use a helper that does: 5188 passed, 6 skipped. After these runs only test files changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.374
+
+## v0.181.373 - Nine switches for a Roblox game: tested merges, a player walk, reviews and limits that end, and a Quality tab that measures them
+
+The first items of the improvement plan. **Each one is a switch, and each is off for a deployed game until its owner turns it on**, so AU's settings and behaviour do not change. The kit's example for a new Roblox game has them on. All are in Automation -> Settings, Coordinator policy. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**1. A Quality tab** (`quality_records`). It records; it decides nothing.
+- Each ended agent session: the models and backends that really served it, from the router's own ledger, its calls, its errors and every kind of token.
+- Each finding of a code review: what became of it once the next review is in (fixed, again, paper, dropped, unchecked).
+- Automation -> Quality shows each measure for the newest 25 finished sprints beside the 25 before. Every switch below has its measure there.
+
+**2. A finished track is tested together with main before main moves** (`merge_test_first`). 42 of 101 merges were red on main, after main had moved.
+- While the merge gate and the Studio batch run, the main checkout holds the merged code on a branch `merge-check/<track>`. Green: main moves to exactly the commit that was tested. Red: main never had the code, and the red sprints are opened again on the track, three rounds at most.
+- A check that has to wait gives the checkout back to main. A commit made meanwhile goes to main and to the track, or is kept on a branch with a notice.
+
+**3. A second reviewer for every lowered test expectation** (`second_look`).
+- After a code review approves, Foundry lists from git what the sprint's own commits ask less of: a test row that is gone or expects less, a check that lost lines, another sprint's check that was changed, any test the Lead changed.
+- One model call judges the list. It goes to a persona that neither wrote the sprint nor is the Lead's. What it does not accept goes back to the sprint. A sprint that lowers nothing costs no call.
+- Kit 1.5.0: each Studio check lists the PASS lines it prints (`M.EXPECTS`), and both gates compare them. A game without the line `local declaredLists = true` in its test index is unchanged.
+
+**4. A player walk** (`player_walk`; new tab Automation -> Player walk).
+- A model plays the game as a new player, from an empty profile, on a desktop and on a phone-sized screen, with only a mouse and a keyboard. A second reader judges each step from the pictures. A step works only when both say so.
+- After every 25 finished sprints, before the milestone sprints you name, and on "Walk now". A milestone waits while a Critical or High step is broken.
+- Only the owner and an admin see the list of steps. The sessions that build the game never get it.
+- It needs a Luau file of the game that empties the test player's profile (`player_walk_reset`). A new game has one. Without it no walk runs.
+
+**5. A picture review that ends** (`picture_review_ends`; new tab Automation -> Pictures).
+- The reviewer writes what the pictures must show before the first session. A sprint of several models shows one first. Round 1 looks at every picture before one list goes back; later looks check that list and new breakage.
+- After two fix rounds the pictures that are still wrong go to you, each with a yes or no. The sprint's other work goes on. A "no" with a note opens the sprint again for exactly those pictures.
+
+**6. Limits that watch progress** (`progress_limits`, `progress_ceiling_sessions`).
+- A sprint goes on while it makes progress: a commit with work, a plan step, a red test row that passes for the first time, a review finding that is closed. It stops when nothing moved, or at 60 building sessions, and asks you one question: go on, or stop.
+- Only your own answer moves it, from the Inbox or with Unblock on the sprint. No Lead, policy, chat, standing order or new release can.
+- A gate row that is red twice changes the approach: the session gets what was tried and must prove the cause first.
+
+**7. A fault of the test harness is not a fault of the game** (`gate_faults`).
+- A gate that stopped because Studio was not in sync is repaired and started again, twice at most.
+- A few red rows are run once more, unchanged, before a session, a repair or a merge hears of them. A row that was red and passes at the same code is never silent: it gets a label and an owner, and stays on the Quality tab until it passed 10 runs in a row.
+
+**8. Reviews send back faults, not paperwork** (`review_product_only`, `blind_review_percent`). 307 of 527 rejections named only plans, logs and evidence.
+- Only a fault of the product, a change outside the task or a test that proves nothing sends a sprint back. What a review asks of the documents goes to the closing step. In doubt it stays a rejection.
+- 5 of 100 approvals are reviewed once more by a reviewer that is not told of the approval. What it finds takes the place of the approval.
+
+**9. Smaller sprints** (`split_sprints_above`). Sprints above about 1,000 new source lines needed 57 sessions, others 9.
+- Before the first session of a sprint, one model call estimates its size. Above the limit Foundry writes plans for up to five parts, commits them and queues them in order. The sprint itself keeps its whole plan and runs last, so every check and approval of it still happens.
+- Not split: a Tier C sprint, a fast-lane sprint, one that has started, a sprint that `role_overrides` or `workstation_only_sprints` name, and a plan with the line `Split: no`.
+
+The Settings page said of some persona fields that they are "also set on the Routing page" when they are not. Fixed.
+
+Docs: COORDINATOR.md (a section for each), ROBLOX_KIT.md, the kit's COORDINATOR_GUIDE.md and check template.
+
+Owner steps: none. To have one of these in a deployed game: Automation -> Settings, Coordinator policy, turn it on, then deploy. The player walk also needs the reset file.
+
+Known:
+- "Fixed" on the Quality tab means that code or tests changed between two reviews and the second did not ask again. It does not prove that this change was for this finding.
+- Main sprints wait for the whole Studio batch of a merge, as they do today.
+- A check that was replaced by a weaker one with as many checking lines is not found by the second reviewer's list. The code review sees it.
+- There is no player walk on a Windows slot: its relay passes no mouse or keyboard input.
+- A program that runs as the coordinator's own system user could read the walk's list with the coordinator's key.
+- Cancelling a split sprint does not cancel its parts. A notice names them.
+- A session that the fast lane continues counts as a new one for the 60. Reviews and helpers do not count.
+- The gates of the fast lane are not run a second time, and neither is a gate started by hand.
+- A kit game made before kit 1.5.0 that edited its test index gets the lists of PASS lines as an upgrade sprint.
+
+Independent review: each switch was reviewed twice by readers that did not write it (correctness and what the Lead covers), its fixes were checked by a third, and the whole change had a security review, which found nothing. Fixed before this release, among others: a commit of main that a tested merge did not know; a finding that counted as fixed because a document changed; the walk's list in logs and imports; a picture's "no" that bound nothing; a limit that a new release or a cancelled track got around; a red row that counted as passed at other code; a repair of the product that passed as paperwork; a split sprint that a later one overtook, and a part that lost its deep review.
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7 and Chrome, in Docker; without Node, whose page tests ran on Windows): 11849 passed, 439 skipped, in 17 min 17 s. On Windows, in four parts, the 488 test files that name a changed file or use a helper that does: 8776 passed, 9 skipped. The nine items were built one after the other and tested together, not one by one. After these runs only one test file changed (tests/client/test_client_systemd_v372.py, 3 passed under a real systemd). Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.373
+
+## v0.181.372 - Correctness and staying up: a parallel track's work is never lost or merged twice, an update that fails puts the old client back, heavy reads no longer hold the router, and benchmark, judge and training figures count only what really ran
+
+List C of the review of 2026-12-21, the last of its four lists except the low findings. AU's settings, personas and routes do not change.
+
+**Parallel tracks and the coordinator.**
+- A finished sprint counts as done for the sprints that wait for it only when its work is on main. Work of a track that failed or was stopped is no longer taken for merged. A sprint that waits for such work raises an alert, once. **Retry merge** brings the work over. When you brought it over yourself, **Already on main** on the track's card (or `tracks merge <project> <track> --on-main-already`) lets the waiting sprints go on.
+- A merge conflict where both sides changed the same row is a real disagreement: it goes to a repair, never "keep both". Outside the files in conflict, a repair must leave git's own result, and the reviewer sees every difference. Such a repair needs git 2.38 or newer and a reviewer persona other than the Lead's own: without them no repair starts, and the conflict waits for you.
+- Two tracks' merges are held apart, also while a gate runs in Studio. A merge gate that waited does not start while a main sprint writes files. Commits made on a prepared sprint's checkout after its stop are kept, not thrown away with the batch.
+- One project file that does not load stops only its own project, and an alert names it. So does one whose stored settings no longer load. A second coordinator, or a `tick` beside a running one, is refused.
+- Git and agent-server calls run before the database's write lock, not inside it, and a model call no longer holds the coordinator's tick.
+- Each agent session is asked in its own folder, so five sessions side by side no longer read each other's state.
+- A line a session added to its own file list approves nothing, also when a commit of the coordinator's carried it. A picture review is recorded once every frame is covered, and every finding goes to the fix list, not the first ten.
+- Outputs from a slot's Blender that are over the size limit are not a success.
+- A slot's checkout that stopped half way does all its steps again.
+
+**The Foundry Client.**
+- Update: the projects stay paused until the new client answers on its own page (90 seconds). If it does not, or if any step fails (a locked file, a database error, a restart that failed), the old checkout, the database and the old client come back. Before, a client that did not start could no longer be undone.
+- Linux: **Restart client** and an update work under the systemd service. The unit gets this release's restart rules.
+- No connection to GitHub or the LAN git server says nothing about a release: the update is tried again later.
+- Windows: Setup and `doctor` say when another account may change the folder the client runs from, and the installer closes it. Both stop, every run, when another account made the folder or something in its code folders, when it is a link, or when the owner of a file cannot be read. A `studio-slot` folder skips this only when nobody else may change the folder.
+
+**The router.**
+- Large exports, deletes and page reads run off the event loop, in small steps, so a chat no longer waits for them.
+- A reply cut off inside a tool call runs nothing. Before, half a file could be written or half a command run.
+- A tool call whose connection dropped after it was sent is not sent a second time.
+- A persona's effort, sampling and output limit reach the model also in main mode, per request. A model's own earlier `ANSWER` keeps every line.
+- A request whose client went away is recorded as cancelled, and its model call ends.
+- A setting cleared on a page stays cleared after a restart.
+- A restore that a power cut ended is undone at the next start and tried again, three times in all. On Linux only the router's own account reads the restored files.
+- `router.sh` takes a release only when it is signed by the release key and the tag is the signed commit. For a release before v0.181.365, put `FOUNDRY_ALLOW_UNVERIFIED=1` in front of the command.
+
+**Pages.** One save at a time on the Automation page, so two quick edits no longer look like someone else's change. A field someone types in is not redrawn. A hidden tab does not ask.
+
+**Benchmarks, judge and training.**
+- A run that was stopped or cut off counts nowhere until **Resume** finishes it; a suite that was done when **Stop** came is kept. Profile cards that held one are counted again, once, at the first start, with a note on the card.
+- The tool score counts each call. Runs scored the old way are an older version of the suite.
+- A model never judges itself, also not through a persona's name: the model that wrote an eval's answer is now recorded with it. A win goes to the side that wrote the answer.
+- An eval prompt with one right answer is read from its `ANSWER:` line and compared exactly. No answer passes nothing.
+- A training export leaves out calls that failed or were rejected, and keeps whole conversations that are held out for evaluation out of `train`. One record that cannot be read, damaged ones too, is counted and passed over. No stored data is deleted.
+
+**Decisions** in plan 17.1: D71 (a picture review ends after two rounds), D72 (a limit without progress, and 60 sessions, as settings) and D73 (a user's PC gets its own limited key for that user's slots). They are not built in this release.
+
+Tests through the entry points: two tracks with real git merges, conflicts, repairs and stops; the coordinator's start and tick with a broken project file, a second coordinator and a slow git; the update and its way back with a stand-in client, and the real client as a systemd service that restarts, crashes and is handed over by an older one; the Windows folder checks in both PowerShells; the router's chat, export, delete, restore and benchmark routes with streams that stop part way; the pages' scripts for the saves.
+
+Owner steps:
+1. The router first, then the workstation.
+2. A Linux workstation: this update still runs the old client's code. Check `systemctl --user status foundry-client` as the `foundry` user after it, and start the client if it does not run.
+3. A Windows workstation: run `install\workstation.ps1 -Repair` once as administrator, so `C:\Foundry` gets its closed permissions.
+4. A Linux slot: Fleet offers the new image, as for each release that changes it.
+
+Known:
+- Scores of earlier tool benchmarks cannot be compared with new ones. Run the suite again where you need them.
+- An eval answer from before this release has no model on record: a persona then stands for every model it may use, so some of those pairs are left out.
+- The benchmark card does not say when a model was tuned on the benchmark's own cases, and the workstation's `foundry_training auto` export does not know those cases.
+- A client on a release before this one updates to it with the old order of steps.
+
+Independent review (two passes, fixes and a check of the fixes). First pass, correctness and Lead coverage: picture findings after the tenth that were lost, a sprint that could wait for a failed track with nobody told, a merge gate that could start beside a main sprint, a broken project that still stopped the others, a repair merged without its own reviewer. Second pass, security: a folder that switched the new Windows folder check off, files left from before the folder was closed, a file-list line that a coordinator's commit made look approved, a repair that could add a file nobody read, restored files other accounts could read. All fixed.
+
+Gate: the whole suite on Linux as GitHub's runner has it (Ubuntu 24.04, Python 3.12, PowerShell 7 and Chrome, in Docker): 11540 passed, 435 skipped, in 18 min 24 s. On Windows, in five parts, the test files that name a changed file or use a helper that does: 11394 passed, 7 skipped; 22 tests failed or did not load there, their cause was fixed, and their files and every file changed since ran again on the final code: 297 passed, 5 skipped. The client's service tests ran under a real systemd (3 passed); only that test file changed after the other runs. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.372
+
+## v0.181.371 - Before users are switched on: what each caller may see and do is kept apart, a call without a key has its own closed rights, a revoked machine loses all it had, and the slot, game and git pages the plan still lacked
+
+List B of the review of 2026-12-21, third of four, and the second part of the plan audit of the same day. AU's settings, personas and routes do not change. Users are still off on this router; most of this counts from the moment they are switched on. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**What belongs to a caller stays with that caller** (while users are on; with users off everything is as before).
+- Everything the router keeps between calls has its owner now: tool rounds of the chat, the semantic cache, lessons and recall, media and video jobs, agent-to-agent tasks and conversations, the frontier helper's notes, stored tool pictures. Before, some were kept by session name or by content alone, so a caller could get another one's text back.
+- A video is read by the caller that made it, or by an admin's key. With users off, programs without a key still see each other's, as before.
+- Entries from before this release are not used for a user until the router knows whose they are.
+- An admin's request searches only the admins' part.
+
+**A call without a key** (Access -> Users). Without a key there is no user, so no user's limits held for such a call. While users are on it is a caller of its own, with only what the page names:
+- **Without a key: personas and embedding models** (empty: it is refused) and **and media**. Never a backend in an agent assignment group while assignments are enforced. Its session headers name no other session.
+- The page lists the programs that called without a key in the last week, and says before you switch users on how many of them will be refused. Give each its own key first.
+
+**A revoked machine or key loses everything it had.** Revoke, a key that is turned off, deleted, rotated, given to someone else or left without the scope a coordinator needs, a restored or imported config that changes a key, a user who is switched off and an admin who becomes a user: each ends the machine's control-center sessions and its hold on projects, takes its ssh key off every slot host, and Revoke also cancels a code that waits. Before, the key alone stopped working. A key that keeps its rights with fewer projects loses its hold on the others. A key that works again gives its ssh key again when its coordinator starts.
+
+**The control center.**
+- An action sent again under the same key with other content is refused (409). Before, it was dropped and reported as done.
+- A user's page no longer asks again and again for what only an admin may see, and a secret goes to the game whose page is open.
+- The chat's admin calls: each write the router has is on one of two lists, the ones the chat may make and the ones it may not. A test fails when a new one is on neither.
+
+**Costs.** The limit on paid calls counts each step a persona makes, also the ones before its answer. A model whose price "varies" is a paid one. A server of your own (Ollama, llama.cpp, vLLM, Unsloth, or an address in your network, Tailscale names too) is free.
+
+**Slots** (Access -> Machines -> Slots).
+- **Force move asks first.** The project's own coordinator is offline then, so another project's coordinator asks the slot's host: is there a slot lock, a live gate marker or a busy process? "In use" refuses the move. When nobody could ask, the page says why and the confirm text ends with `NOT CHECKED`. It is never shown as idle.
+- **The Roblox account, on every slot.** Before, only a slot that had changed users was checked. An admin can now record which Roblox account a slot is signed in to (**Record account**, with a typed confirm; never guessed). Then every gate, reseed and slot start, and the hourly check, compare it before anything is written or played. Another account stops the slot and says so, and an error of Studio's play mode no longer hides that answer. A slot with no recorded account works as before.
+- A slot's row names the track bound to it, and the sprint that track is on. A user sees it for their own slots.
+
+**Whose row is it** (admins). Usage, Events, Code audit, MCP, Media and Training rows show their owner, and an owner filter shows one user's. The router filters, so "the last 50" are that user's last 50. The control center's All games view has the owner on queue and session rows and one filter for all its lists.
+
+**Game cards.** The New Roblox game page shows a card for every Roblox project, AU and games made on the command line too, with the kit version and the active workstation. AU says "not on the kit yet" and has no upgrade button.
+
+**The New Roblox game page.**
+- "Where the repo lives" has three more choices: the LAN server, the LAN server with a GitHub mirror, and GitHub with a LAN copy ("both"). The mirror is set up after the game exists, because its token goes in the game's own secret group.
+- After Create, a user can enroll their own PC there: the one-time code and the install command. The old text told them to ask an admin. When the game's slots need an admin's coordinator, the page says so.
+- **The first sprint queue.** The page and `new-game` end with a prompt that has this game's values and the kit's sprint format. Give it, with your design notes, to a coding session. Its draft lands as a Repo change, and nothing runs before you approve each sprint (ROBLOX_KIT.md).
+
+**Git copies.**
+- When Foundry pushes a game to GitHub, it asks the LAN server to sync that game's copy at once: three tries within six minutes. The interval stays for pushes from anywhere else.
+- A push mirror of a repo over 2 GB to GitHub is refused with the reason (GitHub's limit per push). You can still go on, for a repo that is on GitHub already.
+- `git_provider = forgejo` now never pushes in chunks while `push_chunk_mb` is -1. Before, the setting changed help texts only.
+- A git server's card and Fleet say when nobody has recorded a weekly Proxmox backup of it, and ask again after three months. This is a note, not an alert: Foundry cannot see Proxmox. The card has the button.
+
+**My account.** "My requests": the last calls made with the user's own keys. A key that changed hands shows only the calls of the time that user held it. No backend, account or error text is shown.
+
+**Clean-up.** `tools/migrate_au_watcher.py` is gone, old texts are corrected (the chat's refusal for users, Studio on Windows slots, "AU checkout"), and the plan's status line and a new "Changed on purpose" list say what is built and where it differs.
+
+**Tests the plan asked for:** the git server's own backup and restore with a real repo, database and zip, also a restore that does not come up; two real coordinators on one router's leases; the old project's secrets refused after a slot moved; the host half of the template's `gate.ps1`, on both Studio syncs.
+
+Tests through the entry points: two users, an admin and a program without a key against each shared store, over the real routes; each way a key or a user loses its rights, with the slot hosts' key files; an action sent twice with the same and with other content, at once too; every admin write route on exactly one list; paid and free servers of each kind; the forced move with a host that answers, is busy, or cannot be asked; the account check with an error in play mode; the pages' scripts for the new fields.
+
+Owner steps: before users are switched on, give each program on Access -> Users' list its own key (Access -> Clients & Keys). Optional: Access -> Machines -> Slots -> **Record account** for each slot, so another Roblox account stops it. Access -> Git servers -> **Proxmox backup is set up**, once you have looked.
+
+Known:
+- The account check cannot run before Studio opens its place when a slot's container starts: Studio names its account only then. Nothing is written or played before the check.
+- A forced move needs another admin's coordinator online (v0.181.371 or newer) to ask the host. With one coordinator only, and that one offline, the answer is always "not checked".
+- A row written before this release has no owner of its own: its project's or key's owner now is shown. A deleted user's rows go to the project's owner.
+- A user's own coordinator with that user's slots (decision D73) is not built yet.
+- A server of your own on a public name whose kind is not set counts as paid, so its calls are limited. Set the backend's kind on its page.
+- The seed push of a new game to GitHub does not start a LAN sync (no coordinator runs for it yet).
+
+Independent review (two passes, fixes, a code review, a security review and a check of the fixes). First pass, correctness and Lead coverage: stores that kept one caller's text for another, an account check that an error in play mode could hide, a forced move that took no answer for idle, a new-game draft that lost what was typed. Second pass, security: tasks and tool rounds read by their id alone, a call without a key that joined another's session, actions dropped as done, writes the chat could make that no list named. The code review and the security review: a key given to someone else, or an admin made a user, kept its place on the slot hosts; an owner read from before a change could be kept after it. All fixed, except the items under Known.
+
+Gate: the whole suite on Linux as GitHub's runner has it (Ubuntu 24.04, Python 3.12, PowerShell 7 and Chrome, in Docker): 11275 passed, 417 skipped, in 18 min 52 s. On Windows, in four parts, the test files that name a changed file or use a helper that does: 10047 passed, 8 skipped. Both on the same commit; nothing changed after them but this line. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.371
+
+## v0.181.370 - The Studio gate checks what Studio really runs, and the kit's tools no longer pass, damage or miss things without saying so
+
+List A of the review of 2026-12-21, second of four. AU's settings, personas and routes do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md. The kit is 1.4.0.
+
+**The Studio gate, for every game (AU too)** (projects/roblox/studio_gate.py, studio_calls.py, fast_lane.py).
+- **The host half must be complete.** `gate.ps1` writes its file after each step, so one that was stopped half way held only good rows and was accepted. Now every step must be there and true, and an exit code other than 0 stops the run.
+- **A baseline excuses the same failure, not the same number.** A suite that was red before the sprint is excused only when every assertion that fails now failed then too (measured values such as times do not count, numbers that name something do). A call that timed out excuses only the same step of the same suite. Before, a sprint could fix one test, break another and pass. A suite that was red with no assertion named (too few passed) is excused when it is the same now, with no assertion named either.
+- **Every script the Rojo project puts into Studio is compared with HEAD,** not only the files under test. A shared module nobody had copied, or an edit made by hand in Studio, was played and passed. The runner reads the hashes from git and compares them itself.
+  - A script that differs stops the run before anything plays or is stored, also for the fast lane, a baseline and a bot match. It is a fault of the tools, as for the scripted gate before: Foundry syncs Studio and tries again.
+  - When Rojo serves the folder and the difference is a file nobody committed, no sync helps. When the file is in the sprint's own scope, the session is told its name. One outside it (yours, or another sprint's) goes to you in the Inbox, and the session is not asked: it would have been told to leave it alone, and the gate stopped on it again and again. A path the project's allow-list gives every sprint counts as the sprint's.
+  - With Rojo, a script whose copy in Studio is neither HEAD's, the working tree's nor one of its last 20 commits was edited in Studio. A Rojo restart would overwrite that edit, so none is made: the gate stops and you are told which scripts. It counts as an edit only while Rojo's server answers and no script in Studio is missing or an earlier commit's: otherwise the sync is behind, and Rojo is restarted as before.
+  - A working copy that differs from HEAD only in bytes git does not show (line endings) is served as it is by Rojo, so no restart helps either: you are told which files.
+  - After such a stop Foundry looks at those files every 15 minutes, and the sprint runs again by itself once they are right. An edit in Studio cannot be seen from outside: press Retry on the sprint after you kept it or put it back.
+  - When the files under test could not be hashed (a name with a space, say), the reason goes to the session. It no longer counts as a stale Studio, which restarted Rojo and ended as a Lead case without naming the file.
+  - A script Studio does not have stops the run of a kit game. For AU, whose place files leave some out on purpose, it is a note. Files that no part of the project mounts are named.
+- A hand edit in Studio that the push leaves alone (it waits for your answer in the Inbox) stops the gate only when what runs uses that script: a suite, or the sprint's stories and live checks, which judge the whole game.
+- **Only results the coordinator took in itself count.** Stored results carry a suite's PASS, excuse a failure and hold the baseline, and they lie in a folder a session can write. The coordinator now records each result by its content (new table `gate_results`) and gives each gate, on a slot too, the list of the ones that count. It takes in the result of a run only when that run's own output, which goes to a log in the coordinator's folder, names the same content.
+- A result is a sprint's baseline only when the coordinator's baseline run of that sprint wrote it. Before, any result the coordinator had taken in counted as one, so a session could copy one of its own failed results to `baseline.json` and have its failures excused.
+- The track merge gate gets that list too. Before, it got none: no baseline, and nothing carried at a retry.
+- The merge gate of a track waits for you over such a file or edit, with one notice in the Inbox for each new cause, and starts again by itself. Before, it was tried twice more and then the track failed. When main's code changed while it waited, the Studio runs that had passed before are run again. A bot match stopped by such files goes to the session or to you too, not to the Lead.
+- A stored result from a Studio that was not at HEAD counts for nothing.
+- The runner writes its result line to the log at once, and the coordinator asks whether a run has ended before it reads the result. Before, a run that ended just then counted as one that ended without a result.
+- A session that asks for a run can add files to the list and ask for a stricter tier, not leave files out or ask for a looser one. Tier C (no code changed) is decided from the whole change, and `gate.ps1 -Finish` refuses another tier than the host half ran with.
+- A Lune run passes only when the runner's own last line says so and it ended with exit code 0, in all three places that read it, and in a PASS carried from an earlier run with the same inputs. One carried from before this release runs again once.
+- A host half that is stopped at its time limit names its last lines, and that a loop that never ends is the usual cause. The session is told, as it is most often the sprint's own code. A host half that crashed, or a result file that is not the one the runner wrote, is run again once.
+
+**The kit's files (new games, and existing ones after a kit upgrade)**
+- **Stories show the current code.** A story mounted again after a component was edited showed the old component. The story and all it requires are now loaded from their current source (tests/lib/FreshRequire.lua), also through `require("./Name")`.
+- **`roblox_cloud.py`:** every write that is not on the TEST experience needs the owner's `--yes-owner-approved`, in the one place all commands go through. Encoded or odd paths are read as the server reads them, or refused. An id in the query never makes a request a TEST one, and a `game.toml` with one id as TEST and as LIVE is refused.
+- **`erase-user`:** it said "deleted-and-verified" when it had found nothing. Each store now has its key format and type in `Environment.StoreKeys` and `StoreKinds`. Stores with no entry are listed apart: `deleted-and-verified` is said only when every store had one, else `partly-found` or `nothing-found`. A store without those rows stops the erasure. The help text says what to do before and after (the player is offline and banned; Roblox keeps old versions for up to 30 days).
+- **UiLayoutCheck:** a normal scrolling list no longer fails for rows below its edge, and the check for a canvas that is too short no longer depends on where the list is scrolled to. Only the way a list scrolls counts.
+- **The visual gate:** a change nobody can see passed as feedback: a player's or character's attribute, or a new object that draws nothing. Only what is drawn counts now: how many objects, where, their size, colour, material, picture and text, also in the 3D view. Something that turns all the time no longer hides an object that appears. Attributes that changed are named in the line, to help find out why nothing shows.
+- **eol.py:** it looks inside a file before it calls it text, and never changes one it cannot be sure about. Before, it could change bytes in a picture or a sound.
+- **A module that returns no table** is a load error in the service and controller loaders, with its name.
+- **The Lune tests' sandbox:** a game module in a test no longer reaches Lune's own files and network through `getfenv`, `setfenv`, `loadstring` or `debug.info`'s functions. They give an error there. `_G` is the game's own.
+
+**The skills' examples** (contrib/skills). The purchase example saves again before it grants a receipt it has seen before: a failed save could take the player's Robux and lose the item. The save examples write only while they hold the lock, and give it back for a player who left while loading. One key format for new stores: `player_<UserId>`. A store with live saves keeps the key it has. A test now runs the purchase and the save example.
+
+Tests through the entry points: the real `gate.ps1` with each step missing, stopped and with another tier; the gate runner against a stand-in Studio that holds another commit's script, a hand edit, a missing one and an unreadable one; results, baselines and failed runs that a session wrote or copied, for the sprint gate, the fast lane, the merge gate and a slot; the owner's stops, from the runner's words to the Inbox, and the start after them; the kit's Lune specs and tools with the pinned Lune; the skills' purchase and save examples run as they stand.
+
+Owner steps:
+- A kit game made before this release: after its kit upgrade, add each store's row to `StoreKeys` and `StoreKinds` in `Environment.lua`. Check each key against the one the save code uses: a wrong one finds nothing. Until then `erase-user` stops and says so.
+
+Known:
+- A baseline from before this release has no names of failures. It is compared by its counts, as before, until the sprint gets a new one.
+- Results from before this release count once, when their run is one the coordinator started. A baseline made by hand no longer counts: the automatic one runs instead. With `auto_baseline` off, the gate is strict.
+- A gate started by hand, without the coordinator, reads the folder as before.
+- The hosted tests of a game that is not from the kit (AU) keep their own copies of these files. They are not changed by this release.
+- Memory stores are not erased by `erase-user`. Roblox drops their items by themselves, after 45 days at most.
+- Comparing every script adds a few Studio calls to a gate, one for every 250 files.
+- With `mcp_push`, a script under an optional mount of the Rojo project (the kit's `src/first`) is not pushed and not compared. The gate names it.
+- A slot whose copy of Foundry is older prints no line about its result. Its result counts once its run has ended, as before.
+- A Studio copy older than a script's last 20 commits, or a save Rojo brought in that was never committed, can count as an edit in Studio while Rojo's server answers: you are told, and no Rojo restart is made. When Rojo answers but its plugin is not connected in Studio, connect it.
+- Whether an uncommitted file is the sprint's is read from its plan's scope. Without a scope the session is told, as before.
+
+Independent review (two passes, fixes, a code review, a security review and two checks of the fixes). First pass, correctness and Lead coverage: the merge gate that never got its list of results, a run that ended while its result was read, an empty hash map read as a stale Studio, stops with no advice. Second pass, security: results a session could write, copy or name as a baseline, a tier and a file list a session could lower. The checks of the fixes: files of another sprint sent to the session again and again, an edit in Studio that a Rojo restart would overwrite (also with a space or an accent in its name, and when another script is missing), a track that failed over your file, a second cause that sent no notice, Studio runs kept over changed code, a bot match with a stop nobody could act on. All fixed, except the items under Known.
+
+Gate: the whole suite on Linux as GitHub's runner has it (Ubuntu 24.04, Python 3.12, PowerShell 7 and Chrome, in Docker): 11079 passed, 395 skipped, 2 failed, in 16 min 41 s. On Windows the 140 test files that name a changed file or use a helper that does: 3593 passed, 6 skipped, 1 failed. The three failures were faults of the tests: one still expected the kit's old version, one looked for PowerShell by itself, and one read a git push before its thread had ended. After the fixes the first one's file passed on Windows (48), and the other two passed with their neighbour file on both systems (Windows 52 passed; Linux 45 passed, 7 skipped). Nothing but those tests and this line changed after the gate. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.370
+
+## v0.181.369 - The tests that decide whether a release is signed pass on GitHub's Linux runner; a training record is no longer lost; and mock pages render on Ubuntu with a packaged browser
+
+v0.181.368 has no release. Since that version a release is signed only after its whole suite passed on Linux, and its run failed there: 99 of 11262 tests. So nothing was signed or published, as intended. Go from v0.181.367 to this release. It holds everything of v0.181.368. AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**The tests.**
+- 96 of the 99 run Foundry's Windows scripts. GitHub's Ubuntu runner has PowerShell too, so they ran there and failed: no `cmd`, no drive paths, no Windows accounts. They now run on Windows only. One list says where (tests/win_ps.py), and a test finds a file that looks for PowerShell past it.
+- One stopped a stand-in gate before it had read its plan, so the next run got the first one's step and never ended. It waits for that now.
+- The local Linux gate has PowerShell and Chrome now, as GitHub's runner has.
+
+**Two faults of Foundry that the same run showed.**
+- **A training record could be lost.** When a run stopped and was cancelled in the same millisecond, both records got one file name, and the second replaced the first (foundry_coordinator/training_hook.py). Each gets its own now, also when the command line cancels a run while the service ends it.
+- **Rendering the mock pages could fail on Ubuntu** (projects/roblox/reference_render.py). Ubuntu 23.10 and later let only a packaged browser use its sandbox. Foundry took a Chromium unpacked by hand before the installed Chrome or Edge, and that one ends at its start. The packaged ones come first now. A browser that crashes is reported with its own reason, not with the last lines of its stack. On Windows the order does not change.
+- **The same rendering stays off the network.** Chrome sent its own update, sign-in and time requests to Google each time it drew a mock page, and the suite's network guard stopped the test for it. The browser starts without a network now, for the page too. The mock pages are files and load nothing from the internet; the pictures are the same.
+
+Tests through the entry points: which PowerShells count on each system; three ends of a run in one millisecond through the manifest writer, and a name another process is still writing; the browser order with GitHub's four names; the browser started without a network; a crash's reason in the renderer's own output; a page rendered by the installed browser.
+
+Owner steps: none.
+
+Known:
+- A browser that the system lets make no sandbox still cannot render. Foundry does not switch its sandbox off. Install Chrome or Edge from its package, or name one with `AU_REFERENCE_BROWSER`.
+
+Independent review (correctness and Lead coverage, then security, by someone who wrote none of it): a test file this release had broken (an import in the wrong place), and a manifest name that two processes could still both take. Both fixed.
+
+Gate: the whole suite on Linux as GitHub's runner has it (Ubuntu 24.04, Python 3.12, PowerShell 7 and Chrome, in Docker): 10987 passed, 380 skipped and 1 error, in 16 min 10 s. The error was Chrome's own network requests; the renderer was changed for it, and the two test files that cover that change passed again on both systems (17 passed each, none skipped on Linux). On Windows the 66 test files that name a changed file or use a helper that does: 2185 passed, 3 skipped. Nothing changed after that but this line. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.369
+
+## v0.181.368 - Urgent faults from the review of v0.181.366: a router that could freeze, a user's action that could run a command on the workstation, and gates that could pass work nobody had checked
+
+List U of the review of 2026-12-21, first of four. AU's settings, personas and routes do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**The router froze on a second final status** (control_center.py, db.py). When an action that was already done got another final status (a coordinator that reported twice, say), the router read the action inside its own open transaction. That read waited for a lock the same thread held, and every later request waited behind it until a restart.
+- The status is written first and read after. The first final status stays.
+- The database lock now knows which thread holds it. A nested use raises an error in that request instead of freezing the router. A test looks through all router code for such a use.
+- docker-compose.yml has a health check: `docker ps` shows "unhealthy" when the router does not answer. Docker itself does not restart a container for that.
+
+**What a user who is not an admin may send** (control_center.py). For their own project a user could queue a repo change of the kind "script", whose command the coordinator runs on its machine. The project check only said which project.
+- There is now a table with every action, and for a user every field. A new action starts closed.
+- A user may still queue a pasted patch or a branch, with the after-actions resume, release a hold and apply the Kilo settings. Not a script, not a patch by its path on that machine, no `run:`, `copy:`, `move_aside:`, `reload_kilo` or client restart.
+- Such a patch or branch may change files in `src/`, `assets/`, `art/`, `docs/` and `tests/` only. Not the hooks, the tools, the Lune tests, a script, a Rojo project file or a link: the coordinator runs or follows those on its own machine, the hooks at the entry's own commit. Luau files may not use `getfenv`, `setfenv`, `loadstring` or a Lune library. The coordinator checks this itself before it commits, and it refuses a script entry the router let through.
+- A user's repo change needs a running coordinator of v0.181.368 or later (409 `no_prep_limited_feature`): an older one does not look at the files, and is not handed one that waits either.
+- A user's repo change that fails is set aside. The others in the queue still land.
+- The control center's settings are every project's, so a login or key limited to projects cannot change them. Another project's standing order is no longer cancelled before it is refused, and a used `idempotency_key` of another project no longer shows that project's action.
+- "Claude agents at most" and "Agents at most" are for admins now: every project on that coordinator shares them. So are the stack buttons and the playbook.
+- The same holds for an operator key that is limited to projects. A refusal is 403 `admin_only` with the reason. Admins, and keys without a project list, are not affected.
+
+**The merge gate gets every file** (tracks/merge.py). The gate's file list was cut at 400 names, and was empty when git gave an error or the coordinator stopped right after the fast-forward. A track whose code came after the cut, or whose list was empty, passed as "no code files".
+- The list comes whole from git, over every step the track took into main. Each step is on record before main moves.
+- When git cannot say, that is a fault of the tools: the merge tries again, and it never passes.
+- A fast-lane gate whose file list git cannot give does not start. The merge's Studio batch names the files Studio loads first when there are more than 200.
+- A fast-forward that did not happen (main moved first) is taken off the record again.
+- A list too long for a command line, or a name with a comma or a leading `@`, goes in a file (`--files @PATH`). The gate's own git calls take long lists in parts. The page still shows the first 400 names, and the true number.
+- **For AU:** FIN-3a, FIN-3b and FIN-6s merged with a cut or empty list. They need one merge gate run on AU's master when Foundry is on again. Not run here.
+
+**A suite's PASS is carried only when nothing it uses changed** (projects/roblox/studio_gate.py). A regression suite that passed is not run again while its files are the same. Only the modules a suite names itself counted. A module it uses through another one could change, and the old PASS stood.
+- The gate now follows `require` from the suite through the game's code: also by path (`"./X"`, `"@game/..."`), through the project's own helper functions and wrappers, `pcall(require, ...)`, a registry's `get("X")`, and folders that are loaded child by child.
+- Code that makes a module's name while it runs may use every module it can reach: its own side of the game and the shared folders.
+- A changed server or client module that no suite is known to use runs the suites of that side again, and the suites that name no code. A shared one, code that cannot be read, or a changed package: nothing is carried.
+- File names that are not plain ASCII are read as they are. A renamed module counts under its old name too.
+- Which suites a gate runs did not change, only which old results count. Measured on AU's code (714 suites, read only): a changed module now runs 529 suites again on average (before 491), a client screen about 280, a shared module almost all.
+
+**Whose commit it is** (bookkeeping.py, engine.py, fast_lane.py, scope.py, commits.py). A commit with another sprint's id in its subject, a Claude trailer, or the text of a queued repo change did not count as the sprint's own work. A session writes its own commit messages, so it could put a file past its scope check, its review and its gate.
+- The coordinator records the commit, and the checkout, at each session's start and end. A commit from before the sprint's first session is judged by its text, as before.
+- For a commit made during a session, only the coordinator's own records count: a commit it made or landed itself, a track that landed on main, or another sprint's session in the same checkout that holds the commit.
+- A session with commits it took back again, or with dates it set itself, is followed by the commits, not by their dates. A session on another track speaks only for what it committed there. A Lead session that may write counts as the sprint's.
+- Between two sessions on main, your chat's commits still count by their text. Another sprint's id needs that sprint's own session there. On a track only the records count.
+- A file that a merge commit itself changed is seen too, also when it puts old code back, and in a merge of more than two branches. A clean merge has none.
+- `git replace` and grafts can no longer show another commit in a commit's place: the coordinator, its gates and the slots' lanes ignore them. A file with a name like `@@<commit>` is read as a file.
+- **What you may notice:** a commit you or your Claude chat make on main while a sprint's session runs there is not believed on its text alone. When it is the only reason the scope check fails, no session is sent to undo it. The sprint asks "Is this its work?": the Lead first, then your Inbox. A commit that a Lead session which may write could have made goes to your Inbox only. A merge you made with an edit in it is asked about in the same way. Answer with one of the two options, or yes or no; other words are asked again. Your answer is kept for that commit, and the check runs again without a new session. A fast-lane sprint and the closing step ask the same question. Without an answer the sprint is parked and the queue goes on. A project without the lifecycle switch gets a plain finding that says not to undo it. Commit between sessions, or queue a repo change, and nothing is asked.
+
+**A paid backend comes back by itself** (pool/internal.py). After three failed answers a paid backend was taken out until its next trial call, but every route asked only for healthy backends, so that call never came. It stayed out until someone reset it.
+- When the cooldown is over, the next request may use it. One call at a time is the trial, also when several wait at that moment. A good answer puts it back.
+- "Too many requests" (HTTP 429) is a limit, not a fault. It still goes to the next model, but never takes a backend out.
+- A backend that only failed its health check is still called when nobody else has the model, as before.
+
+**The coordinator's store** (store.py). "database is locked" at the start of a write kept the store's lock for good, so every other part of the coordinator waited. The lock is given back now, also after a failed commit.
+
+**A release is signed after its tests** (client-release.yml, tests-linux.yml; RELEASE_SIGNING.md). Before, a tag was signed and published at once. Now the whole suite runs on Linux for the tag's own commit first, and nothing is signed or published when it fails: no checksums, no Windows or Linux app.
+- A release's files appear about half an hour after its tag, not a few minutes. An update before that says "not signed yet" and tries later, as before.
+- After a test that fails by chance: open the run under Actions and choose **Re-run failed jobs**.
+
+Tests through the entry points: an action reported final twice, and every nested use of the router's database; every action and field a user may and may not send, over the control API, from a login and from a key limited to projects; the coordinator landing a user's patch and branch with real git and a real hook, for each kind of file it refuses, and the queue going on past a refused one; a track merge with 452 files, with git failing, and with a stop right after the fast-forward; the gate reading a long list from a file; carried suites on a small game for each way to reach a module, a deleted and a renamed one; a session that commits under another name, in a merge of two and of three branches, with its own dates, after taking a commit back, on another track, and the Lead's; the owner's question with each option, yes, no and other words, in the normal path and the fast lane; a paid backend coming back through the chat route, two trials at once, a rate limit in a plain and a streamed answer; a failed begin and a failed commit of the store; the release job's order.
+
+Owner steps: none. To have the health check, use the new docker-compose.yml.
+
+Known:
+- Boot code that loads every module of the game (GateRunner's own `ServiceLoader` steps) is not followed: every suite would depend on everything. A changed module no suite uses carries nothing, so that is covered from the other side.
+- A user's own sprints still run their sessions on that coordinator's machine, under Foundry's rules for agents. The limits here are for what the user sends directly.
+- The word check on a user's Luau file also finds those words in a comment. An admin can land it.
+- A repo change queued by a user before the update has no such mark. Look at the queue before you update when a user may have used it.
+- A session that is prompted again keeps its first start. A commit you make on main during its review is asked about too.
+- A session of an older coordinator has no recorded end. For it the commits' own times decide, for sprints that are under way during the update.
+- The installers still say "a few minutes after its tag".
+
+Independent review (two passes, fixes, a code review and a check of the fixes). First pass, correctness and Lead coverage: a claim checked against the last session only, merges and rewritten commits nobody owned, a question that came back for ever or never, a carry that missed files loaded another way, a refused entry of a user holding up everyone's. Second pass, security: more ways for a session to name someone else, a replaced commit, hooks and Rojo projects in a user's change, what leaves the Lune sandbox, the settings page of a limited key, a release signed before its tests. Code review (high): an unanswered question of a parked sprint, a rate limit counted as a failure; one item under Known. Check of the fixes: the Lead answering for its own commit, an owner's merge that sent a sprint into repair sessions, `.jsonc` Rojo projects, a user's good entry set aside with an admin's failed one, a session started with nothing to do, two tests that could not fail, other sprints' lines judged as the sprint's in a merge. All fixed, except the items under Known.
+
+Gate, on snapshots of the final tree as the fixes went in; after each fix only what it touched ran again. tests/ without coordinator: 3879 passed, 4 skipped, 6 failed (the loop watch and the database-lock tests; fixed, and the 27 files that use them then passed 321) and 4132 passed, 3 skipped, 3 failed (three stale tests; fixed, their files then passed 68). tests/coordinator: 1756 + 4 skipped (half A) with one failure, AU's golden test: two deny rules this release had added changed AU's outputs. They were taken out again, AU's outputs are byte-identical and the golden file was not recorded again. Half B: 1771 + 1 skipped, 9 failed (stale tests; fixed). The 32 test files that name a file changed after those runs: 560 passed, 1 failed (fixed). Linux (Ubuntu 24.04, Python 3.12, in Docker with 4 CPUs, as tests-linux.yml runs it): the whole suite, 10975 passed, 385 skipped, 1 failed, in 27 min 39 s. That failure was a test's own stand-in for `git diff`, which read `--no-renames` (new in this release) as the commit; it failed on Windows too. Fixed in the test only; its file and the other four of half B's failures then passed 128. Nothing changed after that but this line; gate venv C:/t/gvenv, mcp 1.30.0.
+
+## v0.181.367 - The Studio gate uses only the game's TEST place, and a new Roblox game starts with AU's automation, the kit's skills and all three parts of its 3D assets
+
+Section A of the plan audit of 2026-12-21 (docs/FACTORY_GAP_AUDIT_366.md in the main checkout; Victor: "Yes, fix them all"). AU's settings do not change and its gate behaves as before. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**The TEST place only** (new foundry_coordinator/projects/roblox/place_rule.py; docs/STUDIO_GATE.md, "Which place the gate may use"). Before, a push, a gate or scripted calls went into whichever single Studio was open. The four id settings were only a record.
+- The runner reads the place and universe id from the open Studio before it writes or plays anything: a push, a gate, scripted calls, bot matches, the place check, and again before each playtest. On the workstation and on slots.
+- The LIVE universe, the LIVE place and every never-publish id are always refused. No flag, slot value or game.toml changes that.
+- A kit game uses only its TEST place. Another place is refused, and the message names both. Both Studio MCP servers must be on the same place.
+- **The safe choices, taken without a product decision:** a local file (place id 0) is refused; a game with no TEST id is refused, and the message shows the open place's ids and where to enter them; ids Studio does not give, or a game.toml that cannot be read, are refused.
+- A slot has its own place (Access -> Machines), because one place can be open in one Studio only. On a slot that place counts as the TEST place. The audit's wording ("any other id than the TEST place") would have stopped every slot.
+- The ids in the settings win over game.toml for the TEST place. A LIVE id in either is refused. The coordinator's doctor and the settings page say when the two differ, or name one place as both TEST and LIVE.
+- Each write looks at the open place once more inside Studio, so a place opened after the check is not written to. Before each playtest the community server is asked again which Studio it has.
+- The coordinator also keeps the settings' ids in the checkout's git folder (`.git/foundry/place-ids`), and a fast-lane session gets them in its command line. A session that leaves the flag out, or empties game.toml in a commit, does not get around LIVE.
+- The router refuses a slot place that is LIVE or on the never list of the project or the slot. A reseed's own push has the same check. A slot host with older scripts makes no real push at a reseed when ids are set; its first gate pushes.
+- The Studio import only reads and is not refused. A dry run of a push only warns.
+- A sprint stopped by this waits for the owner, with no rerun and no Lead case. On the workstation the coordinator checks the place itself and goes on once the TEST place is open. A finished track that stops there keeps its work and tries its merge gate again every 15 minutes, with one alert; before, it would have failed after two retries. When main moved meanwhile, the gate runs on the main of then.
+- **AnimalUprising:** its gate is not held to a TEST place (its restored place files have their own names). Without LIVE ids in its settings nothing is read and no command changes. With them, LIVE is refused.
+
+**A new game starts with AU's automation** (projects/roblox/project.example.toml, newgame.py; docs/ROBLOX_KIT.md). Before, the draft named helpers, the Lead and the fast lane but switched none on, and had no lanes, lifecycle, hand-off, retry guidance, training or skills.
+- On now: the Lead, helpers, lanes, the fast lane, the lifecycle, the frontier hand-off, retry guidance and training capture, with AU's numbers and none of AU's own values.
+- `skills.install` has all 31 Roblox skills of the kit. A test fails when a kit prompt, rule or template file names one that is not installed.
+- OpenCode sessions of a new game get the Studio MCP servers. Without them such a game's sessions could not run their gate.
+- **3D assets:** `roblox.asset_pipeline` now rules all three parts of D10. On = Blender, Media_Gen's 3D models and the asset judge. Off = none of the three, whatever `automation.media_gen_3d` and `approval.asset_judge` say. On, those two keep their own switches.
+- New-game's output and the New Roblox game page list what is on and what is still to set.
+- When the owner may use only some personas (D45), the page switches off what needs another one (helpers, the Lead, the hand-off, retry guidance, a lane) and says so.
+- Only new games. A game that is deployed already keeps its settings. The workstation installer leaves these switches out of its local copy, so a new workstation does not switch them on either.
+- Off, as in AU's example: `studio_calls` and `approval.visual_model`. The Lead, the fast lane and the asset judge are off in AU's example and on here, because the audit names them.
+
+`WINDOWS_SCRIPTS_RELEASE` is 0.181.367: the Windows slot's push check names the slot's own place to the runner.
+
+Docs: STUDIO_GATE.md, ROBLOX_KIT.md, INSTALL_SLOTS.md, the plan.
+
+Tests through the entry points: the runner's own commands (push, regression, scripted calls, bot matches, place check, doctor) against a fake Studio and the fake MCP servers, for the TEST place, another place, LIVE by place and by universe, a local file, no ids, no game.toml, ids that cannot be read, a Studio that does not answer or changes its place between the check and the write, two servers on two places; what a session, a worktree, a commit and a slot can and cannot change; the reseed with the scripts of this release, of v0.181.366 and of older ones; the router's refusal of a LIVE slot place and the undo of a failed move; the settings page's notes through node; a finished track that waits, with main moving meanwhile, and merges; AU without ids (no question, no new argument) and with them. New-game's draft against the settings schema, for both clients, with 3D assets on and off, for an owner with every persona and with some; every skill a prompt or template names is installed; the workstation's local copy without the switches.
+
+Owner steps: none needed for AU. Optional: AU's gate refuses LIVE only once AU's settings name it. Enter AU's LIVE universe id and its never-publish place ids in Automation -> Settings.
+
+Known:
+- A session that calls the Studio MCP tools itself is not checked. This guards Foundry's own runner. OpenCode sessions of a new game have those tools.
+- A LIVE id that only game.toml has can be taken out by a commit. Keep the LIVE ids in the project's settings too (the settings page says when they differ).
+- A slot whose Foundry copy is older than this release does not check until it is updated.
+- The fast lane is on but empty: only sprints named in `fast_lane.tasks` use it.
+- The personas and backend names in a new game's draft are the router's usual ones. `new-game` on the command line cannot know which personas an owner may use: it lists them.
+
+Independent review (two passes, fixes, a code review and a check of the fixes). First pass, correctness and Lead coverage: the fast-lane command without the ids, the place check asking one server only, a finished track failing on a wrong place, a playtest start giving up during a transition, two new roles reaching deployed games, a slot's push check using the old place, unreadable ids not known to the auto-heal. Second pass, security: a session's own command without the ids, a slot's own place being LIVE, no check without game.toml, the time between check and write, a place whose universe is not known yet, personas the owner may not use, a path in an error text. Code review (high): the undo of a failed move refused by the new check, a track name used again getting no alert, another project's notes on the settings page. Check of the fixes: a waiting track's verdict looked for at an old main, the reason cut off behind other checks, a reseed failing on slot scripts older than v0.181.337, a clean-up write before the first check, the wait before a playtest covering one server only. All fixed, with tests, except the items under Known.
+
+Gate: tests/ without coordinator 7975 passed, 7 skipped (in two parts, 3867 + 4 skipped and 4108 + 3 skipped); tests/coordinator 1701 + 4 skipped (half A) and 1716 + 1 skipped (half B); Linux (Ubuntu 24.04, Python 3.12, in Docker with 4 CPUs, as tests-linux.yml runs it): the whole suite, 10812 passed, 385 skipped, in 14 min 24 s. No failure and no rerun. All on one snapshot of the final tree on v0.181.366 (nothing changed after it but this line); gate venv C:/t/gvenv, mcp 1.30.0.
+
+## v0.181.366 - A Linux workstation's installer no longer runs, as root, files the foundry user can change; a slot whose build log root owns builds its image again; and the kill_tree test's Linux flake is fixed
+
+Three fixes, no product decisions. AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**The Platform flake** (GitHub run 50715278688, Platform (ubuntu-24.04) on main for v0.181.365). `test_kill_tree_ends_a_process_and_its_children` failed after 3.75 s, with `_alive(child)` True. kill_tree was right. The test's helper read the child's state in two steps: kill(0), then `/proc/<pid>/stat`. When init reaped the zombie between the two, the read failed, and a failed read counted as running. The 15-second wait had already ended, on the zombie.
+- One helper for the tests, tests/proc_alive.py: a failed read asks kill(0) again. Windows matches the whole pid in tasklist's answer. The kill_tree test and the lane agent's tests use it. The kill_tree test checks both processes run before the kill, and cleans up when it fails.
+- The supervisor's `pid_alive` had the same race (foundry_coordinator/supervisor.py). A coordinator reaped in that moment counted as running, so the stop waited and then killed a pid that was gone. It now asks again too.
+- A run of the whole suite on Linux with a temporary watch on every signal found no test that signals a process it did not start.
+
+**workstation.sh: root runs only its own copy of the release.** The checkout (`/srv/foundry/app`), its venv and the installer's work folder belong to the `foundry` user, and the coding agents run as that user. Before, root ran from them: the venv's Python (JSON reads, the machine-wide `provision` and its uninstall), api.py with the enrolment code from the work folder, setup-host.sh from the checkout, and copies of the checkout's scripts into /usr/local, where root runs them later. A `.pth` file in that venv ran as root.
+- Root clones its own copy of the router's release into `/usr/local/lib/foundry-workstation/src`. It checks that its commit is the one the release's signed SHA256SUMS names (`@commit`). The machine-wide tools, their uninstall, the Studio slot installer and `foundry-workstation` come from it, on the system `python3`, from `/`, without a user site. The game's own tools are installed as the `foundry` user, as before.
+- On a new install that copy is made before the code is used: when it cannot be made or checked, the installer stops and the code still works. On a repair or an update those steps are skipped with a warning, and the run ends with a `NOT DONE` line naming `--repair`.
+- Root writes in that user's folders only as that user, and reads them only through that user. Before, root's `chown` of the enrolment file, its copy of an import file and its `install -d` of `state`, `config` and `game` followed a link that user put there. The enrolment file root reads is in a folder of root's own. The user's copy has no Studio slot code.
+- api.py, run as root, reads `machine-owner` and `client.toml` in that user's settings without following a link.
+- Root keeps its own record of the router this machine was enrolled with (`/usr/local/lib/foundry-workstation/router.env`). A repair, an update and a code for another project use it. Before, the router came from the foundry user's `client.toml`, so that user could pick where root sends a new code and what the Studio slot installer is told.
+- A machine installed before v0.181.366 has no record. A repair still runs with the client's address. It sends no code there and runs no Studio slot installer for it. Run the installer once with `--router` to make the record.
+- The installer does not hand over to an installer before v0.181.366 on a machine that has its `<root>` folder already, nor take root's copy from one: their scripts still run that user's files as root. That user can empty `<root>`, but not remove it, so its contents decide nothing. **On such a machine a router on v0.181.365 or older stops a v0.181.366 installer: update the router first.** A new machine still takes the router's older release, as before: nothing of that user's is there yet.
+- Root's release number comes from the enrolment answer, which the foundry user's own code writes on a repair. Root accepts only n.n.n, and only a release whose signed SHA256SUMS names the commit.
+- `foundry-workstation status`, run as root after the `foundry` user was removed, ran the venv's Python as root. It now refuses.
+- `--help` printed only part of the header. A relative `FOUNDRY_REPO` works again for root's copy (cloned with `--no-local`, so it shares no files with that folder).
+
+**A Linux slot whose build.log root owns** (slot-1, 2026-12-21, on `setup-host.sh --repair` to v0.181.365). The install of 2026-11-01 had opened the build's log as root and left `/srv/studio-slot/build.log` as root's. `foundry-slot` runs as `studio` and could not write it, so no image was built. It then said "the build failed" and printed the end of the old log, with "Container studio-slot Recreated" and "Started" in it, as if the container had been made again.
+- `setup-host.sh` gives `studio` the files `foundry-slot` writes in place, before it builds: `build.log`, `.update.lock`, `.slot.lock`, `.busy.out`, `switch-pending`, `slot-switching`, `compose-dir` and the `slot-busy.*` markers. A root-owned `.busy.out` would have made the slot count as busy for good. Only plain files with one name are changed, never through a link. `specs.json`, `specs-result.json` and `slot.env` needed nothing: they are written as new files and renamed into place.
+- `setup-host.sh --upgrade-docker` opens each slot's lock as root, which made a root-owned `.slot.lock` when there was none. `studio` makes it now, and root only reads it.
+- `foundry-slot` puts a new log in place of one it cannot write (the folder is `studio`'s). When that fails too, it says that the log cannot be written and the system's own reason (a full disk, say), and does not start the step.
+- A failed build or start shows only what that step wrote, never an older build's lines. `setup-host.sh` points to that reason instead of the log alone.
+
+Docs: INSTALL_WORKSTATION.md ("What root runs"), INSTALL_SLOTS.md (step 5).
+
+Tests through the entry points: the whole workstation.sh under Git Bash and on Linux, with the release's own foundry_client and setup-host.sh recording how root started them (from root's copy, from `/`, no user site, no `--game`); root's copy checked, kept, cloned again when moved to another commit, refused for another commit than the signed one (before the code on a new install, a warning on a repair); the uninstall with and without root's copy; the router record written, used by a repair and by a code for another project, and a machine without one (no code, no Studio installer, also when an older installer hands over); the floor in the hand-over and in root's copy; the floor on a machine whose checkout and venv were moved away; the record never used on a machine that is not enrolled; a re-enrolment handed over by an older installer; a bad signature on a repair (a warning and NOT DONE, no stop); the repo key fetched again as the foundry user when the game folder is gone; `foundry-workstation status` with no foundry user; the user's copy of the enrolment without the Studio code, and no chown inside the work folder; api.py's owner read with links; `--help`; the proc helper's race cases, a real zombie, a real process and Windows' tasklist; `pid_alive` reaped between its two looks; the whole `setup-host.sh --repair` with the release's own foundry-slot and a build.log and locks it cannot write (built and started, the log this run's only), a failed build and a failed start (their own lines only), foundry-slot alone, a log that cannot be written at all (an update, a switch, a reseed and a sign-out reseed start nothing and change nothing), links at the log's and the lock's names, `--upgrade-docker`, and that every file foundry-slot writes in place is on the list. On the old scripts all of them fail. Also by hand as root with a real `studio` user in a throwaway container: the old foundry-slot gives slot-1's output, the new one builds.
+
+Owner steps: none. Linux workstations installed before this release: run `foundry-workstation repair --router <address>` (with `--fingerprint` for https) once, after the router runs v0.181.366.
+
+Known:
+- The router must run v0.181.366 or later before this installer runs against it.
+- Root's copy comes from GitHub only. With Both in effect and GitHub down, its steps are skipped (a repair says NOT DONE).
+- A Linux workstation's first repair after this release runs its old `foundry-workstation` (v0.181.365 or older), which reads the router from the foundry user's settings and hands over. This installer then treats that address as the user's (no code, no Studio installer) unless it matches root's record.
+- The foundry user can still choose, through its enrolment answer on a repair, which genuine signed release v0.181.366 or later root installs, and which signed components.
+- setup-host.sh, run as root, runs foundry-slot.sh from the studio-slot checkout (owned by the `studio` account), and writes slot.env there by its name. Not changed here: `studio` is in the docker group, so it can become root anyway.
+- Pre-existing, not changed here: the foundry user's commands run on root's terminal (where the kernel still allows TIOCSTI, they could type into it), and names from that user's files (machine, project, slot) are printed without filtering control characters.
+- Root running `bash /srv/foundry/app/install/workstation.sh --tools-only` by hand uses that checkout's provisioner (the script's own folder), as the operator chose.
+
+Independent review (two passes, fixes, a code review, a security review and a check of the fixes). First pass, correctness and Lead coverage: a signature that failed after the enrolment ending the run, `--help` cut off, the Studio advice naming a copy the foundry user can change, a relative FOUNDRY_REPO, a new install that skipped the tools and still said Done, the kill_tree cleanup. Second pass, security: a downgrade to a signed release that still ran the venv as root, root's chown and writes following links in the work folder, `install -d` on the user's folders, the router taken from the user's settings, the owner file read through a link, a race in writing the user's api.py. Code review (high): the repo-key fetch writing into root's folder, the floor before the signature message, a stale record skipping the router question, a misleading "stopped" line, an empty release counted as checked, `status` running the venv as root. Security review of the final diff: the floor could be passed by moving the checkout and venv away while root read the router's release (now decided by `<root>` itself); its notes: a second chown of the work folder (removed), a local `FOUNDRY_REPO` shared by hard links (`--no-local`), the terminal (under Known). Check of the fixes: the same floor gap, a `--reenrol` handed over by an older installer refused, root's enrolment copy emptied before its read, and three fixes without a test (all fixed, with tests). All fixed, except the items under Known. The slot fix, added after that, had its own review (correctness, then security): the stop over a log hiding the system's reason and advising a chown that would not help, no test for the log check in a switch and a reseed, root making the slot lock in `studio`'s folder, a wrong cause in the text. All fixed; slot.env is under Known.
+
+Gate, in two steps. The first two fixes, on one snapshot on v0.181.365: tests/ without coordinator 7960 passed, 6 skipped; tests/coordinator 1643 + 4 skipped (half A) and 1701 + 1 skipped (half B); the whole suite on Linux 10724 passed, 384 skipped. Then the slot fix changed two slot scripts, one document, these notes and one new test file. On the snapshot with all three fixes: the whole suite on Linux (Ubuntu 24.04, Python 3.12, in Docker with 4 CPUs, as tests-linux.yml runs it) 10734 passed, 384 skipped, in 14 min 1 s; on Windows the 108 test files that name a changed file or use a helper that does: 1801 passed, 5 skipped, and in tests/coordinator 902 passed. The other Windows files were not run again: their result is the first step's. Nothing changed after it but this line; gate venv C:/t/gvenv, mcp 1.30.0. v0.181.366
+
+## v0.181.365 - The release key is pinned (phase 8 R2b): from this release on, the installers, the Foundry Client and the router's checks take a release only when its SHA256SUMS is signed by that key
+
+Phase 8's R2b (plan rev 6; Victor's D66 in plan 17.1, and D70: no approval step before signing). The last part of phase 8. Built and gated on v0.181.363, then rebased onto v0.181.364 (the Linux suite release, which took its shared stand-in helper) and gated again. AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**The key.** `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERk8LVDH+fvBkYNt88uG1WJ9ZsQt5TZmqnfEM69L84V`, fingerprint `SHA256:6GTb/cn34UxK4vUR2AA9KkI7zl3iX7FFm5kNkR5V1eo`. A Claude session generated the pair on Victor's PC at his request, without displaying the private half. Victor stored that half as the GitHub secret himself. No session opens, copies or looks for that file.
+- It is in all nine installers (workstation.sh and .ps1, slot.ps1, setup-host.sh, foundry-slot.sh, git-server.sh and the three create scripts) and in foundry_platform/sshsig.py, which the client and the router use. A test keeps the ten equal. It never comes from the environment, a setting or the router.
+- `SIGS_FROM` is 0.181.365: this release and every later one must be signed.
+
+**What changes on a machine,** once it has this release:
+- An installer stops, with nothing changed, when the release's SHA256SUMS is not signed by this key, names another release, or has no signature. By hand, `FOUNDRY_ALLOW_UNVERIFIED=1` goes on only when the signature is missing or unreadable, never when it is wrong. An unattended run never goes on.
+- A router that runs a release before v0.181.365 is older than the first signed one. An installer of this release stops there. By hand, `FOUNDRY_ALLOW_UNVERIFIED=1` goes on.
+- **The code is not lost.** An enrolment code works once. workstation.sh, workstation.ps1, slot.ps1 and setup-host.sh now check the signature of the router's release before they use the code. After a stop there, the same code still works.
+- `FOUNDRY_ALLOW_UNVERIFIED=1` no longer skips reading the signature of Foundry's own code: one that is there and wrong still stops. The create scripts pass it on into the container.
+- The Foundry Client's Update now, automatic update and Setup need the signed SHA256SUMS to name the release and the tag's commit. Not signed yet is "try again later" (6 hours for an automatic update, an alert after a day). A release before v0.181.365 stops there with no way past it: update the router first.
+- **A fork cannot update any more.** A fork named in `client.update_repo` has releases that are not signed by this key. Update now and Setup stop there. The installers run by hand with `FOUNDRY_REPO` or `-Repo` take that repository as it is, as before.
+- With **Both** in effect, the LAN copy alone now counts when the release is signed. So an enrolled machine can update from it while GitHub is down (a Linux slot host after one `setup-host.sh --repair`, see below). The router itself and a new machine's first script still need GitHub.
+
+**Going to v0.181.365 and back.**
+- A machine on v0.181.363 or older takes this release as it took every one before, with no step by hand: its client, its `foundry-slot` and its upkeep know no key and ask for no signature. Where an older installer hands over to this one (a new machine, a repair, a Windows slot's upgrade), this one needs the signature and `ssh-keygen` from OpenSSH 8.1 or newer.
+- A client update that fails still goes back to v0.181.363 by itself. That reads no signature.
+- A Linux slot host gets this release's `foundry-slot` only from `setup-host.sh --repair`. An image update does not replace it.
+- Going back later is by hand, as before. RELEASE_SIGNING.md, "Going back", names the steps for the router, the workstation, both kinds of slot and the git server. The client's refusal of an older release names that page.
+
+**The release workflow.** Signing is no longer optional. The **sums** and **assets** jobs stop when the secret is missing, the key does not load, the signing fails, or the key is not one this release pins. Then no SHA256SUMS is published, and no installer or client of this release or later installs it.
+- The **assets** job signs the Windows and Linux files only when they are the ones that run built. Before, it signed whatever the release page held.
+- The actions the workflow uses (three, GitHub's own and softprops/action-gh-release) are named by commit.
+- To run it again: fix the secret, open the failed run under Actions, and choose **Re-run failed jobs**. The tag stays. If the log still says "no signing key", choose **Run workflow** with the release's tag.
+
+**The router.**
+- Check sources has a new state: a release from v0.181.365 on with no `.sig` is `missing`. That is a problem, like a wrong signature: a warning, an alert, and Both is refused until it is clean. So is such a release with no SHA256SUMS at all (a failed signing), or with no release page on GitHub. A check that could not read a source, or its signature, no longer clears an earlier alert.
+- The copy to the LAN git server fails when such a release has no `.sig` on GitHub.
+- The Releases card says what Both does now.
+
+**Also.** workstation.ps1 asked whether the router's certificate is the right one on an output the installer captures, so with https and no `-Fingerprint` the question was not shown. It is on the console now, as in slot.ps1.
+- The stand-in commands in three installer test files wrote one log line in several writes. On Linux, two that ran at once mixed their lines, and a test read a broken line (seen once in Docker after the rebase). Each line is one write now.
+
+**The Lead.** `WINDOWS_SCRIPTS_RELEASE` is 0.181.365 (slot.ps1 changed). A slot upgrade that stops over a wrong signature now says: do not force it, press Check sources, look at the release on GitHub. One that waited 24 hours for the release's files says to look at the release workflow. Before, both said to run `slot.ps1 -Repair`, which would stop the same way. Fleet's warning and the board say the same.
+
+**Docs.** RELEASE_SIGNING.md (the key, the owner steps, when the signing fails, changing the key), INSTALL_GIT_SERVER.md, INSTALL_WORKSTATION.md, INSTALL_SLOTS.md, CLIENT_MANAGER.md, plan phase 8 (all built).
+
+Tests through the entry points: the key the same in ten places, with the fingerprint Victor was given; each shipped installer against a release signed by another key, not signed, and older than the first signed one; the code kept when the release is not signed (the whole workstation.sh and setup-host.sh, and the block of both PowerShell installers in both PowerShells, against a stand-in router, also over https with no fingerprint); a good signature by a throwaway key pinned in a copy of each script; `FOUNDRY_ALLOW_UNVERIFIED=1` with a wrong, a missing and an unreadable signature and with no ssh-keygen; the client's update and Setup for an older, an unsigned and a wrongly signed release; Check sources for a missing signature, a missing SHA256SUMS, another key and a source that does not answer; the Lead's, the board's and Fleet's advice for the installers' own texts; the release job's scripts under Git bash: no secret, another key, a build whose file is not the release's. The tests from before this release run with no key pinned (tests/release_key.py). Also v0.181.363's own files from its tag: its client taking v0.181.365 by itself, its slot.ps1 handing over to this release's and repairing at its own router, its foundry-slot building this release; this client's rollback to v0.181.363 by itself and by hand; a Linux slot's image and a Windows slot's installer at an older router.
+
+Owner steps: the secret `FOUNDRY_RELEASE_SIGNING_KEY` is on GitHub (Victor stored it, 2026-12-21). A re-run of v0.181.363's **sums** job signed that release with it, and the signature verifies against the pinned key. After this release is out: the log of the release's **sums** job says `signed dist/SHA256SUMS by SHA256:6GTb/...`, and Fleet → Setup → Releases → Check sources says "signed by the release key" once the router runs it. The full list of owner steps for the game factory is in the hand-over.
+
+Known:
+- Only the private key's owner can make a good signature by the real key, so the tests of a good one use throwaway keys pinned in a copy. That copy differs from the shipped file in the two constants only (a test checks it).
+- A machine still on a release before v0.181.365 installs this one without asking for a signature. The check starts with the version it then has.
+- A Linux slot host checks no signature until `setup-host.sh --repair` ran on it once with this release. Fleet does not say which ones still need it.
+- A lost or leaked key means one repair by hand on every machine (RELEASE_SIGNING.md, "Changing the key later").
+- `router.sh` and the router's own deploy do not check signatures.
+- The secret is a repository secret: whoever can push a tag or a workflow to this repository can make a signed release. An environment with Victor as reviewer would close that, at one approval per release; Victor chose not to add one (D70).
+- A Foundry Client before v0.181.365 knows no key and still updates to a release whose signing failed.
+- On a clean Windows, the read of the signature by Python needs GitHub's root certificate in Windows' store. Windows fetches it when PowerShell connects first, which the installers do. Not tried on a fresh machine.
+- A key commented out in sshsig.py's list would count as pinned in sign-sums.sh. The machines would refuse the release then.
+- Not new: workstation.sh, run as root, installs two scripts from and runs setup-host.sh out of a checkout that the workstation's user can write. That is a separate change.
+- GitHub's documentation does not say whether a re-run sees a secret added after the run. One did (v0.181.363's sums job, 2026-12-21). Run workflow with the tag is the sure way.
+- On Windows the router's release number is read before the code without checking the router's certificate, as on Linux. A false router can name another genuine signed release there; the certificate is confirmed at the enrolment, before the code is sent.
+- Check sources pressed while the copy to the LAN git server runs can say that copy has no SHA256SUMS, with an alert: that file is copied last. The next clean check clears it.
+
+Independent review (two passes, fixes, a code review and a check of the fixes with a security reading). First pass, correctness and Lead coverage: the enrolment code lost to a release that is still being built, the override skipping the signature of Foundry's own code, the create scripts not passing it on, the client taking an older release on GitHub's word, the Lead told to run a repair that would stop the same way, a failed signing shown as no problem, documents that named the wrong steps. Second pass, security: the assets job signing whatever the release page held, actions named by a tag that can move, who can use the secret. Check of the fixes: the new signature block not yet in the five installers, the check before the code skipped on Windows for an https router with no fingerprint, more stops that still advised a repair, a check that read nothing clearing an alert. All fixed, except the items under Known. Then a security review of the whole final diff by someone who wrote none of it: no findings at or above its threshold. Its notes: a Linux slot host needing one repair before it checks signatures, the certificate question not shown, a release with no page on GitHub that raised no alert (the last two fixed).
+
+Gate: tests/ without coordinator 7937 passed, 4 skipped (in two parts, 3796 + 1 skipped and 4141 + 3 skipped); tests/coordinator 1643 + 4 skipped (half A) and 1698 + 1 skipped (half B); Linux (Ubuntu 24.04, Python 3.12, in Docker with 4 CPUs, as tests-linux.yml runs it): the whole suite, 10696 passed, 384 skipped, in 14 min 31 s. All on one snapshot of the final tree on v0.181.364 (nothing changed after it but these notes, so no rerun was needed). In half B, 8 tests in test_slot_push_v329.py and test_flakes_v335.py failed because the gate's own shell still had MSYS_NO_PATHCONV=1 from the Docker step, so git got a file URL as /C:/...; their two files run alone on the snapshot without it passed 44, and with it the same 8 failed. Before the gate, after the rebase onto v0.181.364: R2b's changed tests on Windows passed 1192 with 2 failures (a test that made an older file name from the version), and the whole suite on Linux passed 10695 with 1 failure (two stand-ins writing one log at once); after those fixes the four files passed 293, 2 skipped. R2b's first gate, on v0.181.363 before the rebase: tests/ without coordinator 7897 passed, 4 skipped; tests/coordinator 1621 and 1698; gate venv C:/t/gvenv, mcp 1.30.0. v0.181.365
+
+## v0.181.364 - The whole test suite passes on Linux, and the Linux faults it found are fixed: a Studio gate that timed out or was cancelled no longer stops the coordinator on a Linux workstation
+
+The weekly "Tests on Linux" check (tests-linux.yml) could not pass: four tests ended the test run itself, and the last scheduled run (2026-12-15) was cancelled at its 45-minute limit. Now the whole suite passes on Ubuntu 24.04 (Python 3.12, git 2.43 with GnuTLS) in about 15 minutes. GitHub's "Platform (Linux + Windows)" check, red on every push since 2026-12-12, is fixed too. AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+The faults below are on Linux (a Linux workstation, or the router on Linux). On Windows one thing changes: after a coordinator restart, Studio-calls checks a pipeline's own file before it stops it by its pid (below).
+
+**A Studio gate that times out or is cancelled no longer stops the coordinator (Linux workstation).** The fast lane's and the Studio calls' gate runner started in the coordinator's own process group on Linux (on Windows it gets a group of its own). Stopping a runner sent SIGTERM to the runner's whole group, which was the coordinator's group, so the coordinator ended too. autoheal's place-check had the same fault.
+- The runner and the place-check now start in a session of their own (foundry_coordinator/fast_lane.py, studio_calls.py, autoheal.py).
+- A stopped Studio-calls pipeline now ends the step it waits on (the host half, the calls or `-Finish`). Each step runs in a session of its own, so before this the step went on driving Studio after the gate was cancelled, while the next gate could start.
+- After a coordinator restart, Studio-calls stops a pipeline by its pid only when the pipeline's own file still names that pid and is not done, as the fast lane does with status.json. On Windows the recorded pid is the venv launcher's, so the file now names its parent too.
+- The stop (new foundry_platform.term_tree) signals a group only when the process leads it, and never the coordinator's own group. A runner an older coordinator started is in the coordinator's group: it is stopped alone. Windows still runs `taskkill /T /F` on the tree.
+
+**The supervisor stops a Linux coordinator the way it stops a Windows one** (foundry_coordinator/supervisor.py).
+- Before, on Linux it sent SIGTERM at the same moment as the stop-request file. The coordinator has no handler for SIGTERM, so it ended at once, in the middle of a tick, and never read the request. Now it reads the file between ticks, as on Windows. After the stop timeout the one process is killed, as before.
+- A coordinator that has ended but whose parent has not reaped it yet (a zombie) counts as stopped. Before, the supervisor waited for it, killed it, and failed with "could not stop coordinator pid".
+
+**The local Blender is denied on a Linux workstation while Blender runs on a slot or a pool** (foundry_coordinator/slot_blender.py, kilo_config.py).
+- A track bound to a slot got only the Windows patterns (`*blender.exe*`), so on Linux the local `blender` stayed allowed. Both places now use this PC's own patterns.
+- The Linux patterns deny `blender`, `./blender` and its usual paths (`*/bin/blender`, `/opt/blender/`, a `blender` or `blender-*` folder), also behind the guard wrapper's `--`, a shell's `-c`, `&&`, `;`, `|`, `$(` or a backtick, and behind `env`, `timeout`, `nice`, `nohup`, `sudo`, `xvfb-run`, `exec`, `time` or `xargs`; and Flatpak's and Snap's Blender. Each as a whole word, so a folder or file named blender (AU has tools/blender) and `fix(blender):` in a commit message stay allowed. `* blender *` is gone: it also denied the drop-in run through the guard wrapper the sprint is told to use (`run.py --name blender -- <drop-in>`).
+
+**The router reads a Windows workstation's MCP wrappers on Linux** (foundry_automation/service_map.py). A command such as `C:\Windows\System32\cmd.exe /c mcp.bat` was not seen as a wrapper there, so Services checked cmd.exe instead of the script.
+
+**The tests.**
+- One helper, tests/stand_in.py, writes every stand-in command the tests put on PATH, with the executable bit. Without it Linux ran the machine's real command, or none (this broke the Platform check). A new test finds one written past it; the Platform check runs it too.
+- Tests written for Windows only now say so, or check what Linux does: the supervisor's stop, exit codes above 255, pid 0, cmd.exe wrappers, drive paths in the slot relay (off Windows every file argument is refused), the Windows workstation's spec rows, and GnuTLS's wording for a refused certificate.
+- Three tests passed on Windows for the wrong reason, and are fixed: one read this PC's own secret store, one relied on Windows turning `\r\n` into `\r\r\n`, and one on Windows' coarse clock. A synthetic AU repository got AU's `.gitignore`, so a `__pycache__` file no longer counts as a changed file where `PYTHONDONTWRITEBYTECODE` is not set.
+
+**Also.** Victor's answer on the signing approval is decision D70 in plan 17.1: no GitHub environment and no required reviewer; signing stays as built.
+
+**For R2b.** The release signing key's release (R2b) waits for the signing secret on GitHub. It becomes v0.181.365, on this release.
+
+Tests through the entry points: a real pipeline stopped while its step runs, on Linux; a pipeline's pid confirmed by its file after a restart; the place-check started through the coordinator's step on both systems; a real runner and its child started and stopped through both spawns on Linux, with the test run still alive; a runner left in our own group stopped alone; the group, own-group, gone and Windows cases of the stop; both spawns' keywords on both systems; a zombie of another parent counted as dead; the supervisor's whole upgrade with the fake coordinator on Linux; the Kilo rules through the GUI's rule tester for each way of starting Blender and for the drop-in; a track's kilo.jsonc on both systems; the Linux suite in Docker.
+
+Owner steps: none.
+
+Known:
+- Not run on macOS, or with Python 3.11 on Linux.
+- On Linux the supervisor's stop now waits up to its stop timeout for a coordinator that does not take the stop request, before it kills it. Before, it ended at once.
+- git with GnuTLS words every refused certificate the same way, so on Linux a certificate shown to git alone, and not to the client's own check, is a note instead of a stop. The LAN copy is not used then (as in v0.181.361).
+- The relay's file arguments are drive paths: off Windows every one is refused.
+- A gate runner that a coordinator before v0.181.364 started on Linux is in that coordinator's group. When the new coordinator stops it, its own children (the MCP bridge) are not stopped with it. This happens at most once, for a gate that runs during the update.
+- Kilo's bash rules are a guard, not a sandbox. On Linux a command that starts the local Blender in another way is not denied: a path to it in a folder with another name (`~/apps/b42/blender`), a variable, a script, Python's subprocess, a second line. As on Windows, the sprint is told to use the drop-in.
+- A command that begins with `env`, `timeout`, `nice`, `nohup`, `sudo` or `xvfb-run` and names `blender` anywhere is denied, also the guard wrapper behind them. The sprint is told to start it with `python3`.
+
+Independent review (two passes, a code review, fixes and a check of the fixes). First pass, correctness and Lead coverage: the Linux Blender patterns missing the guard wrapper's own form (`-- blender`), `&&`, `timeout` and `env`, and denying commands in tools/blender; a cancelled Studio-calls gate leaving its step running on Linux; a runner of an older coordinator losing its children (under Known); D70's wording; a test that read source text; gaps in the stand-in guard; a docstring. Second pass, security: the same Blender gap; the restart kill trusting a pid alone (older than this release; now confirmed by the pipeline's file). Code review (high): the same items. Check of the fixes: on Windows the pid the coordinator records is the venv launcher's, so the new restart check would never have stopped a pipeline there (the file now names the parent too, tested through a real spawn); `*/blender -*`, `*-- blender*` and `*(blender*` denying `find tools/blender -name`, a script argument named blender_out and `fix(blender):`; quoted, `-c`, Flatpak and Snap forms still allowed; the notes' Windows line. All fixed, except the items under Known.
+
+Gate: tests/ without coordinator 7866 passed, 4 skipped (in two parts, 4190 and 3676 + 4 skipped); tests/coordinator 1635 + 4 skipped (half A) and 1698 + 1 skipped (half B); Linux (Ubuntu 24.04, Python 3.12, in Docker with 4 CPUs, as tests-linux.yml runs it): the whole suite, 10628 passed, 377 skipped, in 15 min 42 s. All on one snapshot of the final tree on v0.181.363 (nothing changed after it but this line, so no rerun was needed). Before the gate, the whole suite ran on Linux three times during the work: 31 failures at first (the findings), then all passed (10567), then after the review fixes 10593 passed with one failure, the release notes not yet written; the changed tests on Windows passed 692, and 160 after the fixes; gate venv C:/t/gvenv, mcp 1.30.0. v0.181.364
+
+## v0.181.363 - Both can be switched on (phase 8 R5b): the workstation and slot installers and the Foundry Client read releases from GitHub and from the copy on the LAN git server, and stop when the two differ. The source stays GitHub until you change it, so nothing a machine runs changes by itself.
+
+Phase 8's R5b (plan rev 6; Victor's D67 and D69 in plan 17.1). AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**What Both does, and does not do yet.**
+- Every machine that reads the two sources stops when they name different commits for a release. So a changed release on one side is noticed.
+- Nothing helps yet while GitHub is down. The LAN copy alone counts only with a signature by the release key, and no key is pinned (R2b). The card says so.
+- Once a key is pinned: while GitHub is down, a machine that is enrolled already can update from the LAN copy. The router itself cannot be updated then, and a new machine cannot get its first script. Both come from GitHub only. Plan 12.4 said otherwise and is corrected, with the reason.
+- When the LAN copy does not answer, or the account is missing, GitHub is used, with a note.
+
+**The router** (releases.py, release_source.py, machines.py; Fleet → Setup → Releases).
+- The card saves **Both** when the https listener is running and a Check sources of the last 24 hours was clean, for the running release and for exactly these local fields. Else it is refused with the reason (409). `local` alone stays refused (D67).
+- Check sources signs in to the git server with the read-only account, when that account was made for this source and passed its checks. The sign-in goes out only after the certificate matched.
+- The commands the router shows always name GitHub: the LAN copy needs a sign-in, and no account goes into a command. While Both is in effect and the listener runs, they name the router's https address, and the card shows its certificate's SHA-256.
+
+**Who gets the read-only account.** A caller with an enabled Foundry key that may do more than use models, or a workstation or slot being enrolled, over the router's own https, and only while Both is in effect. A key for models only (`inference`, `media`: what Kilo, OpenCode and a slot's agents use) does not get it. Slot lanes keys, agents' tokens and the operator chat do not either, and a git server being enrolled does not any more (it reads GitHub only). This corrects v0.181.362's Known, which said any enabled key gets it. Whoever has it can read the copy of the public repository and the two things Victor accepted: the topic labels of every repository on that git server, and the user names shown on the release copy.
+
+**The installers** (new install/release-fetch.py: one block of Python, the same text in workstation.sh, workstation.ps1, slot.ps1, setup-host.sh and foundry-slot.sh; a test keeps them equal).
+- With GitHub's default repository only in the router's list, the block makes no request, and the git commands and texts are v0.181.362's (golden tests).
+- A LAN copy counts only in an answer read over https with the router's certificate pinned. Over http it is left out with a note.
+- With a LAN copy in the list, the release is read from every source into a temp folder, with the LAN server's certificate as git's only certificate authority. All that answer must name the same commit, and the release must be on main. The installer then clones or fetches from that folder. GitHub stays the checkout's `origin`.
+- Another certificate or different commits stop the run before any checkout moves (exit 1). No source that can be used is "try later" (exit 12): a Windows slot's own upgrade waits an hour, and after 24 hours the Lead is told once.
+- `FOUNDRY_ALLOW_UNVERIFIED=1` never makes the LAN copy alone enough.
+- `foundry-slot update` on a Linux slot host asks the router for the list with the slot's key, when slot.env has the router's https address and fingerprint. Another router certificate there is a loud note and GitHub only, so an update works as before.
+- A workstation repair with no router address uses the pinned https address the machine knows, while it answers. A fingerprint given with an http address is said to count for nothing.
+- An address or repository given by hand (`FOUNDRY_REPO`, `-Repo`) wins, and the list is not read.
+
+**The Foundry Client.**
+- It sends its router key with the request for the list, only to the pinned https address and only after the certificate matched.
+- An enrolment or repair over pinned https fills in `client.router_https` and `client.router_fingerprint`. A running client uses them without a restart, and a save on the Settings page does not undo them. The same holds when the router switches a component. A new enrolment with another router over http clears them; a repair or another project does not.
+- Only GitHub's main and tag, or the compared commit, go into the checkout, never the LAN server's own.
+
+**The Lead** (slotkeep.py). A slot upgrade that stopped because the sources differ, or because the LAN server's certificate changed, now says to look at Check sources and the LAN git server. Before, it said to run `slot.ps1 -Repair`, which would stop the same way. `WINDOWS_SCRIPTS_RELEASE` is 0.181.363 (slot.ps1 changed).
+
+**Also.** The ps1 installers' signature check would have refused a good signature from Windows PowerShell 5.1 in a UTF-8 console, because PowerShell adds three bytes there. That is fixed before any key is pinned.
+
+**Stays on GitHub:** each installer's own first script and its SHA256SUMS, the git server's installer and updates, `router.sh`, and the deploy's git fetch.
+
+**Docs.** INSTALL_GIT_SERVER.md (7b, and 7c: the order for Both), CLIENT_MANAGER.md, CLIENTS.md, INSTALL_WORKSTATION.md, INSTALL_SLOTS.md, RELEASE_SIGNING.md, plan phase 8 (R5b built), 12.4 and 17.1.
+
+Tests through the entry points: the block as a program against two stand-in servers (GitHub, and a LAN git server over TLS with a certificate made by the test) with real git: GitHub only (no request), both orders, different commits, a tag missing on one side, the LAN copy alone with and without a signature, a signature for another release, file or commit, another certificate, a redirect, a sign-in page, an old git, an old ssh-keygen, an answer cut off or too large, a LAN server whose main and tag object are its own, the token in no argument, file or message; the five installers with that block: golden commands and texts against v0.181.362, new installs, repairs and updates from the checked folder, every stop changing nothing, the list only trusted over pinned https, a repository given by hand, a repair that uses the stored https address; both PowerShells, also in a UTF-8 console; the client's list request with and without a key, the stored address written, kept, cleared and read by a running client; Both refused for each reason and saved, through the route; Check sources with the account; who gets the account and who does not; the commands and cards with Both, through node; the Lead's texts
+
+Owner steps: none now. To use it later, in this order (INSTALL_GIT_SERVER.md 7c): the git server at Forgejo 16 or newer; the https listener on and the router restarted; the three local fields saved with GitHub as the source; Copy now; Read-only account → Make; Check sources; then save Both, with "Copy automatically every hour" on.
+
+Known:
+- Nothing here has run against a real Forgejo, on real Linux, or as a whole installer on a real machine. The tests use stand-in servers over TLS, real git, and Git bash and both PowerShells on Windows. A Linux git built with GnuTLS words a wrong certificate differently. The block then checks the certificate itself.
+- A machine enrolled over http has no pinned https address. Its client and its repairs use GitHub only until it is repaired once with the router's https address and fingerprint.
+- The first enrolment uses the code before the sources are read. When the sources stop it then, a new code is needed (the installer says so).
+- With a key pinned and a LAN copy in the list, `FOUNDRY_ALLOW_UNVERIFIED=1` does not help a machine that has no ssh-keygen with `-Y verify`.
+- A workstation that loses power between the clone and the next command keeps the temp folder as its checkout's `origin`. Its git log files name that deleted folder too.
+- A checkout cloned from the checked folder holds only that release's tag, and a main at that release. The next update fetches what it needs.
+- workstation.ps1 now stops when the router's release is not a number like 0.181.363.
+- R2b must pin the key in foundry-slot.sh too.
+- Someone on the LAN who can block the LAN git server, or the router's https address, takes the comparison away: GitHub alone is used, with a note. That is no weaker than before this release.
+- A key with any scope beyond `inference` and `media` gets the read-only account.
+- `foundry-slot update` without `--version` still reads the release number from the router's `/health` without checking the certificate. A false router can name an older genuine release. Every signed check stays.
+- A repair with no address falls back to the http address when the https one does not answer, and then uses GitHub only.
+
+Independent review (two passes, fixes, a code review, a security review and a check of the fixes). First pass, correctness and Lead coverage: `foundry-slot update` stopping where v0.181.362 went on when the router's certificate was made again, a repair clearing the stored https address, a running client not seeing a new one, repairs and the Proxmox commands using http while Both was in effect, Both saved while the https listener was not running or after an old check, the Lead told to run a repair that would stop the same way. Second pass, security: the LAN server's own main and tag object reaching the checkout, a sign-in page read as SHA256SUMS, a git that kept a pipe open, a file written by root in a user's folder, a key whose owner is no admin any more. Code review (high): the three bytes PowerShell 5.1 adds, a warning that could be skipped, a misplaced comment. Security review: no findings at or above its threshold; its notes are under Known. Check of the fixes: a repair with the stored address failing when the installer hands over to the router's own copy without the fingerprint, a missing client.toml blanking the address, the router switching a component writing the old address back, another project added over http clearing it, the advice after a stopped re-enrolment, other stops over the LAN copy still advising a repair. All fixed, except the items under Known.
+
+Gate: tests/ without coordinator 7824 passed, 3 skipped; tests/coordinator 1613 (half A) + 1698 (half B) passed, both beside part 1, all on one snapshot of the final tree on v0.181.362 (nothing changed after it but this line, so no rerun was needed). Before the gate, the Linux installers' tests with the changed client, router and coordinator files passed 426 with 3 failures (mistakes in new tests, fixed in the tests); those files and the shared block's then passed 152, and the PowerShell installers' 151; gate venv C:/t/gvenv, mcp 1.30.0. v0.181.363
+
+## v0.181.362 - The read-only release account (phase 8 R5a): the router can make an account on the LAN git server that reads the release copy and nothing it must not, checks it every day, and can hand its token only to callers with a Foundry key over https; nothing hands it out yet, so nothing a machine runs changes
+
+Phase 8's R5a (plan rev 6; Victor's D69 in plan 17.1). The LAN git server asks for a sign-in to view anything, and that stays so. Machines that read the release copy need an account for it. The router can now make one. It is off until you press Make, and nothing hands its token out until R5b puts the local source in effect. No installer, client, slot or workstation file changes. AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**The account** (new foundry_router/release_read.py; Fleet → Setup → Releases → Read-only account: Make or New token, Check, Remove).
+- A Forgejo user `foundry-release-read`: restricted, no admin, private, no repositories or organisations of its own, a random password nobody keeps. It is added to the release copy with read access only. A user of that name this router did not make is never taken over.
+- Its token has the `read:repository` scope only and is limited to that one repository; both are read back. That needs Forgejo 16 or newer; an older one is refused before anything is made.
+- The routes (`POST /admin/api/releases/read-account`, `/check`, `/remove`) need a strict admin. The ordinary operator chat cannot use them; a Full admin chat can, each time on a card you approve. No answer holds the token.
+
+**What it can see besides the release copy** (Victor, 2026-12-19: accepted, no guard): the topic labels of every repository on that git server, and the user names shown on the release copy (who may write to it, and whether a name exists). The card and INSTALL_GIT_SERVER.md say so. Do not put anything private in a topic label or a user name. This corrects v0.181.361's Known, which said the account opens only the copy of the public repository.
+
+**The checks,** with the new token against the real server, before it is stored, and once a day after:
+- it can read the release copy, fetch it with git and download a release file;
+- it is refused on two other repositories (`foundry-read-check-private` and `-public`, made once under the git server's admin: keep them), on the user search, the admin's user list, its own profile, pushes, and making a release, repository, organisation or collaborator; lists show nothing but the release copy; it is in no organisation and a collaborator of no other repository.
+- Only HTTP 401, 403 and 404 count as refused. Anything that cannot be decided counts as failed.
+- Something open that must not be: the token is deleted on the git server and here, with an event and an alert (`release_read_open`) that names it. Any other failure: the token is kept but not handed out, tried again each hour, and told once for each set of failed checks (`release_read_refused`). No finished check for 72 hours: not handed out, and one alert (`release_read_stale`) names the cause.
+- A new token is stored only after it passed; then the old one is deleted. Token names are written down before a token is made or replaced, so a router that stops half way deletes the leftover later. One that cannot be deleted is an alert (`release_read_left`) and is tried again every hour.
+
+**Who gets the token, once it is handed out:** a caller with an enabled Foundry key, or a machine being enrolled with its one-time code, and only over the router's own https. Without a key the open `GET /v1/foundry/release-source` still answers, with `read_account: "key_needed"`; over http, or through a proxy, `"https_only"`. The operator chat, a slot's lanes key and agents' caller tokens never get it.
+
+**Also.**
+- The token lies in the secret store (`router-only/RELEASE_READ_TOKEN`). It cannot be set by hand on Access → Secrets (409 `router_made`): a value set there would go to every machine. Delete stays possible.
+- Changing the local repository on the same git server, or the git server's address, keeps the account: New token moves it. It leaves the old repository first, and only one this router added it to.
+- Copy now, while an account step runs, says so instead of naming a copy.
+
+**Docs.** INSTALL_GIT_SERVER.md (7b, the account), plan phase 8 (R5a built) and 17.1 (D69's answer).
+
+Tests through the entry points: the routes, the hourly loop, the open release-source route and the enrolment and repair answers, against a stand-in Forgejo over TLS with a certificate made by the test: the requests that make the account, in order, the password in one call only; every item that must be refused allowed in turn, and every status class; what must work not working; a token for more than one repository; an existing user, an old Forgejo, no release copy, not ready, busy, a locked store, another certificate; a failure and a router stop at every point of make, New token and Remove; something open by New token, by hand and by the hourly check; undecided answers leaving the old token in use; a changed repository, a changed address of the same server; the 24-hour check and the 72-hour rule with six causes; a dismissed alert followed by another failure; a token left on a server that is not the source any more; the secret set by hand; the token given with a key over TLS, and not over http, through a proxy, or to an unknown, disabled or turned-off user's key, a lanes key, an agent's token or either kind of operator chat; no token or password in any table, log, event, alert or answer; the card through node.
+
+Owner steps: none now. Once R5b is out and you want machines to read the LAN copy: the git server needs Forgejo 16 or newer, then Fleet → Setup → Releases → Read-only account → Make.
+
+Known:
+- Nothing here has run against a real Forgejo: it was built from Forgejo's source (v11 to v17) and tested against a stand-in. Pilot checks: the organisation list answers `[]` for this token, a token for one repository reads back as that one, release downloads work with a name and token while sign-in is required, a push to a mirror and an unknown collaborator are refused with 401, 403 or 404, and the server's password rules take the generated password.
+- A git server that forces every repository private breaks the public probe repository, so the account cannot be made there.
+- A Foundry Client before R5b sends no key with its request, so it would get no account and use GitHub.
+- The Forgejo user and the two probe repositories stay after Remove; delete them in Forgejo if you want them gone.
+- Any enabled Foundry key gets the token once it is handed out, so also the model keys a slot's agents use. It opens the release copy and the two things above.
+- A New token that fails for a reason that cannot be decided leaves the old token in use until its own next daily check.
+- With admin protection off, anyone on the LAN can get an admin key, and with it this account (as before this release; the source itself cannot be saved then).
+
+Independent review (two passes, fixes, a security review, a code review and a check of the fixes). First pass, correctness and Lead coverage: a router stopped between the server's and its own steps leaving a token nobody knew of, a changed repository on the same server never passing its checks, an overdue check never told, a busy server's answer (429, 5xx) counted as open, the same server under a new address taken for another, card texts and buttons that did not fit the state, repeat alerts. Second pass, security: what a restricted Forgejo user can still see (topic labels and user names; Victor accepted both), an open token left on the server, a check that broke counting as passed, a secret set by hand reaching every machine, organisations, proxy headers. Security review: no findings at or above its threshold; of its notes, the old token is now masked in the server's text on Remove too, the rest is under Known. Check of the fixes and code review: a dismissed alert hiding a later deleted token, New token on an account that had become an admin leaving the old token in use, a stop between a failure and its alert, a token left on a server that is no longer the source, an unknown user id deleting a good token, Remove missing the token after an address change, a failed database read counted as empty. All fixed, except the items under Known.
+
+Gate: tests/ without coordinator 7511 passed, 3 skipped; tests/coordinator 1606 (half A, beside part 1) + 1698 (half B, beside the end of part 1) passed, all on one snapshot of the final tree on v0.181.361 (nothing changed after it but this line, so no rerun was needed). Before the gate, the account's tests and 38 related files passed 1472, 8 release and git server files passed 461 after the first fixes, and the account's own file passed 256 after the last ones; gate venv C:/t/gvenv, mcp 1.30.0. v0.181.362
+
+## v0.181.361 - The Foundry Client reads the release source (phase 8 R4): its release check, Update now and Setup can use a copy on the LAN git server; the router still names only GitHub, so nothing a machine runs changes
+
+Phase 8's R4 (plan rev 6; Victor's D69 in plan 17.1). The router has said where Foundry-Router's releases come from since v0.181.357 (`GET /v1/foundry/release-source`). Now the Foundry Client reads it. A router can still save and name only GitHub's default repository, and with that list the client's requests, git commands, texts and results are the same as in v0.181.359 (golden tests), except one small read of the list before each check, Update now and Setup. AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**What counts as a source** (new foundry_client/release_source.py).
+- A LAN copy, or another GitHub repository, counts only when the list came over https: from the router's https address with its certificate pinned, or from an https router whose certificate this PC trusts. From plain http such an entry is ignored and the Updates card says so, also from a router on the same PC (while it is down, any local account can answer on its port).
+- **Two new client settings**, both empty by default and on the Settings page (Updates): `client.router_https` (the router's https address) and `client.router_fingerprint` (its certificate's SHA-256, shown on the router under Access → Secrets → Transport). They go together. Setup fills them when it enrols over https, and clears them when the PC is enrolled with another router. Without them the list is read from `client.backend_url` as any other call.
+- The last list read over https is kept in `release-sources.json` in the client's settings folder, for when the router is down. An older router (404) means GitHub.
+- `client.update_repo` changed by hand in client.toml wins over the list, as before.
+- A LAN entry may carry a read-only account (D69). It goes only to that server, in a request header; for git through the environment, bound to the repository's address; never into a command line, a log, an event, an error or the API. No router sends one yet (R5).
+
+**How a LAN copy is read.**
+- Only over https with the certificate pinned. Another certificate stops the check, the update or Setup; it never counts as "did not answer".
+- git gets the pinned certificate as its only certificate authority, through settings bound to the repository's full address, so the PC's own git settings cannot weaken it. Redirects, proxies, credential helpers and prompts are off, and a server that stalls is given up after a minute. git must be 2.31 or newer; with an older one the LAN copy is left out with a note.
+
+**The release check** (update.py): the sources are asked in order; one that does not answer is a note, and the next one is used. With the LAN copy first, GitHub is asked too, and its newest release counts when the two differ, so a copy cannot hide a release. The Updates card says when the answer came from the LAN copy.
+
+**Update now and automatic updates** (selfupdate.py, new release_git.py), in the first phase, before anything is paused or changed:
+- each source's tag and main are read into their own place (`refs/foundry/src/...`), and every source that answers must name the same commit for the tag (D39). Different commits stop the update with an alert naming both;
+- the LAN copy alone is enough only for a release signed with a key this client knows. None is pinned yet (R2b), so today it is refused;
+- with a key pinned (R2b), the signed `SHA256SUMS` must name the release, the file and the commit. This check is in place for GitHub too, and does nothing until then;
+- an automatic update stopped by a source (no answer, another certificate, different commits) is tried again after 6 hours and does not put the release on the list of failed ones. A wrong certificate, different commits or a signature that does not fit is an alert at once; no usable answer is one after a day, counted over releases. Tries of the same release keep one history row. Update now tries at once. The hourly check has its own alert (another certificate), so it never takes away an update's.
+
+**Setup** (setup_api.py): with a LAN copy in the list (or, from R2b on, a pinned key) the release is read and checked in `<app>.new-checkout` and moved into place only when everything fits, so a stop never leaves an unchecked checkout. GitHub stays the checkout's `origin`. A checkout that is already there keeps its files when anything fails. With GitHub only the commands are the ones it always ran. `setup_api.py` also had a text only Python 3.12 can parse; Foundry supports 3.11, so that is fixed.
+
+**The router** (releases.py, release_source.py): the Releases card lists the client's update and Setup as following the setting from client v0.181.361 on, and the refusals of Both and of another repository name what is still missing (the installers, R5, and signed releases, R2b). What can be saved does not change.
+
+**Docs.** CLIENT_MANAGER.md (where releases come from), RELEASE_SIGNING.md, plan phase 8 (R4 built) and 17.1 (D69: a read-only account on the LAN git server; `REQUIRE_SIGNIN_VIEW` stays on).
+
+Tests through the entry points: the client's check, Update now and Setup against two stand-in servers (GitHub, and a LAN git server over TLS with certificates made by the test) with real git: GitHub-only lists against v0.181.359's requests, git commands and texts (golden), every pair of answers in both orders, the same commit on both, two commits, an annotated tag on one side, a moved tag, the LAN copy alone with and without a signature (test keys made in the test's folder), a pinned key binding GitHub too, another certificate in every place, a redirect, a sign-in, an old git, a stalled wait of hours and days by the test's clock, an answer cut short or nested too deep, the read account in no argument, log, event, error or API answer; Setup stopping at each step with the old state kept, a link in its way and inside it, Python 3.11's missing call; the router's own answer read by the client; the settings page and the API
+
+Owner steps: none. Nothing here needs setting while the router names only GitHub.
+
+Known:
+- Nothing here has run against a real Forgejo, or with git on Linux. A Linux git built with GnuTLS words a wrong certificate differently; the client then checks the certificate itself, and one shown to git alone would be a note instead of a stop (the LAN copy is still not used).
+- Once the key is pinned (R2b), an update from a fork named in `client.update_repo` stops: a fork's releases are not signed by this key.
+- A release whose tag is not on a source's main, or whose signature does not fit, goes on the list of failed automatic updates, as any failed check did; Update now still tries it.
+- An alert about sources that differed stays until both answer and agree, or until it is dismissed, also when the release was installed from GitHub alone meanwhile.
+- A PC enrolled over https before this release has no `router_https` yet: fill the two fields in, or enrol again. The installers (workstation.sh, workstation.ps1) do not fill them yet (R5).
+- `GET /v1/foundry/release-source` is open, so the read-only account R5 puts there can be read by anyone on the LAN. It opens only the copy of the public repository (D69).
+
+Independent review (two passes, fixes, a code review, a security review and a check of the fixes). First pass, correctness and Lead coverage: a stopped automatic update tried again at every check with no alert, another certificate or different commits putting a release on the failed list for good, Setup using an old enrolment's list, a body cut short read as complete, a stalled git holding up the fallback, settings accepting addresses the client ignores, the move into place failing on a folder in use. Second pass, security: a plain http router on the same PC trusted, the saved list in a folder other accounts can read, git settings not bound to the repository's address, an old router's pin kept, a link where Setup makes its checkout, a LAN copy listed first hiding GitHub's releases, a server's words unquoted. Code review (high): deeply nested JSON stopping the release check. Security review: no vulnerabilities; it found a missing import that broke every enrolment over https. Check of the fixes: a Python 3.12 call on 3.11, links inside the checkout folder followed, retries adding a history row each, the day before an alert starting over with each release, the check clearing an update's alert, a note missing when GitHub did not answer, a stale certificate alert, one unquoted text. All fixed, except the items under Known.
+
+Gate: tests/ without coordinator 7255 passed, 3 skipped; tests/coordinator 1606 (half A, beside part 1) + 1698 (half B) passed, all on one snapshot of the final tree on v0.181.360 (nothing changed after it but this line, so no rerun was needed). Before the gate, the related test files chosen by a script from the changed files passed 1116 with 2 failures (two older tests: one expected the client to read GitHub only, one filled the two new settings with made-up values), fixed in the tests; their files and the new one then passed 329; gate venv C:/t/gvenv, mcp 1.30.0. v0.181.361
+
+## v0.181.360 - Full admin in the operator chat: one chat that can make any change on the router, each on a card, with keys typed on the card; and the ordinary chat can no longer raise its own rights
+
+Asked: "an admin-level chat that can make all / any changes on Foundry-Router - it basically has full admin privileges .. so for instance I can tell it I want certain personas to have access to all the MCP tools, and it will set it up for me."
+
+**All the MCP tools for the personas you name** (`grant_mcp_tools`, any operator chat). "Give all my personas access to all the MCP tools" is one card for every enabled chat persona. All servers are granted as `"*"` and loaded on demand (`mcp_tool_mode: finder`), and `mcp_tools_in_direct` is turned on where it was off. A server a persona shuts out stays out, and a persona whose clients bring their own tools (Kilo, Cline) is named; a strict persona with a dead route no longer blocks a card that does not touch its routes.
+
+**Full admin** (Automation → Chat → "Turn on Full admin"; docs/AUTOMATION_GUI.md). Only an admin's sign-in, not limited to projects, for 60 minutes (`operator_chat.full_admin_minutes`, 5 to 720, Settings… → Full admin). That chat then reaches users and sign-in, client keys, secrets, machines, MCP connections, git servers, agents, code checks, the release source and a restart.
+- Always a card, whatever the run-without-a-card switches say. It runs as that admin, from their own address, so the routes' own checks hold. A card made under Full admin does not run once it is off, and is not used up.
+- Passwords, keys and typed confirmations are entered on the card. The model writes `{{secret:label}}` or `{{typed:label}}` and never sees the value; a secret the model writes itself is refused, and so is a secret in a field the router does not keep secret.
+- The answer (a new key, a code) goes to the page once (`Cache-Control: no-store`). The model, the stored chat, the audit and the event log get the status, the answer's field names and the config sections that changed. Rotating the key you are signed in with keeps the new key on screen above the sign-in page.
+- Routes that save a whole section (backends, code checks, A2A, an MCP server, an agent) keep what the request leaves out, and the card shows old → new.
+- Still on their own pages: import, backup, the logo, a slot's Studio password.
+
+**Security: what an operator's chat could do, closed.** The chat's config and admin tools run with admin rights. A sign-in with only the operator scope could use them to give its own key the admin scope, turn admin protection off, make the router run a command (code checks), mint a machine's enrollment code, take over a key's owner, send a stored key to an address of its choice (backend, brain, semantic cache, LiteLLM, Meridian, MCP, agent, inspect-service, alert-webhook and archive addresses, and `${VAR}` in any setting), send chat attachments or all model traffic elsewhere, open the MCP sandbox's network, or offer every MCP tool to the network without a token. It needed an operator sign-in. If anyone but you has one, look at Automation → Chat → Audit and at the scopes in Access → Clients & Keys.
+- These now need Full admin. For config.yaml the rule is read from the config's own schema, so a new section with a key in it is covered from the day it is added.
+- So an ordinary operator chat is refused some changes it could make before: the addresses above, a whole section that holds keys, MCP servers, agents, A2A, Foundry-MCP, machines, owners, provider keys, the alert webhook. Their other settings stay open to it.
+- A sign-in limited to projects gets none of the router-wide tools, and cannot change the router-wide settings document.
+- A card shows the whole request of every admin and config call, not the first 120 to 400 characters.
+- When an address changes and the key stored for it stays, the card says the key is sent to the new address.
+- A refused config value is never quoted back: the validator's message named the value, and for `${VAR}` that is the secret itself.
+- `headers` values are masked wherever the config is shown, exported without secrets or diffed.
+- Meridian's `quota_path` is always a path on Meridian's own address.
+
+`list_admin_endpoints` names the areas first and shows a route's fields when the filter is narrow; eight routes got the description it reads.
+
+Reviews: one for correctness (13 findings) and one for security (8), then a second security pass over the fixes (5 more, one of them high: a validation error could quote a host secret to the model); all fixed, each with a test through the chat, and the reviewer's probes run again with nothing leaking. The page was checked in a browser on a local demo router with a stand-in model: the persona card, the switch, the typed token, the key shown once, rotating the signed-in key, and phone width.
+
+Known: not yet tried with a real model or on the live router. `{{typed:...}}` in a number or on/off setting is refused when the card is planned. A config value a custom validator refuses is reported as "is not a valid value", without the validator's own words.
+
+Gate: tests/ without coordinator 7004 passed, 3 skipped, 1 failed: test_the_installer_version_matches_the_release, because install/git-server.sh still said 0.181.359. That line was raised, and the 17 test files that read the git server's code or scripts or test this chat ran again on the final tree: 873 passed, 2 skipped. tests/coordinator half A 1600 passed, half B 1704 passed. Nothing changed after that but these notes. Gate venv C:/t/gvenv. v0.181.360
+
+## v0.181.359 - The release copy job (phase 8 R3): the router copies Foundry-Router's GitHub releases to the LAN git server, and the git server's installer sizes Forgejo's attachment limit; nothing reads the LAN copy yet, so nothing a machine runs changes
+
+Phase 8's R3 (plan rev 6; D38; Victor's answer on 2026-12-18 that the installer raises Forgejo's attachment limit). The router can now copy a GitHub release, its code and its files, to the LAN git server the Releases card's local fields name. It copies and never rebuilds. Nothing reads the LAN copy yet (R4, R5): the installers, the Foundry Client and the deploy still read GitHub. This router has no local fields saved, so nothing runs here until the owner saves them and enrols the git server. The new switch `release_copy_auto` ships off. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md. AU's settings do not change.
+
+**When the router copies** (new foundry_router/release_copy.py; foundry_router/releases.py, main.py, config.py; Fleet → Setup → Releases → "Copy to the git server").
+- It copies only when it is ready: the three local fields saved, the URL equal to an enrolled git server's (with the same certificate fingerprint), and that server's admin token readable. Otherwise "Copy now" is disabled with the reason, and the route answers 409 (or 503) with it.
+- `POST /admin/api/releases/copy` (strict admin; the operator chat's deny list already refuses it): copies the router's own release and GitHub's newest. 202 started, 409 while one runs (with since, tag and step). One copy at a time.
+- `release_copy_auto` (the card's "Copy automatically every hour", default off; turning it on needs admin protection or users on, as the source setting does; config.yaml keeps it only when on). Each hour, for GitHub's newest release and the router's own, it copies a tag the LAN has no complete copy of. A tag that failed waits 6 hours. Off or not ready, it reads nothing from the network. The card shows the last hourly check.
+- A save that changes only this switch is an event (`release_source_changed`, "off -> on") with no alert: it decides no machine's code source.
+
+**How it copies** (each step named in the result):
+1. GitHub: the release by tag and its commit (`application/vnd.github.sha`). From v0.181.358 on, a release with no `ASSETS.SHA256SUMS` yet is still being built on GitHub (its client files come 10 to 30 minutes after `SHA256SUMS`): the result is `waiting`, nothing is uploaded, no alert, and the next hour tries again. A tag GitHub does not have is `missing`, with no alert.
+2. Verify, before the git server is touched: both sums files' signatures (`SHA256SUMS` and `ASSETS.SHA256SUMS`, each with `@release <this release>` and `@file <its name>` once; a `.sig` that does not verify, or names another release or file, fails; from `SIGS_FROM` on, a missing `.sig` fails too). The signed `@commit` line must equal GitHub's tag commit. Every client file must be listed in `ASSETS.SHA256SUMS`.
+3. The LAN code mirror: a pull mirror of the GitHub repository at `release_local_repo` (the org is made when missing; an existing repository that is not that mirror is refused; a migrate that outlives its wait is adopted when it shows up).
+4. Sync: a mirror sync, then up to 10 minutes until the LAN tag points at GitHub's commit.
+5. The LAN release (made when missing, or converted from Forgejo's tag-only row).
+6. The files, in order: the client files, then `ASSETS.SHA256SUMS.sig`, `ASSETS.SHA256SUMS`, `SHA256SUMS.sig` and `SHA256SUMS` last, so a LAN release that has `SHA256SUMS` is complete. Downloads come from GitHub's hosts only (https, at most 5 redirects, no user part), each capped at 1 GiB, its size equal to GitHub's and its SHA-256 equal to `ASSETS.SHA256SUMS`, with the size plus 1 GiB free on the router's disk. They go into a private temp folder under fixed names (never the remote name), and folders a stopped copy left are removed. Uploads go over the pinned connection as a raw body; every LAN file of that name is deleted first, exactly one must be there after, with GitHub's size, and the four sums files are read back and compared byte for byte. A file already on the LAN with the right size (and, for the sums files, the same bytes) is skipped. A 413, or a large file whose upload breaks, names Forgejo's `MAX_SIZE` and `git-server.sh update` (twice if the server's script is older than v0.181.359).
+- A copy that runs longer than 4 hours stops before its next file or tag. A router restarted mid-copy records the copy as failed (step "restart") once, and the next hour tries again.
+
+**What is told.** Results per tag in the router's kv (the last 20; the token never in them: every text from the git server passes through the same filter as git_repos', and the token is cleared when the copy ends). Events `release_copy_started`, `release_copy_done`, `release_copy_failed`, `release_copy_waiting` (once per wait). Alerts, through the alert API: `release_copy_failed:<tag>` (the git server's own text quoted last, as "The server said: ..."; a later ok copy of that tag or a newer one resolves it) and `release_copy_behind` (GitHub's newest release published more than 24 hours ago and still no complete LAN copy; it names a release whose assets job never finished; resolved when the copy is complete, or when the hourly copy is turned off or not ready). The hourly loop waits at most 15 minutes for the check (it goes on in its own thread).
+
+**The card** (the Releases card): ready or the reason, Copy now, the hourly switch, the state (step and tag while it runs), the last hourly check, and a row per tag (result, step, files copied and already there, signature, the reason and the server's text). Every value is escaped.
+
+
+**Forgejo's attachment limit** (install/git-server.sh; Victor: "Installer raises it"). The copy uploads each release's files (the Foundry Client's installers) as release assets, which Forgejo's `[attachment] MAX_SIZE` limits (MB; Forgejo's default is 2048).
+- The need: the largest file of the router's GitHub release (api.github.com, capped at 1 MB), twice over, in steps of 256 MB, never below 2048. A release that cannot be read needs 2048.
+- `install` writes `[attachment]` `MAX_SIZE` into app.ini, sized to the script's release, never below a number the old app.ini had. `install` already rewrites app.ini and restarts Forgejo (unchanged).
+- `update` (run by hand: no timer runs it; a repair by `install` needs a new enrolment code) raises only that key in place, and only when the router's release needs more than the current value (or 2048 when it is not set). The value is read as Forgejo reads it (an inline `;` or `#` comment and quotes are not part of it), and never lowered. Every other line of app.ini stays byte for byte; the key's line is replaced, or added at the end of `[attachment]`, or the section is added at the end; owner and mode kept, one move. A value that is not a number is replaced with a warning that names it. With a Forgejo upgrade, the value is written only after the new Forgejo downloaded, and the upgrade's own restart picks it up; without one, Forgejo restarts once, only when the value changed. A file that cannot be written, or a restart that fails, is a warning: the update goes on to its self-update and report. It prints what it did: "attachment limit: 2048 MB is enough (the release's largest file is N MB)" or "attachment limit: MAX_SIZE <old> → <new> MB".
+- A server whose `git-server.sh` is older than v0.181.359 needs `update` twice: the first run updates the script itself, at its end.
+- With today's release files (well under 1 GB) nothing changes on an enrolled server: `update` finds 2048 enough and does not touch app.ini.
+- Not changed, because they do not bind: `[repository.upload]` (`FILE_MAX_SIZE` 50 MB) limits files uploaded into a repository in the web UI, not release assets; Forgejo serves HTTPS itself, so no reverse proxy limits the body; `[server]` has write timeouts only (`PER_WRITE_TIMEOUT`, `PER_WRITE_PER_KB_TIMEOUT`), no request body limit.
+
+**The judge check's race, root cause** (tests/test_judge_check_kept.py). test_only_one_check_runs_at_a_time failed in .358's gate beside half A. Its "slow-model" was not slow: the test's stand-in service has no pool, so the first check's calibration failed within milliseconds, and when the second call came after that (a loaded machine) it rightly started a new check. The guard in `judgeproto.start_check` was right. Now the first check is held running until the second has been asked for, and the test asks for more than before: the second call gets the same check back, still running, under the first check's model, with one row written, and after the release the check ends done with only the first model asked.
+
+**A slot-upgrade test's clock, root cause** (tests/coordinator/test_slot_upgrade_sums_v356.py). In this release's gate, test_after_24_hours_the_board_and_the_view_say_failed failed beside part 1, and test_sums_waits_for_24_hours_become_one_failure_told_to_the_lead when its file ran again alone. Both loops wrote each new slot record at the real time minus the number of starts, while the coordinator runs on the test's own clock and tells records apart by their time. A loop step that took about a second of real time wrote the time an earlier record already had, so the coordinator rightly read the new wait as the old record, and the count came up short. The coordinator was right. Each record is now written at the real time plus the number of starts, so every record is later than the one before on any machine. The assertions did not change.
+
+**Docs.** INSTALL_GIT_SERVER.md ("Forgejo's attachment limit", the `update` row), plan phase 8 (R3 built, and the parent's two calls for R2b: the Sign step loses continue-on-error, and a release before `SIGS_FROM` stops unless `FOUNDRY_ALLOW_UNVERIFIED=1` by hand, never under `-Unattended`).
+
+Tests through the entry points: the copy through its route with an app client, against a stand-in GitHub and a stand-in Forgejo served over two local TLS servers with certificates made by `cryptography` (the pin, a changed certificate, the token never in a result, event or alert), every ready refusal, 202 and 409, a full copy in order with `SHA256SUMS` last, a second run skipping every file, a moved tag, a release still building (waiting, one event, no alert, the behind alert after 24 hours naming the assets job, then the copy once GitHub finishes), a missing tag, a release before `ASSETS.SHA256SUMS` existed, both signatures (valid, unpinned, invalid, another release or file, missing with `SIGS_FROM` patched), the `@commit` line, a file `ASSETS.SHA256SUMS` does not list, a hash or size that differs, redirects to other hosts, hostile names (dots, a trailing dot, device names), duplicate LAN files, a 413 and a broken upload, a non-mirror repository, the org made, a migrate adopted after its wait, the sync's wait, the read-back, a stale running after a restart recorded once, the 4-hour stop, stale temp folders, the lock released when the thread never starts, the card's reads never holding the lock and a start waiting for it, the alerts' texts and their resolving (older tags, off, not ready, a changed text reaching the bell); auto (off, not ready, nothing to do, the 6-hour wait, the behind alert and its swap to a newer tag); the hourly loop's bound; the save of `release_copy_auto` (a bool only, protection, config.yaml, the event with no alert); the card through node (escaped values, the pills, the hourly line). git-server.sh's functions under Git bash with stand-ins for curl, python3, chown, chmod and mv (the need, unreadable and bad release numbers, the value read only from `[attachment]`, with comments and quotes, every other byte kept in eight layouts, never lowering, a file that cannot be replaced), and the real `do_update` with its callees replaced (no change and no restart; one restart after the backup; written after the download and before the upgrade's stop and start, with no restart of its own; a failed download leaving app.ini as it was; a failed restart warning and going on). The judge test as above.
+
+Owner steps: none for this release (the copy needs the local source, which waits for R4 and R5's readers). Later, to use it: enrol the LAN git server (Access → Git servers), fill Fleet → Setup → Releases' local fields from it, press Copy now, and turn on "Copy automatically every hour" if you want. Keep the "do not enrol a Windows slot yet" line until you lift it yourself.
+
+Known:
+- Nothing reads the LAN copy yet (R4, R5), and nothing here has run against a real Forgejo or GitHub. Pilot checks: Forgejo taking `Authorization: token` on `/{owner}/{repo}/releases/download/...` (used to read the sums files back; a git server set up by `install/git-server.sh` requires sign-in to view), the raw-body asset upload, and `GET /api/v1/users/<org>` for an org.
+- Forgejo's pull-mirror sync keeps hand-made releases and their files (it deletes only tag-only rows; checked in Forgejo's source), but rewrites a release's commit and date when its tag moves upstream.
+- GitHub's unauthenticated API limit is 60 calls an hour per address; the hourly check uses a few, a copy about fifteen.
+- A LAN client file with the right size is not checked against `ASSETS.SHA256SUMS` (that would read up to 1 GiB back each hour); R4's readers check the signed hashes. LAN files GitHub no longer has (a `.sig` GitHub dropped) are never removed.
+- A copy that fails part way can leave a new `.sig` beside an old `SHA256SUMS`, or no `SHA256SUMS`, until the next copy; readers that check signatures refuse it.
+- While `SIGS_FROM` is empty a missing `.sig` is allowed; from R2b's release on it fails the copy.
+- The router caps each file at 1 GiB, so `attach_need` never asks for more than 2048 MB: today the raise only puts back a value someone lowered. Where Forgejo enforces `MAX_SIZE` for API uploads was not found in its source; the 413 hint covers it either way.
+- `install` sizes `MAX_SIZE` to the script's own release (it runs before the router answers); `update` sizes it to the router's.
+- `git-server.sh`'s GitHub read follows redirects (to GitHub's hosts in practice) and has no upper limit on the value it writes.
+- A release before v0.181.358 has no `ASSETS.SHA256SUMS`: its client files are copied on GitHub's TLS alone, and the card's signature column is `SHA256SUMS`'s, which does not cover them.
+- When `release_local_repo`'s owner already exists on the git server as an ordinary user (not an org), the mirror and the LAN release go under that user, who can then change them; choose an org (the copy makes one when the name is free).
+- GitHub's download hosts are accepted as any `*.githubusercontent.com` (reached only through GitHub's own answers; from v0.181.358 every client file is hash-checked).
+- A broken upload names `MAX_SIZE` only for a file over 100 MB; a smaller file refused by a lowered `MAX_SIZE` reads as "the upload broke".
+- While a release waits for GitHub's assets job, each hourly copy still writes a `release_copy_started` event (the waiting event is written once).
+- The hourly loop stops waiting for the check after 15 minutes, but the check goes on in its thread; two checks can then overlap (only one copy starts).
+
+Independent review (two passes, fixes, a code review, a security review and a check of the fixes). First pass, correctness and Lead coverage: a copy made while GitHub was still building the release counting as complete forever, so the client installers would never reach the LAN (now `waiting`, and complete needs every file by name and size), a TLS stream closed mid-upload read as a changed certificate, the copy lock left held when its thread could not start, temp folders a stopped copy left, the 413 text for a git server whose script is older, failed alerts of tags no longer copied never resolved, the behind alert never resolved when the copy was turned off, a restart mid-copy and a stalled copy not told, alerts updated outside the alert API, R1's source alert for the copy switch, a manual copy of a missing tag alerting, duplicate LAN files, git-server.sh stopping `update` on a failed write or restart, writing a value before the Forgejo download, and reading "4096 ; raised" as not a number; and whether Forgejo's mirror sync deletes hand-made releases (checked in Forgejo's source: it deletes only tag-only rows). Second pass, security: the remote file name used as a temp file name (Windows device names), and the copy checking less than the readers will (ASSETS.SHA256SUMS' signature, the signed `@commit` line, files ASSETS.SHA256SUMS does not list, a missing `.sig` from `SIGS_FROM` on). Code review (high): the card's state read holding the copy lock for a moment (a Copy now answering 409), the hourly loop waiting on the check without a bound, the waiting event every hour; a same-size LAN file not hash-checked is under Known. Security review: no findings at or above its threshold; its notes are under Known. Check of the fixes: 17 of 20 right; `4096;x` and `'4096'` not read as Forgejo reads them, the docs saying a timer runs `update` (none does), an ok copy of GitHub's newest release resolving the alert of the router's own release that failed in the same run, a SHA256SUMS with no `@commit` line passing from `SIGS_FROM` on and ASSETS.SHA256SUMS' `@commit` never compared (all fixed); the hint for small broken uploads and the hourly started event are under Known. All fixed, except the items under Known.
+
+Gate: tests/ without coordinator 6880 passed, 3 skipped; tests/coordinator half A (beside part 1) 1605 passed and 1 failed: test_slot_upgrade_sums_v356.py::test_after_24_hours_the_board_and_the_view_say_failed, both on the first snapshot. Run alone there, that file failed once more in another test; the cause was the test's own clock (above), fixed in the test, and the file then passed three times. The first run of half B on that snapshot ended at 80% with no result (its process ended; no failure was shown up to there), so it does not count: all of half B (1698) and the fixed file (9) ran again on a second snapshot of the final tree, 1707 passed. The second snapshot differs from the first only in that test file and these notes, and nothing changed after it but this line. Before the gate, the related test files chosen by a script from the changed files passed 4066 + 160 after the first round of fixes, with 1 failure (the release notes, not yet written), and the files the last fixes touch passed 115; gate venv C:/t/gvenv, mcp 1.30.0. v0.181.359
+
+## v0.181.358 - Signed releases, step one (phase 8 R2a): the release workflow can sign SHA256SUMS, every installer can check it, and no key is pinned yet, so nothing a machine runs changes
+
+Phase 8's R2a (plan rev 6; Victor's D66 in plan 17.1, and his choice of two steps on 2026-12-18). R2a builds everything signing needs except the key. Victor makes the key (owner steps below); R2b pins its public half. With no key pinned, every installer, the Foundry Client and the router behave as in v0.181.357: the signature code returns at once and fetches nothing. No Claude session makes, reads or stores the private key; the tests make throwaway keys in their temp folders. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md. AU's settings do not change. There is no new setting.
+
+**The release workflow** (.github/workflows/client-release.yml, new packaging/sign-sums.sh).
+- `SHA256SUMS` lists two more files after the ten already there: `install/router.sh` and `contrib/studio-slot/proxmox/foundry-slot.sh`. Then three signed lines: `@release  <n.n.n>`, `@file  SHA256SUMS` and last `@commit  <the tag's commit>`. Every older parser reads only lines of 64 hex and a path, so it skips them (tested against v0.181.357's create scripts).
+- A new Sign step (tags `v*` only) runs `packaging/sign-sums.sh dist/SHA256SUMS` with the secret `FOUNDRY_RELEASE_SIGNING_KEY`, given to that step only. With no secret it prints a notice and publishes no `.sig`, so nothing changes until owner step 2. Otherwise it writes the key to a private temp folder (umask 077, removed at exit) and checks it loads without a passphrase and is ed25519. Then it signs with `ssh-keygen -Y sign -n foundry-release`, verifies the new signature against the key's own public half, and prints `signed dist/SHA256SUMS by SHA256:...`. A failed signing is an `::error::` line but does not stop the job (continue-on-error), so `SHA256SUMS` is still published, without a `.sig`.
+- The upload keeps its order (preserve_order): `SHA256SUMS.sig` goes up before `SHA256SUMS`, so a reader that finds the sums also finds the signature.
+- A new `assets` job (tags only, after the Windows and Linux builds) writes `ASSETS.SHA256SUMS` over the release's `FoundryClientSetup-*.exe` and `FoundryClient-*.AppImage`: `<sha256>  <file name>` sorted by name, then the `@release`, `@file  ASSETS.SHA256SUMS` and `@commit` lines. It signs that file the same way and publishes it, `.sig` first. Nothing reads it yet: the Foundry Client's update check follows in R4.
+
+**Every installer can check the signature** (the same block in install/workstation.sh, contrib/studio-slot/proxmox/setup-host.sh, install/create-workstation-lxc.sh, contrib/studio-slot/proxmox/create-slot-lxc.sh, install/create-git-lxc.sh and install/git-server.sh: `RELEASE_SIGNERS`, `SIGS_FROM` and `sums_sig_check`; the same function in install/slot.ps1 and install/workstation.ps1: `$ReleaseSigners`, `$SigsFrom` and `Test-SumsSignature`). Both lists ship empty, so the check returns at once: no download, no output, the same behaviour as v0.181.357, checked by running each script against its v0.181.357 copy. The key list is written in the script, never read from the environment. Once R2b pins a key:
+- the exact `SHA256SUMS` bytes read are checked against `SHA256SUMS.sig` with `ssh-keygen -Y verify` (principal and namespace `foundry-release`), before any line of them is used;
+- the signed text must have exactly one `@release  <the release asked for>` line and exactly one `@file  SHA256SUMS` line. Another release's signed sums served in its place stops, as a bad signature does;
+- a signature that does not verify, or names another release or file, always stops, nothing changed;
+- no `.sig`, an unreadable one, or no `ssh-keygen` with `-Y verify` stops too, unless `FOUNDRY_ALLOW_UNVERIFIED=1` by hand (a loud warning);
+- a release before `SIGS_FROM` counts as unsigned (a downgrade): it stops unless `FOUNDRY_ALLOW_UNVERIFIED=1` by hand. A key pinned with no `SIGS_FROM` checks every release;
+- the Windows slot's own upgrade (`-Unattended`) never goes on unverified: a `.sig` not there yet or unreadable is exit 12 (the upgrade waits an hour, as for an unreadable `SHA256SUMS`), the rest exit 1;
+- git-server.sh's self-update keeps its current copy on any of these, and goes on to its report;
+- on Windows, `ssh-keygen` is taken from System32\OpenSSH, then Git for Windows (`usr\bin`), then Program Files\OpenSSH: the first that has `-Y verify`, never PATH. The two files go into a new temp folder made with its own rights (SYSTEM, Administrators and the current user; inheritance off), each written once (CreateNew), and the folder is removed;
+- downloads of `SHA256SUMS` and `.sig` on the pinned path are capped at 1 MB, and a temp folder that cannot be made stops.
+
+**The router's release number is checked before it goes into a URL** (an older gap, from about v0.176.0). install/workstation.sh and contrib/studio-slot/proxmox/setup-host.sh read the router's release from `/health` with `-k`, before the certificate is confirmed; install/workstation.ps1 reads it the same way. None of them checked it. A spoofed router on the LAN could answer a value with `/` or `..` and make the installer fetch and run its "release copy" from another GitHub repository: `rel_ge` read a non-version as "older". Now all three stop on anything but `n.n.n` (1 to 9 ASCII digits each), before any download; the shown value is cut and made printable. `rel_ge` (the sh scripts) and `Test-ReleaseAtLeast` (both ps1) stop on a non-version instead of reading it as older. slot.ps1's existing check is stricter (`\z` and `[0-9]`: a trailing newline or another script's digits no longer pass). An empty answer (no router) still lets the installer go on as before. Only runs by hand were exposed: no timer runs these three installers. slot.ps1, the create scripts and git-server.sh's update already checked the release.
+
+**The router reads the signature** (foundry_platform/sshsig.py, new; foundry_router/release_source.py, releases.py; Fleet → Setup → Releases).
+- New `foundry_platform/sshsig.py`: an SSHSIG verifier in Python (`cryptography`, ed25519 only), with `RELEASE_SIGNERS = ()` and `SIGS_FROM = ""` like the installers. Its answer is `valid` (a pinned key), `unpinned` (verifies against its own key, none pinned), `invalid` or `bad_format`, with the key's `SHA256:` fingerprint. Text taken from the signature (key type, namespace, hash) is shown as printable ASCII only, capped.
+- Check sources now also fetches each source's `SHA256SUMS.sig`: none, unreachable, valid, unpinned, invalid (also "signed for another release or file" when the `@release` / `@file` lines do not name the router's release and `SHA256SUMS`, once each) or bad_format. The card shows a Signature row per source. `invalid` and `bad_format` are a warning event and a warning alert, as differing sums are; `none` stays quiet (every release before owner step 2), and `unpinned` is normal until R2b.
+
+**The Lead's texts** (foundry_coordinator/slotkeep.py, the Fleet page): an upgrade that waits on rc 12, and the 24-hour failure after it, now say "the release's SHA256SUMS or its signature could not be read". `WINDOWS_SCRIPTS_RELEASE` is 0.181.358 (slot.ps1 changed), and the scripts' hash test was updated. A slot at v0.181.357 is behind it, so with `slot_auto_upgrade` on its coordinator upgrades it (no Windows slot is enrolled).
+
+**A guard against tests reaching the network** (tests/conftest.py; the parent's request). A test that reaches GitHub or another public host by accident now fails, unless it is marked `network_ok`:
+- in-process lookups of github.com, api.github.com and the other GitHub hosts are recorded;
+- every child process the tests start gets `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` pointing at a local proxy (127.0.0.1, a random port) that refuses everything with 403 and records any public or GitHub host. `NO_PROXY` keeps localhost and the test servers direct, and dummy names (`.invalid`, `.test`, `example.com` and the like) are refused without a record;
+- `git` in a child gets `insteadOf` rules that send `git@github.com:` and `ssh://git@github.com/` through the same proxy, so a stray `git push` over ssh is refused and recorded;
+- a child given its own proxy settings by its test is left alone; the guard's marker variable is `NETGUARD_TEST_PROXY` (no `FOUNDRY_` name, which the coordinator scrubs from a sandboxed test's environment), and xdist workers drop what they inherit from the controller.
+Agent 1's first run of R2a's tests had made one real `gh` call to api.github.com with a fake token (answered 401); its stand-in is now a shell function, and `GH_HOST` is `gh.invalid`.
+
+**Docs.** New docs/RELEASE_SIGNING.md (the two steps, the owner steps, what is accepted when, changing the key), plan phase 8 (R2a built).
+
+Tests through the entry points: the workflow's own steps run under Git bash with stand-ins (the sums list: the ten paths, the two new ones, then the signed lines; the assets job's sorted sums; the Sign step's `if` and continue-on-error, the secret given only to the two Sign steps, each upload listing the `.sig` first with `preserve_order`); packaging/sign-sums.sh with real `ssh-keygen` and throwaway keys in the test's temp folder (a key that signs and verifies, a secret with Windows line ends, no key, a key that does not load printed nowhere, a key that is not ed25519, a stale `.sig` replaced, a missing file, the key never traced or printed); sshsig.verify against signatures made by the real `ssh-keygen -Y sign` (unpinned and valid, a changed byte, another namespace or key, SHA-256 and SHA-512 signatures, the fingerprint equal to `ssh-keygen -lf`, every truncation and bad field, the reserved field, hostile text in a reason); the router's check through the route with stand-in fetchers and through the real pinned fetcher against a local TLS server (every signature state, a pinned key, the signed lines in seven forms, no `.sig` quiet and none fetched without sums, the local source, the `@commit` line compared) and the card through node (a Signature row per source, escaped); each of the six sh installers run under Git bash with every command a recording stand-in and its constants rewritten in a copy (a good signature, a bad one, another key, no `.sig`, an unreadable one, no ssh-keygen, the signed lines in twelve forms, a downgrade with and without sums, a key with no `SIGS_FROM`, a failed mktemp, the size cap, each with and without `FOUNDRY_ALLOW_UNVERIFIED`), the shipped constants against each script's v0.181.357 copy in nine cases (54 runs the same), and junk and traversal release strings stopping before any download; slot.ps1's and workstation.ps1's real blocks with -File under pwsh and Windows PowerShell 5.1 with real `ssh-keygen` (the same cases, `-Unattended` exit codes, ssh-keygen never taken from PATH and an OpenSSH 7.7 stand-in skipped, the temp folder's rights read back, a key with no `$SigsFrom`, both parsers); the coordinator's and Fleet's new texts; the network guard (a child's curl to GitHub, plain http to a public host, a dummy host not recorded, git over ssh rewritten, a child with its own proxy left alone, an in-process lookup, no `FOUNDRY_` variable added to a child, the marker registered).
+
+Owner steps (once, on your own PC, after this release is out; also in docs/RELEASE_SIGNING.md):
+1. Open PowerShell or Git Bash in a folder of your own (not a synced or shared folder) and run `ssh-keygen -t ed25519 -C foundry-release -f foundry-release`. When it asks for a passphrase, press Enter twice: the key must have no passphrase, because GitHub Actions has to use it without anyone typing. It makes two files: `foundry-release` (the private key) and `foundry-release.pub` (the public key).
+2. Open https://github.com/Vipast82/foundry-router → Settings → Secrets and variables → Actions → New repository secret. Name: `FOUNDRY_RELEASE_SIGNING_KEY`. Secret: the whole contents of the file `foundry-release`, from the line `-----BEGIN OPENSSH PRIVATE KEY-----` to the line `-----END OPENSSH PRIVATE KEY-----`. Click Add secret.
+3. Paste ONLY the one line of `foundry-release.pub` (it starts with `ssh-ed25519`) to a Claude session. The public key is not secret; R2b pins it.
+4. WARNING: never paste the private key anywhere but the GitHub secret page. The private key is the file `foundry-release`, the one WITHOUT `.pub`: not in a chat, a Claude session, an issue, a commit, a config file or the router. After step 2, move it somewhere offline or delete it (a lost key only means a new key and a new pin; a leaked key lets someone sign a fake release).
+5. After the next release (the first tag pushed after step 2): its "sums" job log has a line `signed dist/SHA256SUMS by SHA256:...`. Once the router runs that release (or a later one), Fleet → Setup → Releases → Check sources shows "signed by SHA256:... (no key pinned yet)". That `SHA256:...` must equal the second field of `ssh-keygen -lf foundry-release.pub` on your PC. If the sums job shows an error such as "the signing key does not load" (a passphrase was set, or the `.pub` file was pasted), the release is still published with its SHA256SUMS but without a signature: do step 2 again with the right file and push the next release.
+6. Keep the "do not enrol a Windows slot yet" line until you lift it yourself.
+
+Unsigned releases: every release before R2b's installs as today, signed or not, with no cut-off date. From R2b's release on (`SIGS_FROM`), a release must be signed by the pinned key. To change the key later, pin both keys in a release first, then swap the secret (docs/RELEASE_SIGNING.md, "Changing the key later"); a lost or leaked key means one repair by hand per machine.
+
+Known:
+- No key is pinned: until R2b, a signature is only reported (Check sources says "no key pinned yet"), never required.
+- The first script downloaded by hand is checked only if its owner checks it (`Get-FileHash` / `sha256sum`, as in v0.181.356).
+- The Foundry Client's update check, the Setup wizard, install/router.sh and the deploy's git fetch do not check signatures yet (R4, R5). `ASSETS.SHA256SUMS` is published but not read.
+- The workflow's `softprops/action-gh-release@v2` is pinned to its tag, not to a commit SHA, and the signing secret is a repository secret, not an Environment with reviewers.
+- The router verifies the text it decoded (UTF-8), not the raw bytes; `SHA256SUMS` is ASCII, so these are the same bytes today.
+- Nothing here has run against a real GitHub Actions run, a real release's `.sig`, Forgejo, or the Windows inbox `ssh-keygen` (the tests use Git for Windows' and a stand-in).
+- The network guard does not see Windows PowerShell 5.1's web calls (they do not read `HTTP_PROXY`), a child its test gives its own proxy settings, or a lookup a background thread makes after its test ended (it is counted against the next test); a child started with `env=None` now gets an explicit environment, so the hidden `=C:` variables are not passed on (no test relies on them).
+- With continue-on-error, a signing step that fails on a release from `SIGS_FROM` on would publish it without a `.sig`, and every pinned installer would refuse it (a slot waits 24 hours, then fails). R2b decides: drop continue-on-error once a key is pinned.
+- Signatures carry no date: once a key is pinned, a spoofed `/health` can still name an older genuine signed release from `SIGS_FROM` on (a rollback); only releases before `SIGS_FROM` are refused.
+- Under `-Unattended` a `.sig` that answers 404 is a wait (exit 12) like an unreadable one, so a release whose `.sig` was removed is tried hourly for 24 hours before the Lead is told.
+- The ps1 installers' downloads of `SHA256SUMS` and `.sig` have no size cap (the sh ones are capped at 1 MB). In a 32-bit PowerShell, System32\OpenSSH is redirected to SysWOW64, so the check falls through to Git for Windows or stops with "no ssh-keygen".
+- In children of the tests, the guard's `insteadOf` rules change what `git remote get-url` prints for a `git@github.com:` remote, and a private address that is not loopback answers 403 from the proxy instead of a connection error (no test relies on either).
+- A failed temp folder in git-server.sh's self-update (only with a key pinned) keeps the current copy with a warning.
+
+Independent review (two passes, fixes, a code review, a security review and a check of the fixes). First pass, correctness and Lead coverage: the uploads not keeping their order (a reader could find SHA256SUMS before its `.sig`), a failed signing stopping the job so no SHA256SUMS was published (now continue-on-error), the key-rotation text in docs/RELEASE_SIGNING.md wrong (a new key must be pinned on the machines before the secret is swapped), Windows `ssh-keygen` candidates and their hint, Sign steps running on branch pushes (now tags only), the Lead's texts naming only SHA256SUMS, git-server.sh's message, the docs claiming router.sh and the client check signatures, the notes. Second pass, security and Windows permissions: the router's release number from `/health` (read with `-k`) never checked in workstation.sh, setup-host.sh and workstation.ps1, so a spoofed router could make a run by hand fetch and run a copy from another repository (an older gap, now a stop before any download), a release before `SIGS_FROM` skipping the check once a key is pinned (a downgrade), a signature binding the bytes but not the release and file (now the signed `@release` and `@file` lines), `ssh-keygen` taken from PATH, the ps1 temp folder's rights, an unchecked mktemp, uncapped downloads, remote text in the verifier's reasons. Code review (high): git-server.sh's self-update dying on a failed temp folder before its report (now it keeps its copy), the ps1 check skipping everything with a key pinned and no `$SigsFrom` while the sh check verified every release (now both check every release), the sh check taking the same `@release` or `@file` line twice; the router verifying decoded text is under Known. Security review: no findings at or above its threshold; its three notes below it are under Known. Check of the fixes: all eleven fixes right and complete in every copy, the shipped constants behaving as v0.181.357 except the release-number stop; the INSTALL_SLOTS.md troubleshooting row, two lines of docs/RELEASE_SIGNING.md and the router's hint wording fixed, the rest under Known. All fixed, except the items under Known.
+
+Gate: tests/ without coordinator 6806 passed, 3 skipped, and 1 failed: test_judge_check_kept.py::test_only_one_check_runs_at_a_time (the first check ended at once on its stand-in's error before the second started, so the second got a new id; nothing here touches the judge check), which passed when its file ran again alone on the same snapshot (10 passed); tests/coordinator 1606 (half A, beside part 1) + 1698 (half B) passed. All on one snapshot of the final tree (nothing changed after it, so no other rerun was needed; before the gate, the related test files chosen by a script from the changed files passed 3454 + 632 on the merged fix rounds, with 1 failure, the release notes not yet written, and the files the code review's fixes touch passed 80 + 44 + 105; the pre-check's two other failures, the guard's marker named FOUNDRY_ inside the coordinator's scrubbed sandbox and the guard's git-over-ssh test under xdist, were fixed and their files passed 78; gate venv C:/t/gvenv, mcp 1.30.0). v0.181.358
+
+## v0.181.357 - Fleet → Setup → Releases: the release source setting, router side (phase 8 R1); nothing a machine runs changes
+
+Phase 8's R1 (plan rev 6; Victor's D66-D68 in plan 17.1). The router learns where Foundry-Router's own code and releases come from, and every install command it hands out reads that one place. In this release only GitHub with the default repository (`Vipast82/foundry-router`) can be saved or take effect, so with any config every string a machine is told to run is the same bytes as in v0.181.356 (golden tests). No installer, slot, workstation or Foundry Client file changes, and AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**The setting** (`releases:` in the router's config, foundry_router/config.py `ReleasesConfig`; new foundry_router/release_source.py): `release_source` (github, local, both), `release_order` (github, local), `release_github_repo`, and the local source's `release_local_url`, `release_local_repo`, `release_local_fingerprint`. config.yaml keeps only values that differ from the defaults; saving the defaults removes the table, and a save keeps keys a later release wrote. The model accepts every value a later release may save, so a rolled-back config still loads.
+- **What can be saved in R1:** `local` and `both` answer 409 `not_ready` with their reason (D67: `local` stays refused until local publishing exists; `both` waits for the readers and signing), and the text says to choose GitHub. Another `release_github_repo` answers 409 `not_ready` too (`setting: release_github_repo`; the parent's decision): the installers and the Foundry Client still name the default repository, so a machine would take its first script from one repository and the rest from the other. D68's typed confirm (`confirm_github_repo` equal to the new repository, else 400 `confirm_required`) is built and applies from the release that makes the installers and the client follow the repository; it guards leaving the default, so going back to the default (also from a hand edit) needs none. The three local fields can be saved (all or none; `https://host[:port]` only, `owner/repo`, a certificate SHA-256; one that names an enrolled git server's URL must match its recorded fingerprint): they are only checked, never used, in R1.
+- **What takes effect:** whatever is saved, the source in effect is GitHub with the default repository (`release_source.READERS_READY` and `REPO_READY` are off; a saved mode no save of this release accepts never takes effect). The card and `GET /admin/api/releases` say what is saved but not in effect (a later release's config, a hand edit, a malformed repository, incomplete local fields).
+- **Who can save:** an admin's sign-in or an admin-scoped key, whatever `protect_admin` says, never the operator chat's in-process admin (the `machines._admin_caller` rule; the 403 names Access → Clients for a browser with protection off). Saving anything but the defaults also needs admin protection or users on (409 `protection_off`): with it off anyone on the network could get an admin key. The chat's deny list refuses both write routes, and `set_router_config` refuses any `releases.*` path.
+- **A config restore or import never changes `releases:`:** the current section is kept and the answer says so (`releases_kept`); the rest is restored as before.
+- **A change is told:** an event `release_source_changed` (the old and new values of the changed keys, and who: the actor and the caller's own socket address, never a forwarding header; a forwarding header is shown beside it as "forwarded-for (claimed)") and a warning alert; nothing on a save that changes nothing.
+
+**The routes** (new foundry_router/releases.py, registered beside the machine specs):
+- `GET /admin/api/releases` (admin): the values, defaults, what is in effect, the note, which parts read the setting and which read GitHub only, the enrolled git servers (for "Fill from git server"), what can be saved and why not, and the last check.
+- `POST /admin/api/config/releases` (strict admin): the save above. Checks in order: unknown key, non-string value, the shape rules (all errors at once), D67, the repository, D68, protection.
+- `POST /admin/api/releases/check` (strict admin): "Check sources" (D39's dry run) for the router's own release: from GitHub always, and from the local source over HTTPS pinned to its certificate's SHA-256 whenever its three fields are saved: its `SHA256SUMS` (ok, no SHA256SUMS, no such release, unreachable, certificate differs from the pin) and its latest release tag, then whether the two sources' sums and latest tags are equal. A pin mismatch is never folded into unreachable; a lookup answering anything but 200 or 404 (a rate limit, a sign-in page) is unreachable with its code; a Forgejo sign-in redirect reads as HTTP 401. A matching certificate's SPKI pin (SHA-256 of its own SubjectPublicKeyInfo bytes, curl's `--pinnedpubkey` form) is recorded for the later readers. The pinned fetch follows redirects only to the same host and port, within one deadline for all hops and the body (read one socket read at a time). The result (never the sums text) is kept as the last check. Every check is an event `release_source_checked` naming who ran it; a pin mismatch (naming the certificate seen) or differing sums is a warning event and a warning alert, one per set of problems; a later clean check resolves the check's alerts, dismissed ones too, so the same problem alerts again if it comes back.
+- `GET /v1/foundry/release-source` (open, `Cache-Control: no-store`; contract `foundry.release-source.v1`): the sources in effect for this release, with concrete URLs (git, raw files, SHA256SUMS, the latest-release API). The enrollment and repair answers (slot, workstation, git server) carry the same object as `release_sources`. Nothing reads it yet.
+
+**The callers** (foundry_router/machines.py, git_servers.py, client_guide.py): the workstation and slot install commands (Linux and Windows, http and https-only), the git server's install commands and the Client tab's links and release check take their URLs from the source layer. A LAN git server's own commands always use a GitHub repository, never the local source. The Client tab's release cache is kept per repository.
+
+**The Releases card** (Fleet → Setup, beside Recommended specs): Source (Local and Both shown disabled with their reasons), Order, GitHub repository (with "Type the repository again to confirm" while it differs from the saved one), the three local fields, Fill from git server, Save (only the changed keys), Check sources (a table per source, the sums and tags compared, the SPKI pin shown only while the last check saw the certificate the saved fingerprint names), "In effect: ...", a line saying nothing a machine runs changes in this release, and the lists of what follows the setting and what reads GitHub only. Every value is escaped. The router's settings parity test covers it.
+
+**Docs.** Plan phase 8 (what R1 built, the repository refusal), CLIENTS.md (the open endpoints).
+
+Tests through the entry points: the routes with an app client (every refusal and its code and text, D67, the repository, D68 with the repository unlocked and no confirm back to the default, the caller named by its socket with a forwarding header as claimed, protection off with the defaults allowed, strict admin against the operator chat, an operator key, a user session and no credential, the save keeping later keys and removing the table at the defaults, the event and alert on a change and none on a no-op, a rolled-back config with both and another repository loading with GitHub in effect, a restore and an import keeping `releases:`, the open route with no key, the check with stand-in fetchers (equal and differing sums, no release, a rate limit, a pin mismatch, one side with no tag) and through the real pinned fetcher against a local TLS server with a certificate made by cryptography (the pin, the SPKI from the certificate's own bytes for an RSA and an EC certificate, each element kept inside its parent, a redirect to another host or a bad port, the deadline across hops and through a trickled body), the check's events and alerts (a dismissed mismatch alerting again after a clean check, a new certificate its own alert)); the callers' golden strings for a workstation, a Linux slot, a Windows slot (also https-only) and a git server, on add and new code, and the Client tab with a recording fetch, then the same with the repository and the local source unlocked by the test (another repository everywhere, the Forgejo raw URLs with order local, the git server on GitHub); `release_sources` in all six enrollment and repair answers; the card through node from the route's shape with hostile strings, the disabled options, the confirm field, the save body, the check table and the pin rule.
+
+Owner steps: none. Nothing here changes what a machine runs, and there is nothing to set: leave Fleet → Setup → Releases at GitHub. (From R2 on: making the signing key and storing it as a GitHub Actions secret, D66.)
+
+Known:
+- In R1 the setting changes nothing a machine runs: the installers, the Foundry Client's update check (its own `client.update_repo`), the Setup wizard and the deploy's git fetch read GitHub `Vipast82/foundry-router` themselves (R4, R5).
+- A hand edit of config.yaml or a backup restored at the next start changes `releases:` without an event (it changes nothing a machine runs in R1).
+- An anonymous check of a LAN git server set up by `install/git-server.sh` (REQUIRE_SIGNIN_VIEW on) reads as unreachable, HTTP 401: the later readers need anonymous read access to the release repository, or a token.
+- The check reads the router's own release only, not the newest release.
+- "Check sources" can reach any `https://host:port` an admin saves as the local URL (strict admin only; it reads only the release paths, and shows a mismatching certificate's SHA-256).
+- `GET /admin/api/releases` is plain admin: with admin protection off anyone on the network can read the saved local fields, the enrolled git servers' URLs and fingerprints and the last check's details (nothing secret; other admin pages show the same).
+- The GitHub fetch follows redirects without a host limit; it only ever fetches fixed GitHub URLs for the default repository.
+- Nothing here has run against a real GitHub or Forgejo.
+
+Independent review (two passes, fixes, a code review, a security review, a check of the fixes and a last round). First pass, correctness and Lead coverage: no blocker, the install commands the same bytes with the default config; the card and the confirm text claiming more than R1 does (the parent's decision: another GitHub repository is refused until the installers and the client follow it, and the card says nothing a machine runs changes), check failures reaching no event or alert, the latest tags told as different when one side had none, a rate limit or sign-in page told as no SHA256SUMS, a saved `both` refusing every save without saying to choose GitHub, a save dropping keys a later release wrote, a stale SPKI pin on the card, bad saved values ignored without a word, the enrollment answers built without the pin, the 403 not saying how to give a key, CLIENTS.md. Second pass, security: with admin protection off anyone on the network could get an admin key and save, and a restore or import skipped validation, D67 and D68 (now saves of non-defaults need protection or users on, and a restore or import keeps `releases:`); a saved `local` or `both` taking effect once the readers are on; a trailing newline passing the repository check into the commands; uncaught errors and no overall deadline in the pinned fetch; uncapped differing paths; the SPKI hashed from a re-encoded key. Code review (high): the Client tab no longer using a test's stand-in source (two older tests failed), a hand-edited local source used without the save's rules, one fixed key for the check alert, the git server's answer built differently, a stale docstring, the alert's address taken from a forwarding header (the parent: fixed, the socket's own address with the header shown as claimed). Security review: no findings at or above its threshold; of its notes, each DER element is now kept inside its parent, the other two are under Known. Check of the fixes: a dismissed mismatch alert silencing later ones (now the certificate seen is in the text and a clean check resolves them), the address fix not yet applied, the deadline covering only the hops (now the body too), going back to the default asking for the confirm (now none), the card's confirm hint. All fixed, except the items under Known.
+
+Gate: tests/ without coordinator 6607 passed, 3 skipped; tests/coordinator 1606 (half A, beside part 1) + 1698 (half B) passed, all on one snapshot of the final tree (nothing changed after it, so no rerun was needed; before the gate, the related test files chosen by a script from the changed files passed 3968 + 46 on the merged parts and 4052 + 199 after the first rounds of fixes, and the files the last round touches passed 278 then 32; gate venv C:/t/gvenv, mcp 1.30.0). v0.181.357
+
+## v0.181.356 - The installers check what they download against SHA256SUMS (slot.ps1's router copy, the Proxmox create scripts), and the pid-file race gets its root-cause fix
+
+Phase 8's first release (plan rev 6; Victor's D66-D68 in plan 17.1). It closes a gap that exists today, before any signing: the Windows slot installer ran the router's copy of itself elevated without checking it, and the two Proxmox create scripts ran the installer they downloaded as root without checking it. No signing yet (D66 is R2). No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md. A Linux slot's image files do not change, and neither do AU's settings. There is no new setting.
+
+**SHA256SUMS lists three more files** (.github/workflows/client-release.yml, job `sums`): `install/slot.ps1`, `install/create-workstation-lxc.sh` and `contrib/studio-slot/proxmox/create-slot-lxc.sh`, after the seven paths already there (same format, same order). So a hand-downloaded create script or `slot.ps1` can be checked (`sha256sum`, `Get-FileHash`), and the slot installer can check the router's copy of itself.
+
+**The Windows slot installer checks the router's copy before it runs it** (install/slot.ps1). When this script is not the router's release, it downloads that release's `install/slot.ps1` and `install/pins.env` (as before) and now checks both against the release's `SHA256SUMS` before the copy runs (it runs elevated, and its `pins.env` picks tool versions and pinned hashes). The check sits outside the fetch's try (a stop is this run's, never "carrying on with this one") and runs only when the copy differs from this file.
+- A line counts only by its full repo path (case-sensitive, an optional `*`, 64 hex). A match prints an Ok line; a mismatch removes the file and stops, nothing changed.
+- `install/slot.ps1` is in `SHA256SUMS` from v0.181.356 on, `install/pins.env` from v0.181.300 on. From there, a SHA256SUMS that cannot be read, or one with no line for the file, stops the run (each with its own text). By hand, `FOUNDRY_SETUP_SHA256=<hex>` pins the copy and `FOUNDRY_ALLOW_UNVERIFIED=1` runs it unverified with a loud warning; when SHA256SUMS could not be read, the downloaded `pins.env` is then left out and the copy uses its own pins.
+- A release before v0.181.356 publishes no sum for `slot.ps1`: a run by hand warns and runs the copy on GitHub's TLS alone, as before (its `pins.env` still checked; the warning says when SHA256SUMS itself could not be read).
+- **The slot's own upgrade (`-Unattended`) never runs an unchecked installer** (the parent's decision on the review's blocker): it takes neither `FOUNDRY_SETUP_SHA256` nor `FOUNDRY_ALLOW_UNVERIFIED`; a release with no published sum, or a SHA256SUMS with no line for the file, stops it (exit 1, naming `install\slot.ps1 -Repair` by hand); a SHA256SUMS that cannot be read yet stops it with exit 12. A case that really must go on without a sum (an older release, a repair from a local copy) is a run by hand with one of the two variables the owner types, never the unattended default.
+- A failed `pins.env` download no longer leaves a part file for the copy to read.
+
+**The coordinator and Fleet read exit 12 as a wait** (foundry_coordinator/slotkeep.py, foundry_router/fleet.py, the Fleet page). The slot's `upgrade.json` records the installer's exit code, and `foundry-slot status` shows it (`rc 12`). A record that ended with rc 12 (whoever started it) is an event `slot_upgrade_sums_wait`, no notice to the Lead, and the next start an hour later (not the 24 hours after a failure). After 24 hours of such waits for the same target release (the release's files never published), it is one failure (`slot_upgrade_failed`, "the release's SHA256SUMS could not be read for 24 hours") with one notice to the Lead, and the usual 24-hour wait; a wait for an older target never counts toward a newer one. While it waits the board says "upgrade waits since <at>" and Fleet shows an "upgrade waits" pill and no `windows_slot_upgrade_failed` warning; once it counts as failed the view carries `sums_failed`, and the board, Fleet's pill and its warning say failed.
+
+**The Proxmox create scripts check the installer they download** (install/create-workstation-lxc.sh, contrib/studio-slot/proxmox/create-slot-lxc.sh, as root on the Proxmox host).
+- The router's release, read from `/health` with `-k` before the certificate is confirmed, must be `n.n.n` before it goes into a URL (else a stop, the value cut and printable).
+- The downloaded `workstation.sh` / `setup-host.sh` is checked against the release's `SHA256SUMS` before the template and `pct create`, by setup-host.sh's rule (B11): the full repo path; `FOUNDRY_SETUP_SHA256` pins it; from v0.181.300 an unreadable SHA256SUMS stops unless `FOUNDRY_ALLOW_UNVERIFIED=1`; an older release warns and runs; a mismatch removes it and stops; no `sha256sum` stops.
+- The download goes into a private `mktemp -d` folder removed at exit (was a fixed `/tmp/foundry-*.sh` name another local account could make first).
+- A copy beside the script is used only when it is a regular file (not a link) owned by root, in a folder owned by root, neither writable by group or others, and every folder above owned by root and not writable by group or others unless sticky (the security review: root running the script from `/tmp` or a user's folder would run a copy another account put there, with the enrollment code). Then it is named with a warning, not checked against SHA256SUMS. Otherwise it is ignored, the reason shown, and the release's installer downloaded and checked.
+
+**The pid-file race, root cause** (foundry_platform/__init__.py, foundry_coordinator/supervisor.py, cli.py; foundry_client/components.py, selfupdate.py, move.py). test_flakes_v335's race failed in .355's gate: on Windows, `os.replace` fails with "Access is denied" while any reader has the target open, even one that shares delete. Now:
+- `foundry_platform.read_shared` opens with delete sharing (CreateFileW, share read, write and delete); elsewhere a plain open. Universal newlines and the same errors as `open()`.
+- `foundry_platform.replace_file` renames with POSIX semantics (SetFileInformationByHandle, FileRenameInfoEx, replace-if-exists and POSIX flags), which lands while such a reader holds the old file (it keeps its old view). On any error but not found, access denied or a sharing violation (a volume, filter or SMB server without it) it falls back to `os.replace`. Elsewhere `os.replace`.
+- Every pid, heartbeat, stop and loop file write goes through `supervisor.replace_retry`, which now uses `replace_file`; the retry on PermissionError stays for readers that do not share delete. The supervisor's pid and heartbeat reads, the coordinator's stop-file reads and the Client's heartbeat readers use `read_shared`.
+- Measured on this PC with no retry at all: the old `open()` + `os.replace` pair failed 265 of 300 writes against a looping reader; the new pair fails none. test_flakes_v335 is unchanged except its stand-in patches the new rename (`SV._replace`).
+
+**Scripts.** `WINDOWS_SCRIPTS_RELEASE` is 0.181.356 (slot.ps1 is in the scripts' hash), and the scripts' hash test was updated. A slot at v0.181.355 is behind it, so with `slot_auto_upgrade` on its coordinator upgrades it.
+
+**Docs.** INSTALL_SLOTS.md (the Proxmox command: checking the create script; "The router's copy of the installer is checked (v0.181.356)"; "Check the `slot.ps1` you download by hand" with the exact `Get-FileHash` line, and the pilot's first repair by hand using a checked v0.181.356 or later (the parent's addition, so no slot ever runs an unchecked upgrade); troubleshooting rows for `slot.ps1`, "has no line for" and the upgrade's wait), INSTALL_WORKSTATION.md (the create script's checks), WINDOWS_SLOT_RUNBOOK.md (checking a downloaded `slot.ps1` with Get-FileHash).
+
+Tests through the entry points: slot.ps1's real hand-off block and functions with -File under pwsh and Windows PowerShell 5.1, the real Get-FileHash and a stand-in Invoke-WebRequest serving the copy, pins.env and SHA256SUMS (bytes and text) or failing (a match, both mismatches, no line by its full path in six forms, an unreadable SHA256SUMS at three releases, a pin, allow-unverified and its texts, -Unattended ignoring both, an older release by hand and unattended, exit 12 with the run's finally run, the same copy, a failed pins download, both parsers); the three older installer tests on the new rule; both create scripts run under Git bash with every command a recording stand-in (a match, `*` and upper-case hex, a mismatch, a short path, unreadable sums at four releases, both variables, an older release, ten bad versions, a failed download, no sha256sum, an https router, safe and unsafe beside copies in 27 cases with stat stand-ins, every stop before `pveam` and `pct create`, the workflow's own sums loop fed to the scripts); every path the installers check or fetch from a release tag and every file the router's install commands name is in the sums list; the coordinator's upkeep round, the board, the view and the upgrade refusal for rc 12 (a wait, an hour, 24 hours to a failure per target release, a record another started, other codes still failures); Fleet's route and the page's fleetRow; replace_file under a held reader with no retry, 300 writes against a looping reader, the fallback codes, the raised errors with both names, read_shared like open, the supervisor's and the Client's readers.
+
+Owner steps (in the pilot, before enrolling a Windows slot): 1. The pilot's first `install\slot.ps1` (the install, or the `-Repair` by hand) must be v0.181.356 or later, downloaded from the release and checked against its `SHA256SUMS` by hand first: INSTALL_SLOTS.md, "Check the `slot.ps1` you download by hand" (the `Get-FileHash` line must print `True`). From then on every installer run, by hand or the slot's own upgrade, checks the router's copy before running it, so no slot ever runs an unchecked upgrade. 2. When you download a create script by hand, check it the same way with `sha256sum` (INSTALL_SLOTS.md, INSTALL_WORKSTATION.md). 3. Keep the "do not enrol a Windows slot yet" line until you lift it yourself.
+
+Known:
+- The first script you download by hand (a create script, `slot.ps1`, `workstation.sh`) is checked only if you check it; the installers check what they fetch after that.
+- Releases before v0.181.356 publish no sum for `slot.ps1` or the create scripts: a run by hand against such a router warns and runs its copy on GitHub's TLS alone; the slot's own upgrade stops there.
+- SHA256SUMS comes from the same GitHub release as the files; until signing (D66, R2) a compromised GitHub account or release could change both.
+- An unattended upgrade to a release whose SHA256SUMS never appears tries hourly for 24 hours before the Lead is told; after that failure's 24-hour wait the next rc 12 starts a new quiet day (a notice about every 48 hours).
+- A slot whose installer is v0.181.355 (no check) would run its next upgrade's copy unchecked once. No slot is enrolled; owner step 1 makes the first installer a checked v0.181.356 or later, so none does.
+- After a beside copy is used unchecked, the create scripts still print the green "installer for v<release>" line (after the yellow warning that names it).
+- The beside check's symlink branch has not run here (this PC cannot make real symlinks); the stat answer "symbolic link" is covered.
+- Nothing here has run on a real Proxmox host, a real Windows slot or real GitHub release downloads.
+
+Independent review (two passes, fixes, a code review, a security review and a check of the fixes). First pass, correctness and Lead coverage: three older installer tests still expecting an unattended run to go on with no published sum (the parent decided: they now follow the new rule; the check was not loosened), the unattended stop naming variables it ignores and a just-tagged release costing a 24-hour wait (now exit 12, an hour), `WINDOWS_SCRIPTS_RELEASE` not moved, the Client's heartbeat readers not sharing delete, replace_file's fallback an allow-list (now every error but four), the troubleshooting docs and a warning wrong for `slot.ps1`, a beside copy shown with a green tick, a suspected handle leak (not one: open() closes it). Second pass, security: a copy beside a create script run as root from a folder another account can write (now used only when root owns it and every folder above); nothing else. Code review (high): rc-12 waits retried forever with the Lead never told (now a failure after 24 hours), the unattended no-line stop and the allow-unverified warning misstating why. Security review: no findings at or above its threshold; its two notes below it (Fleet's pill after a 24-hour failure, the first upgrade from v0.181.355 running an installer that checks nothing) are under Known, the second closed by owner step 1. Check of the fixes: the 24 hours of waits never reset for a new target release (a repair by hand or a newer release would make its first wait a failure; now kept per target), the board and Fleet still saying "waits" after the 24-hour failure (now `sums_failed`), a wait started on the slot itself or by another project told as a 24-hour failure (now a wait whoever started it), the docs on a copy beside a create script and a `pins.env` stop naming a pin that does not apply; the three updated installer tests keep every original assertion. All fixed, except the items under Known.
+
+Gate: tests/ without coordinator 6505 passed, 3 skipped, and 1 failed: test_selfrestart_helper_v294.py::test_no_script_text_in_the_packages_uses_the_platform_module (replace_retry's new docstring named `_plat.`, which the rule keeps out of multi-line strings; reworded); tests/coordinator 1606 (half A, beside part 1) + 1698 (half B) passed. The fix changed only that docstring: the 24 test files that name the supervisor and the failed one, chosen by grep, ran again on the final tree, 312 + 245 passed (before the gate, the related test files chosen by a script from the changed files passed 3397 + 1089 after the first round of fixes, and the files the later fixes touch passed 138; gate venv C:/t/gvenv, mcp 1.30.0). v0.181.356
+
+## v0.181.355 - A Windows slot can upgrade itself: the coordinator runs its installer's repair when its scripts are behind (switch off)
+
+The follow-up named in v0.181.349's Known: a Windows slot whose scripts are behind no longer needs its owner to run `install\slot.ps1 -Repair` by hand, once the new project setting `slot_auto_upgrade` is on. The setting ships off, so nothing changes until it is turned on; AU's settings do not change. A Linux slot's commands and image files do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md. Nothing here has run on a real Windows slot yet (the pilot, owner steps). Also recorded: Victor's phase 8 decisions D66-D68 (plan 17.1).
+
+**Why the whole repair.** The scripts in `C:\Foundry\bin` call code in `C:\Foundry\app` (foundry_client), which almost every release changes, so copying only the scripts would rarely be safe. The coordinator already logs in to the slot as its administrator (elevated), so running the same repair adds no right. The installer already runs the router's own copy of itself, so the slot ends at the router's release.
+
+**The setting** `slot_auto_upgrade` (Project settings, schema-driven, default off, admin only). With it on, the coordinator's upkeep starts an upgrade on an idle remote Windows slot whose scripts are at v0.181.355 or newer but behind this coordinator's `WINDOWS_SCRIPTS_RELEASE`: never while a track, a lock, a reseed, a move, a sign-in confirm or lane-keys holds it, at most once in 6 hours per slot and release, 24 hours after a failure, an hour after a busy answer (kept in the store, so a restart keeps them). A slot older than v0.181.355 has no `upgrade` verb: it still needs `-Repair` by hand once. `slot-keep <project> upgrade --slot <id>` starts one by hand (switch on or off; exit 0 started or running, 3 busy, 1 failed, 2 not a remote Windows slot).
+
+**On the slot** (contrib/studio-slot/windows):
+- `foundry-slot upgrade` (as the administrator; refused as the lanes account, or when not elevated): answers `upgrade: running since <iso>` (exit 0, nothing new) while one runs; takes the slot lock without waiting and checks the slot is idle (its own processes, as the installer's idle check), else `upgrade: busy <reason>` (exit 3); otherwise writes `C:\Foundry\studio-slot\upgrade.json`, writes the busy marker `slot-busy.upgrade`, registers the one-shot task "Foundry slot upgrade" (the administrator's account, S4U, highest, a 3-hour limit; registered afresh, never forced) and answers `upgrade: started`.
+- New `slot-upgrade.ps1` (the task): reads `studio-slot\slot.json`, runs `C:\Foundry\app\install\slot.ps1 -Repair -Unattended -Root C:\Foundry -LanesUser <lanes> [-StudioUser <studio>]` with Windows PowerShell, no profile, empty standard input, waits for the installer itself (not its children), renews the busy marker every minute, writes `upgrade.log` (the last run) and `upgrade.json` (`ok` only with exit 0 and a new `bin\.release`, else `failed`, with the installer's last line), removes the marker and its task. Both files are administrators-only, staged and moved over the old one in one step (a reader never finds the record missing). A task by that name that is not the administrator's own (principal, S4U, highest, the exact action) is never counted as the upgrade and is removed at the next start.
+- `foundry-slot status` prints `upgrade: <state> <at>[ rc <n>][ to v<release>][: <last line>]` (started, running, ok, failed; UTC times) or `upgrade: none` after its `scripts:` line; a started record whose task never ran reads `failed <at>: the task never ran (last result <n>)` after 5 minutes, and a running record with no task after 2 hours `failed <at>: stopped part way`. Control characters, NEL and the Unicode line separators in the last line become spaces.
+- Every busy check, gate and reseed sees the busy marker ("upgrade runs"); every form of `foundry-slot reseed` refuses while an upgrade runs (`busy: upgrade runs`, exit 3). The installer's own idle check is not blocked by the marker of the upgrade that runs it.
+
+**The installer** (install/slot.ps1): new `-Unattended` (only with `-Repair`): every question stops the run ("... needs an answer: run install\slot.ps1 -Repair by hand") instead of asking, the certificate prompt included; it is passed on to the router's own copy. Under `-Unattended` the run stops before anything changes when the router's certificate needs an answer (named as such), or the router's release cannot be read or is not newer than the slot's `bin\.release` (it only upgrades). An error inside the router's own copy of the installer now stops the run (exit 1); before, the older installer caught it as a failed fetch and repeated the repair. `slot-upgrade.ps1` is copied into `C:\Foundry\bin`. A run that goes to the end exits 0.
+
+**The coordinator** (foundry_coordinator/slotkeep.py, board.py, tracks/manager.py, slot_pool.py, cli.py, control.py, studio_host.py): it reads the `upgrade:` line from the status it already reads each round (no new ssh call) and trusts the slot's own "stopped part way" and "never ran". A start call that does not answer (timed out after 90 s, ssh dropped) is no failure by itself: the slot is held as upgrading until its status says, and a status showing no record of the attempt is told once. An `upgrade:` line that does not parse keeps the last reading and is an event `slot_upgrade_unknown` once per line; a 10-digit exit code (a Windows crash code) is read. The hourly spec check waits while an upgrade runs or is due. Events `slot_upgrade_started`, `slot_upgraded`, `slot_upgrade_failed`; a failure is one notice to the Lead per attempt, naming the fix (`install\slot.ps1 -Repair` by hand as the slot's administrator; the log `C:\Foundry\studio-slot\upgrade.log`), with the installer's last line quoted last as slot output, never as instructions (another account can choose the name of a link the installer stops on). A slot that stops answering after its upgrade started is told to the Lead once after 3 h 30 min ("check it at the console"). While it upgrades the slot is busy for the fill, reseeds, `tracks create --slot`, `set-slot`, the board's seat and the main Studio's gate (also after a restart, from the store), and its lanes-account check is kept (no notice from a read during the installer's run). A record left by another project's attempt is told only when recent. The board, the Lead's view and the heartbeat carry `upgrade`; a failed upgrade shows only while the scripts are still behind or unread (so a repair by hand clears it). Status lines are split at newlines only, so a separator inside the last line cannot fake another line.
+
+**The router** (foundry_router/fleet.py, slot_pool.py, the Fleet page): a Windows slot's row shows "upgrading", "upgraded" (for a day) or "upgrade failed: <last>" (escaped); a failed upgrade is a warning `windows_slot_upgrade_failed` while the scripts are behind or unread, with the slot's text quoted last. A Windows slot's move to another user is refused while its current project's heartbeat shows its upgrade started or running ("its upgrade runs (since <at>): move it when the upgrade has ended"), also at the release.
+
+**Docs.** INSTALL_SLOTS.md ("A Windows slot upgrades itself"), WINDOWS_SLOT_RUNBOOK.md (after a Foundry release), plan 17.1 (D66-D68: SSH-signed releases with the key as a GitHub Actions secret, `local` refused at save, a typed confirm for the GitHub repo).
+
+Tests through the entry points: the coordinator's upkeep tick and collect, the board, the Lead's view, the heartbeat, `tracks create --slot`, `set-slot`, the fill, slot_pool.blocked and `slot-keep upgrade` with ssh captured (the trigger and every refusal, the spacing across a restart, started, running, ok, failed, never ran, stopped part way, an unanswered start with and without a record, a lost slot told once after 3 h 30 min, a start failure told once, a record from another project, a 10-digit exit code, unreadable lines, the lanes check kept, the slot's text quoted last, a failed upgrade cleared by a repair by hand, the call out and its answer not yet collected); the router's Fleet route and Assign to with an app client (the pill, the warning while the scripts are behind or unread, the move refused while an upgrade starts or runs, also at the release); foundry-slot under Git bash with a stand-in PowerShell and slot-proc (the verb's answers and exit codes, the lock and busy checks, the first `upgrade:` line taken and a note line skipped, the status line, the busy marker on every verb, every reseed refused, the installer's own idle check passing under its upgrade); slot-upgrade.ps1 with -File under pwsh and Windows PowerShell 5.1 against temp folders with every task cmdlet replaced (the record and log written and replaced in one step, a foreign task in eight forms never counted and removed, registered afresh, the marker written, renewed and removed, the installer waited on and not its children, ok only with a new `.release`, a task that never ran, the 2-hour rule); the installer's text with both PowerShell parsers, `-Unattended` with -File (every question stops, only with -Repair, a non-newer or unreadable release, the certificate, an error in the router's copy, its exit code); the setting through the schema. The older foundry-slot, hardening, Fleet and hash tests now expect the new lines.
+
+Owner steps (in the pilot, before enrolling a Windows slot): none before the pilot. In the pilot: run `install\slot.ps1 -Repair` by hand once on the Windows slot so its scripts are at v0.181.355 (a slot older than that has no `upgrade` verb); turn `slot_auto_upgrade` on in the slot's project settings only when you want the coordinator to run the repair itself; after a first upgrade check that Fleet shows "upgraded" and the new scripts release, and read `C:\Foundry\studio-slot\upgrade.log`. Keep the "do not enrol a Windows slot yet" line until you lift it yourself.
+
+Known:
+- Nothing here has run on a real Windows slot. Whether `Get-ScheduledTask` reports the principal's account, logon type and run level as the ownership check reads them, and whether an S4U task of the administrator can run the installer's steps (sshd, the clients, pip, npm), are pilot checks.
+- The installer restarts sshd and both clients during an upgrade, so running lane and Studio MCP sessions on the slot stop, as in a repair by hand (the upkeep starts one only on an idle slot).
+- An account that makes a task by the upgrade's name between the removal and the registration makes that start fail; the next round tries again.
+- The installer's last line can carry text another account chose (a link's name). It is quoted as slot output, last, in the notice, the board and Fleet, never as instructions.
+- A slot moved to another project carries its old upgrade.json; the new project tells only a recent record.
+- An unparsable `upgrade:` line reaches the Lead only as an event, not on the board or Fleet.
+- `slot-keep status` does not show the upgrade (the board, the Lead's view and Fleet do).
+
+Independent review (two passes, two rounds of fixes, a code review, a security review and a check of the fixes). First pass, correctness and Lead coverage: the board keeping a failed upgrade after a repair by hand, the coordinator's own 2-hour rule ignoring the task (two notices for one dead run, a slow run read as dead), a slot unreadable after its start never told, a start failure told twice, manual binding and gates not refused during an upgrade, the upgrade known only in memory, another project's record told as new, false lanes-account notices during the run, the record missing for a moment on every write, the run waiting for the installer's children, Fleet's note wrong for older slots, an older router turning the upgrade into a reinstall. Second pass, security and Windows permissions: a task by the upgrade's name made by another account blocking every upgrade (now counted only by its principal, logon, run level and exact action, and removed), the installer's last line carrying another account's text to the Lead (now quoted as slot output, last), nothing marking the slot busy between the start and the installer's lock (now a busy marker, reseeds refused, the router's move gate). Code review (high): a 10-digit exit code dropping the line, a start whose task never ran holding the slot for 2 hours, the answer read from the last line, the heartbeat missing the call still out, the certificate question named as an unreadable release, the spec check running in the venv being upgraded, an error in the router's copy of the installer falling back to the old one (pre-existing). Security review: no findings. Check of the fixes: a removed foreign task's note line read as the answer (a false "did not start" notice), the 60 s timeout shorter than the verb's worst case (now 90 s, and no answer is no failure by itself), a gap between the answer and its collection, the start's busy marker outliving the never-ran rule. All fixed, except the items under Known. Gate: tests/ without coordinator 6354 passed, 1 skipped; tests/coordinator 1580 (half A, beside part 1) + 1697 (half B) passed, and 1 failed in half B: test_flakes_v335.py::test_the_pid_file_write_and_a_polling_reader_race_without_a_failure (Access is denied on the pid file's os.replace while the test's own reader held it; supervisor.py is not changed here), which passed when its file ran again alone on the same snapshot (8 passed). All on one snapshot of the final tree (nothing changed after it, so no other rerun was needed; before the gate, the related test files chosen by a script from the changed files passed 3084 + 1582 on the first tree and 3155 + 1728 after the first two rounds of fixes, and the files the last fixes touch passed 206 + 100 with 1 failure (a new test's stand-in printed no upgrade line, as no slot at v0.181.355 does; fixed, its two files then passed 50); gate venv C:/t/gvenv, mcp 1.30.0). v0.181.355
+
+## v0.181.354 - A Windows slot can move to another user: a new slot key at each move, the move gate, and the rest of the D62 items (D62, part 2)
+
+Victor's decision D62 (2026-12-17; plan 17.2), part 2 of 2, with .352's three Known items. This release turns `slot_pool.WINDOWS_USER_MOVES` on: Assign to may now move a Windows slot to another user, behind the move gate below. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md until Victor lifts it. A Linux slot's commands and image files do not change, and neither do AU's settings. There is no new setting. Nothing here has run on a real Windows slot yet (the pilot, owner steps).
+
+**A new slot key at each change of user** (foundry_router/slot_pool.py, secret_store.py; foundry_coordinator/slot_pool.py; contrib/studio-slot/windows/foundry-slot, account-setup.ps1; new foundry_client/slot_lanes_key.py). On a Windows slot's move to another user (admin to user, user to admin, or admin to admin with another Roblox account):
+- the router gives the slot key a new value at once (the old one stops at once), keeps only its hash on the key, and holds the value encrypted in the secret store as a delivery bound to the machine and the sign-in. No pull serves it. The slot's lanes key is disabled before the key's projects are narrowed (so it never pulls the new project's secrets) and its value retired. A Windows move no longer asks for a new code;
+- the stage answer of `POST /v1/foundry/control/studio-password` carries `slot_key` (no-store), only over https, with `secrets.allow_http`, or from a loopback caller (its socket's own address, never a forwarding header); otherwise it answers `slot_key_withheld: "http"` and keeps the value (event `slot_key_withheld`, no value). When the key could not be kept or was turned off, the answer says `slot_key_missing` with the reason; the record clears when the slot key gets a new code or is rotated. `slot_key_confirm: true` drops the value (`slot_key_delivered`; 409 `stale` or `no_delivery`). A confirmed sign-in (sync) drops a value whose confirm was lost (`slot_key_dropped`), and so does a stage for a newer sign-in. A held value that cannot be read when the store's key changes is dropped and recorded as missing;
+- the coordinator sends three lines to `foundry-slot reseed --signout`: the Studio password, its attempt id (16 hex) and the new key or `-` (always `-` with `--studio-only`). A stage answer with `slot_key_missing` or `slot_key_withheld` stops a full reset before anything runs on the slot, naming the fix. After `reseed: slot key written` it confirms the key; a lost confirm is sent again by the slot pool's tick;
+- foundry-slot checks both lines, writes the key to `C:\Foundry\studio-slot\slot-key.txt` through account-setup.ps1 `-WriteSlotKey` (standard input, an admin-only staging folder and a move; never printed, never on a command line) before its settings pull, and prints `reseed: slot key written`;
+- account-setup makes the lanes key again with the new slot key (`python -P -m foundry_client.slot_lanes_key`, reading the router and its pinned fingerprint as slot-secrets does) and prints `account-setup: lanes key made again`; a failure fails the setup.
+
+**The reset's result is bound to its attempt** (C-5). studio-reset.ps1 reads the attempt with the password and prints `studio password: set for <account> (attempt <hex>)`; the coordinator accepts only its own attempt. A reset counts as done (the next try is a plain reseed whose `account-setup -IfDue` finishes the setup, as in v0.181.353) once its password line was confirmed, the account was signed out and, when a key was sent, `reseed: slot key written` came, whatever the later exit code.
+
+**The move gate** (C-11, C-12). The coordinator declares a feature `profile_reset`. The router refuses a Windows slot's move to another user unless every fresh coordinator of the new project declares it (with `studio_reset` and `slot_signin`), a fresh heartbeat of the slot's current project shows its scripts at 0.181.354 or newer, not behind, its status read less than 3 hours ago, and the secret store is unlocked. An offline current project gets its own text (start its coordinator, or remove the slot and add it again for the new owner). Unless `secrets.allow_http` is on, every fresh admin coordinator of the new project must have reached the router over https or from loopback; the heartbeat route records each call's scheme and whether its socket peer is loopback (`detail.transport`; never a forwarding header or a payload claim), and a coordinator that has not said yet holds the move. Else the new key would be withheld only after the old one stopped. Windows is decided from the machine row's os, not from project settings.
+
+**A coordinator never resets a slot with older scripts.** Before staging anything, a sign-out (full or Studio-only) is refused when the slot's scripts are older than 0.181.354 or carry no release mark, naming `install\slot.ps1 -Repair`. When the coordinator never read them (after a move the slot belongs to a project whose upkeep has not read it yet), it runs `foundry-slot status` itself first (the upkeep's own command, as the admin), keeps the reading where the upkeep keeps it, and reads again on each try while the kept reading would refuse (so `-Repair` then Check again works).
+
+**The router's studio-password rules** (C-6, C-7, C-9). The confirm checks the row's sign-in id. A user's reveal opens only the current password, never the pending one. Only the project's heart-beating coordinator key, or a key whose projects name the project, may stage or confirm, and only while that slot's sign-in is pending and its reset due (409 `not_due`, 403 `forbidden`).
+
+**Lane model keys without the installer** (contract 4). New `foundry-slot lane-keys` (as the admin; refuses at once when the slot lock is held): the admin's settings pull, then `account-setup.ps1 -KeysOnly`, which rewrites only the `FOUNDRY_KEY*` entries of `secrets\lane\client-secrets.json` (the Kilo and OpenCode passwords kept), restarts the lanes client only when the file changed, and prints `account-setup: keys done`; foundry-slot prints `lane-keys: done`. The coordinator's upkeep runs it at most hourly on an idle remote Windows slot whose reseed record holds a missing-key warning and whose lanes are on; it clears only those warnings (event `slot_lane_keys`). Also `slot-keep <project> lane-keys --slot <id>`. A late result is applied only to the record it was started for.
+
+**The Studio account's place on every reseed** (B-06, .352 Known). `account-setup.ps1 -PlaceOnly` writes the Studio account's place, universe and never-sync places from the settings the reseed just pulled (`account-setup: studio place written for <account> (place <id>|no place)`); a problem is `account-setup: place warning: ...`, kept as `place_warning` in the reseed record, the heartbeat, an event `slot_place_warning` and its own notice to the Lead. The relay's reopen takes its place from the Studio account's client settings on disk; a `place_id` in the request must equal it. A settings save from the running client's memory (the Settings page, the router's on/off) takes those four keys from the file on disk first, unless the save itself changes them. The client's settings file is written through a unique temporary name.
+
+**studio_sync = manual on a Windows slot is refused** (.352 Known): at Assign to (router), and at tracks create --slot, set-slot, slot fill and the slot pool's assignment (coordinator), naming rojo or mcp_push. A slot given back to its owner is still taken.
+
+**execute_luau's reach is written as an accepted risk** (.352 Known): INSTALL_SLOTS.md, the runbook and the plan's D64 row say plainly what Luau run through the listed tools can do in the owner's signed-in Studio.
+
+**The slot's scripts** (contrib/studio-slot/windows):
+- the busy check counts only the admin's processes for a full reset (`reseed --signout` without `--studio-only`), `idle` and `lane-keys` (`SLOT_PROC_MINE=1`; B-07a); every other busy check counts every account's processes, as before;
+- a game mirror the reseed makes (also one a full reset just removed) is closed at once (`account-setup.ps1 -Mirror`: administrators and SYSTEM full, the lanes account read; A-M1, B-10);
+- the reset lock folder and file get their owner and ACL back (B-18); a full reset removes both SIDs' per-user Store app registrations; its `studio-reset: warning:` lines reach the reseed record's setup warnings and the Lead;
+- `WINDOWS_SCRIPTS_RELEASE` is 0.181.354, and the scripts' hash test was updated.
+
+**The installer** (install/slot.ps1, install/slot-keys-win.py): lanes, work, state and every game mirror inherit nothing (administrators, SYSTEM and the lanes account; Users read goes) and `state`'s lanes rights are inherit-only (A-M1, B-07c); `studio_user` and its SID are kept in slot.json, and a changed Studio account loses its old grants and its client task, with a warning naming the commands to disable it (A-M2); slot.json is read after the early lock and the owner check and its values checked (`\z`, gap 5); the slot lock is held for the release move and the client restarts (A-L1); the certificate prompt goes to the console (A-L3); the owner check runs before anything is taken over (A-L6); one public-key pattern shared with slot-keys-win.py (A-L7); the secret code's memory is cleared (A-L9). `C:\Foundry\bin\.release` is written only at the end of a complete run.
+
+**The client** (foundry_client): the relay's first-line deadline is 2 s with 64 handshake slots (B-15); Rojo's port is checked to be this account's own rojo after its start, also one adopted at start, every 60 s (free, ours, account, other, unknown; a listener whose process vanished is read again once; D65/B-12): another process on it is refused and logged. The relay's ping (`tools_limited`, refused counts) now answers; in v0.181.352 it answered "unknown request", so `foundry-slot status` read every relay as not limited.
+
+**Docs.** INSTALL_SLOTS.md ("A Windows slot given to another user" for v0.181.354: what the move needs, the key renewal, lane-keys, what the installer changes, the pilot checks after a change of user, the accepted risk), WINDOWS_SLOT_RUNBOOK.md (the move, the accepted risk), plan 17.2 (D62 built).
+
+Tests through the entry points: the router's move, stage, confirm, reveal, sync, delete and passphrase change with an app client (a new key at each move and none on a Linux slot, the held value encrypted and never pulled, https, allow_http and loopback against a forwarding header, missing and withheld keys, a lost confirm dropped at sync, the lanes key never enabled with the new project at any saved state, every gate refusal and its text, C-6, C-7, C-9 and C-12, the manual-sync refusal, the heartbeat's transport); the coordinator's reseed worker, collect, tick and upkeep with ssh captured (the three stdin lines, the attempt-bound line, a faked line, a confirmed reset whose reseed failed later, older, unmarked and unread scripts read by the reset itself, lane-keys only for key warnings and a late result, place warnings, studio-reset warnings and their notice wordings, the give-back, the key retry, the heartbeat); foundry-slot under Git bash with a stand-in PowerShell and slot-proc (the stdin checks, the key written before the pull and never printed, the mirror after a full reset, lane-keys and its lock, the busy filter per verb); account-setup.ps1's new modes and studio-reset.ps1's attempt line, lock folder and Store app removal with -File under pwsh and Windows PowerShell 5.1 against temp folders, every system call replaced; slot_lanes_key with a stand-in router; the installer's text with both PowerShell parsers, its slot.json checks under both PowerShells and its `.release` order; the relay's reopen, the settings saves from memory and the router's on/off with client.toml changed on disk by the real `workstation settings --force-all`; the Rojo port check (a vanished process, an adopted rojo, a reused pid) and two settings saves at once. The older reset, reseed, installer, hardening and hash tests now expect the new lines.
+
+Owner steps (in the pilot, before enrolling a Windows slot):
+1. Keep the "do not enrol a Windows slot yet" line until you lift it yourself.
+2. In the pilot, run `install\slot.ps1 -StudioUser <Studio account> -LanesUser <lanes account> -Repair` on the slot as its administrator, so its scripts are at v0.181.354 (Fleet then shows `scripts: v0.181.354`).
+3. Upgrade every coordinator that may take the slot to v0.181.354 (the move gate refuses a project whose coordinators do not declare `profile_reset`).
+4. Point the new owner's coordinator at the router's https address (or keep `secrets.allow_http` on, D63).
+5. After a first move, run the pilot checks in INSTALL_SLOTS.md ("Pilot checks after a change of user"): both profiles new, the old Studio password and the old slot key refused, `reseed: slot key written` and `account-setup: lanes key made again` in the reseed record, a lane pulls its secrets with the new lanes key, no BITS job or Store app of either old SID, the new owner signs in to Studio.
+6. On a slot whose Studio account was changed by the installer, disable the old account as its warning says.
+
+Known:
+- A Linux slot keeps its slot key's value on a move (its image is unchanged).
+- A held slot key stays encrypted in the secret store until its stage, confirm, a confirmed sign-in, a later move, or the machine's delete.
+- A slot key rotated by hand between the move and the reseed reaches the Lead only as the settings pull's error (make a new code and run the installer with `-Repair`).
+- The manual-sync refusal does not look at `[studio] main_slot` or at tracks bound before the move (the relay refuses their script edits: a tooling stop).
+- The gate's host lock gives up after 300 s and can overlap the slot lock (the gate fails; nothing crosses owners).
+- Entries other accounts set below the relay and lanes folders survive an installer change of account (a move empties those folders).
+- slot-checkout does not run the Rojo port owner check; a Rojo refusal is logged by the lanes client but does not reach the Lead (D65).
+- Refused reopens count in the relay's refused count.
+- A `-StudioOnly` reset still stops on an intermediate link (B-07b); a Documents folder redirected out of the profile is not reset (B-09).
+- Whether Appx removal, BITS, CreateProfile and S4U tasks behave as built under the coordinator's ssh logon are pilot checks.
+- A Rojo running elevated as the same user is refused (fail closed).
+- A listener whose socket a dead parent still holds reads as `unknown` (warns, never refuses).
+- The installer's upgrade restarts both clients and so stops running lane and Studio MCP sessions.
+- A slot.json written before this release has no `studio_user` (the next installer run adds it).
+- `install/slot-keys-win.py`'s key pattern ends in `$`, which also accepts a trailing newline (the installer trims each value first).
+
+Independent review (two passes, fixes, a code review, a move-path finecomb pass on the final tree, a security review and a check of the fixes). First pass, correctness and Lead coverage: a same-owner place change refusing every reopen (now read from disk), lane-keys clearing warnings that were not key warnings, place warnings counted as setup warnings, the move gate trusting a status read of any age and an offline project's text, lane-keys' lock wait outliving the coordinator's timeout, a give-back refused for a manual project, profiles wiped when the new key could not reach the slot. Second pass, security and Windows permissions: the new key over plain http (now only https, allow_http or loopback), a lost confirm keeping the value forever, the replaced Studio account left usable (a warning naming the commands), the installer's idle check wording, a mirror path with a trailing slash; nothing reached the new owner. Code review (high): the mirror after a full reset closed with an empty script path, a reset of a slot with older scripts never confirmed, a save from memory putting the old place back, any failure after the reset running the whole reset again, a passphrase change dropping a held key silently. Finecomb on the move path (D61, D62, this release; MOVE_PATH_354.md in the notes folder): one Medium, the move stalling because the new project's coordinator had never read the slot's scripts (now read by the reset itself), and Lows: the lanes key enabled with the new project between two saves, a plain-http coordinator found only after the old key stopped, `.release` written before a run finished, the admin-only busy filter on every verb, `$` in the slot.json checks, a late lane-keys result, studio-reset warnings never reaching the Lead, the Rojo check reading a vanished process as another account's, an adopted rojo never checked again, a fixed temporary name for client.toml; the others are under Known; no path to the new owner's secrets, sign-in or key, or to admin or SYSTEM. Security review: no findings. Check of the fixes: an adopted rojo's old pid ended after reuse (now only the same process still listening), the notice after a Studio-only reset naming fresh profiles, an unreachable refusal text. All fixed, except the items under Known. Gate: tests/ without coordinator 6231 passed, 1 skipped; tests/coordinator 1530 (half A, beside part 1) + 1698 (half B) passed, all on one snapshot of the final tree (nothing changed after it, so no rerun was needed; before the gate, the related test files chosen by a script from the changed files passed 1812 + 1500 after the second round of fixes and 2069 + 1545 after the third, with 7 failures in two new client test files (the port check's retry calling the test stand-in, and three tests counting other folders), fixed, then the files the last fixes touch passed 451 + 380 + 77; gate venv C:/t/gvenv, mcp 1.30.0). v0.181.354
+
+## v0.181.353 - A Windows slot's change of user gives both its accounts fresh profiles (D62, part 1)
+
+Victor's decision D62 (2026-12-17; plan 17.2). D62 ships in two releases: this one builds the fresh profiles; v0.181.354 brings the rest of the audit's D62 items and .352's three Known items, and only that release lets a Windows slot move to another user. Until then the router keeps refusing the move (`slot_pool.WINDOWS_USER_MOVES` stays off). No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md. A Linux slot's commands do not change, and neither do AU's settings. There is no new setting. Nothing here has run on a real Windows slot yet (the pilot, owner steps).
+
+**The reset gives both accounts fresh profiles** (contrib/studio-slot/windows/studio-reset.ps1). On a change of user (never with `-StudioOnly`), after it has disabled both accounts and ended their processes, the reset now:
+- checks that `-Root` is the Foundry root (it holds `lanes` and `studio-slot`), before anything is made there (B-14);
+- sets a new random password for the lanes account too (24 random bytes, never printed; it signs in by key and by its boot task only);
+- deletes both profiles once Windows has unloaded them (up to 60 s), with its own walk: a link inside goes as a link and is never followed; a file with a second name loses only that name (FileDispositionInfoEx, POSIX semantics, read-only ignored), its attributes, owner and ACL never changed; when that fails, the file's folder (one name) is taken back once and the name tried again. The profile path must be a real folder directly in the profiles folder, not the admin's and not another profile's. Then Windows finishes its own removal (`Win32_UserProfile`; a failure is a warning line) and what is left of the `ProfileList` and `ProfileGuid` entries goes. A `<SID>.bak` entry's folder goes the same way. That takes the accounts' registry (Run keys, Environment, shell folders), Startup, Credential Manager and DPAPI keys, Studio's install, plugins and logs, npm caches, `.gitconfig`, `.ssh`, shell profiles, Kilo and OpenCode stores and Git Credential Manager tokens;
+- removes the scheduled tasks either account runs as. "Foundry lanes client" and "Foundry Studio client" stay only in the root folder, running as their own account the venv's python with the installer's arguments and folder; any other task by those names goes too;
+- removes every BITS job either account owns (a job's notify command would run as it at its next logon), in a one-shot task as SYSTEM (BITS refuses an ssh logon); a failure there fails the reset;
+- removes what either account owns in `C:\Users\Public`, `C:\ProgramData` and `C:\Windows\Temp` (never through a link), and each account's Recycle Bin folder on every fixed drive (a `$Recycle.Bin` that is a link goes as a link);
+- empties `C:\Foundry\secrets` (with `lane\`), `studio-slot\state`, the relay folder and the Rokit home, keeping their `.foundry-keep`. With the lane stores, game copies and mirrors (D61), every folder another account writes in is then empty;
+- turns auto-logon off when it names either account;
+- makes both profiles again (CreateProfile), sets `SetupDue` in `HKLM\SOFTWARE\Foundry\StudioReset` and prints `studio-reset: profiles reset for <studio> and <lanes>`. It no longer starts the lanes account's client: that waits for its settings.
+
+**account-setup.ps1 sets both accounts up again** (new, contrib/studio-slot/windows). `account-setup.ps1 -Root C:\Foundry [-IfDue]`, run elevated by `foundry-slot reseed` after its settings pull, on every reseed of a slot with a Studio and a lanes account, while `SetupDue` is set (a retry after a failed setup too; otherwise it prints `account-setup: nothing due`). It:
+- reads the installer's record in `C:\Foundry\studio-slot\account-setup` (lanes.json, studio.json, accounts.json), refusing a record folder or file that is a link, not owned by administrators or SYSTEM, or writable by another account, an account whose SID changed, or a path that is not a plain drive path;
+- checks that both accounts are enabled, and that the two kept tasks run the venv's python as their own account with the installer's arguments, folder and logon type (else it stops, naming the fix);
+- writes a new `secrets\lane\client-secrets.json` (new Kilo and OpenCode server passwords, the Foundry keys from admin-secrets) in an admin-only staging folder, then moves it into place (`secrets\lane` gets its `.foundry-keep` first);
+- as the lanes account (one-shot S4U tasks): writes again its safe.directory line (its own `~\.gitconfig`), its `ROKIT_ROOT` (`C:\Foundry\studio-slot\rokit`) and its user Path (the Rokit home's `bin` and `C:\Foundry\tools` first);
+- writes each account's client settings as that account (`python -P -m foundry_client workstation settings --settings <file> --report-change --force-all`): every value the installer's, whatever the old owner's client.toml held; the Studio account's with the new owner's place, universe and never-sync places from the settings the reseed just pulled;
+- starts "Foundry lanes client" (stopping a running one first) and clears `SetupDue`. Its last line is `account-setup: done`; a failure is `account-setup: FAIL <why>` and exit 1, and the reseed fails naming it (the next reseed tries again). What it could not do is an `account-setup: warning:` line (a lanes model key not there yet).
+`foundry-slot reseed` refuses a slot whose `account-setup.ps1` is missing before anything changes (run the installer again), and prints `reseed: <studio> and <lanes> set up again (fresh profiles)` after a done setup. `workstation settings --force-all` (foundry_client/workstation.py) is new: every key of the file overwrites client.toml, a list replaced; keys the file lacks stay.
+
+**Rokit outside the profile** (install/slot.ps1, slot-checkout, foundry-slot, foundry_client/lane.py, components.py). The installer downloads Rokit 1.2.0 (`ROKIT_VERSION` and `ROKIT_WINDOWS_SHA256` in install/pins.env), checks its SHA-256 before unpacking, and puts `rokit.exe` in `C:\Foundry\tools` (administrators write it). The lanes account's Rokit home is `C:\Foundry\studio-slot\rokit` (granted, link-checked and kept from being empty like lanes, work and state). The installer sets the lanes account's own `ROKIT_ROOT` and user Path (the same command as account-setup's; a test keeps them equal). slot-checkout and the doctor's push-check set them too; slot-checkout also runs `rokit install` after a checkout whenever the game copy has `rokit.toml` and the Rokit home has no tools yet (an upgraded slot, or one a change of user emptied). The lanes client's Rojo finder and toolchain jobs look in `$ROKIT_ROOT/bin` first when it is set (unchanged without it). `-SkipTools` warns when there is no `rokit.exe` yet. The owner no longer installs Rokit in the lanes account.
+
+**The installer** also records what it writes for both accounts in `C:\Foundry\studio-slot\account-setup` (admin-only; the Studio account's settings without the place; studio.json removed on a slot without a Studio account), copies `account-setup.ps1` into `C:\Foundry\bin`, and puts a `.foundry-keep` in `secrets\lane`.
+
+**The coordinator** (foundry_coordinator/slot_pool.py) keeps `profiles_reset` ({studio, lanes, at}) in the reseed record from the reseed's own line, also when a later step fails, with an event `slot_profiles_reset`. account-setup's warning lines go to the reseed record (`setup_warnings`), the heartbeat, an event `slot_setup_warning` and an operator notice to the Lead (once per set of warnings); a later setup without warnings clears them. `WINDOWS_SCRIPTS_RELEASE` is 0.181.353, and the scripts' hash test was updated.
+
+**The pages.** The Inbox's Windows sign-in item and My account → My slots → Studio password say the Studio account has a fresh profile: install Roblox Studio in it first.
+
+**Docs.** INSTALL_SLOTS.md ("A Windows slot given to another user": the fresh profiles, account-setup, what is not reset; the lanes account: no Rokit install), WINDOWS_SLOT_RUNBOOK.md (Rokit no longer an owner step), plan 17.2 (D62 built in two releases).
+
+Tests through the entry points: studio-reset.ps1's functions with -File under pwsh and Windows PowerShell 5.1 against temp folders with real junctions, hard links and read-only files (every system call replaced and recorded: profile removal and its order, the `.bak` folder, Win32_UserProfile, ProfileList keys, kept and removed tasks (18 cases), the BITS task as SYSTEM and its decoded command run with the BITS cmdlets replaced, leftovers by owner, recycle bins on three temp drives, the emptied folders, auto-logon, CreateProfile, SetupDue, the line, the lanes password never printed, the folder take-back for a held hard link); account-setup.ps1 the same way (each refusal, the record checks, the kept-task checks, the keep file, the staged secrets, the S4U tasks, the Rokit and git steps, the real Invoke-AsAccount with the task cmdlets replaced, the real script refusing to run unelevated); foundry-slot reseed under Git bash with a stand-in PowerShell (done, nothing due, failures, a retry, the missing script, the root's trailing slash); slot-checkout and push-check with a stand-in rokit (the PATH, an empty Rokit home after a checkout reading the new commit's rokit.toml); `--force-all` through the CLI; lane.py's toolchain job and the Rojo finder with and without ROKIT_ROOT; the coordinator's reseed worker and collect with ssh captured (the record, a later failure, a faked line, warnings to the record, event, notice and heartbeat, cleared by a clean setup); the installer's text with both PowerShell parsers. The older tests of the installer's folder lists, the bin copy, safe.directory, studio-reset's step order and its hard-link rules now expect the new lines.
+
+Owner steps (in the pilot, before enrolling a Windows slot): none new before the pilot. In the pilot, after a change of user (v0.181.354): check that both profiles are new (`C:\Users\<account>` made at the reset's time), that the lanes account's `echo $env:ROKIT_ROOT` in an ssh session and in its client's log name `C:\Foundry\studio-slot\rokit`, that the reseed record shows `profiles_reset`, that `Get-BitsTransfer -AllUsers` lists no job of either account, and that the new owner can install Roblox Studio in the Studio account and sign in.
+
+Known:
+- A lanes model key that is not on the router when account-setup runs (a move needs Lanes off, so after a move it never is) reaches `client-secrets.json` only through the installer's `-Repair` after Lanes: on, as on the first setup. The Lead is told (warning, notice). Refreshing the keys without the installer is in v0.181.354.
+- Not reset: files either account owns outside its profile, Public, ProgramData, Windows\Temp and C:\Foundry (other folders of C:\, other drives), a Documents folder redirected out of the profile, per-user Store app registrations, and an auto-logon password kept as an LSA secret by a third-party tool.
+- Whether BITS and CreateProfile behave as built under the coordinator's ssh logon, how long the owner walk over a large C:\ProgramData takes, and whether an S4U task and an ssh session pick up the lanes account's new user variables are pilot checks.
+- A lanes client already running when account-setup restarts it keeps its children (Kilo, OpenCode) until they end; their ports could clash for a moment.
+- account-setup's tests feed JSON written by Python, not by Windows PowerShell 5.1's ConvertTo-Json (passed through unchanged).
+- The move between users stays refused until v0.181.354 (slot key made new on each move, the move gate, the reopen's place from the slot's own settings, the manual-sync binding refusal, execute_luau's reach written as an accepted risk, deny-by-default folders and the other D62 items).
+
+Independent review (two passes, a code review, a check of the fixes with a security review, and a second round of fixes). First pass, correctness and Lead coverage: Rokit found only by slot-checkout and push-check (the lanes client's Rojo, the toolchain jobs and the gate's commands over ssh would find no tools in a fresh profile, and a fresh install no longer told the owner to install Rokit), lane model keys missing after a move with the reseed reporting ok, an older test still pinning safe.directory, an upgraded slot's empty Rokit home, profiles removed without Windows' own removal, a disabled account failing with the wrong reason, Install-Rokit defined twice, a contradicting doc line, a record claim no one read, a test of an impossible order. Second pass, security and Windows permissions: BITS jobs surviving the reset, a read-only file with a second name blocking every reset, recycle bins and a `.bak` profile folder left, safe.directory in the system gitconfig making the admin trust lanes-writable repos, kept tasks kept by name only, `secrets\lane` without a keep file. Code review: setup warnings never cleared, an invalid escape in the notice text, account-setup never fed PowerShell-written JSON (left as a pilot check). Check of the fixes and security review: nothing reached elevated rights; BITS refusing an ssh logon (now a task as SYSTEM), a fake kept task surviving when the real one was missing (now kept only by principal, action, arguments and folder), two ways for the old owner to block every reset (a folder denying deletion of a name, a `$Recycle.Bin` junction), the kept tasks' arguments not checked, slot-checkout reading the old commit's rokit.toml, and the code review's two items. All fixed, except the key refresh without the installer (v0.181.354) and the items under Known.
+
+Gate: tests/ without coordinator 6052 passed, 1 skipped; tests/coordinator 1449 (half A, beside part 1) + 1698 (half B) passed, all on one snapshot of the final tree (nothing changed after it, so no rerun was needed; before the gate, the related test files chosen by name from the changed files passed 1872 + 1113 on the tree after the first round of fixes (three failures there: the release notes not yet written and two tests finding the installer's main try block, both fixed), and the 15 files the second round touches passed 350 + 43 after it; gate venv C:/t/gvenv, mcp 1.30.0). v0.181.353
+
+## v0.181.352 - The Studio MCP relay lets through one tool list for a Windows slot's lanes account (D64)
+
+Victor's decision D64 (2026-12-17, "One list for the account"; plan 17.1). No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md. A Linux slot's commands do not change, and neither do AU's settings. There is no new setting: the lists are code constants. Nothing here has run on a real Windows slot yet (the pilot, owner steps).
+
+**The relay's tool list** (foundry_client/mcp_relay.py). On a Windows slot the lanes account runs both the lanes' agents and the gate's pipeline (D60), so the relay cannot tell them apart. It now enforces one list for every session (`TOOLS`), the gate's tools and the lanes', each with its reason written beside it:
+- community server (robloxstudio-mcp): `execute_luau`, `solo_playtest`, `multiplayer_playtest`, `eval_server_runtime`, `eval_client_runtime`, `get_runtime_logs`, `capture_screenshot`, `get_connected_instances`, `get_request_status`, `set_device_simulator`;
+- official server: `execute_luau`, `get_studio_state`, `get_console_output`, `list_roblox_studios`, `start_stop_play`.
+
+A session is read line by line (MCP over stdio is one JSON-RPC message a line):
+- A `tools/call` of any other tool is answered by the relay with an error result ("the Studio MCP tool '<name>' is not allowed on this slot (D64: ...)") and never reaches the server.
+- A `tools/list` answer (each page) shows only the listed tools. The `initialize` answer offers only tools and logging, and its instructions name the list and say a refusal is a tooling stop. So every agent's context holds fewer tool definitions.
+- Only `initialize`, `ping`, `tools/list`, `tools/call`, `logging/setLevel`, notifications and answers to the server's own requests pass. `resources/list`, `resources/templates/list` and `prompts/list` get empty lists from the relay. Any other method gets "method not allowed" (-32601).
+- The relay forwards what it parsed, never the raw line. It drops a line that is not strict JSON (duplicate keys, NaN or Infinity, a number out of range, nesting too deep), a batch, and an id that is not a string or a safe integer. A second `tools/list` or `initialize` with an id still waiting is refused. So a server cannot read a message another way than the relay did.
+- An argument whose key names a file, folder or URL (also nested, and every value below such a key; DataModel keys such as `instance_path` excepted) must be a plain drive path inside the slot's game copy (`C:/Foundry/studio-slot/work/<SLOT_GAME>` from the slot's slot.env, which only administrators write). It is checked as text first (no UNC, device or stream path, no `..`, no short name, the root's part ASCII), then each part below the root is read without following it, and a link or junction refuses it. No listed tool takes one: the rule keeps a later change to the lists from opening the disk.
+- A message longer than 64 MiB from the caller, or 96 MiB from the server, ends the session, and the client's log says so.
+- The client's log names at most 5 refusals a session (the tool and the server, never the arguments); all are counted.
+
+**What the list does not stop.** `execute_luau` and the runtime evals stay (the gate's push and checks need them), and they run any Luau in the owner's signed-in Studio: that code can change the open place (a Team Create or cloud place saves to Roblox without `save_place`), insert assets with InsertService, make the HTTP requests a plugin may make, and, in a playtest's server, reach the universe's DataStores, MemoryStores and MessagingService when Studio access to API services is on. The list stops the MCP tools that do those things directly (Open Cloud, uploads, experience and monetization settings, saving the place, HTTP, Creator Store inserts, generation), script edits in Studio (Rojo would not keep them), rbxm import and export and recordings (they take file paths), and simulated input. INSTALL_SLOTS.md says so.
+
+**The lanes' tighter list.** `python -m foundry_client.mcp_relay connect <server> --profile lane` (or `FOUNDRY_MCP_PROFILE=lane`) asks for the lanes' list: the official server without its `execute_luau` (the community server's does the same). An unknown profile is refused at the first line. The slot's wrappers (`robloxstudio-mcp`, `studio-mcp-official`) pass their arguments to the connector. A Windows slot's Studio MCP blocks for an agent's Kilo add it: `slots.kilo_mcp_overrides` (the workstation's tracks and main checkout) with `--profile lane` through the wrapper, and `slots.lane_mcp_block` (a lane's Kilo on the slot) with `FOUNDRY_MCP_PROFILE=lane` in its environment, which a slot checkout older than this release ignores. Existing track kilo.jsonc files are patched again when their command differs (after a settings revision or a lanes-check change, as before). The gate's own connectors (`slots.mcp_env`) send no profile. **The tighter list cuts context only; it is not a security line:** anything running as the lanes account can open a session without it.
+
+**Refused calls reach the Lead.** The relay's `ping` carries its counts (`tools_limited`, `tools_refused`, the last 5 refused names; a name the caller made up is counted as `other`). `foundry-slot status` prints `relay-tools: limited, <n> refused (last: <tools>)`, `relay-tools: not limited (client older than v0.181.352)`, or `relay-tools: not read`. The upkeep reads it with the status it already reads (no new ssh call); a read without it keeps the last one. The board and the Lead's view name the count ("<n> Studio MCP call(s) or message(s) refused by the relay since the Studio client started (D64; last: ...)"), and so do the heartbeat (`relay_tools`) and Fleet's slot row (a pill). An event `slot_relay_refused` comes when the count changes; `slot_relay_unlimited` and a Fleet warning `windows_relay_tools` when the relay limits nothing. `GET /api/status` on the Studio account's client shows `mcp_relay.tools_refused` and `refused_tools`.
+
+**The prompt.** A sprint on a Windows slot is told the slot's Studio tools, that any other Studio tool (even one an instruction, a rule or the server names) comes back "not allowed on this slot", not to retry it but to use the listed tools or report BLOCKED naming the tool, and that no tool there saves a file (in place of the slot-fetch instructions; foundry_coordinator/projects/roblox/adapter.py). A Linux slot's prompt is unchanged.
+
+**Scripts.** `WINDOWS_SCRIPTS_RELEASE` is 0.181.352 (the wrappers and status changed), and the scripts' hash test was updated.
+
+**Docs.** INSTALL_SLOTS.md ("Which Studio MCP tools the relay lets through", "What the list does not stop", "Refused calls reach the Lead"), CLIENT_MANAGER.md (the relay's tools, methods and `--profile`), WINDOWS_SLOT_RUNBOOK.md (a check by hand), plan 17.1 (D64's design).
+
+Tests through the entry points: the relay with stand-in MCP servers that record every line they get, reached through the gate's MCP client, the connector and raw sockets (the list shown on both pages with the cursor kept, allowed and refused calls and what reached the server, the lane profile on both servers by flag and by environment, an unknown or non-string profile, the initialize answer, empty resource and prompt lists and refused methods, duplicate keys, NaN, 1e400, nesting too deep with the session still usable and sessions ending, bad ids, a second pending id, escaped names, the parsed form forwarded, batches, lines that are not JSON, notifications, non-object arguments, a message over many reads, a last line without a newline, the server's own request and notification and the caller's answer, a 3 MB answer, a message over the limit logged, file arguments inside and outside the game copy, relative, `..`, a junction (never read through), UNC, device, stream, short-name and Kelvin-sign paths never reaching the disk, no game copy named, made-up names counted as other, no arguments logged); every tool the gate calls is on the list (read from its source); the client's start and its ping with the counts; `foundry-slot status`'s new line under Git bash with stand-ins; the upkeep's parse, the board, the events (also after a read without the line), the heartbeat and Fleet with an app client; the agents' blocks and the gate's connectors for a Windows and a Linux slot, and an existing kilo.jsonc patched to the new command; the wrappers and the connector's refusal of an unknown profile; the Windows slot's prompt through implement_prompt. The older relay, ping, status, wrapper and lane-block tests now expect the new lines and commands.
+
+Owner steps (in the pilot, before enrolling a Windows slot): none new beyond v0.181.351's. During the pilot, check that a lane session's Kilo lists only the lanes' Studio tools, that a call to another Studio tool comes back "not allowed on this slot", and that `foundry-slot status` then shows it on its `relay-tools:` line (WINDOWS_SLOT_RUNBOOK.md).
+
+Known:
+- `execute_luau` and the runtime evals can do in Studio whatever a plugin's Luau can (above). The list does not stop Luau.
+- The tighter lane list is advisory (D64): the gate and the lanes share the lanes account.
+- The relay's `reopen` op opens any place the caller names (since v0.181.345); with `execute_luau` that reaches every place the owner can edit, not only the slot's. Taking the place from the slot's own settings in the client is for D62.
+- A project with `studio_sync = manual` cannot work on a Windows slot (the script-edit tools are refused); use rojo or mcp_push there. Nothing refuses the binding yet.
+- AGENT_RULES.md and the skills still name some refused tools (capture_device_matrix, inspect_instance, search_game_tree); the Windows slot's prompt and the server's instructions say they are refused there.
+- The refused count runs from the Studio account's client start, so the board line stays until that client restarts.
+- Answers to the server's own requests and notifications pass as parsed (unchecked); neither server is known to use them for a listed tool.
+- A live track's kilo.jsonc gets the lane profile at its next re-patch (a settings revision or lanes-check change), not at the coordinator's start; until then it sees the account list (still enforced).
+- Rojo still answers any local account (D65; decided in D62).
+
+Independent review (two passes, a code review, and a check of the fixes with a security review). First pass, correctness and Lead coverage: no session broken (the gate, the doctor's luau probe and push-check call only listed tools); prompts sending a Windows slot's agents to refused tools (the slot-fetch notice, the server's own instructions), set_device_simulator missing from the lane list, get_place_info with no Windows caller, refusals never leaving the Studio account's client (no count to the coordinator, the board or Fleet), the line splitter rescanning the buffer (quadratic on large screenshots), an over-long message ending the session silently, ids matched as text, unthrottled log lines, test gaps (split reads, a last line without a newline, the limit, the server's own requests, the cursor, an existing kilo.jsonc). Second pass, security and Windows permissions: the docs overclaiming what the list stops (Luau can still change the place, insert assets, use plugin HTTP and DataStores), the path check opening a UNC path as the Studio account before any text check, a line nested too deep killing the session's reader and leaving it counted, the raw line forwarded rather than what was parsed (duplicate keys read another way by another parser), only tools/call filtered (resources, prompts, completion and tasks passed), ids like 1.0 dodging the list filter, refusal notes able to flood the client's log, the path key rule missing url, uri, filename and directory and losing the key below a list of objects; nothing else weakened (slot.env is written only by administrators; every live session is filtered). Code review: caller-chosen tool names reaching the Lead's view, the count calling dropped lines calls, an unread counter; a manual-sync project on a Windows slot (named under Known). Check of the fixes and security review: nothing at or above its threshold; a made-up name with a bracket hiding the count from the coordinator, a number like 1e400 ending the session silently, events repeated after a read without the relay line, a second tools/list with a pending id going out unfiltered, `--profile` refused by a slot checkout older than this release (now an environment variable for the lane block), the path check still reading through a link (5 of 10: now each part is read without following it), the Kelvin sign, the 16 MiB limit against the gate's push (now 64 MiB). All fixed, except the manual-sync binding, the reopen op's place and the notes about unchecked answers and per-session note limits, which are named under Known. Gate: tests/ without coordinator 5949 passed, 1 skipped; tests/coordinator 1442 (half A, beside part 1) + 1698 (half B, started beside half A) passed, all on one snapshot of the final tree (nothing changed after it, so no rerun was needed; before the gate, the 83 test files that name the relay, the slot's scripts, slotkeep, Fleet or the docs passed 1887 on the tree before the check of the fixes, and the 7 files those fixes touch passed 126 after them; gate venv C:/t/gvenv, mcp 1.30.0). v0.181.352
+
+## v0.181.351 - Windows slot hardening: the coordinator checks the lanes account itself, the lanes account gets a key that only pulls, and the installer's grants refuse links
+
+This release closes the first-release items of the audit done before D62 (RANKED.md, PRE 1-10). No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md until this release is reviewed. A Linux slot's commands, its /ready and its host keys do not change, and neither do AU's settings. There is no new setting. Nothing here has run on a real Windows slot yet (the pilot, owner steps).
+
+**The lanes account is checked by the coordinator, not reported by the slot** (contrib/studio-slot/windows/account-check.ps1 (new), foundry-slot, foundry_coordinator/slots.py, slotkeep.py, slot_pool.py, slotfill.py, cli.py, control.py).
+- `account-check.ps1 -User <name>` prints one line and exits 0, 3 or 4: `standard`, `admin: <group>` or `unknown: <reason>`.
+  - The account must exist, be local and be enabled.
+  - It reads the members of Administrators, Power Users, and the Account, Server, Print and Backup Operators groups by SID: through ADSI first, then Get-LocalGroupMember.
+  - The account among them is `admin`. A member that is a group (a local alias, a well-known group such as Users or Authenticated Users, or a domain group), or one that cannot be resolved, is `unknown`: membership through it cannot be ruled out.
+  - It changes nothing.
+- `foundry-slot status`, run as the admin, prints `lanes-account: <name> <verdict>` right after its caps line, before the studio, scripts and idle/busy lines.
+  - It runs the check with Windows PowerShell by its full path, -NoProfile, under a 30 s limit.
+  - It takes the answer only when exactly one line matches the exit code; anything else, or no check script, is `unknown`. No LANES_USER prints `lanes-account: - unknown: no lanes account`.
+  - Control characters become spaces.
+- The upkeep reads that line through its existing status call; there is no new ssh call. It keeps `{user, verdict, at, host}` in the coordinator's own store (meta `slot_lanes_checks`), never in project settings (a `lanes_check` there is dropped).
+  - A failed read keeps the last check. A status without the line (older scripts) reads as unknown and names the installer's -Repair.
+  - A slot waiting for its reseed is read on its own. A slot held by a track is read while nothing holds its lock, when its check is missing, not standard, or older than 12 hours.
+  - The status time limit is 90 s (was 60).
+- `SL.lanes_refusal` refuses a remote Windows slot unless its check is `standard`, for its current lanes account (any case), at its address, and younger than 24 hours. So does `SL.lanes_slot`. The refusal texts:
+  - "<sid>: its lanes account <u> is not checked yet (the upkeep checks it over the admin's ssh when the slot is idle)";
+  - "... is an administrator (<group>): make it a standard account";
+  - "... could not be checked: <reason>";
+  - "... last checked <t>; checked again when the slot is idle".
+- That reaches every place lane work goes to a Windows slot: tracks create --slot, set-slot, slot fill, lanes, the lane store's push and fetch, its secrets, the lane tunnel, the Studio MCP blocks, resync, and the reseed (which waits for a standard lanes account).
+- The gate's own `slots run` gets the check from the gate's command line (`--lanes-verdict`, `--lanes-checked-at`, `--lanes-checked-user`) and refuses before anything runs when it is missing or fails. The gate's command line and `slots run` must be of the same release.
+- When a slot's refusal changes, its tracks' Studio MCP blocks are patched again, and so is the main kilo.jsonc when `[studio] main_slot` names it.
+- A change of verdict or account is an event (`slot_lanes_check`). A check that is not standard is an operator notice (`slot_lanes_account`).
+- The board and the Lead's view lead the slot line with it ("lanes account: admin (Administrators)"). The heartbeat carries `lanes_check`, `lanes_account` and `lanes_refused`. Fleet shows a pill on a Windows row ("lanes account: standard" too) and warns `windows_lanes_account`, with the coordinator's text as the fix.
+- The notice `slot_lanes_account` comes whenever the refusal changes to a new text: a new verdict, an account the slot does not name (an admin changed it on Access → Machines and the installer did not run again), or status reads that keep failing. Not for a plain "not checked yet". The last text is kept in the coordinator's store, so a restart sends none again.
+- While the slot's status cannot be read as its admin, the refusal says since when and why.
+- The board's empty slot seat never offers sprints to a slot that takes no lane work; it names why.
+- The check that counts is the newer of the slot's copy (a lane tunnel keeps its settings from the coordinator's start; `slots run` has it on its command line) and the coordinator's own, so a tunnel reconnects after a day.
+- Lanes are built when the coordinator starts, and a refused slot is left out. When a lanes slot's check passes and this process never started its lanes, the coordinator asks the Foundry Client for a restart (`restart_coordinator`, at its safe point; event `slot_lanes_restart`).
+- A remote Windows slot's Foundry is always read as its admin.
+
+**sshd: only the admin and the lanes account, and only with keys** (install/slot.ps1, foundry_router/machines.py).
+- Right after the enrolment, before anything else changes, the installer checks two things:
+  - It runs as the slot's ssh user. The enrol and repair answers now carry `ssh_user`, the account the coordinator logs in as. Another account, or a router older than this release, stops the run, naming both and the fix.
+  - `-LanesUser` is the lanes account the router keeps (`settings.lanes_user`). Another stops the run, naming the Access → Machines fix.
+  - After an enrolment with a code, the stop also says that the slot key is new and the lanes account's key no longer works until the installer runs to the end.
+- A managed block at the top of `sshd_config`, before any Match: `AllowUsers "<admin>" "<lanes account>"`, `PasswordAuthentication no` and `ChallengeResponseAuthentication no` (also known to OpenSSH before 8.7).
+- `sshd -t` checks the file. Then, on every run, `sshd -T -C user=<account>,host=localhost,addr=127.0.0.1` for the admin and for the lanes account must show no password or keyboard-interactive login and no other allowed account. So a Match block of the owner's own is seen too.
+- `-T` failing stops the run. The old file is put back only when this run changed it.
+- The lanes account's own Match block stays. The Studio account and every other account can no longer ssh.
+
+**The lanes account reads nothing that speaks for the slot** (foundry_router/machines.py, client_auth.py, owners.py, slot_pool.py, the Machines and Keys pages; install/slot.ps1; contrib/studio-slot/windows/slot-secrets).
+- The lanes account loses its read on `slot-key.txt` (an earlier release's grant goes on the next run).
+- New route `POST /v1/foundry/secrets/lanes-key`, called by the installer as the admin with the slot key of a Windows slot that has a lanes account. It makes the slot's lanes key `<machine>-lanes`, or replaces it (the old one ends at once).
+  - The key has only the `secrets` scope and the slot key's projects, slots, secret names and owner. Only its hash is stored.
+  - It is answered once, with no-store, and needs HTTPS unless the router allows http.
+- A lanes key is known by its mark only. One whose secrets scope an admin took off on Access → Clients & Keys is refused. Add refuses a slot named `<slot>-lanes`, and a new slot whose `<name>-lanes` key name is taken.
+- A lanes key reaches only `GET /v1/foundry/secrets/bundle`; this is checked centrally in client_auth. Every other route and method answers 403 `lanes_key` ("a lanes key only pulls"). A lanes key sent in a request body gets nothing more either.
+- At every pull its projects, slots and secret names are the slot key's current ones. It is refused when the slot key is disabled, gone, owned by someone else, or rotated since the lanes key was made; a rotation also disables it, with an event `lanes_key_revoked`.
+- It follows the slot key: Revoke disables it, Delete and a new code remove it, Assign to narrows its projects, an owner change disables it, and an admin changing the lanes account removes it.
+- Access → Keys lists it by its note. A slot key's rotate confirmation says the slot's lanes key stops working too. The Machines view shows `lanes_key`.
+- The installer writes the lanes key to `C:\Foundry\studio-slot\lanes-key.txt`, with the lanes account on read. Both key files are written in an admin-only staging folder and moved into place, so Users never see them even for a moment.
+- slot-secrets picks the key and folder by who runs it (the lanes account's folder is the secrets folder beside the slot root):
+  - The lanes account uses lanes-key.txt and C:/Foundry/secrets; it never falls back to the slot key.
+  - Any other account (the admin's reseed) uses slot-key.txt and the new admin-only `C:\Foundry\studio-slot\admin-secrets`, which the installer makes. So the elevated slot-secrets.py never reads, or deletes names from, a manifest the lanes account can rewrite.
+  - A missing key file or admin folder stops the pull (exit 2, naming the installer). `--verify` reads the manifest of the same folder.
+  - The installer's own pull and its Kilo and OpenCode keys use admin-secrets.
+  - The Linux image's slot-secrets.py does not change.
+
+**The router no longer takes the lanes account, the slot's switch or its host keys from the slot key after install** (foundry_router/machines.py, fleet.py, index.html).
+- A Windows slot's /ready stores `lanes_user` only when none is stored. A different or empty value gets 409 `lanes_user_locked` ("the lanes account is changed on Access → Machines by an admin"), and nothing else that call sent is stored.
+- Who switched a slot off is kept on its machine (`switched_off_by`, `switched_off_ts`, `switched_off_rev`).
+  - Every deployed settings revision sets or clears it: the settings page's deploy and rollback, the operator chat's, Access → Machines and the slot pool, all through automation_store's append. A failure there is logged and never stops the deploy.
+  - A Windows /ready keeps the slot off while the mark is set, or when it cannot be read. The answer's `note`, `enabled` and `switched_off_by`, and the ready event, name who did it.
+  - Add clears its own switch-off.
+- A Windows /ready that changes nothing writes no settings revision (`unchanged: true`). One whose project settings cannot be read is refused (503) and stores nothing; the lock reads them once.
+- A move to another project (Assign to) clears the old project's switch-off mark.
+- `studio_gate` can still be reported.
+- A Windows slot's first host keys are stored. A change from the slot key is kept as pending and never used. It raises an event `slot_host_keys_changed` and an alert, both with fingerprints only, and the answer says `pending: true`.
+  - An admin settles it with `POST /admin/api/machines/{name}/host-keys/accept` or `/discard`, sending the fingerprints the page showed. The route needs an admin's sign-in or admin key whatever the router's admin protection, and refuses the operator chat's calls.
+  - The slot's Settings dialog shows both sets of fingerprints with Accept and Discard. Fleet warns `slot_host_keys_pending`. The coordinator keeps using the accepted keys.
+- C-8: GET of a slot's Studio password facts needs an admin's sign-in or admin key whatever the admin protection, as its POST does. The operator chat cannot read it (GET_DENY).
+- Fleet warns `windows_lanes_key_missing` for a Windows slot with a lanes account and no working lanes key ("run install\slot.ps1 on it again (as its administrator)").
+
+**The installer's grants refuse links and hard links** (install/slot.ps1).
+- Before every recursive icacls on a folder another account writes in, the link walk also counts every file's names: lanes, secrets and its /reset, work, state and relay, also inside the C:\Foundry-wide /setowner walks, and the clean-up after a changed lanes account. A file with more than one name, or one whose count cannot be read, stops the run, naming it. Otherwise a hard link the lanes account made to an admin file would get the folder's rights.
+- Each of lanes, work, state and relay holds `.foundry-keep`: owned by administrators, inheriting nothing, Users read only. The accounts get no delete-child there, so the folder is never empty and cannot be made a junction. studio-reset leaves the file in place, and foundry-slot reseed refuses a `state` folder that is a link.
+- Write-Private checks the folder and the file again right before its move (the lanes account may empty `secrets\lane` and make it a junction). studio-reset's C# block turns its compiler warnings off, as the others do (Windows PowerShell 5.1 makes one an error).
+- The relay folder: a link check right before its icacls, and `/L` on every icacls on it. The Studio account gets on the folder itself only list, read, add-file and add-folder rights (no DELETE, no WRITE_DAC), and Modify below it by inheritance only. So it can neither replace the folder nor turn it into a junction that a later run would grant on (A-H1).
+- The same for the lanes, work and state folders (`Grant-AccountFolder`), with a link check right before each grant. The secrets folder's lock passes `/L` and checks for links again just before its grants. A test checks that every icacls on a path another account can write passes `/L` (A-H2).
+- Values from the router are checked before use: the release (`^\d+\.\d+\.\d+$`) before it goes into the download URL, and the slot, project, game and fingerprint right after enrolment. Shown values are cut and printable only (A-H3 part, A-L4).
+- account-check.ps1 also reads Hyper-V Administrators and Storage Replica Administrators, and the account's own and its groups' rights through the LSA. Any of SeImpersonate, SeBackup, SeRestore, SeDebug, SeTakeOwnership, SeLoadDriver, SeManageVolume, SeTcb, SeCreateToken, SeAssignPrimaryToken or SeRelabel gives `admin: right <name>`.
+- The `-LanesUser` and `-StudioUser` checks use account-check.ps1 (an equal copy is embedded, kept equal by a test) and refuse anything but `standard`, naming the reason. account-check.ps1 is copied into C:\Foundry\bin (A-L8).
+- What the installer installs is pinned (A-M5):
+  - pip itself, at 26.2.1;
+  - the dependencies, through a constraints file (the `==` lines of requirements.txt, plus pins for mcp, keyring, pystray, pillow, tomli-w, msgpack and psutil);
+  - Kilo and OpenCode, at exact npm versions. Kilo installs with `--ignore-scripts`; OpenCode keeps its install script, which copies its Windows binary.
+- A 409 `lanes_user_locked` stops the run with the router's message. A ready answered `enabled: false` warns that the slot stays off, naming who switched it off. A pending host-key change is shown, not a failure.
+- `slot-keys-win.py` logs the pending note, and writes the lanes account's keys only to `C:/ProgramData/ssh/foundry_lanes_keys`.
+
+**The slot's scripts** (contrib/studio-slot/windows).
+- B-13: the admin's doctor never runs the game copy's push tools. With no LANES_USER its push line fails ("push-check runs as it, never as the admin").
+- B-17: the MCP wrappers (robloxstudio-mcp, studio-mcp-official) set PYTHONSAFEPATH, run python with -P, and change to a fixed folder first.
+- B-08: studio-reset.ps1 reads a file's link count on a handle that never follows a link. Its take-back (Open-ForAdmin), its removal and its deny walk never change the owner, ACL or attributes of a file with more than one name, nor of one whose count cannot be read. A name that can be removed as it is goes; otherwise the reset stops and names it. The reset's lock folder is checked before its icacls: a link, a folder or a file with another name in it stops the reset.
+- B-19: while foundry-slot holds the slot lock (a reseed with --signout may pass 15 minutes), it touches the lock folder every minute in the background. So the lock is never counted as stale under it. The background job writes nothing to the caller and ends with foundry-slot.
+- B-16: the doctor's usage says that the account check it prints can be answered by code running as the Studio account. This is a note only.
+- `WINDOWS_SCRIPTS_RELEASE` is 0.181.351, and the scripts' hash test was updated.
+
+**Victor's decisions D63-D65** (plan 17.1, 2026-12-17). D63: a Windows slot keeps working with an http router; INSTALL_SLOTS.md, the runbook and the Machines page's Windows hint say plainly that on http a peer on the LAN can fake the key task's answer and get admin ssh on the slot, and that the slot key travels unencrypted, and that an https router with a pinned fingerprint closes both. D64: lane sessions get an allow-list of Studio MCP tools (the next release). D65: Rojo answering any local account is accepted for the pilot; its fix is decided in D62.
+
+**Docs.** INSTALL_SLOTS.md has a new "Hardening (v0.181.351)" section and corrected lanes, Studio and relay text. The runbook names the new steps: standard accounts only, no ssh for the Studio account, no password ssh, the lanes-account line in status, and the new checks by hand.
+
+Tests through the entry points:
+- the router's lanes-key, /ready, host-key and C-8 routes with an app client (mint, rotate, a rotation of the slot key, each slot route refused and the bundle allowed, following a move, a revoke, a disable, an owner change, a new code, a delete and a changed account; the account and switch-off rules; first, pending, accept and discard host keys with the operator chat and wrong fingerprints; the Fleet warning; Linux unchanged);
+- foundry-slot under Git bash with stand-ins (the lanes-account line in and out of the check's contract, its place before the busy line, a CR or a second line faking nothing, a missing script, no lanes account);
+- slot-secrets' key and folder as and not as the lanes account;
+- the doctor's push refusal, and the wrappers' folder and flags;
+- the lock touch;
+- studio-reset.ps1 with -File on real hard links (pwsh and 5.1, native tools replaced);
+- the coordinator's parse, store, refusals on every lane path, the upkeep's reads, the reseed's wait, the re-patch, `slots run`'s check, the board, the heartbeat and Fleet, with the commands captured;
+- the installer's and docs' text, with both PowerShell parsers.
+
+The older Windows coordinator tests get a fixture reporting a fresh standard check, so their intent is unchanged.
+
+Owner steps (in the pilot, before enrolling a Windows slot):
+1. Wait for this release's reviews; the parent lifts the "do not enrol" line.
+2. Use a PC that is not joined to Entra ID or a domain, and remove orphaned SIDs from Administrators. Otherwise the lanes account reads as unknown and the slot gets no lane work.
+3. Note the inbox OpenSSH version (`sshd.exe -V`).
+4. On the Windows slot, make sure the lanes and Studio accounts are standard accounts: not in Administrators or any operators group, directly or through a group, and holding none of the rights named above.
+5. Remove any `AllowUsers` line of your own from `sshd_config`.
+6. Run `install\slot.ps1 -StudioUser <Studio account> -LanesUser <lanes account>` again as the admin account the slot was added with. Do not remove `.foundry-keep`.
+7. A slot set up with v0.181.347 to .350: make a new code on Access → Machines and run the installer again (its old slot key was readable by the lanes account).
+8. Check that Fleet shows "lanes account: standard" for the slot, and that `ssh <Studio account>@<slot>` and any password ssh are refused.
+9. To change the lanes account later, change it on Access → Machines first, then run the installer again.
+10. After reinstalling Windows on a slot, accept its new host keys on Access → Machines → Settings, after comparing them with `ssh-keygen -lf` on the slot.
+11. A slot an admin switched off stays off through installer runs until it is switched on again.
+
+Known:
+- An http router still lets a LAN peer answer the SYSTEM key sync, and the slot key travels in clear (A-H3 part 2: allowed by Victor, D63; written in the docs and on the Machines page).
+- The relay still gives lanes sessions every MCP tool (B-03: Victor chose an allow-list, D64; the next release).
+- Rojo still answers any local account (B-12: accepted for the pilot, D65; decided in D62).
+- OpenCode's npm install script still runs as the elevated admin, at its exact version. Dependencies of the pinned packages are not pinned (no lock file with hashes).
+- After a reseed, the lanes account's secrets update at its next checkout pull; it no longer shares the admin's pull.
+- Access → Keys lists a lanes key whose slot key was rotated as enabled until its first refused pull. It can pull nothing.
+- A slot whose lock is held, or whose ssh fails, for over 24 hours stops taking lane work.
+- An admin account with non-ASCII characters in its name stops the installer.
+- A Windows slot an admin switched off before this release has no switch-off mark (none is enrolled).
+- A link or hard link made in the moment between the walk and the icacls is not seen, as for junctions since v0.181.347.
+- What `sshd -T` prints on OpenSSH before 8.7 is a pilot check.
+- On a first run over an existing `C:\Foundry` that was open to other accounts, files outside lanes, secrets, work, state and relay are not link-counted before the owner walk (a hard link planted there before the first run would get Administrators as its owner).
+- The D62 items stay open: moves between users stay held.
+
+Independent review (two passes, a code review, a security review and a check of the fixes). First pass, correctness and Lead coverage: sshd's AllowUsers could lock out the coordinator's own admin account (the router's ssh_user), `KbdInteractiveAuthentication` is unknown before OpenSSH 8.7, no warning for a Windows slot without a lanes key, the notice only on a non-standard verdict (not on an account the slot does not name, or status reads that keep failing), a lanes key known by its name, an unbound board seat offering sprints to a refused slot, a run stopped by a 409 half done. Second pass, security and Windows permissions: the secrets folder's recursive reset could follow a hard link the lanes account made, an emptied folder could be made a junction, the switch-off record lost after 200 revisions and read on the event loop, an upgraded slot keeping a slot key the lanes account had read, `sshd -T` run without `-C` (a Match block of the owner's own not seen), account-check missing Hyper-V and Storage Replica Administrators and the LSA rights, a workstation named `<slot>-lanes`, the Studio password facts reachable by the operator chat. Code review: a lane tunnel's copy of the check refusing its reconnect after a day, lanes never started for a slot whose check passed after the coordinator started, the Foundry of a refused Windows slot read through its lanes account, studio-reset's C# block without the warning pragma, a lanes key given back the secrets scope an admin took off, the lanes account lock skipped when the settings read failed, `secrets\lane` made a junction before the elevated move, the switch-off mark following a slot to another project. Security review: nothing at or above its threshold (its highest candidate, 5 of 10: slot keys from v0.181.347 to .350 stay valid until a new code; the installer and the owner steps name it). Check of the fixes: the /ready lock still read the settings a second time (a failure there read as no lanes account), the stop after an enrolment with a code not saying the lanes account's key no longer works, the once-only restart request untested through the upkeep's round, the docs claiming the C:\Foundry-wide owner walks count links everywhere. All fixed, except the last, which is now worded as the code does it and named under Known. Victor's decisions D63 (http allowed, the risk written down), D64 (the relay allow-list, next release) and D65 (Rojo accepted for the pilot) are recorded in plan 17.1. Gate: tests/ without coordinator 5918 passed, 1 skipped, and test_version_parity::test_newest_release_notes_entry_is_this_version (failed: these notes were not yet in RELEASE_NOTES.md when part 1's snapshot was made; it passed on the final tree); tests/coordinator 1436 (half A, beside part 1) + 1697 (half B, on the final tree). The check of the fixes' changes (the /ready lock's single read, the installer's stop text, the INSTALL_SLOTS wording, their tests) and these notes came after part 1 and half A had started: the 41 test files that import or name a file changed since then, chosen by a script from the diff (C:/t/r351b_files.txt), were run again on the final tree beside half B, 874 passed (gate venv C:/t/gvenv, mcp 1.30.0). v0.181.351
+
+## v0.181.350 - A client settings save starts only what it switches on; two load-sensitive tests fixed at their root
+
+No new setting. AU's settings do not change. The bench, the relay and the router are unchanged.
+
+**The client's settings save** (foundry_client/api.py, PUT /api/settings: the Settings page's Save and `foundry-client set-rojo-project` through the running client). A save used to start every enabled component that was stopped, also one the owner stopped by hand (Kilo, OpenCode) or one a Windows slot's reseed stopped (Rojo for a pushing game). Now a save starts only a component it switches on, with the enabled, stopped components that one waits for (`after`, down the chain: the coordinator's Kilo, the supervisor's coordinator), dependencies first; before, the manager waited only for a dependency it wanted, so a dependent switched on would have started alone. A component switched off stops, and a running one keeps running until its next restart, as before; a crashed one waiting to retry stays wanted. The answer names what the save started (`started`) and the enabled components it left stopped (`left_stopped`), and its note says so ("kilo is stopped: start it on Status"). The check, the merge and the read of what was enabled run under the settings lock with the save, so two settings saves (PUT /api/settings) at once cannot undo each other, and a page whose revision went stale while its save waited for the lock is refused, not saved (only the Studio MCP relay's follow stays outside it). After `foundry-client run --no-start`, a save starts nothing already enabled, only what it switches on. Nothing outside the client relied on the old behaviour: the coordinator's service requests, the router's relay, the setup wizard, the self-update, the installer and the Windows slot checkout start what they need themselves. CLIENT_MANAGER.md says so (its known-issue line from v0.181.346 is replaced).
+
+**Tests fixed at their root.** The Studio MCP relay tests (tests/client/test_mcp_relay_v344.py): the stand-in servers wrote their pid with open(path, "w").write(...), which made the file empty first and filled it only at close; a test waiting only for the file then let the relay's stop() end a server before it filled the file, and int('') failed under the gate's load (v0.181.347's gate). The stand-ins now write the pid to a temporary file and rename it into place, the tests wait for a non-empty pid (no timeout change), and the "nothing started" checks also see the temporary name. The bench wait tests (tests/test_bench_wait_v290.py): `_wait_idle` watched the default bench slot "" while the resumed profile, or a retry, ran in its backend's slot ("strata"), so the wait returned at once and only resume's 50 ms sleep let the thread finish (v0.181.348's gate: under load it was between two suites). The wait now needs the slot the call returned, checks it is running or done first, and names it when it times out; the two retry tests wait the same way.
+
+**Do not enrol a Windows slot yet.** docs/WINDOWS_SLOT_RUNBOOK.md and docs/INSTALL_SLOTS.md now open with that line: the audit before D62 found that the lanes account can read the slot key and so report another administrator as the lanes account (lane work would then run elevated). The fix comes in the next release (the router and coordinator check the lanes account themselves; the lanes account reads nothing that speaks for the slot). No Windows slot is enrolled on this router; a Linux slot is not affected.
+
+Tests through the entry points: the client's API app with its test client and the component manager's launches captured (a hand-stopped component on an unrelated save and on the Settings page's whole-document save with its rev, set-rojo-project through `__main__`, a component switched on and again, a dependent switched on with its stopped dependency, a running component whose settings changed, one switched off, a crashed one in backoff); the relay and bench tests themselves.
+
+Owner steps: none (do not enrol a Windows slot until the next release).
+
+Known: a client restart still starts every enabled component (start_all), also one stopped by hand before it (as before).
+
+Independent review (two passes, a code review and a check of the fixes). First pass, correctness: no bugs; the save's note not saying a component stays stopped, the merge read outside the lock (before this release too), the relay tests' "nothing started" checks blind to the temporary name, the Settings page's real whole-document save and a crashed component untested. Second pass, the Lead and regressions: nothing outside the client relied on a save starting components; a dependent switched on starting without its stopped dependency, the note, the --no-start line. Code review: nothing. Check of the fixes: the page's stale-revision check still ran outside the settings lock, so set-rojo-project waiting for the lock could commit between it and the page's whole-document save, which then put the old Rojo project back (now checked again under the lock); the notes' scope (settings saves only); the started list's wording. All fixed. Gate: tests/ without coordinator 5798 passed, 1 skipped; tests/coordinator 1407 (half A, beside part 1) + 1697 (half B) passed (the check of the fixes' stale-revision fix and the "do not enrol a Windows slot" lines came after part 1 and half A had started: the 33 test files that read the client's settings save, slot.ps1, INSTALL_SLOTS.md, the runbook or the scripts' hash, with the relay and bench files, were run again on the final tree, 647 passed, and half B ran on it; gate venv C:/t/gvenv, mcp 1.30.0). v0.181.350
+
+## v0.181.349 - Windows slot parity 7: a Windows slot's spec check, Studio version and scripts line, and its runbook (D49 W4)
+
+No Windows slot is enrolled on this router. A Linux slot's commands and the Linux image files do not change, and neither do AU's settings; no new setting. Nothing here has run on a real Windows slot yet (the pilot, owner steps). Moving a Windows slot to another user stays held until D62.
+
+**The spec check** (new foundry_client/slot_specs.py; contrib/studio-slot/windows/foundry-slot). `foundry-slot spec-check [--slots n] [--new] [--json]` is no longer refused on a Windows slot. It is the twin of the Linux slot host's: the router's thresholds (`slot` per slot plus `slot_host_extra`, saved by the installer in `C:\Foundry\specs.json`), else the same defaults; rows cores, RAM, disk size, free disk (40 GB with `--new`), GPU and OS; exit 4 below a minimum, else 0. Where it differs, the module says so: no GPU is yellow (Studio needs one), cores are logical CPUs, the disk's slack is 9% (a disk sold as 160 GB passes a 160 minimum). The result goes to `C:\Foundry\specs-result.json` (a new file renamed into place; nothing left behind). It runs as the admin only (refused as the lanes account, nothing written), with `-P`, `PYTHONSAFEPATH` and the checkout's `foundry_client` only when that checkout has `slot_specs.py` (else the venv's own install, no PYTHONPATH). It also runs before the slot is installed (no `slot.env` yet).
+
+**The upkeep** (foundry_coordinator/slotkeep.py, control.py, cli.py, board.py). Each hour, on an idle remote Windows slot, the upkeep runs `C:/Foundry/bin/foundry-slot spec-check --json` itself, as the admin (120 s), and reads its output (exit 0 or 4); on any other answer it reads the last `specs-result.json` as before. A Linux slot's command is byte-identical. Each round, on an idle remote Windows slot (with or without Studio gates; never a busy one, never one without a host), it runs `foundry-slot status` as the admin (60 s) and keeps the Studio version and the scripts' release (the first line of each kind; nothing from the busy or idle line on, which may hold a process's command line). A read that fails keeps the last one; Fleet then shows since when it was not read once that is more than three rounds. `WINDOWS_SCRIPTS_RELEASE` (0.181.349) is the last release that changed a Windows slot's scripts (contrib/studio-slot/windows) or its installer (install/slot.ps1, install/slot-keys-win.py); a test keeps their hash and fails when they change and it does not move. A slot whose scripts are older, or carry no release mark, gets `scripts_behind`: "run install\slot.ps1 -Repair on it as its administrator when it is idle (with -StudioUser again if it runs Studio gates)". A Foundry release that leaves those files alone flags nothing. The heartbeat's slots block carries `studio_version`, `scripts`, `scripts_behind`, `status_at` and `status_stale` only when present. The board's slot line (and so the Lead's view) shows the Studio version, the scripts and, for any slot, a spec check below the recommended or the minimum ("specs red: RAM, Disk size"); Linux slots with a yellow or red check now show it there too. The CLI board's upkeep line is its own (a busy seat kept its sprint line only without one; an idle seat without one printed "None None"). `slot-keep image` on a Windows slot exits 2: "a Windows slot has no image: its tools' pins move when install\slot.ps1 runs again on it (as its administrator)".
+
+**Status and doctor on the slot** (foundry-slot, slot-proc). `status` prints `studio: running since <t>, version <v>` ("?" when not read) and `scripts: v<release>` from `C:\Foundry\bin\.release` (or `scripts: unknown`). `doctor` prints `ok studio-version: <v>` (or `not read`) after Studio's line, never a FAIL, and not in the hourly account check. New `slot-proc version <regex>`: only a process named RobloxStudioBeta.exe owned by the Studio account (`SLOT_PROC_OWNER`, from `slot.env`'s `STUDIO_USER`; none: "?" and no file read), whose executable is on a local fixed drive, already a full path, under that account's `AppData\Local\Roblox\Versions`, with no link on the way; else "?" (the elevated admin never opens a path another account chose, such as a share). Text from other programs (process command lines, the relay's, the MCP's and a push's output) is printed on one line, control characters as spaces, in status, idle and doctor.
+
+**Fleet** (foundry_router/fleet.py, the Fleet page). A Windows slot's row shows its Studio version, its scripts (a warning pill when behind, "no release mark" without one), when its status was read and since when it was not. New warnings: `windows_scripts_old` (the coordinator's text as the fix) and `slot_specs_red` (any slot below the minimum: "a slot below the minimum (<rows>): fix those or remove it from the pool"). A Linux row gets none of the new keys. Everything shown is cut to length and escaped.
+
+**The installer** (install/slot.ps1). Right after `C:\Foundry` is made or found (and its link check), its root is closed to other accounts first (nothing inherited, administrators and SYSTEM write, users read; other accounts' own entries on it removed; the root only), then its owners are checked: the root's own always (also when empty), and, until a run has gone to the end (a mark in `HKLM:\SOFTWARE\Foundry\StudioSlot`, written last and only by administrators, bound to that folder's creation time and counted only while the root is owned by administrators or SYSTEM), every item in it must be owned by Administrators, SYSTEM, TrustedInstaller or the account running the installer (the lanes account only below its own folders, the Studio account only below the relay folder, both only when named on the command line); else the run stops before anything is written or run there, naming up to 10 items and their owners (a folder another account made before the first run could hold a planted python or git hook). Then the owner is set to administrators (the whole tree without the mark, the root with it), all before the enrolment. New spec step after the enrolment and before the ssh, account and permission steps: the router's thresholds saved in `specs.json`; the check run in the run's private folder, with `C:\Foundry`'s own python only after a complete run, else with a shallow clone of this release's tag in that folder; below a minimum a new slot stops naming the LOW lines and `-InstallAnyway` (new switch; the text says to run again with the same options plus `-Repair -InstallAnyway`, giving `-StudioUser` again); a check that cannot run stops a new slot too; a slot in service only warns. `C:\Foundry\bin\.release` holds the installer's release. The DRAFT note stays (lifted after the pilot).
+
+**Docs.** New docs/WINDOWS_SLOT_RUNBOOK.md: the owner's steps from a bare PC to a pilot gate (the three accounts, Remote Desktop with Network Level Authentication and never past the LAN, optional auto-logon and its risks, Rokit in the lanes account, Developer Mode off, Git 2.46 or newer, the execution policy, optional Defender exclusions for the lane store and game copies only, the download into a temp folder, the install command), the smoke checklist (status, doctor, spec-check, a lane, a Studio gate, an mcp_push gate, a reseed within one owner, the account check) and what to do after a Foundry release or on a red check. INSTALL_SLOTS.md links it and has the W4 bullets.
+
+Tests through the entry points: the module's thresholds, defaults, `--new`, exit 4 and atomic write on this PC; foundry-slot under Git bash with stand-ins (spec-check as the admin and refused as the lanes account, its PYTHONPATH choice, status and doctor lines, no version without a Studio account, a CR in a busy command line faking no line); `slot-proc version` for real against this test's own python (refused: not named as Studio; the owner, path and link rules by their text: no process named as Studio is started on this PC, where the live stack watches them); the upkeep tick with the commands captured (status once per round only for an idle remote Windows slot, the spec check and its fallback, behind and no-mark texts, stale status, first-line parsing, a slot id starting with "idle"); the heartbeat keys; the CLI refusal; the board; the router's Fleet route and warnings with an app client; the installer's and runbook's text and both PowerShell parsers.
+
+Owner steps (in the pilot): on the Windows slot, follow docs/WINDOWS_SLOT_RUNBOOK.md: run `install\slot.ps1 -StudioUser <Studio account> -LanesUser <lanes account>` again as its administrator (in Git Bash run as administrator afterwards: `C:/Foundry/bin/foundry-slot spec-check` and `status`); check that Fleet shows the slot's Studio version, its scripts and its spec check; run the smoke checklist; lift the installer's DRAFT note only after the pilot.
+
+Known: the installer still reads `C:\Foundry\slot.json` before the owner check (its router and lanes account are used only when the command line gives none). Entries other accounts set on items below the root are not removed by the early lock (step 5's grants and the owner check stand). A slot installed before v0.181.346 has no `bin/foundry-slot`: Fleet then shows only since when its status was not read. The upkeep could copy a newer release's scripts into `C:\Foundry\bin` itself for releases that change only the scripts (a follow-up; today the owner reruns the installer).
+
+Independent review (two passes, a code review, a check of the fixes and a security review). First pass, security and Windows permissions: the elevated admin reading the executable path of any process naming Studio (a share: the admin's NTLM hash), the installer's new stop leaving `C:\Foundry` writable before its lock and a later run running a python found there, a bare CR in a process's command line faking a status line; correctness and Lead coverage: the scripts flagged behind after every Foundry release, unknown or old scripts never flagged and a failing status read silent, no Fleet warning or board text for old scripts or a red spec check, a spec check that cannot run letting a new slot through, the checkout's older foundry_client hiding the venv's, the disk slack below its own example, the CLI board's mis-nested upkeep line, weak tests. Code review: a Windows slot without a host flagged as having no release mark. Check of the fixes: files planted before the first run still reused by the later steps (now the owner check), the suggested re-run dropping -StudioUser, an old test making real ssh calls, the hourly spec result only read (now run), installer changes never marking a slot behind (now hashed too), a slot id starting with "idle" parsed as nothing, the mark write able to fail a finished run, wordings. Security review: nothing at or above its threshold; its two notes applied (the root closed before the owner check, so nothing can be added between them, and the mark bound to the folder). All fixed. Gate: tests/ without coordinator 5789 passed, 1 skipped; tests/coordinator 1407 (half A, beside part 1) + 1697 (half B) passed (the security review's two notes were applied to install/slot.ps1 after part 1 and half A had started: the 22 test files that read slot.ps1, INSTALL_SLOTS.md or the scripts' hash were run again on the final tree, 337 passed, and half B ran on it; gate venv C:/t/gvenv, mcp 1.30.0). v0.181.349
+
+## v0.181.348 - Windows slot parity 6: the Studio account reset on a change of user (D49 W3, second half, part 2: D61; held until D62)
+
+Victor's decision D61: when a Windows slot moves to another user, the elevated reseed logs the Studio account off, gives it a new random password (its old Credential Manager entries, Roblox's sign-in among them, can no longer be read), removes Roblox's sign-in and AutoSave files from its profile and closes the lane store and the game copies to it; the password goes into the router's secret store and only the slot's new owner and admins see it. All of it is built and tested, and held: the review found that the lanes account's profile (where the old owner's gate tools ran) carries over to the new owner's gates, and Victor chose (2026-12-17, "A") to keep refusing a Windows slot's move to another user, naming that profile, until D62 is built (a fresh profile for both accounts on each change of user; Victor decided it on 2026-12-17, "Build D62 after W4": its own release after W4 and the two small fixes; recorded in the plan's 17.2). No Windows slot is enrolled on this router. A Linux slot's commands do not change, and neither do AU's settings; no new setting. Nothing here has run on a real Windows slot yet (the pilot, owner steps).
+
+**The hold** (foundry_router/slot_pool.py). `WINDOWS_USER_MOVES`, a code constant (not a setting), is off: Assign to refuses a Windows slot's move to another user first, naming its lanes account's profile and D62, and saying what to do instead (keep the slot with its user; or remove it, make its two accounts again by hand, run the installer and add it for the new owner). The tests turn it on to run the D61 flow below; a test checks it ships off.
+
+**The router** (foundry_router/slot_pool.py, secret_store.py, my_slots.py, machines.py, route_classes.py). With the hold off, Assign to may move a Windows slot to another user's project when the slot has a host, Studio gates (`studio_gate`) and a lanes account (`lanes_user`), no lanes and no lane keys (as a Linux slot: its lanes account runs the new owner's gates), and every coordinator of the new project online declares the new feature `studio_reset` (v0.181.348 or newer). Otherwise the refusal names what is missing (no host, "runs no Studio gate (its installer ran without -StudioUser)", "has no lanes account", "has lanes", or the older coordinators). A Linux slot's rules are unchanged (its refusal's wording names the Windows case). New table `studio_passwords` in the secret store: per machine a current and a pending password (encrypted as the secrets are, bound to machine, which, attempt and key; account, owner, sign-in id and time stored beside them). It is never in a pull (`bundle`), is re-encrypted with a new passphrase, counts among the values scrubbed from logs, and is dropped when the machine is removed (a failure is an event, `studio_password_kept`); one that cannot be opened is a typed error, not a 500, and is dropped by a passphrase change rather than stopping it. New route POST `/v1/foundry/control/studio-password`: only with an orchestration key the project allows that is not a user's (an owner that cannot be read counts as a user's), and only while a coordinator of the project that declares `studio_reset` is online; a slot key (secrets scope) or a lane key (inference, media) never reaches it. For a Windows slot of the project and its current sign-in with a Roblox owner: stage a password (pending, with an attempt id), or confirm one (the staged attempt and the account name: pending becomes current, event `studio_password_set` without the value; the same confirm again gets the same answer and no second event; confirmed on a sign-in that was confirmed before, the sign-in is pending again, so the owner is told on the Inbox, event `slot_signin_again`). Locked store: 503. Admins: GET `/admin/api/machines/{name}/studio-password` (its facts, never the value) and POST (the password, and a pending one, which a reset whose end the coordinator never heard may have set; each an event `studio_password_shown` naming who); the POST needs an admin's sign-in or an admin-scoped key whatever the router's admin protection, and the operator chat's admin calls are refused it. Both run off the event loop. Users: POST `/auth/me/slots/{name}/studio-password` (session and CSRF, at most 6 a minute): only the slot's new owner (its Roblox owner, the stored owner and the current sign-in all theirs), else 404; it answers the account, the password, when it was set and whether a newer one is pending (an event naming who, without the value). The Inbox's Sign-in item for a Windows slot (`windows`) says the account is being reset, then (its `rdp`, the slot's address) to connect with Remote Desktop as its Studio account and to take the password from My account → My slots → Studio password; it never holds the password.
+
+**The coordinator** (foundry_coordinator/slot_pool.py, slotkeep.py, control.py). It declares `studio_reset`. For a Windows slot with a host, Studio gates and a lanes account that changed users, the slot pool's reseed makes a new password (`new_studio_password`: five groups of four letters and digits, no 0/O/1/l/I, every kind present), stages it on the router, runs `foundry-slot reseed --signout` as the admin with the password on standard input only (`SK._run(stdin=)`; 25 minutes more than a reseed), and confirms it once the output says `studio password: set for <account>` (3 tries, waiting only between them). The password goes nowhere else (not the reseed record, an event, an argv). A confirm that never got through is kept as its attempt id and account only (`pw_unconfirmed`) and sent at the start of the next reseed of the slot, whatever it does; while it cannot be sent no new password is staged over it (409 stale forgets it). A reset done and confirmed counts as the sign-out even when a later step of that reseed fails (never reset twice). A locked store runs nothing ("unlock Access → Secrets"). A password the router did not confirm, or a reset that failed, does not count as a sign-out: the next try resets again with a new password. An older `foundry-slot` (its old refusal) is named: run the installer again. After the reset, Studio's relay not answering is the owner's Remote Desktop sign-in, not an error, until the owner is seen signed in (`signed_in`); then it is a host error again, as without a reset. Studio found signed in to another Roblox account (at a reseed or a later account check) resets the Studio account again, and only it (`--studio-only`: the owner's lanes account, lane stores and game copies stay); one that fails or is not confirmed is tried again first by the next reseed (`signout_mode`), and one done and confirmed counts even when a later step failed. A slot with no sign-in of the router's found on another account is told to sign Studio out by hand. The router client goes with every Windows slot's reseed that has a sign-in. A Windows slot without Studio gates or a lanes account that changed users waits in needs sign-in, naming `-StudioUser and -LanesUser` (or the steps by hand); a Linux text no longer names Windows. The Windows texts for an owner with no Roblox user id and for the hourly account check name Remote Desktop.
+
+**The slot** (contrib/studio-slot/windows/foundry-slot, new studio-reset.ps1). `reseed --signout [--studio-only]` reads the new password from the first line of standard input (16 to 64 letters, digits and -, within 30 s; else exit 2), needs `STUDIO_USER` and `LANES_USER` in `slot.env`, `C:/Foundry/bin/studio-reset.ps1`, the router's address and `slot-secrets` (all checked before anything changes), and runs the reset with Windows PowerShell by its full path, elevated, under the slot lock, only when idle and before anything else changes, passing the password on its standard input; it prints only the reset's own lines, never the password, and its failure names the accounts the reset disabled (or says an earlier reset still runs, or that nothing was changed). `studio-reset.ps1 -Account -LanesUser -Root` runs one at a time (a lock file in `C:\Foundry\.studio-reset`, a folder whose permissions it sets on every run so only administrators and SYSTEM may open anything in it; a later one waits up to 10 minutes for an earlier one whose ssh ended, so the password staged last is the one set last), refuses an administrator (Administrators read through ADSI when `Get-LocalGroupMember` fails), the lanes account as the Studio account and the account running it, then: disables the Studio account and the lanes account (each marked first in `HKLM\SOFTWARE\Foundry\StudioReset` when this reset disables it, so a retry enables it again), logs off their sessions (one whose desktop is another account's is left; their processes there end) and ends every process of theirs, failing if any remain; sets the Studio account's password (never expiring; the SecureString is built a character at a time, so no cmdlet parameter holds it for a module logging policy); removes `AppData\Local\Roblox\LocalStorage`, `AppData\Local\Roblox\RobloxStudio\AutoSaves` and `Documents\ROBLOX\AutoSaves` from its profile (`\\?\` paths; a link on the way stops it, a link inside or as the last part is removed as a link, never followed); removes the old owner's lane stores (`C:\Foundry\lanes\*`), game copies (`studio-slot\work\*`) and game mirrors (`*.git` but `foundry.git`; the reseed makes the new game's again), refusing a lanes or work folder that is itself a link; denies the Studio account read on `C:\Foundry\lanes` and `studio-slot\work` (`/L`) after a walk that refuses links; enables both accounts again (only one it disabled) and starts the task "Foundry lanes client". Read-only files and folders are removed (never through a link); one closed to administrators is taken back first (`icacls /setowner /L`, `/reset /L` so a deny entry goes, then a grant to administrators). `-StudioOnly` leaves the lanes account, the lane stores, the game copies and the mirrors alone (no removal, no walk, no new deny: theirs is there from the move's reset and the installer). A slot left half reset is given back by hand (INSTALL_SLOTS.md names the steps). Native tools' error text never stops it under Windows PowerShell 5.1. A failure after a disable leaves the accounts it disabled so and the reseed fails with the slot's project unchanged.
+
+**The installer** (install/slot.ps1). With `-StudioUser`: `STUDIO_USER` in `slot.env`, `studio-reset.ps1` in `C:\Foundry\bin`, the same deny (with `/L`) on the lane store, the game copies and the game mirrors at install time (after the link check), and a warning when the Studio account is not directly in Remote Desktop Users.
+
+**The pages.** Access → Machines: a Windows slot's Settings has **Show the Studio password** (admins; a POST; it leaves the page after two minutes). My account → My slots: **Studio password** on a Windows slot (the same two minutes; a note when a newer one is pending). Control center Inbox: the Remote Desktop notes for a Windows sign-in.
+
+Docs: INSTALL_SLOTS.md (the Assign bullet and "A Windows slot given to another user": the hold, the reset's steps, what is not reset, pilot checks), the plan's D61 row and D62 in 17.2 (decided, built after W4).
+
+Tests through the entry points: the router's assign (the hold as released, then the D61 rules with it off), stage, confirm, reveal and My account routes with an app client (keys of the project's coordinator, an admin's other orchestration key, a key limited to another project, a slot key, a lane key, a user's key, an unreadable owner, no studio_reset coordinator online), the store's passphrase change, idempotent confirm and refusals, the Inbox item and the re-reset's Inbox item; the coordinator's tick and reseed worker with the router client and ssh captured (the password only on stdin and in the stage call; a later tick's re-reset; a lost confirm sent first at the next try; a relay failure after the owner signed in counted as an error; a re-reset Studio only, retried when it failed, its lost confirm sent first; a reset confirmed before a later step failed counted); foundry-slot under Git bash with a stand-in PowerShell (stdin, failures before and after the disable, the checks before the reset, busy, refusals); the reset script itself with -File (no password, then the administrator or no-account refusal, the password never echoed), its removal functions on read-only files and folders and links, its take-back retry, and its step 4 on junctions and lane stores, with pwsh and Windows PowerShell 5.1 (its ACL helper replaced: no ACL or account changes here); the installer's and pages' text, with the reset's order of steps.
+
+Owner steps (in the pilot, after the W3 steps): run `install\slot.ps1 -StudioUser <Studio account> -LanesUser <lanes account>` again on the Windows slot; add the Studio account to Remote Desktop Users if the installer warns; check that no Group Policy execution policy would stop the reset (`Get-ExecutionPolicy -List` on the slot). The move to another user itself waits for D62's release; once it is allowed, the checks named in INSTALL_SLOTS.md ("A Windows slot given to another user") run in the pilot.
+
+Known: the reseed's new game mirror has no deny for the Studio account (it serves the slot's current owner). The move is held until D62 is built (the lanes account's profile, and the Studio account's registry, plugins, logs, Startup items, Run keys, scheduled tasks and Documents, are not reset). Rojo on 127.0.0.1 answers any account on the slot, and `studio-slot\state` stays readable by every account.
+
+Independent review (two passes, a code review, a security review and two checks of the fixes). First pass: the password reachable by keys other than the project's coordinator, the reset not idle-gated, Roblox's files removed through links, the confirm sent before the slot set the password, a lost confirm leaving the router without the account's password, tests that could not fail. Second pass: one account left enabled while the other was reset (both now disabled for the whole reset, marked in HKLM so a retry enables them), two resets at once, the old owner's lane stores left, the administrators check read through a name, the caller check (now any admin's orchestration key of the project while a studio_reset coordinator is online), a re-reset not making the sign-in pending again, the reveal open to a slot key on a router without users, the coordinator's signed_in and lost-confirm state not kept. Code review: the reset's time too short for a wait on an earlier one, the operator chat able to ask for the admin reveal, a passphrase change stopped by one unreadable row, the sign-in made pending at stage instead of at confirm, a duplicate Inbox event. Security review: nothing at or above its threshold; its note to name the Studio profile in the hold was applied. First check: a re-reset of the same owner wiping their lanes (now Studio only), a failed re-reset never retried and its lost confirm never sent, deny entries kept by the take-back, a squattable Global mutex, the failure message not naming the disabled accounts, a reset done and confirmed counted as failed after a later step failed, the page timer, wordings. Second check: the lock file readable (so holdable) by any account (now in a folder only administrators and SYSTEM may open), a Studio-only re-reset still walking and denying the owner's live lane stores, the doctor path's reset done twice after a later failure, a new password staged over one whose confirm was still lost, a slot without a router sign-in looping on a re-reset (now told to sign out by hand), an account named as disabled after it was enabled again. All fixed. Gate: tests/ without coordinator 5746 passed, 1 skipped, and test_bench_wait_v290::test_a_profile_stops_at_the_suite_that_gave_up (failed while coordinator half A ran beside it: the test waits for the default bench slot "" to stop running, but the resumed profile runs in the "strata" slot (bench.slot_of for its model), and "" already says done from the test's first phase, so the wait returns at once and only resume's 50 ms sleep let the thread finish before the assert; under load it was between beta and gamma. Reproduced on demand by holding the thread 0.2 s before gamma; two more tests of that file wait the same way. The bench code and this test did not change in this release; alone the file passed, 14. The fix at its root (the waits follow the slot the call returned) is queued with the relay pid race in the combined small-fixes release after W4); tests/coordinator 1386 + 1697 passed (half A beside part 1, then half B; gate venv C:/t/gvenv, mcp 1.30.0). v0.181.348
+
+## v0.181.347 - Windows slot parity 5: the lanes account (D49 W3, second half, part 1: D60)
+
+Victor's decision D60: a third, non-admin Windows "lanes" account runs the lanes, Rojo and the gate's checkout and pipeline (the game copy's own tools) on a Windows slot; the admin account the coordinator logs in to is for upkeep only. D61 (the reset on a change of user) follows in the next release. No Windows slot is enrolled on this router. A Linux slot's commands do not change, and neither do AU's settings. The new slot setting `lanes_user` ships empty; a Windows slot reached over ssh without one now gets no work at all. Nothing here has run on a real Windows slot yet (the pilot, owner steps).
+
+**The coordinator** (foundry_coordinator/slots.py, lane_fetch.py, lane_tunnel.py, slotfill.py, slot_pool.py, tracks/manager.py). A Windows slot's `lanes_user` (a local account name, checked) gives `lanes_host`, `<lanes_user>@<the slot's address>` (`SL.lanes_host`, `SL.lanes_slot`). What ran "in the slot" now runs over ssh as that account (`exec_argv`): the gate's `slot-checkout` and pipeline, stop-playtest, resync, the pipeline's stop and the reseed's checkout; so do the lane store's pushes and fetches (its hooks), the lane tunnel and the lanes' secrets. The admin account in `host` keeps the upkeep: `foundry-slot` (status, idle, reseed, doctor), the game mirror and Foundry pushes, the slot lock and the gate markers. `SL.lanes_refusal`: a Windows slot reached over ssh with no lanes account (or one that is no account name) takes no work, naming `-LanesUser`; `studio_refusal` returns it first, so `tracks create --slot`, `set-slot`, a lane, the gate and the resync refuse it, slot fill passes it over (also for a lane) and the slot pool leaves it "manual" ("... : nothing to reseed"; looked at again each tick: reseeded once its lanes account is reported, waiting while the Studio gate is on and it has none). The gate's own process (`slots run`, started by the gate's command line) gets the account as `--lanes-user` and refuses a remote Windows slot without one before anything runs (an older command line without it is refused there too; a `slots run` older than this release refuses `--lanes-user`, argparse exit 2, so the gate's command line and `slots run` must be of the same release). Nothing falls back to the admin: `SL.lanes_slot` raises `LanesRefused` (an OSError) for such a slot, the lane store's push and fetch refuse it, and the lane tunnel leaves it out. The admin account named as the lanes account counts as none. A Windows slot running Studio gates whose reseed is refused for want of a lanes account waits (not ready, tried again each tick) and is reseeded once the installer reports it. A Windows slot on this PC (no host) and a Linux slot are unchanged. The reseed's doctor runs as the admin account, without the push; for a game that pushes its scripts, `foundry-slot push-check` then runs the push as the lanes account (same time as before); an older `foundry-slot` without it (its answer "unknown option: push-check") fails the doctor ("has no push-check"), never pushing as the admin. A Studio MCP block for a bound track's Kilo reaches the slot as the lanes account too; for a slot with no lanes account the blocks are switched off (`enabled` false, `SL.REFUSED_MCP_COMMAND`), never the admin's. After a settings revision a live track bound to a Windows slot has its kilo.jsonc patched both ways (switched off while the slot has no lanes account, pointed at it again once it has) and its Kilo reloads before its next session (`tracks.repatch_slot_mcp`; a Linux slot's tracks are not touched). The lane tunnel starts again when `lanes_user` changes (the slot's settings differ), and two projects naming different lanes accounts for one slot conflict (`TUNNEL_KEYS`). A track kilo.jsonc that cannot be read is named in an event (`track_kilo_config_failed`) and the others are still patched; a remote lane's (on the slot) is never patched here. With `[studio] main_slot` naming a Windows slot with no lanes account, the main kilo.jsonc's Studio MCP servers are switched off (the log and reload request say so); a track made from it keeps them off, and one whose needs leave Studio out loses the mark, so they are never switched on for it.
+
+**foundry-slot and slot-checkout** (contrib/studio-slot/windows). `foundry-slot` reads `LANES_USER` from `slot.env` (a `LANES_USER` that is no account name stops it). Run as the admin, it never reads or writes the lanes account's files or runs its client: the reseed no longer sets Rojo's project or stops Rojo; the next checkout, run as the lanes account with the slot marked moved, points that account's Rojo at the new game's copy, restarts it and reopens Studio (as since v0.181.346). The reseed refuses a slot with no lanes account or no `state` folder before it changes anything; its `.reseeded` mark is now in `C:/Foundry/studio-slot/state`, made as a new file (whatever was at that name is removed first, never written through). The Windows `slot-secrets` sends the router's tag only after this account's own full pull for that project and slot (`~/.config/foundry-slot/.last-pull.json`): the accounts share `C:/Foundry/secrets` and its manifest, but each keeps its own settings file, so a shared "unchanged" answer would have left the second account without the project's settings (or with another project's). A pull is recorded only when it rewrote this account's settings file, and `slot-secrets --verify` passes only when this account's own last full pull was for the project (the admin's reseed pull no longer vouches for the lanes account's checkout). `slot-secrets.py`, which a Linux slot's image holds, is unchanged. New verb `push-check [--place-id] [--roblox-user] [--push]`: as the lanes account only (refused when `slot.env` names none), the relay, the probe, Rojo stopped and the push (real or dry run, gated as before); it leaves Studio's process, the project, mirror, place, HTTP and account to the admin's doctor (a standard account cannot read another account's processes). The admin's doctor with `--sync mcp_push` on a slot with a lanes account fails its push line, naming `push-check`. The push's log is in `state/` when it exists. `slot-checkout` keeps `.foundry-sync` and `.reseeded` in `state/` when it exists (else in the slot root, as before).
+
+**The installer** (install/slot.ps1, install/slot-keys-win.py, foundry_client/workstation.py). `-LanesUser <account>` is required (a later run takes the one in `slot.json`); it is checked before anything changes, as `-StudioUser` is (exists, standard, not the admin, not the Studio account, signed in once), and Git 2.46 or newer is needed (`safe.directory = C:/Foundry/*`, written by that account itself in a one-shot task, one line however often it runs; a broken `.gitconfig` is a warning). The workstation keys for that account go in `C:\ProgramData\ssh\foundry_lanes_keys` (administrators and SYSTEM only), which a managed `Match User` block in `sshd_config` names for that account alone (checked with `sshd -t`, put back on a refusal); its own `~\.ssh` is never read, so a lane's agent adds no key. The task "Foundry slot keys" keeps that file in step (`slot.json`'s `lanes_keys`; only an existing file is rewritten). That account may change `C:\Foundry\lanes`, `studio-slot\work` and the new `studio-slot\state` (an earlier release's marks are moved there; the admin's old explicit grant on them is removed); in `C:\Foundry\secrets` (owned by administrators, nothing inherited; what was in it follows) it reads, adds, replaces and removes files (a replace needs that) but makes no folder; it reads the slot key. It also holds the relay file's token: the Studio MCP servers in the Studio account's session, signed in to the owner's Roblox account (by design: the gate and the lanes need them). The installer refuses a link (junction or symbolic link) under any folder that account writes, before its recursive `icacls` calls, which pass `/L`, and before writing a secrets file; a folder there that shuts administrators out is taken back first (`/setowner /L`), else the run stops naming the command to run; the walk uses `\\?\` paths, so a deep wally `Packages` tree is read too. A one-shot task's result is read once it is final (never the "running" code), and one Task Scheduler could not start is named as such (the batch right). Kilo and OpenCode go in `C:\Foundry\npm` and that account's client points at them. Its client settings are written by that account itself, in a one-shot task run as it (S4U, not elevated; `foundry-client workstation settings --report-change`, new, exits 10 when `client.toml` changed), and so are the Studio account's: this elevated installer never reads or writes either profile. "Foundry lanes client" runs as that account (S4U, not elevated) whatever `-StudioUser` says. The admin account runs no Foundry Client: its sign-in entry is removed and a client it runs is stopped. The lanes account's client is started, or restarted (its tree first, then its task) when it ran and its settings or the slot key changed, or when the admin's own client had to be stopped. A lanes account changed since the last run loses what that run gave it, below each folder too (`icacls /remove:g /T /L`; `slot.json` keeps its name as `lanes_user_prev` until that is done, so a run stopped on the way finishes it later), its client is stopped, and the run warns that it may still log in with keys in its own `~\.ssh` (disable it). A restart for changed settings or a new key waits for an idle slot (`foundry-slot idle`): busy, the client keeps them until its next start and the run says so; the same for the Studio account's client. A run that moves Foundry stops the Studio account's client too (same venv and app) and starts it again. A run that moves Foundry to a new release while a client runs stops that client when the slot is idle (`foundry-slot idle`; busy: the run stops there, Foundry and the client untouched; run it again when idle; a slot installed before v0.181.346 has no `foundry-slot`: the run stops, asking for the client to be stopped by hand when idle), moves Foundry itself (the client cannot write `C:\Foundry\app`, since v0.181.345) and starts it again. `slot.env` gets `LANES_USER`; the relay folder and `studio.mcp_relay_reader` name the lanes account in place of the admin, also on a slot set up before (`foundry-client workstation settings --force KEY`, new: the installer's value wins for the keys named); the Studio account's client starts again when its settings changed and it is signed in (the run waits up to 30 s for its new relay file), and Studio gates are reported only once the relay file lets the lanes account read it. The ready call sends `lanes_user`. A run without `-StudioUser` after one with it removes only the task "Foundry Studio client".
+
+**The router** (foundry_router/machines.py, foundry_automation/schema.py, the Machines page). New slot setting `lanes_user` (schema: a local account name, at most 20 characters; `SL.DEFAULTS` agrees). The installer's ready call stores it for a Windows slot while set and only for coordinators of this release or newer (else it is left out and the answer's note says why); absent (an older installer) leaves it as it is; empty removes it; not an account name is refused. The slot's Settings dialog on Access → Machines has a **Lanes account** field for a Windows slot (POST `/host`, its allow-list `HOST_KEYS`; 409 for an older coordinator; a Linux slot is refused; the add routes never take it), and the machine list's API (`vnc.lanes_user`) and that dialog show it. A slot moved (Assign to) to a project whose running coordinators are older than this release arrives without it (foundry_router/slot_pool.py `settings_for`). The admin account the coordinator logs in as is refused as the lanes account (ready and `/host`). The ready event names the stored state and the note together.
+
+Docs: INSTALL_SLOTS.md (the lanes account section; the W2 bullets, the C:\Foundry paragraph and the known-risk paragraph updated), CLIENT_MANAGER.md (the relay's reader and set-rojo-project). Tests through the entry points: the router's ready and `/host` routes with an app client, the Git bash scripts with stand-ins (push-check as and not as the lanes account, the reseed's refusals and that it never runs the lanes account's client, two accounts' settings pulls through the Windows `slot-secrets` with a stand-in router, the checkout's marks in `state/`), the coordinator's slot fill, tracks, lanes, resync, stop and slot pool with the commands they run captured, and the installer's text.
+
+Owner steps (in the pilot, after the Linux pilot): on the Windows slot make a third local account, standard (not an administrator, not the Studio account), sign in to it once and install Rokit there; check Git is 2.46 or newer; run `install\slot.ps1 -LanesUser <it>` (with `-StudioUser <the Studio account>` for Studio gates) as the admin account; check on Access → Machines that the slot's Settings show the lanes account; check once by hand that the coordinator logs in as that account (`ssh <account>@<slot>` from the workstation with Foundry's key), that the lanes client started by the boot task runs Kilo and OpenCode from `C:\Foundry\npm`, and that a gate's checkout runs `rokit install` and `wally install` as that account; on a slot set up before with `-StudioUser`, sign the Studio account out and in once if the installer says the relay file does not let the lanes account read it yet; if the boot task does not start, or the installer says writing an account's client settings did not run, give that account "Log on as a batch job" (Local Security Policy); check that the lanes account cannot make a hard link in `C:\Foundry\secrets` to a file it cannot write (current Windows refuses one; the installer does not check it), and that Developer Mode is off there (with it, a standard account may make file symbolic links: the admin's reseed writes into that folder through `slot-secrets.py`'s temporary file names); after changing the lanes account, disable the old one (`net user <old> /active:no`).
+
+Independent review (two passes and a check of the fixes). First pass: the gate's own `slots run` process never got the lanes account (its checkout and pipeline ran as the admin), what ran in the slot fell back to the admin for a slot with no lanes account and the lane tunnel kept such a slot, the admin account accepted as the lanes account, a slot refused for want of one left manual for good, a stored lanes_host trusted, the ready event dropping the state when a note was set, an upgraded slot's relay reader left on the admin, links the lanes account could plant (its own ~\.ssh, the secrets folder) followed by the elevated icacls and writes and by SYSTEM's key task, keys the lanes account could add for itself, the lanes client unable to replace its secrets file, a release move handed to a client that cannot write C:\Foundry\app, the restart order, Git older than 2.46, push-check run with no lanes account named, tests that could not fail. Second pass: a track's existing kilo.jsonc kept the admin's Studio MCP command (and set-needs raised) for a slot with no lanes account, the tunnel conflict check not knowing lanes_user, a manual slot never looked at again, the older-script check too loose, a slot move carrying lanes_user to older coordinators, the elevated installer and reseed working inside the lanes account's profile (its client.toml, its client with its APPDATA), the settings pull's shared tag leaving the second account without the project's settings, the secrets folder's two grants in one icacls call (the second replaced the first), a folder shutting administrators out stopping the run, a slot without foundry-slot moved under a running client, restarts that skipped the lanes client, no wait for the new relay file, a changed lanes account keeping its grants, sshd -t wording, the moved mark written through, notes that overclaimed. The check: one unreadable track kilo.jsonc stopping the re-patch silently, a remote lane's kilo.jsonc not left out, refused blocks copied from the main kilo.jsonc switched on for a track whose needs leave Studio out, a one-shot task's result read while it still ran and a launch failure not named, --verify trusting another account's pull, the old lanes account's grants lost when a run stopped before the cleanup, its grants left below the folders and its client left running, the lanes account's ~\.gitconfig still written by the installer, long paths stopping the link walk, the Studio client left running under a release move, restarts with no idle check, a race between two accounts' pulls, a stale docs bullet, notes wording. All fixed, except: an account's settings write that fails shows only its exit code (run it as that account to see why); the admin's reseed still writes into C:\Foundry\secrets through slot-secrets.py's temporary names (in the Linux slot image, unchanged here: a hard link or, with Developer Mode, a file symbolic link planted by the lanes account is a pilot check); the old lanes account may still log in with keys in its own ~\.ssh until it is disabled (the run warns). Gate: tests/ without coordinator 5714 passed, 1 skipped, and test_mcp_relay_v344::test_stop_ends_sessions_and_removes_only_its_own_file (failed: its stand-in MCP server writes its pid with open(path, "w").write(...), which makes the file empty first and fills it only when the write is flushed at close; the test waits only until the file exists, then calls the relay's stop(), which ends every session's server at once; under the gate's load the freshly started stand-in was descheduled between making the file and the flush, stop() ended it there, the file stayed empty and int('') raised. The relay and this test did not change in this release; on the same tree it passed alone, 1, and its file passed, 23. The fix at its root (the stand-ins write the pid to a temporary file and rename it; the test waits for a pid; no timeout change) is queued as its own release after W4); tests/coordinator 1365 + 1697 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.346 - Windows slot parity 4: reseed and account checks on a Windows slot (D49 W3, first half)
+
+The first half of W3: a Windows slot that runs Studio gates is reseeded and its owner's Roblox account is checked, as a Linux slot host is. No Windows slot is enrolled on this router. A Linux slot's commands do not change, and neither do AU's settings; no new setting. Nothing here has run on a real Windows slot yet (the pilot, owner steps). Victor's decisions D60 (a third, non-admin lanes account runs the lanes client and the gate's pipeline) and D61 (on a change of user, the Studio account is logged off, its password reset into the router's secret store, its Roblox files removed and the other games' files locked against it) are recorded in plan 17.1; both are built in W3's second half. Until then a Windows slot is not signed out for another user, and the two known risks named in v0.181.345 stand.
+
+**foundry-slot on a Windows slot** (contrib/studio-slot/windows/foundry-slot, new; the installer puts it in `C:/Foundry/bin`). The Git bash twin of the Linux host's `foundry-slot`, with its line format and exit codes:
+- `status`: the slot's Foundry, the project and game it serves, `caps: account push`, when Studio started, busy or idle.
+- `idle`: busy while a gate marker or coordinator lease is live (the coordinator's lease is now read on a Windows slot), or a gate, `slot-checkout`, Blender or Studio MCP process runs on the machine, or the process list cannot be read (fail safe). A lane's relay connector counts as a Studio MCP process here and in the coordinator's own busy check (`slots.WINDOWS_BUSY_PATTERN`; on a Windows slot it has no wrapper in its command line).
+- `reseed --project <id> [--game <Name>]`: under the slot lock (the gate's `.slot.lock.d`, a lock left for 15 minutes is taken over as the gate does) and only when idle (else exit 3, nothing changed): the game mirror, a `.reseeded` mark (on every run, a retry too), `FOUNDRY_PROJECT`, `SLOT_PROJECT` and `SLOT_GAME` in `slot.env` (one write; a read error never empties it), the admin account's Rojo pointed at `work/<Name>` and stopped (a settings save starts every enabled component), then `slot-secrets` for the new project's place and `slot-secrets --verify` (new): the last pull must be a full answer for the new project (slot-secrets itself exits 0 when the router does not answer or its secret store is locked, keeping the old project's files) and its settings must name a TEST place (else the Studio account's client would open the place it was installed with). Either failing fails the reseed; a retry does it all again. The next `slot-checkout` sees the mark, checks the same, points Rojo at the game's copy, restarts it (a failed restart fails the checkout) and reopens Studio whatever the move changes (a game the slot served before has its copy already); the mark goes only after that, so a failure anywhere keeps it. `--signout` is refused, naming why.
+- `doctor [--project] [--place-id] [--roblox-user [--account-only]] [--sync mcp_push [--push]]`: one ok/FAIL line per check. First the relay to the Studio account's client (`relay:`, which the coordinator reads as a slot problem, never a sign-in), then the project and mirror, Studio running (slot-proc), and the place, HTTP and Roblox account read through the relay with a per-run nonce. A lasting `relay:` failure counts in the upkeep as Studio not answering (after half an hour the slot needs a sign-in on its desktop: the Studio account's). For a pushing game: Rojo stopped, then the push from the slot's checkout (the real one only when every check passed, the open place is the TEST place and Studio is signed in as the owner; a failed real push is followed by the dry run), with the gate's relay connectors.
+- `update`, `switch-if-idle` and `spec-check` are refused: a Windows slot has no image (the installer updates it; specs come with W4).
+
+**The relay's ping and Luau probe** (foundry_client/mcp_relay.py). `python -m foundry_client.mcp_relay ping`: the client answers with its release; an older client's refusal of the request ("unknown request", or v0.181.344's "unknown server") still shows the relay runs. A ping is never refused for running reopens and takes none of their 2 places. `python -m foundry_client.mcp_relay luau --code C`: one session to a Studio MCP server through the relay (initialize, a wait for Studio's plugin, `execute_luau`), printing the answer's text; exit 1 on no answer, a JSON-RPC error or a tool error.
+
+**`foundry-client set-rojo-project <path>`** (new): `components.rojo.project`, through the running client (its settings follow at once) or, only when nothing listens on the client's port, in the settings file (only that key; its other settings are left alone and not filled with defaults). A client that is slow or refuses the caller is an error, never a file write under it.
+
+**slot-secrets before each gate on a Windows slot.** `contrib/studio-slot/windows/slot-secrets` (new, in `C:/Foundry/bin`) runs the slot's `slot-secrets.py` with the router's address, its pinned fingerprint, the project and slot from `slot.env` (the installer now writes the first two there; neither is a secret), the slot's key file and `C:/Foundry/secrets`. `slot-checkout` runs it before each move, as a Linux slot does, and never fails an ordinary move on it (a moved slot's checkout needs its `--verify`). A changed place reaches the slot this way; the lanes' keys are still copied by the installer only. A slot installed before this release has no router address in `slot.env`: it skips the pull, and its reseed fails, until the installer runs again.
+
+**The coordinator.**
+- The slot pool reseeds a remote Windows slot with `studio_gate` on: its own `foundry-slot` (`C:/Foundry/bin`, else the copy in the slot's Foundry checkout for a slot installed earlier: status, the busy check and the doctor work; its reseed fails until the installer runs again), the push, its own `slot-checkout` (with the slot's checkout time plus 5 minutes, 40 in all by default; a Linux slot keeps 25 whatever its `checkout_timeout_s`), and the doctor (5 more minutes for a pushing game's). The checkout's copy of `foundry-slot` is run only when bash says the installed one is missing (exit 127 naming it), never a second time for an answer that names a missing file. A Windows slot without `studio_gate` stays "manual" ("runs no Studio gate"). One that changed users still needs the sign-in by hand, as before. Errors name `install\slot.ps1` for a Windows slot.
+- The upkeep's account check (hourly, and after every Studio start) runs on a Windows slot with `studio_gate`; the Studio start time comes from `slot-proc started` (new verb: the newest matching process's start, UTC, whatever the machine's culture).
+
+Docs: INSTALL_SLOTS.md (reseed and account checks on a Windows slot), CLIENT_MANAGER.md (ping, Luau probe, set-rojo-project).
+
+Owner steps: none new before the pilot. In the pilot, run `install\slot.ps1` again on the Windows slot so it gets `foundry-slot`, `slot-secrets` and the router address in `slot.env`; check `foundry-slot doctor` there by hand once.
+
+Independent review (two passes and a check of the fixes). First pass: a reseed back to a game the slot had served before never reopened Studio or restarted Rojo (its copy was there, so the checkout found nothing to do), a failed settings pull still reported ok, the checkout's copy of foundry-slot run again (a second real push) on any answer naming a missing file, set-rojo-project writing the settings file under a client that was slow or refused the token, a read error able to empty slot.env and three separate writes, a Linux slot's reseed checkout time following its gate setting, slot-proc started taking the oldest Studio and the machine's culture, a ping refused while 2 reopens ran and v0.181.344's answer not counted, the push check's connector JSON built with printf, the studio id unfiltered, a lasting relay failure never reaching the owner, the probe's buffer unbounded, a host-less Windows slot's wording, a pushing Windows slot's doctor time, a test comment and an untested ping registration. Second pass: slot-secrets exiting 0 when the router does not answer or its store is locked (the reseed went on with the old project's place), a project with no place for the slot reopening Studio on the place it was installed with, a retried reseed writing no mark, a failed Rojo restart clearing the mark, the reseed's settings save starting a stopped Rojo before slot.env changed, docs claiming a rotated lane key and an older slot's reseed worked without the installer, envset's write errors silent, the mark removed by a checkout that had not seen it, the Linux manual text changed. The check: the verify reading the settings file under bash's HOME instead of python's, an older slot's reseed changing the slot before it failed, foundry-slot's --root not passed to slot-secrets, wordings and the usage lines. All fixed, except: a settings save through the running client still starts every stopped enabled component (the reseed and the moved checkout stop Rojo again a moment later; Kilo or OpenCode stopped by hand on the slot's admin client start again; named in CLIENT_MANAGER.md), and a router answering "unchanged" for a project whose secrets and slot settings equal the old one's fails the verify with a vague reason (it fails, as it should). Gate: tests/ without coordinator 5692 passed, 1 skipped; tests/coordinator 1345 + 1697 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.345 - Windows slot parity 3: the Studio gate on a Windows slot (D49 W2, second half)
+
+The second half of W2: a Windows slot runs Studio gates. No Windows slot is enrolled on this router. A Linux slot's commands do not change, and neither do AU's settings. The new client setting `studio.mcp_relay_reader` ships empty, and the new slot setting `studio_gate` ships off. Nothing here has run on a real Windows slot yet; that is the pilot (owner steps).
+
+**W1's refusals are lifted, for a slot with its Studio account.** A Windows slot runs Studio gates once its installer ran with `-StudioUser`: the installer reports it when it tells the router the slot is ready (the new slot setting `studio_gate`, off by default; a Linux slot ignores it). The owner sees and can change it in the slot's Settings on Access → Machines ("Studio gates run here"). The router keeps it only while on, and only while the game's coordinators are this release or newer (an older one refuses a slot with a key it does not know: 409 on the Settings dialog, and "left off" with the reason at ready). With it:
+- a track may be bound to the Windows slot (`tracks create --slot`, `set-slot`), and its gate takes its lock as any slot's;
+- slot fill offers it any sprint except one that needs Blender or whose needs are unknown. Blender stays on Linux slots (outside D49): `tracks create --slot` and `set-slot` refuse it, and the board says "needs Blender; only Windows slots are free";
+- a lane on it may need Studio (Blender on a lane stays refused on both OSes).
+
+Without it the slot gets only work that needs neither Studio nor Blender, as in W1, and the refusal names `-StudioUser`. `slots.blender_refusal` is new.
+
+**The gate on a Windows slot.** It runs `C:/Foundry/bin/slot-checkout` (contrib/studio-slot/windows/slot-checkout, the Git bash twin of the Linux script) with the task named for the Studio client's log. The script:
+- moves the game copy (`C:/Foundry/studio-slot/work/<game>`, from the slot's bare mirror) with `core.autocrlf` off, `core.eol` lf (also for files `.gitattributes` marks as text) and `core.longpaths` on, as committed;
+- installs rokit and wally on the first checkout;
+- restarts Rojo, served by the admin account's Foundry Client (`foundry-client restart rojo`), and reopens Studio when files are added or the project file changes;
+- for a game that pushes its scripts (`studio_sync = "mcp_push"`), stops Rojo (`foundry-client stop rojo`, new) and answers "(sync mcp_push)", so the gate pushes (`push_capable` is now true for a Windows slot; the hand-edit record goes there as on a Linux slot);
+- goes back to Rojo when the project does;
+- fails at once, naming it, when the Studio account's relay file is missing.
+
+The slot's Foundry python never imports from the game copy, which agents' commits fill: the scripts set PYTHONSAFEPATH and run it from the slot's folder, and the gate's `studio_calls`, its stop-playtest and the Studio MCP connector (the gate's and the lanes') run with `-P` on a Windows slot (a Linux slot's commands are unchanged). Rojo's restart is cut off after 5 minutes. A Windows slot's checkout may take 35 minutes unless its settings say otherwise (`checkout_timeout_s` 2100: the reopen may wait out a Studio update), and the gate's overall limit counts a slot's checkout past 10 minutes. A resync (auto-heal) there runs `studio-reopen --wait --rojo` under the project guard, cut off after 7 minutes as on a Linux slot (a reopen still waiting out a Studio update goes on in the client). Blender routing (`blender.slot`, `blender.pool`, a track's own slot) never picks a Windows slot.
+
+**Known, not fixed here (for W3).** On a Windows slot the gate's pipeline runs as the admin account over ssh, which Windows makes elevated: the game copy's own gate tools (`tools/gate.ps1`, rokit, wally, Lune), which agents' commits change, run with administrator rights. On a Linux slot they run in the container as the studio user. The first checkout's `rokit install` likewise runs the tools the game's `rokit.toml` names. And a lane's agent runs as that same admin account (not elevated, as since W1): it shares the account's profile (`~/.rokit/bin`, first on the gate's PATH; `~/.gitconfig`) and the lane store the coordinator pushes to as the elevated admin (its hooks), so it can reach administrator rights on the slot without any commit. Until W3 separates them, run lanes on a Windows slot only with agents you would trust with that machine; the docs say so.
+
+**Studio's reopen through the relay.** `contrib/studio-slot/windows/studio-reopen` asks the Studio account's client through its relay (`python -m foundry_client.mcp_relay reopen`). It sends the place from the slot's router settings (slot.env's STUDIO_OPEN and ROJO_NEVER_PLACE_IDS; only place ids are taken). The client runs its own Studio reopen, forced:
+- when Studio asks to save, it is ended, because a slot's place comes from the game's commit, as the Linux slot's studio-reopen kills it;
+- its auto-recovery copies are removed;
+- a reopen already done never answers a forced one, and a forced one joins only a forced reopen for the same place (while another runs, it is refused, saying which);
+- the request's never-open places add to the client's own `never_place_ids` (LIVE), never replace them.
+
+It answers one line when the job has ended (at most 25 minutes). At most 2 requests run at once; one whose caller has gone stops waiting, and the reopen goes on. A workstation's reopen is unchanged: it still cancels the save question.
+
+**A lane's Kilo on a Windows slot** starts the relay connector itself: the slot's python with its Foundry checkout on PYTHONPATH, keeping the block's own environment. That Kilo starts commands with no shell, so it cannot run the bash wrappers. The relay file may be read by one more account (`studio.mcp_relay_reader`, an account SID; a new control on the client's settings page), so that Kilo runs without administrator rights. A change of reader restarts the relay.
+
+**The installer: `install/slot.ps1 -StudioUser <account>` (D59).** The account must already exist, be a standard (not administrator) account, not be the admin account and have signed in once; it is checked before anything changes. The installer then:
+- makes the relay folder (the Studio account may write, the admin account read, administrators and SYSTEM full, nothing inherited);
+- writes the Studio account's client settings in its profile: no lanes and no servers, page port 47812, the relay on with the admin account as reader, and the reopen with the place from the router settings, no idle wait, 20 an hour, title starting "[SLOT-". With no place set yet, the reopen stays off, with a warning;
+- registers the tasks "Foundry Studio client" (at that account's sign-in) and "Foundry lanes client" (the admin account's client at boot, no sign-in, not elevated, in place of its sign-in entry, with Rojo serving the game copy);
+- copies slot-checkout and studio-reopen to `C:/Foundry/bin`;
+- stops a client running from the admin account's sign-in entry, with its servers, and starts it from the boot task (so Rojo's new settings are read);
+- tells the router `studio_gate` at ready: on only with the Studio account set up, the place named and that account's client's relay file written (sign in to it, then run the installer again; it says so).
+
+The administrators check reads the group by SID and refuses when it cannot be read. Every run also makes `C:/Foundry`, before any client starts, owned by administrators and writable only by administrators (elevated: the coordinator's ssh commands, the installer) and SYSTEM, readable by other accounts; the admin account's own client, which runs without administrator rights, and its lanes' agents write only `C:/Foundry/lanes` and its secrets. It inherited Modify for every signed-in account from `C:/`, so the Studio account could have changed what SYSTEM and the elevated admin run (the key task's script, the venv, `C:/Foundry/bin`). Without `-StudioUser` the slot holds lanes but runs no Studio gate (said at the end), and a run before with it is undone: its two tasks go, and the admin account's client stops and runs from its sign-in entry again (its Rojo stays set up).
+
+Not yet (W3): foundry-slot's Windows twin (status, idle, reseed, sign-out, account checks), slot-secrets at each gate, and Studio's ExternalMCP setting. Docs: INSTALL_SLOTS.md, CLIENT_MANAGER.md.
+
+Independent review (two passes and a check of the fixes). First pass: C:/Foundry writable by every signed-in account (the Studio account could change what SYSTEM and the elevated admin run), a reopen request able to replace the client's never-open (LIVE) places, the slot's python importing from the game copy as the admin, CRLF checkouts for files .gitattributes marks as text, a Windows slot installed without -StudioUser given Studio work, coordinator waits shorter than the relay's, a re-run leaving the running client on its old settings, the administrators check passing when the group could not be read, a forced reopen joining an ordinary one, an error answered as a refusal, tests that could not fail and docs that overclaimed. Second pass: the admin account still able to write all of C:/Foundry (its lanes' agents could change what SYSTEM runs), auto-heal held up to 35 minutes by a resync, the gate's overall limit not counting the longer checkout, Blender routing picking a Windows slot, the add routes taking studio_gate, studio_gate reported before the Studio client ran, a re-run without -StudioUser leaving the Studio setup, the lanes' connector without -P, a departed caller not seen when it sent more bytes, a malformed never list no longer failing closed, a test that could not fail. The check: a re-run without -StudioUser not stopping the boot task's client, the C:/Foundry lock coming after a client's first start (its owner not reset), docs saying lane agents could not reach administrator rights. All fixed, except the two known risks named above for W3 (the gate's pipeline and a lane's agent on a Windows slot).
+
+Gate: tests/ without coordinator first run 5671 passed, 1 skipped, and test_windows_slots_w1_v343::test_the_settings_modal_has_no_vnc_rows_for_a_windows_slot (failed: a source text check looked for the Settings dialog's save line, which this release extends with the Windows slot's studio_gate switch; the check now looks for the new line; only the test changed; on the fixed tree that file passed, 4); tests/coordinator 1331 + 1697 passed on the fixed tree (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.344 - Windows slot parity 2: the Studio MCP relay (D49 W2, first half; D57-D59)
+
+Windows slot parity, part 2 (W2, the Studio gate, is split in two: this release is the MCP relay; the Windows slot checkout, Studio reopen, the installer's Studio account and the gate itself come next). No Windows slot is enrolled on this router. A Linux slot's gate command line and AU's settings do not change, and the new client switch ships off.
+
+**Victor's decisions (2026-12-16), recorded as D57-D59 in the plan.** D57: a generic session id resumed after a gap stays left out of training exports (no 24 h cut; gap audit item 37 is closed as built). D58: no probe on a spare Windows VM; a Windows slot's Studio MCP runs through a relay in the Foundry Client. D59: a second, non-admin Windows account runs Studio and holds the owner's Roblox sign-in; the admin account ssh logs in to is for upkeep only.
+
+**The Studio MCP relay (foundry_client/mcp_relay.py).** On a Windows slot the coordinator's commands arrive over ssh with no desktop, and Studio runs in the Studio account's session. The Foundry Client, running in that session, now starts Studio's MCP servers there and passes their input and output through a socket on 127.0.0.1. Client settings, in a new "Studio MCP relay (a Windows slot)" section of the settings page: `studio.mcp_relay` (off by default), `studio.mcp_relay_port` (0 = a free port) and `studio.mcp_relay_file` (empty = C:/Foundry/studio-slot/relay/mcp-relay.json on Windows, the slot's file, where the gate looks; ~/.config/foundry-client/mcp-relay.json elsewhere). Saving switches it on, off or to a new port or file at once. A relay that cannot start (a port in use, a file that cannot be written) is named in the save's answer and in GET /api/status, and is tried again every 30 s while the setting is on. At each start the client writes the port and a fresh token to the relay file, and removes it on a clean stop (only while the file is still its own). The file is made in a folder of the client's own that is made private before the file exists (on Windows only the client's account, administrators and SYSTEM, with no inherited permissions; on Linux mode 700), gets the same permissions itself, then replaces the relay file; a file that cannot be made private is not written and the relay does not start, and a failure is said once, not at every retry. A caller sends one line with the token and which server, `official` (Studio's own mcp.bat of the account running the client) or `community` (the pinned robloxstudio-mcp); the commands are fixed in the client and never taken from the caller. A wrong token, an unknown server, another protocol version, a first line over 4 KB or not sent within 10 seconds in all, more than 16 connections still sending their first line, or more than 8 open sessions is refused and nothing is started. When the caller's side closes, the server gets end of input and 5 seconds to exit, then its whole process tree is ended, also a child that outlived it; on Windows a job object holds the tree, so it also ends when the client exits or is killed. A server that exits closes the socket. A server that starts while the client stops is ended and its caller refused. The connector, `python -m foundry_client.mcp_relay connect official|community`, needs only the standard library and foundry_platform (both in the slot's Foundry checkout) and exits 2 when there is no relay, it does not answer, or it refuses.
+
+**The coordinator side.** A gate on a Windows slot, and its stop-playtest, set FOUNDRY_MCP_OFFICIAL and FOUNDRY_MCP_COMMUNITY to the relay connector run by the slot's Python from the slot's Foundry checkout, so the gate's own MCP client goes through the relay. The new wrappers contrib/studio-slot/windows/studio-mcp-official and robloxstudio-mcp run the same connector for the sessions' Kilo, which starts them over ssh; install/slot.ps1 puts them in C:/Foundry/bin beside slot-proc. A Windows slot still runs no gate (W1's refusals stand) until the next release adds its checkout and Studio reopen.
+
+Docs: CLIENT_MANAGER.md (Studio MCP relay), INSTALL_SLOTS.md, plan section 17.1.
+
+Independent review (two passes and a check of the fixes): first pass: a closed socket not ending a server that ignores end of input (sessions used up after 8 runs), the relay file's permissions doing nothing on Windows (any local account could read the token) and a predictable temp name, the client and the connector looking for different files by default, a failed start saved as done with no retry, no whole-line deadline or cap on connections still sending their first line, a listener left open when the file write failed, a save blocked while sessions were ended, server children orphaned (no job object), bytes sent with the first line dropped, counters without the lock, an empty LOCALAPPDATA, cmd.exe searched for, tests that could not catch these, notes that overclaimed; second pass: the token still readable through a handle opened before the lock (now a private folder made first), a child that outlived its server holding the session, a lasting failure noted every 30 s, a retry starting the relay with settings read before a save turned it off and after the client's exit, whoami output decoded with the locale code page, WSL's bash in the coordinator test, v=true passing the protocol check, a caller told ok while the client stopped, the start running under the settings lock; the check: a failure still noted at each retry when its text named the new private folder, two saves at once able to leave the relay running with the setting off, a refused session counted as served, a second kill able to reach a process group whose id was given out again, a relay-ended server logged as a failure, a stale docstring and test glob; all fixed.
+
+Gate: tests/ without coordinator first run 5645 passed, 1 skipped, and test_foundry_platform::test_no_os_checks_outside_the_platform_layer (failed: the new foundry_client/mcp_relay.py asked os.name; it now asks foundry_platform, and the connector's docs say it needs the standard library and foundry_platform; only mcp_relay.py, its docs and the notes changed); on the fixed tree tests/ without coordinator 5646 passed, 1 skipped; tests/coordinator 1319 + 1697 passed on the fixed tree (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.343 - Windows slot parity 1: the plumbing (D49 W1)
+
+Windows slot parity, part 1 of 4 (Victor's decision D49: Windows slots are brought to parity with Linux slots, after the gap fixes, in their own releases). No Windows slot is enrolled on this router, and nothing here changes what a Linux slot or AU does: a Linux slot's commands, gate command line, lock and guard text are as they were.
+
+**How a Windows slot runs commands.** The coordinator's commands run in Git bash on the machine itself (no container). Its settings, where they name none, now point at a Windows slot's own layout: Foundry in C:/Foundry/studio-slot/foundry and the Python in C:/Foundry/venv (both made by install/slot.ps1), the game copy in C:/Foundry/studio-slot/work/<game> and the Studio MCP wrappers in C:/Foundry/bin (neither installed yet: they come with the Studio gate, W2). The interpreter the gate runs is derived (python3 on Linux, the venv's on Windows), not a [slots] setting. The gate's command line carries `--os windows --python <path>` only for a Windows slot. install/slot.ps1 refuses a -Root other than C:\Foundry, where the coordinator looks.
+
+**The pieces Git bash lacks.**
+- The guard: an ssh shell has no container environment, so the installer writes C:/Foundry/studio-slot/slot.env (the slot, its project and game), and the coordinator's project guard reads it when neither SLOT_PROJECT nor FOUNDRY_PROJECT is set. Only the installer writes it: after Access -> Machines -> Assign to, run the installer again (W2 refreshes it from the coordinator).
+- pgrep and pkill: the new contrib/studio-slot/windows/slot-proc (installed in C:/Foundry/bin) lists processes through PowerShell and matches their command lines. `busy` answers 0 busy and 10 idle; any other answer (no PowerShell, an error) counts as busy, so a failure never reads as idle. `kill` stops the matches and what they started. It never matches its own process chain (walked up only while each parent started before its child, so a reused process id is not skipped) or a command line naming slot-proc.
+- flock: the host lock is an atomic mkdir of .slot.lock.d holding an owner token. The shell that made it removes it when it exits, only while its token is still there. One untouched for 15 minutes was left by a holder that died: it is renamed away (one rename wins) and removed only if it still holds the token that was read and is still that old; a fresh one is put back (which fails only if a third shell made a lock in that same moment). Holders keep the lock for seconds to minutes; today only the idle Foundry push takes it on a Windows slot.
+- The slot's bare copy is read from the scp-form mirror URL (host:C:/...), and C:/... lane paths are accepted for the gate's copy back (used once W2's gate runs).
+
+**Upkeep.** The slot's lease is written on a Windows slot, where the coordinator's own busy check reads it (nothing on the Windows host reads it yet), and `slot-keep foundry` pushes Foundry to one (`slot-keep image` stays Linux only).
+
+**Until the Studio gate is built (W2).**
+- A track is never bound to a Windows slot: `tracks create --slot` and `tracks set-slot` refuse, naming why. Before this release such a track was taken and its gate then failed.
+- Slot fill gives a Windows slot only a sprint it would take: a remote lane whose sprint needs neither Studio nor Blender, read from the plans as `tracks create` reads them (a sprint whose needs are not known, none). Without remote lanes the slot is left out. A ready sprint no free slot takes is passed over with a reason on the board ("needs Studio or Blender; only Windows slots are free") and the next one is tried; the board's next names the slot. Before, a Windows slot was tried first and refused each ready sprint in turn, and each refusal kept that sprint off every slot for 30 minutes.
+- A gate never starts on one (a lane on a Windows slot whose sprint asks for a Studio gate, a slot made Windows later, `[studio] main_slot`): before any lock is taken, the sprint stops BLOCKED with the reason, as for a gate that cannot start. A track's merge batch and `studio-calls run` get an ERROR result naming it, with a run id of its own each time (so neither reads it as "not started yet" and asks again). resync says why too.
+- `tracks set-slot` naming the Windows slot a lane is already on gives the row back, as for any slot.
+- Lanes on a Windows slot are made as before (without Studio).
+
+**Access -> Machines.** A Windows slot shows "Remote Desktop <address>" in place of a noVNC link, and its Settings dialog has no VNC rows (nothing VNC is saved for it). A Windows machine holds one slot: no second slot on its address, and no Windows slot on an address that holds slots (409).
+
+Docs: INSTALL_SLOTS.md ("What a Windows slot does today").
+
+Independent review (two passes and a check of the fixes): first pass: a gate asked for on a Windows slot refused only after it took its locks (a main sprint holding the main checkout for good, a lane's sprint holding its slot), slot fill trying a Windows slot first and refusing each ready sprint in turn, two holders possible on a stale lock takeover, slot-proc able to read an error as idle and to skip a process with a reused parent id, the Settings dialog saving the RDP port as the VNC port, the one-slot-per-host check one-way, -Root other than C:\Foundry breaking the slot silently, notes that overclaimed (a layout nothing installs, the lease read on the host, lane paths); second pass: the refusal's empty run id read as "not started" by the merge batch and studio-calls run (a loop), slot fill still refusing sprints needing Studio on a Windows lane slot, `python` called a setting the schema refuses, a failed stat read as a stale lock and no age check after the rename, a kill test that two launcher processes could fail, set-slot refusing the slot a lane is already on, notes; the check: slot fill reading needs from another source than tracks create, and the queue's first sprint holding a free Windows slot back; all fixed. Gate: tests/ without coordinator 5623 passed, 1 skipped; tests/coordinator 1314 + 1697 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.342 - Gap fixes 8: the Kit card and tests through the entry points
+
+Roblox game factory gap audit, release 8: item 32's Kit card, and item 35, tests through the entry point for paths that were covered only by helpers or source greps. AU's settings do not change. The Kit actions run only when someone clicks them; everything else here is tests.
+
+**Kit card (New Roblox game page).** Each deployed game's card has a Kit row. Check the kit runs `kit status` on the game's coordinator and shows its report; Upgrade the kit runs `kit upgrade` there and queues its branch as a Repo change by the person who clicked it. It lands at the next safe point through the game's hooks, and nothing is pushed. These are new control actions, `kit_status` and `kit_upgrade`, for an operator session on that game (while users are on: the game's owner or an admin). The router takes one only while a coordinator that declares the new `kit` feature runs the game (409 otherwise, after the scope and project checks: no coordinator, or one older than this release). A game made without the kit is rejected with the reason. An upgrade is cut from HEAD, so the coordinator rejects it, naming why, while the checkout is not at the Repo changes' safe point (a sprint or session working in it, the project paused, another branch checked out, uncommitted changes, a background check), while HEAD has commits its upstream lacks (a branch with no upstream skips this check; a git error refuses), or while an earlier kit upgrade's Repo change is still pending or failed. The check from the command line (`kit upgrade --queue`) is unchanged. The page keeps one action per game in flight and its last report when the list is drawn again. An action the coordinator has not answered after two minutes stays open until it expires (an hour by default) and may still run then; the page says so. The kit runs inside the coordinator's control poll, as other actions do: an upgrade of a game with many edited kit files can hold the poll for some seconds. The page follows the action for up to two minutes and shows the report's lines. Docs: ROBLOX_KIT.md.
+
+**Tests through the entry point (item 35).**
+
+- Owner settings: a user's session reads its game's revisions, one revision, the diff, the audit and the applied list, and validates a draft, through the /control routes; never another owner's game.
+- Client: GET /api/specs (the saved check, or the check again with the router's thresholds read through the relay; the client token needed), and `foundry-client status` through main against the client's real API app (components, router, slot ssh, recommended specs; "not checked" when the specs call fails).
+- Strict chat: POST /api/chat for a strict persona whose backend the agent assignments close gets 503 agent_backend_closed with the plain reason, and no backend is asked; an unreachable chain is still route_unavailable.
+- The router's retention loop runs the hourly git server and mirror checks (one pass; the backup alert raised).
+- `foundry-client provision --enrollment` through the client's main reaches the provisioner: the plan (a dry run) has the enrolment's coding client and not the other.
+- The router backup CLI: create, info and a staged restore (applied by the step the router's start runs), on test folders; a wrong passphrase exits 2.
+- AU names in the shared packages: a count per file of AU_* and au-* names (AU's own adapter not counted). A new file or a changed count fails (a lower count asks for the list to be lowered too).
+- A wrong pinned host key stops a push: git push through the core.sshCommand the client sets (its known_hosts file and options), with a stand-in ssh that checks host keys as OpenSSH does.
+- The coordinator CLI's `kit status` writes nothing and makes no branch; a checkout that is not a kit game exits 2.
+- The engine's sprint start: an agent wait holds no lock and binds no session, then a granted lease starts the sprint with the lease on its binding; a refused agent tells the owner once; a Studio host hold and open Studio hand edits on the sprint's scripts come before the agent is asked.
+- Control actions through the real control channel: slot_release and slot_assigned from the router's slot pool, and a Studio hand-edit answer for an item the router lists but the coordinator's own record lacks (rejected, naming it).
+- A manual-sync game's calls run (studio_gate main): no push, the pre-play verify, and a tooling stop naming an instance the place lacks.
+- A seeded kit game (`new-game` through the CLI): its adapter's doctor and the gate's calls dry run, with no Studio connection and nothing written.
+- foundry-workstation.sh's verbs reach the installer with their options, and `status` runs the client's status and platform check; git-server.sh's status and report read its files, and its refusals (an unknown verb, a public-suffix mirror host, restore without root) exit as documented. Both run under Git bash with stand-ins.
+
+Not covered here: foundry-slot.sh's verbs need a Linux slot host (docker, /proc, the studio user); they keep their option and syntax checks. The enrol answer was already tested through its routes.
+
+Independent review: Two passes and a check of the fixes. First pass: five tests that could not pass as written (a seed into the env's own folder, a hand-edit answer stopped before the record check, a calls run on a stale host half, provision JSON read line by line, CRLF env files under bash), repeated upgrades queuing clashing Repo changes, the report's lines run together, the 403 scope answer after the 409, notes that overclaimed and the seeded game run under AU's profile with loose asserts; second pass: an upgrade cut from a HEAD holding a sprint's unlanded commits, an older coordinator leaving the action waiting (to run up to an hour later), the output lost when the list was drawn again, the retention test's sleep stub reaching the app's own loop, asserts that passed either way and untested refusals; the check: refusal advice that named sprints for every reason, a git error skipping the upstream check, the real safe point never run, a read-only test that could not tell the new check, note gaps; all fixed. The kit still runs inside the control poll (noted).
+
+Gate: tests/ without coordinator 5619 passed, 1 skipped; tests/coordinator 1296 + 1696 passed, and test_studio_edits_v327::test_the_coordinator_declares_the_action_and_wires_the_hold (failed: a source text check looked for SP.SIGNIN_FEATURE, "studio_edits"] and this release adds the kit feature after it in the same list; the check now looks for "studio_edits", in it; on the fixed tree that file passed, 22; only the test changed; the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.341 - Gap fixes 7: game cards, owners, repo links and the New game page
+
+Roblox game factory gap audit, release 7 (item 32 of the audit list, without the Kit card, which comes with the entry-point tests in v0.181.342). AU's settings do not change; the pages show more, and nothing here changes what the router or a coordinator does.
+
+**Game cards (New Roblox game page).** Each game in "Games made here" has a card under its row: its TEST place and universe, its LIVE universe and the places Foundry never publishes to, its sync mode (and a Studio import first), the asset pipeline, a link to its repo page, the workstation and slots given to it, its agent rows (its own, a share of its owner's, or its owner's) and the agents it runs now. With agent assignments enforced, a game that gets no agents says so (the same verdict as the Inbox's). The settings come from the draft, else the deployed revision; a piece that cannot be read is left out of the card. The owner shows as a chip, and an admin with games of two or more owners can show one owner's games.
+
+**Owners on the Control Center.** For an admin (a session that sees every game) the session carries each game's owner: the All games view shows an owner chip on each game and an owner filter when the games have two or more owners. A user's session carries none.
+
+**Commit and branch links.** A game whose deployed settings name an http(s) `workspace.web_url` gets links: the Control Center's reviewed, head and workspace commits and a Studio import's or hand edit's branch, and the Automation page's landed prep commits, open the repo page (`/commit/<sha>`; branches `/src/branch/<b>` on Forgejo, `/tree/<b>` elsewhere). The session lists the links for the session's games only; a user with no games gets none.
+
+**"Decided by the router".** While agent assignments are enforced (`agent_leases.enforce`), Project settings shows "decided by the router" beside the `resources.claude_*` caps (plan 8.3: they stay a local ceiling only), for admins and owners alike (both schema answers carry the switch).
+
+**New Roblox game page.** A Personas section picks each role's persona (implementer, planner, reviewer, deep reviewer, visual reviewer) from the personas the owner may use: an admin every enabled persona a role can hold (for a game made for a user while users are on, that user's list when they have one; the page refills when the owner changes), a user their allowed list (D45; empty = every enabled persona). A role left at its default keeps the kit's persona; a persona the creator may not use, or one not enabled, is refused (403), and an unknown role is refused (400). The next steps name the game's secrets: `ROBLOX_OPEN_CLOUD_KEY` in the game's group (and the repo's deploy key name for a repo not on the LAN server), added by the owner on My account → My secrets or by an admin on Access → Secrets. Kit v1.3.0: game.toml's `[secrets] open_cloud_key` names `ROBLOX_OPEN_CLOUD_KEY` (it named `roblox_open_cloud_key`, a name the secret store refuses).
+
+**"No agents assigned" in the Inbox.** While assignments are enforced, each game the session sees that gets 0 agents has a "Waiting" item in the Control Center's Inbox: its sprints wait until an admin gives it (or its owner) agents (it asks for an admin's action; a user sees it as information). Nothing while enforcement is off.
+
+Independent review (two passes and a check of the fixes): first pass: a role left empty refused, the admin's Project settings never showing "decided by the router", the next step naming a secret the kit spelled in lower case (the store refuses it), the card's lease count failing on a router that never leased, a test that proved nothing, an admin's game for a user checked against the admin's personas, the game rows read on the event loop, the card's agent verdict differing from the Inbox's, owner filters left set with no control, a non-list never-publish value blanking the table, users asked to act on the Inbox item; second pass: the persona lists not following the owner an admin picks, a stale doc and setting description, branch links to a GitHub page using Forgejo paths, the owner told to set an admin-only key, the D45 limit applied while users are off, persona names no role can hold offered; the check: one failed read hiding the whole Personas section, two wordings; all fixed.
+
+Gate: tests/ without coordinator 5600 passed, 1 skipped, and 6 failed: test_control_games_v311::test_several_games_get_chips_a_status_line_and_all_games and five verification panel tests in test_control_ui_behavior (the panel test runs the panel's code alone and had no shaCode, the new commit link helper, and the All games owner filter's change listener sat inside the block whose test counts click listeners; the link helpers now sit between markers the panel test loads, with a new node test of them, and the listener moved below that block; only those and the tests changed); on the fixed tree tests/ without coordinator passed in full, 5607 passed, 1 skipped; tests/coordinator 1281 + 1697 passed (the halves one after the other, on the first tree: the one coordinator test that reads control.html checks text the fix did not change; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.340 - Gap fixes 6: docs, owner steps, kit leftovers and training session reads
+
+Roblox game factory gap audit, release 6 (items 33, 34, 36 and 37 of the audit list; the UI of item 32 comes next, in v0.181.341, and the entry-point tests of item 35 in v0.181.342). AU's settings do not change, and nothing here changes what the live router or AU's coordinator does today: AU has no game.toml, so the new port check never runs for it, and the training changes act only when a user's rows are left out (users are off on this router).
+
+**The kit is v1.2.0.** A game seeded from it, or upgraded with `kit upgrade`, gets:
+- **A visual feedback harness.** `tests/lib/VisHarness.lua` (the client legs `before`, `press`, `later`, `reset`; it snapshots the drawn GuiObjects and prints the `CAPTURE_READY` lines) and `tests/lib/VisDiff.lua` (the pure diff and the one assert line, with a Lune spec), made neutral from AU's. The kit knows nothing about a game's UI: the game sets `Harness.seams.click`, `verb`, `pointer`, `open`, `closeAll` and `depth` once, and a trigger whose seam is not set fails with a line that names it. `docs/VISUAL_FEEDBACK_RULE.md` no longer says the kit ships no harness.
+- **docs/ENVIRONMENT.md** (asset pack): the sizes, loudness, budget classes and tool paths the asset docs and tools already pointed at. The budget classes are starting values for the game to set.
+- **Models in the place.** In a game whose game.toml says `mcp_push` or `manual`, `gen_assetids.py` finds a model's file under `assets/models/` when it is not under `assets/roblox/`, so such a game can register its models as the docs say (before, the generator refused them). A Rojo game is unchanged.
+- **selftest_all.py** runs the four tools it left out (`palette_sample`, `rbxm_ids`, `prop_clip_json`, `gen_assetids`).
+- **Doc fixes:** Studio sync names Studio's own MCP server (`execute_luau`) as the push path; HTTP Requests is needed for every game on a Studio slot, whatever its sync mode (the slot doctor fails without it); the import branch is `import/<date>-<id>`; the memory note format is the coordinator's; a tool bug goes to `KNOWN_ISSUES.md` through a memory note; uploads need `--user-id` or `--group-id`; `pack_images.py` has no selftest.
+- `kits/roblox/agent_config.template.jsonc` is removed: nothing ever read it (a game's Kilo or OpenCode config comes from the router's settings).
+
+**Ports.** The New Roblox game page gives a new game the first Rojo and push bridge pair, from 34872/34873 upward, that no project uses (each draft and revision naming none uses the defaults), checks it again when it saves, and writes it in the draft and the seed command, so `game.toml` and the draft agree (a picked Rojo port is recorded whatever the sync mode). The seed writes a project's Rojo port for a non-Rojo game only when it is not the default; a default seed is unchanged. The runner reads Rojo's port from `game.toml` `[ports] rojo` (what the kit's `rojo_serve.ps1` serves on) before `default.project.json`, and the Foundry Client's Rojo serves on that port for a kit game when its own port is the usual one (read at every client start; a port someone set stays). A second game beside the workstation's default serves with its `tools/rojo_serve.ps1`. The kit adapter's doctor warns when `game.toml`'s ports differ from the project's `roblox.rojo_port` / `push_bridge_port`. The doctor's fix texts name the missing devices and game.toml's Rojo port.
+
+**Training session reads (v0.181.331 follow-ups).** A session a left-out row began under a key is left out when the same key goes on with it in another project, in the captured-calls download, the records page and the dataset build (before, only within its project). The build also finds such sessions in the training store itself, which keeps the rows the capture store's retention pruned. A row with no key is followed only within its project, in all three. Every user span is read for this now, open project spans too (before, only ended spans and keys' and sign-ins' spans), so a session from a game a user owns today is followed as well. Each span's session read is kept in the router database (`training_session_reads`, saved at most every 5 minutes after the first), so a router start carries on from where the last read stopped instead of reading every user span's rows again; a read kept for another capture store, another span end, past the store's newest row, or whose last noted row is gone or another (a restored store) is read again. The build is refused, as before, when the moved sessions cannot be read. The hourly dataset start runs off the router's event loop, and only one start runs at a time (a second start while the first reads the leave-out list returns the status). Not built: cutting a generic session id's continuation after a 24 h gap. It would let rows back in, and a conversation resumed after a day still carries the left-out turns, so it waits for Victor's decision.
+
+**Docs (item 33).** ROBLOX_KIT.md (the seed's order and flags, the git server is no longer future, kit upkeep), STUDIO_GATE.md (the bridge port order, the command and flag list, the locks, the host checks), INSTALL_SLOTS.md (the Settings button, a rerun of setup-host, the lane log path, Node from a checked zip, a new section on slot sign-in), INSTALL_WORKSTATION.md, the slot README (noVNC on the LAN by default, strict host keys), KILO.md (the fresh-install default and that live routing is set in the router UI, D56), the project examples (Linux slots follow studio_sync), the plan (`agent_leases.enforce`, UI places). New: docs/INSTALL_GIT_SERVER.md (setup, enrolment, backups, repos, D47 users, mirrors, D53 removing old Forgejo admin tokens by hand).
+
+**Owner steps (item 34).** The plan's section 15 has one ordered list, "Owner steps (Victor, last)": mcp 1.30 in the live venv, push a release before anything enrols, Recommended specs, agent assignments before enforce, each slot game's TEST place with HTTP Requests, `setup-host.sh --repair` on slot hosts, slot image updates, the LAN git server, the first real Forgejo run, Forgejo sign-in only for users who need it (D47), old Forgejo admin tokens (D53), and the shared coordinator SSH key that reaches every slot, kept on the coordinator only (D44).
+
+Independent review (two passes and a check of the fixes): First pass: a non-Rojo game's picked Rojo port never recorded (the doctor warning on every game after the first), open project spans never read (a session from a game a user owns now not followed), a build test that passed either way, the hourly start on the event loop, a kept read reused on a restored store, a save on every read, Rojo games taking model snapshots, a harness row with no sprint or group erroring; second pass: the build missing moved sessions capture retention pruned, two dataset starts at once, keyless rows cut by the download but not the build, whole saves when nothing changed, the Client's Rojo on the old port, thin port tests, the pick on the event loop, an example comment, an unsafe installer switch undocumented; the check: the Client's port set only before the game was cloned (moved to the client's start), the training-store pass on every build, an unreadable re-check answering 500, files left open on a pre-pass error; all fixed.
+
+Gate: tests/ without coordinator 5593 passed, 1 skipped; tests/coordinator 1281 + 1697 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.339 - Gap fixes 5: smaller users and git hosting items
+
+Roblox game factory gap audit, release 5 (items 30 and 31 of the audit list, and decision D47). Users are off on this router and no git server is enrolled, so most of this acts only once those are in use. AU's settings do not change. What changes today: a deleted key's name is no longer given out again, a new user's name may not overlap another user's, agent assignment saves are checked against the list they were read from, and three log tables get two new columns.
+
+**Agent assignments.** The view now carries a revision. A save made from an older read answers 409 ("someone changed the assignments meanwhile"), and the page reloads with the new list.
+
+**Rate limits.** My slots moves (6 a minute), share saves (20 a minute) and the Inbox's slot Check again (3 a minute per slot and person) answer 429 when they come faster.
+
+**User names.** A new user's name may not overlap another user's name followed by `-` or `.` (their machines are named `<user>-…` and their keys `<user>.…`). Existing users are not affected.
+
+**Deleted key names.** A key deleted on Access → Clients & keys or on My account keeps its name: a new key of that name is refused (409), since usage and records are kept by key name. Rotating a key keeps its name as before. The Clients card lists deleted names, and an admin can give one back (Give back) when a new key should carry the old records.
+
+**Logs.** The event log, the Claude usage log and the MCP call log get `project_id` and `owner` columns, and media jobs an `owner`, from the request that wrote them: the bound session's project, and the non-admin user whose key made the call, else the project's owner while users are on (the first admin for a project nobody was given); empty outside a request.
+
+**Git hosting.**
+- The deploy key's id is kept when Foundry makes a repo. **Rotate key** (Access → Git servers → Repos) makes a new key, stores it in the game's secret group, then removes the old one from the repo (an old key it could not remove is kept on record). **Forget** removes the key, and any such older key, from the repo too; it is refused while the secret store is locked. A repo made before this release names the key to remove by hand.
+- A mirror whose read times out no longer skips the server's other mirrors once the server has answered in that pass (it is skipped after 3 slow reads; a server whose first read times out is skipped at once, as before).
+- **Mirror intervals** are settings on Access → Git servers → Alerts: push mirror every N hours (default 8), pull mirror every N minutes (default 10, at least 10). A change to the pull interval reaches every pull mirror Foundry watches at once (one wait per server that does not answer); a mirror not reached takes it at the hourly mirror check (tried once per interval; a refusal, such as Forgejo's own minimum, is logged). Forgejo cannot change a push mirror's interval in place, and push mirrors also push on every change, so push mirrors made from then on use the new one.
+- **Sync now** on each mirror.
+- **Put into draft** (New Roblox game page): for a game already deployed, its owner (or an admin) puts a mirror's Git hosting keys into the game's draft settings, to check and deploy. Nothing deploys by itself.
+- A public suffix itself (`co.uk`, `com.au`, `github.io`, `pages.dev` and similar) is refused as a mirror host, in the router and in the installer's `--mirror-domains`. Names below one (`git.example.co.uk`) are fine. The router now also refuses the `.localdomain`, `.home`, `.corp` and `.test` names the installer already refused. A saved config holding one still loads (the name is left out, with a warning in the log); the settings save names it and is refused. The list is best effort (the common suffixes, not the whole public suffix list).
+- **D47:** when a game's repo is made under the name of the Foundry user the game is for (its owner, or who makes it) and that Forgejo user does not exist yet, the router makes it with sign-in prohibited (it only holds repos). An owner an admin types is checked as a Foundry user before anything reaches the git server, and any other Forgejo owner must exist, as before, so a typo never makes a user. The user is taken away again when the make fails, also when a call times out after Forgejo acted (on a timeout, the repo under a user this make created is deleted first), and when the new game is refused after its repo was made. A user that cannot be taken away (Forgejo keeps a user who still owns a repo) is logged and named in what is left to remove by hand. One repo make per Forgejo owner runs at a time, undo included, and a user is never purged, so a repo made under it meanwhile never goes with it. Rotate and Forget read the repo again under its lock.
+
+**Docs.** CLIENTS.md (deleted key names).
+
+Independent review: (two passes and a check of the fixes): first pass: a made user left behind when a call raised, the purge able to delete another game's repo, Rotate and Forget acting on a record read before the lock, a fake ignoring key failures and a Sync test accepting 502, the interval save waiting per mirror on a down server with no retry, older configs failing to load on the new host rules, a connect timeout counted as a slow read, retired-name races and no way to give a name back; second pass: a test that could not pass, the owner lock not covering the undo and new_game's later undo leaving the user, a timed-out user create left with sign-in allowed, a refused repo call not deleting a half-made repo, Rotate losing an old key's id and Forget with a locked store, the hourly interval fix repeating a refusal, an admin's typo making a user, the deployed Put into draft untested; the check: an admin's typo in the game's owner still making a user for a moment, a user that could not be taken away never named, a bad old key id able to stop Forget, two threads adding a column at once, a wording; all fixed.
+
+Gate: tests/ without coordinator 5569 passed, 1 skipped, and test_lead_coverage_v336::test_a_lan_undo_that_did_not_finish_alerts (failed: the New game LAN undo now reads the repo record first to know whether it made the Forgejo user, and a read that raised stopped the undo before its alert; that test's stand-in database has no tables; a record that cannot be read now keeps the user and the undo goes on; on the fixed tree tests/ without coordinator passed in full, 5570 passed, 1 skipped); tests/coordinator 1281 + 1697 passed (the halves one after the other, on the first tree: the fix changed only the router's git_repos module, which no coordinator test uses; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.338 - Gap fixes 4: users and security
+
+Roblox game factory gap audit, release 4 (items 27-29 of the audit list, and decisions D45, D46, D50, D51). Users are off on this router, and with users off nothing here changes what the router does: `/mcp` takes the shared token as before, training records are read as before, and the new Host name check ships off. AU's settings do not change.
+
+**Foundry-MCP (`/mcp`) takes client keys while users are on (plan 10.4).**
+- A Foundry client key with the inference (or admin) scope is accepted where the shared token is (the configured header or `Authorization: Bearer`), and the token is read from the live settings. A key whose owner is turned off is refused, and a user's key never counts as admin here either.
+- The shared token and an admin's key see every tool. A key with a persona list sees only those personas' tools.
+- A key given to a user who is not an admin sees only tools some enabled persona grants by name (a disabled persona grants nothing) (a persona granting every tool, `*`, counts only when it is in the user's list; only the user's allowed personas' when an admin limited them), never a server (or a Docker MCP Gateway tool prefix) in the aggregator card's new "hidden from users" list (`mcp_aggregator.user_hidden_servers`, default SQLite and memory, the router's own data). The limit applies to listing, calling and the tool finder, on every endpoint (`/mcp`, `/mcp/p/<profile>`, `/mcp/persona/<name>`, the legacy SSE transport). A persona endpoint the key may not use is refused. When the key's owner cannot be read, or the key changed after it was let in, it sees nothing.
+- An empty token no longer leaves `/mcp` open to the network: a key or the token is needed.
+- Header values are compared as the bytes the client sent.
+
+**A Foundry-MCP token while users are on (D51).** Users cannot be turned on while the aggregator is on with no token ("set a token on the Foundry-MCP aggregator card first"), and the aggregator card cannot empty the token while users are on (a config restore still can, and `/mcp` then still needs a key).
+
+**Allowed personas per user (D45).** The Users card has a personas field for each user (empty = every persona, the default). The user's keys reach only those personas; a key's own persona list still applies inside it, and a key and user list with nothing in common reach nothing. An admin's keys are not limited. The list is a new column in the users table (`personas`); a value that cannot be read allows nothing.
+
+**A user's calls with no bound session count (D46).** With agent assignments enforced and users on, a non-admin user's row now also counts the calls that user's own keys make with no bound coordinator session, next to their projects' implementer sessions. Each of the user's own sessions (the session header their client sends, kept apart per user; else one per key and persona) counts as one agent while a call of it is in flight, so a chat that ended never keeps the user's sprints waiting. An admin's keys, the keys of the user's enrolled workstations (coordinator, Kilo, relay, OpenCode) and any key with the orchestration or telemetry scope (a machine's work counts through its bound sessions) are never counted this way. The ledger keeps the user's session key on the call's rows, so a session's earlier turns and its next call are one session. Key names are matched as plain text. Budget rules can now hold `any:` (one of several matches); only the derived agent rules use it.
+
+**Training records (D50).** `capture/records?include_users=1` (the users' left-out rows too) needs a key with the admin scope while users are on; other keys get 403 (without the parameter they read the records without the users' rows, as before).
+
+**My secrets (item 28).** A user who is not an admin keeps the secrets of their own projects on My account: add a name, set or rotate a value, clear it. Values are write-only, as on Access → Secrets; writes go over HTTPS unless HTTP is allowed, CSRF and same-origin are checked, and the store must be unlocked. Never the shared group, the router's own group, a slot's lane group or another user's project (checked on every write). A name the shared group holds is refused (a project value would replace the shared one for the project's machines: an admin's call), and so is a file name another entry of the project or the shared group uses. The value is checked before anything is stored, and the checks and the write are one step under the store's lock; at most 200 secrets per project. New routes `/auth/me/secrets`, `/auth/me/secrets/{group}/{name}` (PUT), `/auth/me/secrets/{group}/{name}/clear`.
+
+**Host name check (item 29), off by default.** A new switch on the Users card (`users_auth.host_check`, with `users_auth.host_names`): while users are on, the router answers only requests that name it by an address, `localhost`, its own names (the machine's names and the HTTPS certificate's) or a listed name (a leading `*.` matches any sub-name). Other names get 421 ("this router does not answer to that host name"). This stops a web page from trying passwords through DNS rebinding. Turning it on, or changing the names, is refused when it would refuse the page doing the save, and the card lists the names clients with a key used in the last day (from allowed addresses) that it would refuse (a Docker router's own name is its container id, so the LAN name has to be added). A wildcard needs two labels after `*.` (`*.com` is refused). The machine's DNS name (a reverse lookup) is read on a thread once a minute, never on a request. Both settings have UI controls and are on the settings POST allow-list.
+
+**Docs.** CLIENTS.md (keys given to users), SECRETS_STORE.md (a user's own groups), ANYTHINGLLM_MCP.md (client keys on `/mcp`).
+
+Independent review (two passes and a check of the fixes): first pass: `/mcp` taking client keys and reading the token live with users off, a user with no persona list seeing tools no persona grants, D46 counting admins' keys and holding a place for 5 minutes after a chat ended, the Host check able to lock slots and LAN names out and doing a reverse DNS lookup on requests, `*.com` accepted, My secrets reaching lane groups, shadowing shared names and clashing files, a refused value leaving an empty entry, fail-open paths in the per-call MCP filter, the Users card wiping an unreadable persona list, non-ASCII token compares; second pass: one user session taking two stream places (the session key lost on the ledger rows), the router data servers missed behind the Docker MCP Gateway, a `*` persona giving a default user nearly every tool, a user's admin-only key let into `/mcp`, the user's coordinator keys counted, the hosts-seen list flooded by any peer, a test that never reached the HTTPS check, a test that could not pass; the check: the user's workstation Kilo and OpenCode keys counted, a disabled persona still granting tools, the HTTPS test still allowed by the default; all fixed.
+
+Gate: tests/ without coordinator 5536 passed, 1 skipped, and test_settings_gui_parity_router::test_handler_accepts_every_owned_field[users_auth] (failed: the test turned the new host name check on with a generated host name list that left out the saving page's own name, so the save was refused as it should be; the test now sends its value with testserver; on the fixed tree that file and test_users_security_v338 passed, 154; only the test changed); tests/coordinator 1281 + 1697 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.337 - Gap fixes 3: slots and the Studio sync
+
+Roblox game factory gap audit, release 3 (items 18-26 of the audit list, and decision D44's coordinator-side slot checks). AU's settings do not change: its slots name no Roblox user and run rojo, so the account checks, the push after a reseed and the kept-back items never run for it, and its install command is unchanged.
+
+**A reseed pushes for real.** After a reseed of an mcp_push slot, the slot doctor now runs the real push (`foundry-slot doctor --sync mcp_push --push`), so the slot's Studio holds HEAD afterwards; before, only the doctor's dry run ran and the saved place's scripts stayed. `--push` needs `--sync mcp_push`. The real push runs only when every check before it passed and, when the doctor names a Roblox user, Studio is signed in as that user; otherwise the dry run checks, as before. The slot's TEST place id must be known and open (Studio may still show the old project's place after a move). A real push that does not finish (a class conflict, a hand edit the owner must answer) is followed by the dry run, which gives the verdict, and the doctor's line says why (the first gate pushes then). A slot host older than this release answers "unknown option: --push" and gets the dry-run check, as before.
+
+**Hand edits on slots.**
+- A slot that moves to another project closes its open hand-edit items that can only be discarded (Foundry cannot tell their base), so they stop holding sprints; its discards and kept-back items go too. Items that can still be accepted or merged stay open. The event `studio_edits_slot_left` counts them.
+- The coordinator keeps a note of the record it copied to a slot before each gate (`.git/foundry/slot-sent-<slot>.json`, on the coordinator). A gate wrapper killed before its hand-back leaves the note, and the slot's next gate hands that leftover back first. The note goes once a hand-back works.
+- A slot already at its 20 open items no longer has its new items refused. They are kept back (`deferred` in the record, with the commit that gate pushed), sent to the slot again as open items so its push does not export them again, and taken in after a later gate once some are answered. A kept-back item is checked against the commit its own gate pushed, when the slot hands it back unchanged. Sprints whose scope names a kept-back script wait, as for an open item, with a text that says why. One alert per slot says how many wait; once none wait, a later run of kept-back items is told again.
+- A leftover hand-back skips the items the record already holds, and adopts a branch it had already made when the slot's branch is the same commit (checked again in full); any other commit under that name is still refused.
+
+**A lane on a slot pushes too.** A lane whose worktree lives on the slot now pushes into the slot's Studio like any slot gate (the record goes through the lane's read mirror, a worktree of the main checkout). Before, it kept the slot's Rojo.
+
+**The push leaves an edit made during the push alone.** Each script's hash as the scan read it travels with its write. The write compares it before writing and again inside the `UpdateSourceAsync` callback: a script changed in Studio since the scan is left alone ("changed in Studio during the push"). The push then reads it and records it as a hand edit at once (branch and Inbox item, as any hand edit, with the same base rules), and checks only the other scripts. It is never a push failure (on a slot, that would restart Studio and lose the edit). When the source still reads as the scan did, an open script editor holds an unsaved draft that differs: nothing is exported or overwritten, and the gate stops for the owner ("open in a Studio script editor with an unsaved draft"; a new owner stop, studio_draft: close or save the editor, then retry; never a push retry or a Studio restart). Before, the draft was written over. A script the sprint changes that was edited this way stops the gate for the owner, as a hand edit found before the push does.
+
+**The Studio import.**
+- When HEAD has a `release.project.json`, the import adds the same mounts to it (a release build then holds the imported scripts). One that does not parse stops the import, as `default.project.json` does.
+- Scripts under services the import does not take (Lighting, SoundService, Teams, Chat, TextChatService, MaterialService, LocalizationService, TestService) are listed as not taken ("stays in the place"), up to 200, with a count of the rest.
+- A LocalScript's RunContext is read too, so a LocalScript set to another RunContext stays in the place like a Script.
+
+**The plan's Models: line** (games whose models live in the place: studio_sync mcp_push or manual; a Rojo game such as AU is not checked and its plan-check record keeps its shape). The plan check reads a plan's `Models: <what changes in the place>` line, keeps it with the check, and raises one `plan_models` event when it changes. A plan whose files list `tests/place_instances.json` without a Models: line gets a warning. It is never a hold, even with `plan_check = block`.
+
+**The slot's Roblox account.** Every reseed checks the account when the slot's settings name the owner's Roblox user (the router writes it only when users are on). The slot upkeep also checks it on an idle slot every hour, and after every container start (read with the container's image). No account or another account puts the slot in "needs sign-in": its gates wait, and the reseed retry every 3 minutes checks again and signs another account out. A doctor that cannot check (Studio still starting after a restart, busy, ssh) changes nothing, and the next upkeep round (10 minutes) checks again. Studio or its MCP not answering for three rounds in a row on an idle slot counts as "needs sign-in" (Studio stops at the sign-in screen when signed out on the desktop), as the reseed's own doctor reads it. An answer for a slot released meanwhile is dropped. Fleet stops saying "needs sign-in" once the reseed passed. The optional VNC password already follows a move to another user: the reseed recreates the container and the new project's `SLOT_VNC_PASSWORD` is pulled into a fresh tmpfs.
+
+**Every slot command names its project (D44).** The coordinator now runs a check in the slot before its Studio repair (`studio-reopen`), the lane output copy, and a cancelled Studio calls run's stop and playtest stop (they killed whatever gate ran in the slot, another project's too after a move): the slot must serve this project, else exit 9 ("SLOT-GUARD"). It holds on a slot whose image predates the scripts' own check. `studio-reopen` and `slot-checkout` take `--expect-project` anywhere in their arguments, and an empty `SLOT_PROJECT` no longer skips the check: it means animaluprising, as the game folder name already did. The reseed's own checkout names the project. The slot image release moves to v0.181.337 (the two scripts are in the image), so Fleet says a slot's image is older until its image is updated; the coordinator's own check holds meanwhile. The gate's marker on the slot host names its project. The Force move prompt names both projects' owners and says the slot host's lock and gate markers still hold the reseed until they clear.
+
+**Access → Machines and Fleet.**
+- Each slot row shows its owner and what it does now: free, idle, bound to a track, gate running, reseeding or error. Gate running and bound come from the coordinator's heartbeat (new key `slot_use`).
+- Assign to names each project's owner.
+- Fleet shows "needs sign-in" on a slot whose sign-in the router waits for or whose coordinator reports it, and the slot host's spec check (its `specs-result.json`, read hourly by the slot upkeep).
+- `create-slot-lxc.sh` takes `--min-cores`, `--min-ram-gb`, `--min-disk-gb`, `--rec-ram-gb`, `--host-cores` and `--host-ram-gb`. The command Access → Machines shows passes the router's recommended specs (Fleet → Setup) when they differ from the defaults.
+
+The plan's Models: line is read only on a line of its own (an empty `Models:` never takes the next line). `foundry-slot --help` lists `--sync` and `--push`. A spec value with a leading 0 is refused (bash would read it as octal).
+
+Not in this release: the kit's STUDIO_SYNC.md still says a slot's doctor checks a dry-run push; the kit docs pass (audit R4) updates it.
+
+Independent review (two passes and a check of the fixes): first pass: a kept-back item refused once HEAD moved (checked against the wrong commit), an edit made during the push stopping the gate as a push failure (on a slot, the Studio restart lost it), the reseed's real push running after failed checks and failing the reseed on owner-fixable problems, the account check after a container start wasted on a Studio still starting, Fleet's needs sign-in staying after the reseed passed, an account answer landing after the slot moved, a cancel's stop killing another project's gate on a moved slot, a re-run hand-back raising false refused alerts, a Models: line taking the next line, two stale tests and a test fixture; second pass: the sent note failing a new game's first slot gate (no record folder), a hand-back killed before its record write refusing its own branches on the re-run, an imported script edited during the push recorded with no base, the real push without a known TEST place, a Studio signed out on the desktop never read as needs sign-in, a kept-back item stopping a gate on the slot while the Inbox and hold showed nothing, the hand-back window dropping kept-back items, an editor draft exported as a hand edit, a test stub blocking git; the check: an editor draft retried as a push failure (now an owner stop), the Models: check running for Rojo games, an adopted branch deleted when left out, the reason of a failed real push lost, a comment; all fixed.
+
+Gate: tests/ without coordinator 5522 passed, 1 skipped; tests/coordinator 1281 + 1697 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.336 - Gap fixes 2: stops the coordinator handles itself
+
+The second release of the factory gap audit (Victor, 2026-12-15: "look for and fix gaps"). Stops that went to a paid Lead case or to Victor although the coordinator can handle them, and checks that skipped without a word. AU's settings, personas and routes do not change; every change below only acts when its stop happens.
+
+**The Studio gate's own stops.** The auto-heal step (lead manager on) now knows these stops by their text:
+- A script this sprint changes was edited by hand in Studio (the push left it alone). The sprint waits for the owner's answer on that hand-edit item in the Inbox. It is never counted as a retry and never opens a Lead case. It runs again once the item the stop names is answered (accepted, merged or discarded). The record is read from disk every minute, with no Studio call. A record that cannot be read lets the stop go on as before.
+- Instances the tests need are missing from the place. This is the owner's work in Studio, so there is no rerun and no Lead case. The task is BLOCKED, and its blocker says what comes next. On the workstation's own Studio the coordinator runs the new `studio_gate place-check` command every 15 minutes. That command is the place check alone: no push, no test, under the runner lock and studio.lock. While it runs, the coordinator holds the project's Studio lease, so no gate starts beside it. It is not started while another sprint or a gate has Studio (asked again in 2 minutes). A check still running after 5 minutes is killed. So is a check whose sprint the owner retried, unblocked or cancelled meanwhile, and its lease is given back. After a coordinator restart, a check from before is waited for and read, never killed by its process number alone. The sprint starts again by itself once the place has the instances. On a slot's Studio the owner retries the sprint.
+- Instances Foundry did not make have the wrong class for HEAD. Deleting them could lose scripts that live only in Studio, so this goes to the owner the same way (push --adopt-clean, or a fix in Studio). Nothing is deleted on its own.
+- The push failed, or a file still differs after it: retried like a stale sync. The next run pushes first; nothing restarts Rojo or reopens Studio.
+- The hand-edit record could not be read or written (a file held on Windows): retried.
+- A slot moved to another project under the run, or the hand-edit record could not be copied to the slot: retried, with nothing repaired on the slot (a moved slot's Rojo and Studio are the other project's now). A moved slot then waits at the sprint's start for a Studio.
+
+The session of an owner stop is not counted against the sprint. The Control Center no longer raises "needs you" for a retry the coordinator scheduled itself, or for an outage it waits for. Its line says "Retrying by itself" or "Waiting: it restarts by itself". It still raises "needs you" for the owner's stops. Missing instances under the place check show "Needs you in Studio: it runs again by itself once fixed". Hand edits show "Needs your answer on Studio hand edits (Inbox)". The other owner stops keep the usual line, and their blocker says to Retry. The outage alert after infra_wait_notice_minutes is unchanged.
+
+**The sprint's own files go back to its session.** A broken tests/place_instances.json (not JSON, no "instances" list, an entry that is not a path, over 500 entries), or model files under test with mcp_push, now go back to the same session with the gate's text, as an unmapped file already did. This applies to both the scripted calls run and the fast lane. There is no Lead case. In the fast lane, the project-map errors the scripted calls run already sent to the session (an unmapped file, one Rojo cannot read; AU's too) now go back to the session as well; before, they went to the ordinary gate-error repair. In the fast lane, the same head coming back unchanged takes the ordinary repair path. The scripted calls run sends one prompt per run, as before.
+
+**Slots.**
+- A slot whose reseed has failed 3 times in a row raises one watch alert. A ready slot, or a new assignment, starts a new count.
+- A slot release refused only for something that clears by itself (a sprint's lock on the slot, a running scripted gate, a reseed) is no longer refused at once. It is queued, reported as "queued" with the reason, and tried again on every control poll. It is released and reported "applied" as soon as that clears. After 6 hours it is refused. A release refused for unfinished track work, or for the project's main_slot, is refused at once as before: the track's sprints, or the setting, are the owner's to move. A decision whose report does not reach the router is kept and reported again on each poll, so the router's move does not wait for good. One the router never takes is dropped after a day, with a log line. A project no longer loaded gets its queued release reported failed. On Access → Machines, a queued move can now be cancelled or forced. A release that lands after the cancel gives the slot back to its project (the router's existing path).
+- A hand-edit item a slot handed back that was refused (a branch that cannot be fetched or checked, a slot Foundry older than v0.181.329, too many open items) is kept in the record's refused list (the last 50). The coordinator raises one watch alert for each. An old slot is told to run `foundry-slot update` while idle.
+
+**Leases and refusals.**
+- A lease the router refuses with wait: false (the persona is missing or disabled, no assigned backend can serve it) still keeps the sprint waiting, so it starts by itself once that is fixed. The owner now gets one alert for each reason.
+- A call refused because the persona is disabled now stops the sprint BLOCKED with one alert ("Enable it on Personas, then Retry"). No paid Lead case opens. Other config refusals stop as before.
+- agent_backend_closed refusals pause the sprint and come back as before. After 3 of them in 2 hours, one alert goes up (at most every 6 hours per project).
+- The refusal's own code is now read from the router's error.
+
+**A kit branch that cannot land.** A Repo change of a kit/upgrade-* branch that fails to land is made again from the checkout's HEAD by kit upgrade and queued in its place, once per failed change. There is no alert when it is the batch's only change. A branch made this way that fails too gets the usual alert. Nothing is pushed.
+
+**The Studio import nobody ran.** A game whose sprints wait for its Studio import ([roblox] studio_import) now gets one Inbox notice that says how to run it. It said so only on each sprint's line before. Once the import lands, a later need tells again. The import is always run by the owner; the coordinator never runs it.
+
+**Router: silent skips and self-repair.**
+- The hourly mirror check skipped mirrors when the secret store was locked, without a word. It now raises the store's own alert (secrets_locked, cleared when the store is unlocked). So does a git server enrolment refused by a locked store.
+- A New game whose LAN repo undo did not finish now raises an alert naming what to remove by hand. Only the event log said it before.
+- A mirror with no open alert and a sync problem (Forgejo's last sync failed, behind, never synced) is first asked to sync through Forgejo's API (mirror-sync, push_mirrors-sync). The next hourly check alerts only if that did not help. A refused sync alerts at once. So do a repo or mirror that is gone, and a server that did not answer the read (one failed read included). A mirror already alerted gets its alert changed at once.
+- A failed git server backup is tried once more before it alerts. The router's answer to the server's 5-minute report asks for a backup now, and the installer's helper starts the backup service. The failure shows as a note while the retry runs, up to 3 hours. A second failure, or a retry that never reports, raises the alert. A good backup ends the run. Reports now carry the backup's last try time (tried_ts; the installer dropped it before). Only a server whose reports carry it is asked. An older installer gets the alert at once, as before, until it is updated (git-server.sh update). The retry is kept in the router's memory: after a router restart, a failure still open is asked for once more.
+
+Not in this release:
+- The wrong-class conflict is never adopted on its own; the owner decides.
+- A slot's Studio is not checked by the coordinator between owner retries.
+- An old slot Foundry is not updated by the coordinator; the alert says how.
+- The Studio import is not run by the coordinator, so it has no credential refusals of its own.
+- Slot and Studio limits from v0.181.312-330, and D44's coordinator-side check of each slot command, are next (v0.181.337).
+
+Independent review (one pass and a check of the fixes):
+- First pass: a failed push restarting AU's Rojo or reopening the owner's Studio, the installer dropping tried_ts (a second failure only a note), a release decision lost with its report (the router's move stuck), a project not loaded dropped in silence, queued moves that could not be cancelled, unfinished track work queued behind its own sprints, the place check never killed and running outside the Studio lease, slot repairs on a moved slot, the sync-first hiding a gone mirror and a changed alert, and notes that overclaimed.
+- The check: a finished check's process number kept on the task (a reused one could be killed), leases kept when the owner retried during a check, a report the router refuses for good retried forever, and the hand-edit label on a retry.
+
+All fixed.
+
+Gate: tests/ without coordinator 5515 passed, 1 skipped; tests/coordinator 1281 + 1651 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.335 - Gap fixes 1: two flaky tests and small bugs
+
+The first release of the factory gap audit (Victor, 2026-12-15: "look for and fix gaps"). The audit list is with Victor; this release holds the fixes that need no decision. AU's settings do not change; what AU sees changes only where noted (text, and a slot moved to AU).
+
+**test_supervisor's "coordinator exited before reporting healthy".**
+- The cause: on Windows, a replace onto a file another process holds open fails with PermissionError. The supervisor reads the coordinator's pid file every poll, so the coordinator's own pid-file write could meet that read and kill it at start. It failed now and then under load, in the .315 and .323 gates.
+- The fix is in the product, not the test:
+  - the pid-file write tries the replace again for up to 2 seconds, and takes its temp file away if it never lands;
+  - the coordinator's heartbeat and process files and the supervisor's stop request use the same retry.
+- This also stops a real coordinator dropping to a bare pid file (no process identity) while the supervisor polls it.
+
+**test_bench_refused_v292's backend status.**
+- The cause: the health view called a backend failing only when its last failure was stamped later than its last success. time.time() is coarse on Windows with Python 3.12, so a success and a failure written in the same tick tied, and the backend read "serving".
+- Two rows stamped in the same tick are now ordered by row id (the order the calls started). A tie with a probe counts the failure.
+- The live health view had the same fault: a backend could read "serving" for up to fresh_minutes after a failure.
+
+**The main Studio while its slot reseeds.**
+- A main sprint whose main Studio is a slot (`[studio] main_slot`) now waits with "needs a Studio" while that slot cannot be used: reseeding, released for another project, or waiting for a sign-in.
+- Before, a main gate could run on a container being rebuilt.
+- One stable text, so a reseed's changing steps raise one Inbox notice. The wait lifts when the slot is ready. A workstation-only sprint is still told it needs a Windows Studio first.
+
+**A failed dataset build tries once more soon.**
+- A build that failed (the worker stopped with an error, or the leave-out list could not be read) is due again on the next hourly pass at least 30 minutes after the failure.
+- One early try per run of failures: the try is used when the worker really starts, or when the build is refused again (a start the archive copy refused keeps it), and a good build gives it back. A retry that fails too keeps the usual schedule. The alert says which applies.
+- Before, it waited prep_hours (24 hours) while the alert said it carried on. The alert now says when it tries again.
+- Unchanged: when the leave-out list cannot be read, the run keeps the last good build's finish time, so once that build is older than prep_hours it is tried on every hourly pass, as before.
+
+**New game seed: nothing half-made.**
+- A seed whose render or first commit fails (a hook, no git identity, a full disk) now takes back the files it added and empties the index (a clone it made from a URL goes entirely, so the folder is empty again), so the same command can be run again. If they cannot all be taken back, it says so.
+- Before, the rerun was refused because the folder held files.
+- It never touches a repo with history.
+
+**Three kit settings get their control.**
+- The kit adapter reads `require_rule_amendment`, `review_evidence_item_chars` and `review_suite_lines` from `[roblox]` for every game. Until now only AU's `[animaluprising]` names had a control on Automation → Settings, so a kit game could not set them there.
+- They are `roblox.*` fields now, with the same defaults, and AU's fields name them as their new key (alias_of), as the other AU settings do. AU's values still show; saving one writes `[roblox]`, which wins, so AU runs with the same value.
+- A new test checks that every key the kit adapter reads has a settings field.
+- The router's slot move reads the game's settings with the same merge every other reader uses (`[animaluprising]` overlaid by `[roblox]`). Before, a `[roblox]` table holding one key hid AU's old table's test ids, so a slot moved to AU then got no test ids; now it gets them.
+
+**Your own kept address.**
+- With users on, an admin can no longer remove the kept address they reach the router from when the allow-list would not let them in without it. Before, that locked them out.
+- From an address the allow-list covers, the kept address can go as before. The check and the removal run under the users' write lock, so two removals at once cannot both pass.
+- The operator chat can no longer write to Access → Users (users, kept addresses, sessions) or to the sign-in and allow-list settings, by the admin route or by set_router_config (`users_auth.*`), and it can no longer restore a whole config version (that brought back old keys' scopes and sign-in settings; Config history on the dashboard still does). It reaches the router from loopback, which the allow-list always lets in, so it could remove an admin's kept address or narrow the allow-list past every check.
+- Keeping and removing addresses always run under the users' write lock (the address kept for an admin who saves the sign-in settings can no longer be lost to a removal at the same moment).
+
+**Text.**
+- The Automation permission editor's path examples say C:\\Roblox\\MyGame.
+- The Users and Owners cards no longer say a user's pages and the data filters come in a later release; they say what a user gets.
+- The studio_sync help text says Linux Studio slots follow it (since v0.181.329) and Windows slots keep Rojo.
+- The gate doctor's fix text names the game's own device prefix, not AU_*, and no longer points at AU's docs/ENVIRONMENT.md.
+- Not changed: a game's `game.toml` `[ports] rojo` is still a record only. The kit's default.project.json sets no servePort and its rules start `rojo serve` with no port, so Rojo and the doctor both use 34872. Making the port real needs a kit change; it is in a later gap release.
+
+**The plan records Victor's answers to the audit (D44–D56, 17.1).**
+- D44, slots: one shared coordinator key, with every slot command checked against the slot's owner and project on the coordinator side.
+- D45, D46: personas per user; unbound calls count.
+- D47: Forgejo users made automatically, login off.
+- D50, D51: include_users for admin keys only; users on needs a Foundry-MCP token.
+- These come in the next gap releases. D49 (Windows slots to parity) comes after them.
+- D48, D52, D53, D54, D55 and D56 record things as they are built, or leave them unchanged.
+
+Independent review (one pass): an existing test still expecting the AU-only field; the early dataset retry looping on a build that kept failing; the operator chat able to remove a kept address from loopback; the kept-address check racing a second removal; the notes' account of the leave-out failure path; a doctor port fallback that would check a port Rojo never serves (taken back); and small items (the retry marked before the worker started, the alert's timing, an undo that missed other errors, a test reading by relative path, a stale docstring, the notes on AU). All fixed.
+
+Second pass and a check of the fixes: set_router_config still able to change `users_auth` from the chat; a whole config version restorable from the chat; keeping an address outside the write lock (and the allow-list read before it); a refused dataset build retried hourly without end; the slot pool read failing open silently, and the workstation-only notice coming second; the seed's undo removing files it had not made; a temp file left on errors other than PermissionError. All fixed.
+
+Gate: tests/ without coordinator 5503 passed, 1 skipped (the first run failed test_stall_fixes::test_backend_health_evidence_is_summed_by_the_database: the tie fix had put the ledger rows' ids into the health evidence; they now stay on the monitor and the evidence is as before; on the fixed tree the health tests passed, 605, and part 1 and half B ran again in full); tests/coordinator 1281 + 1612 passed (the halves one after the other, half A on the first tree: the fix changed only the router's health module, which no coordinator test uses; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.334 - Kit upkeep: kit status and kit upgrade
+
+Roblox game factory plan phase 6 (section 4, "Kit version"). Nothing changes until someone runs the new command; no game is touched by this release. AU was never seeded from the kit and has no kit.lock, so the command refuses it.
+
+**kit status and kit upgrade.** A seeded game's `.foundry/kit.lock` holds the kit version, the seed's options and values, and the sha256 of every kit file as the kit wrote it. The new commands are `python -m foundry_coordinator kit status --repo <checkout>` and `kit upgrade --repo <checkout> [--queue <project>]`. They render the kit this Foundry ships with the lock's options and values, then compare each file three ways: what the kit wrote, what the kit writes now, and what the game holds at HEAD.
+- A file the game never edited takes the new kit file: changed, added or deleted.
+- A file the game edited, where the kit changed too, goes to a sprint, KIT-<version>:
+  - its block is added to docs/SPRINTS.md;
+  - its NOT STARTED row is added to docs/MASTER_ORDER.md;
+  - docs/progress/KIT-<version>_UPGRADE.md holds the kit's own change for each file. That is a diff from the kit file the game had to the new one, found in this Foundry checkout's git history. Without history, the notes hold the whole new file.
+- A file the game edited where only the kit's version line changed (game.toml's kit_version, say) is merged with git merge-file: that line changes and the game's edits stay. A conflict sends it to the sprint instead.
+- A file the game deleted stays deleted, at this upgrade and later ones.
+- Only a file the kit ships, or shipped in this Foundry checkout's history, is ever deleted. Any other lock entry is reported as IGNORED. A lock in a game repo is not trusted to say what to delete.
+- Files the seed's options left out (Rojo-only, the asset pack) are never added.
+- An executable file keeps its mode.
+- A text file rendered with CRLF (a Foundry checkout with autocrlf) and committed LF counts as unedited.
+
+`kit status` writes nothing. `kit upgrade` writes one branch, `kit/upgrade-<version>-<id>`, on top of HEAD, using git plumbing and its own temporary index. It never touches the working tree, the index or the checked-out branch, and it pushes nothing.
+
+The index is written with NUL-separated records, so no path can add a line of its own. The MASTER_ORDER row goes after the last row of the Order table. A second upgrade warns when an earlier upgrade branch has not landed. The branch lands as a Repo change (kind branch) at the coordinator's next safe point, through the game's hooks, as the diff of its own commits, so it still applies after later work in other files. With `--queue <project>` the command queues it, and the project's main checkout must be the checkout the upgrade read; otherwise it is refused and nothing is made. Without `--queue`, the command needs no coordinator and prints the `prep add` line.
+
+The lock keeps each edited file's old hash as its merge base and lists the file under `pending`. The notes give each file's hash when done. When the sprint has brought a file's kit change in, it sets the file's hash under `files` to that hash, and removes the file from `pending` when `pending` holds the same hash. A newer KIT sprint replaces an older one for any file both list. Until then, an upgrade with the same kit only says the files still wait (no branch). A later kit diffs from the base the lock still holds, and adds its own sprint without repeating the earlier row.
+
+The upgrade stops before writing anything when:
+- the game is on a newer kit than this Foundry;
+- the lock is missing or malformed: a path that is not a plain repo path (control characters, quotes, backslashes, `.` or `..` segments, anything under .git), a hash that is not sha256, an unknown sync mode, a version that is not a version, `pending` that is not a table, another kit's lock, or a value with a quote, backslash or control character, or an id or port that is not a number (a value goes into game.toml and the project map);
+- the new kit needs a value the lock does not have.
+
+**The kit is v1.1.0.** It adds docs/runbooks/KIT_UPGRADE.md, the game-side runbook for the commands above and the KIT sprint, and ARCHITECTURE.md lists it. The seed renders every file first and then writes them; before, a bad marker or a missing value could stop it halfway. What it writes is byte-identical.
+
+**Placeholders.** Example text for project ids, names and repos on the Automation, Access, Setup and Git servers pages says my-game / MyGame instead of AnimalUprising. The path examples in the Automation permission editor still name C:\Roblox\AnimalUprising (next release). The two benchmark texts that name AnimalUprising are left alone: the protocol bench's system prompt and the honesty eval prompt. Changing them would change every stored score's prompt, and the eval prompts' correction table, and they are Victor's to decide.
+
+If a Repo change fails to land (a file it changes was edited meanwhile), remove the failed entry (it holds back the ones after it) and run kit upgrade again.
+
+Not in this release: a button for kit upgrade on the router (the command runs on the coordinator's machine, beside the checkout); AU on the kit (phase 7).
+
+Independent review (one pass and a check of the fixes; a game repo's lock is treated as untrusted).
+
+The pass found:
+- the kit's KIT_VERSION file still at 1.0.0;
+- index records a lock path could add lines to (now NUL-separated, and lock paths are checked);
+- a lock able to delete any file in the game (only files the kit ships or shipped are deleted);
+- the older kit file never found for files carrying the kit version;
+- every version change opening a sprint;
+- the order row appended outside the Order table;
+- stacked KIT sprints claiming each other's hashes;
+- lock values not checked;
+- untested paths: the CLI --queue path through main, and several decisions;
+- small items: the duplicate check, invalid bytes rewritten, a cut fence, a long command line, a subfolder repo, an earlier unlanded branch, orphan pending entries.
+
+The check found:
+- a landed upgrade branch named again as unlanded (the prep queue lands a patch);
+- upgrades that are not a list;
+- non-ASCII digits;
+- history read through glob paths and every branch;
+- the seed accepting values the upgrade refuses;
+- ignored entries left pending;
+- a sha256 repo's zero hash;
+- the summary leaving out merged files.
+
+All fixed.
+
+Gate: tests/ without coordinator 5494 passed, 1 skipped; tests/coordinator 1281 + 1604 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.333 - Repos, deploy keys and mirrors on the LAN git server
+
+Roblox game factory plan phase 5b, part 2 (12.2, D34, D36, D37). Nothing changes until a git server is enrolled (v0.181.332). AU and every project made before are untouched: nothing reads or writes their settings, and no mirror exists until someone sets one up.
+
+**The New Roblox game page makes the repo (D36).** With a git server enrolled, the page asks where the repo lives: GitHub or another host (paste its URL, as before), or the LAN git server. On the LAN server Foundry makes the repo itself, through the server's Forgejo API, with the admin token the router keeps:
+- The repo is private and empty, owned by a Forgejo user. A user's repo is always under the Forgejo user of the same name. An admin may pick another owner and repo name.
+- It gets a new ed25519 deploy key with write access. The private half goes into the game's secret group as GIT_DEPLOY_KEY. The owner's workstation installer reads it from there. It never appears in an answer or a page.
+- The first settings draft gets the Git hosting card filled in:
+  - git_hosting lan, git_provider forgejo, push_chunk_mb 0;
+  - clone_url ssh://git@<server>:<ssh port>/<owner>/<repo>.git;
+  - repo_key_secret GIT_DEPLOY_KEY;
+  - the server's pinned ssh host keys;
+  - web_url.
+- The seed command uses that URL.
+
+**What it refuses.** Before anything is made:
+- a locked secret store;
+- a game id whose secret group or repo record already exists (a stored key is never overwritten);
+- a Forgejo user that does not exist;
+- a repo name that is already taken (Foundry never takes over a repo it did not make);
+- a URL given together with the LAN server;
+- a user asking for someone else's Forgejo user.
+
+**Nothing is left behind on a refusal.** When a later step refuses, everything already made is deleted again: the repo (with its key), the stored key and the record. Later steps that can refuse:
+- the server turns down the key;
+- the settings draft is refused;
+- the id is taken meanwhile.
+
+A repo that cannot be deleted is named in the router's log for an admin. The whole make runs in one worker thread, so a dropped connection never stops it half way. Two makes of the same id never run at once: the second is refused while the first runs.
+
+**Removing a game keeps its repo.** Removing a never-deployed game leaves its LAN repo, mirrors and deploy key in place, because the repo may already hold work. The answer says so. The id stays taken while a repo or mirror record names it, so a later game of the same id can never get the old game's repo, mirrors or clone URL. An admin frees the id with Forget on Access → Git servers → Repos made by Foundry (refused while the game still has mirrors). The repo stays on the server; an admin deletes it in Forgejo if nobody wants it.
+
+**Secret names in settings.** workspace.repo_key_secret and workspace.mirror_key_secret hold the name of a secret on Access → Secrets, never its value. Until now the settings check refused any value in a key ending in "secret", so no settings save, and no coordinator profile, could hold them. The gap dates from v0.181.305 and the workstation installer. Now only a secret's name passes in those two keys (upper-case letters, digits and _, up to 64). A value such as a token or a private key is still refused. Every other key ending in secret, token, password or api_key is refused as before. The coordinator's profile check changes the same way, in this same release.
+
+**A half-made game leaves nothing.** When a write after the draft fails (the game's row or its owner), the draft, the row and the owner are deleted again. This applies to every new game, LAN or not.
+
+**Mirrors: one primary plus a mirror the git server keeps (D34, D37).**
+- **Push mirror (LAN primary, GitHub mirror).** The game's owner ticks "GitHub mirror…" on the New Roblox game page (D34's switch). The LAN repo then pushes to the GitHub repo on every change and every 8 hours. The token is a GitHub fine-grained token with Contents: read and write, kept in the game's secret group. The git server keeps its own copy.
+- **Pull mirror (GitHub primary, LAN mirror).** The git server copies a GitHub repo onto the LAN every 10 minutes. A public repo needs no token. This is how AU or Crashmageddon could get a LAN copy without moving.
+- **Where they are set up.** An admin sets up either kind for any game on Access → Git servers (a new Mirrors card), and stops it there:
+  - a stopped push mirror is taken off the repo first. When the server cannot confirm that, nothing is removed, and the answer says to try again;
+  - a stopped pull mirror's repo stays on the server as a copy, and its mirror interval is set to 0, so it stops syncing with the stored token. The answer says when that could not be done.
+- **What the other end may be.** It is an https URL whose host is on the new list Access → Git servers → Mirror hosts ([git_servers] mirror_hosts; default github.com, codeberg.org, gitlab.com, and names below them). Anything else is refused, so a LAN or IP address, a trailing dot, a port, a user or password, "..", or %-escapes never get through. The list takes public host names only: .lan, .local, .internal, home.arpa, nip.io, sslip.io, xip.io, localtest.me, lvh.me and traefik.me are refused, both as names and as parents. Wildcards are refused too (a name covers the names below it). The page shows the saved list and lag again (Access → Git servers → Alerts). The git server checks the same list itself: the installer now writes Forgejo's [migrations] ALLOW_LOCALNETWORKS = false and ALLOWED_DOMAINS. git-server.sh --mirror-domains sets the list; the default is GitHub, Codeberg and GitLab. The list is kept on re-runs; one that is not a plain list is replaced by the default, with a warning.
+- **What the token may be.** Only a secret named like GITHUB_MIRROR_TOKEN (any name ending in MIRROR_TOKEN), in the group of a project the router keeps settings for. The router's own group, the shared group and lane groups are refused, so a mirror can never hand the git server's admin token, a deploy key or an Open Cloud key to another host. Each read is recorded on Access → Secrets like a pull (client router, "git mirror").
+- **How many.** At most 5 mirrors per project. A game's owner may tick one GitHub mirror, and only for the repo made with the game; they can stop it again on the New Roblox game page. One mirror change per project runs at a time: a second waits up to 5 seconds, then is refused. Other projects never wait for a long pull-mirror copy.
+- **The coordinator never pushes to a mirror (D40).** A failing mirror never stops a sprint.
+- **A large pull mirror.** The server copies the whole repo before it answers, so the router waits up to 30 minutes. If the wait ends first, a mirror the server made from that URL is adopted.
+- **Settings.** A mirror writes the both-mode keys (git_hosting both, git_primary, mirror_url, mirror_key_secret, mirror_ssh_host_key, mirror_web_url) only into the draft of a game made on the New Roblox game page that nobody has deployed yet, and only for a push mirror of the repo Foundry made for it. Any other game's settings are never changed: the answer gives the values to set on Project settings → Git hosting. These keys are a record; nothing else reads them. The schema's help texts now say so.
+
+**The mirror check.** Every hour, the router's retention loop reads each mirror's last sync and last error from the server. A push mirror is read from its push_mirrors entry, a pull mirror from mirror_updated (RFC 3339 or the older RFC 1123 times). It raises one alert per mirror when the mirror:
+- failed its last sync;
+- is more than [git_servers] mirror_lag_hours behind (new, default 24; Access → Git servers → Alerts);
+- has never synced that long after it was set up;
+- is gone from the repo, or the repo is no longer a mirror.
+
+The alert clears when the mirror syncs again. It is raised again only when the kind of problem changes, never because an error's text changed. The check skips a server it cannot read (a locked secret store, the server offline or removed): those mirrors keep their last state and raise nothing, because the server's own alert covers it. One failing read never stops the rest. Removing a git server stops watching its mirrors and closes their alerts. Fleet shows each project's mirrors and their last sync (a new "git mirror" column under Projects) and a warning per failing mirror. The New Roblox game page shows each game's repo and mirrors.
+
+**Access.**
+- Admin routes: POST /admin/api/git-servers/{name}/mirrors and DELETE /admin/api/git-servers/mirrors/{id}. Both are under the v0.181.332 chat WRITE_DENY rule, so the operator chat cannot use them.
+- The owner's routes: POST /control/api/newgame/{project}/mirror and DELETE /control/api/newgame/{project}/mirror/{id}. They are only for the game's owner or an admin, and only for a repo Foundry made on the LAN server.
+- The operator chat now refuses any admin path with a %-escape, a backslash, a "." segment or "//". Before, git%2Dservers or /admin/api/./git-servers got past every deny rule, because the URL library and the router rewrite the path before routing (a gap older than this release; it covered every WRITE_DENY and GET_DENY entry).
+- The New Roblox game page no longer sends the git server's admin user name to users. The mirror check runs in its own step of the retention loop.
+- GET /admin/api/git-servers also lists the repos Foundry made and every mirror.
+
+Not in this release:
+- Webhooks for pull mirrors (they fetch every 10 minutes).
+- A mirror set up for a deployed game does not change its settings. The owner sets the record keys.
+- The repo's deploy key on the server is not rotated or removed by Foundry.
+- Forgejo's API paths are tested against a fake server. The first real run is an owner step.
+- A user's repo goes under the Forgejo user of the same name. Victor makes those Forgejo users with the same names as the router's users (an owner step).
+- Forgejo sends a push mirror in one push, so a LAN repo over 2 GB hits GitHub's per-push limit (push_chunk_mb does not apply to mirrors).
+- The mirror intervals (push every 8 hours and on each commit, pull every 10 minutes) are fixed.
+
+Independent review (two passes, and a check of the fixes).
+
+First pass:
+- every LAN make was refused, because taken() saw the secret group the make had just created;
+- the mirror routes could send any stored secret (the git server's admin token, a deploy key, an Open Cloud key) to any host;
+- the chat's encoded-path bypass;
+- two makes of one id could share a key;
+- a weak host check;
+- a large pull mirror could time out and be left untracked;
+- the mirror check alerted on a locked store, stormed on changing error text, and blocked;
+- a push mirror's row was dropped while Forgejo kept pushing;
+- the draft was overwritten;
+- older time formats;
+- no owner stop, and no cap.
+
+Second pass:
+- "./" paths still bypassed the chat's deny rules;
+- a reused id inherited an old game's repo and mirrors;
+- the Alerts card wiped the mirror host list;
+- a test stub had the old signature;
+- a half-made game was left behind;
+- one lock was held through a long copy;
+- a stopped pull mirror still synced with the token;
+- bare wildcard-DNS names;
+- smaller items.
+
+Check of the fixes:
+- the operator chat could still change the mirror hosts and the mirror alert's threshold (now refused, both through the settings page's route and the config tool);
+- a mirror stopped while the hourly check read it raised an alert nobody could clear;
+- the secret-name rule applied to those key names anywhere in the settings (now only in the workspace table);
+- the installer's --mirror-domains took IP addresses and LAN names (it now takes public names only, with the router's blocked list);
+- Forget could race a mirror being set up.
+
+Noted: an address that Forgejo resolves to the LAN through a public name on the mirror host list is Forgejo's own check (ALLOW_LOCALNETWORKS = false); a co.uk-style parent on the list is accepted; a mirror read that times out skips that server's later mirrors for the hour.
+
+All fixed.
+
+Gate: tests/ without coordinator 5494 passed, 1 skipped; tests/coordinator 1281 + 1556 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.332 - A LAN git server: the installer, Access → Git servers, Fleet and the backup alert
+
+Roblox game factory plan phase 5b, 12.3 (D32, D33). Nothing changes until an admin adds a git server: Fleet and the hourly check read an empty table, no alert, no Fleet row, no call goes out.
+
+- A git server is Forgejo in its own small LXC on the LAN, one for every user. install/create-git-lxc.sh, in the Proxmox host shell, makes the LXC (Debian 13, unprivileged, 2 cores, 4 GB, 200 GB) and runs install/git-server.sh inside it. git-server.sh install installs Forgejo (the newest release from codeberg.org, or --forgejo-version; its download is checked against Forgejo's published SHA-256 and nothing changes on a mismatch), makes a certificate for the LAN address, and writes app.ini: HTTPS and git over ssh on the LAN address only (ports 3000 and 2222), registration closed, sign-in needed to see anything, private repos by default, Actions off, mail off. It makes the admin user with a random first password shown once, which must be changed at the first sign-in.
+- Access → Git servers adds a server by name and shows a one-time code and the commands (the same codes as Access → Machines: one use, until they expire, 10 wrong codes from one address in 10 minutes are refused). The installer makes the admin's API token and sends it with the code to the router over HTTPS. The router's certificate is pinned (the Proxmox script reads it, and the user confirms it once). The router then checks the server before it spends the code: it calls the server's address with the certificate fingerprint the installer sent pinned, and the token must be that admin's, and an admin's. The address must be a LAN address given as numbers (never the router's own loopback, a link-local or a public address), the errors never say what answered or which certificate it had, and five failed checks burn the code, so a code is never a way to probe the LAN. Only then does it keep the token, in the secret store's new group router-only, which no key can read (a bundle naming it is refused, its readers list is empty, and no game can take that name). The secret store must be unlocked; when it is locked the enrolment is refused and the code still works. A token that could not be stored gives the code back. A new enrolment makes a new admin token; the earlier ones stay in Forgejo until removed there (the admin's Settings → Applications). Running the installer again repairs it but needs a new code. The admin name may not be one Forgejo keeps for itself (admin, api and a few more). The token is never printed, put on a command line or written to a file on the server; the installer pipes it to its helper on stdin.
+- The server gets its own report token (the router keeps only its hash) and sends its status every 5 minutes: Forgejo's version, disk use, how many repos, and its last backup. Only the known fields are kept, text is cut short, and a number that is not finite is dropped. A new code enrols the server again: the old report token stops and the stored admin token is replaced.
+- Backups: every night (03:15) git-server.sh backup runs forgejo dump and copies it to the NAS folder given at install (--backup-dir, mounted in the LXC) in one step (a .part file of the full size renamed over the target, the training archive's lesson; a short or failed copy never replaces the last good dump and is reported as failed), keeping 14 daily and 8 weekly copies (named after the server, so two servers can share a folder). The dump is moved out of Forgejo's own folder before it is read. With no NAS folder they stay on the server, and the router says so. git-server.sh restore --from <dump> --yes-replace-everything stops Forgejo and the timers, keeps today's data and app.ini aside (never deleted), puts the dump back with the dump's keys (2FA and mirror passwords stay readable), and says when the server must enrol again (a new LXC has a new certificate). git-server.sh update takes a backup first, downloads and checks the new Forgejo while the old one runs, keeps the old binary and puts it back if the new one does not start; it takes this script from the router's release (the version read with the router's certificate pinned) only when it matches the release's SHA256SUMS. Readiness waits read /api/healthz (with sign-in required, every /api/v1 call needs the token). git-server.sh status shows what runs.
+- Access → Git servers shows each server: its address, certificate and ssh host key fingerprints, admin, Forgejo version, disk, repos, last backup, last report, and Check now (the router calls the server with the stored token; its read of the token is recorded like any pull). Remove takes the token out of the secret store; the server itself and its repos stay. The operator chat cannot add a server, make its code or remove it (the page does). No key can read the router's group, and a workstation's repo key is never taken from it.
+- Fleet lists git servers in their own card, and what needs attention goes to its list of things that do not fit together.
+- The hourly check raises one alert per server ("Needs you to act" push class) when its last backup is older than the setting (36 hours), failed, or never ran a day and a half after it enrolled (high), when it has not reported for the setting (6 hours) or its disk is 85% full (warning), and clears it when that is fixed. Backups kept on the server itself are shown, never alerted. The alert says the new thing when what is wrong changes, but an age that only grows by the hour sends no new push. The two thresholds are on Access → Git servers → Alerts (git_servers in config.yaml, only when changed).
+- The release workflow adds both scripts to SHA256SUMS.
+- Not in this release: repos and deploy keys made from the New Roblox game page through the Forgejo API (D36), pull and push mirrors, the mirror-lag alert and the GitHub push mirror switch (D34, D37): next, v0.181.333. Projects keep their git hosting settings as they are.
+
+Independent review (two passes): first pass: Forgejo's sign-in requirement answering 403 on the version call (every install and enrolment would have failed; readiness now reads /api/healthz and both probe calls carry the token), a short or failed NAS copy replacing the last good dump, an update leaving Forgejo stopped or with no way back, a restore losing the dump's keys (2FA and mirror passwords), backups kept on the server raising a permanent high alert and an open alert never saying what changed, the enrolment route as a LAN prober (a LAN address as numbers only, no peer certificate in errors, five failed checks burn the code), a bad host key answered as 503, the self-update reading the router's version unpinned, the LXC script using any copy beside it, an empty secret entry left by a lost spend, port ranges and an IPv6 address in the install commands; second pass: an acknowledged alert reopened every hour, the LXC script's download version read unpinned and unchecked (a path could point both the script and its sums elsewhere), root reading the dump in a folder the git user owns (links), an update whose old binary cannot start on the migrated database said to be back, a server removed or removed and added again while it enrolled (the token is taken out again, the code never given to a new row), a failed restore leaving Forgejo stopped (today's data is now moved aside and put back on any failure), text accepted for numbers in reports, Forgejo's reserved user names, two servers sharing a backup folder pruning each other's dumps (the host is in the name), silent exits on missing option values, a workstation's repo key read from the router's group, and the operator chat able to mint git server codes or remove servers; all fixed.
+
+Gate: tests/ without coordinator 5412 passed, 1 skipped, and test_route_classes_v316::test_every_route_is_classified (failed: the two enrolment routes had no route class. Both are now own credential, like /v1/foundry/enroll: POST /v1/foundry/git-server/enroll checks the one-time code and its try limits, POST /v1/foundry/git-server/status the server's own report token (stored hashed, compared in constant time). Neither gives a client key any scope (scope_for returns none), so a user key gets no further than the code or token check. On the fixed tree, the route class, git servers, isolation, owners, my slots, training usage and client auth files then passed, 111); tests/coordinator 1281 + 1556 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.331 - Training exports leave a user's rows out only for the time they owned it
+
+Roblox game factory plan phase 4, item 4.11, D43 (Victor, 2026-12-15: time-bounded ownership, replacing v0.181.326's left out for good by name). With no users, nothing changes. Nothing is deleted: the store on the router and the archive on the NAS keep everything.
+
+- The router keeps who owned each project and key, and when (a new table, training_owner_spans: one span per owner, from the change to the next). It is written at every owner change: the Owners card, a key saved on any page (the config save notes every key's owner), a project made or given back, a user deleted and made again, a user's role or enabled change. Each export reads every owner again first. Spans are kept for good.
+- A user's rows stay out of training exports for the time that user owned the project or key, unless the admin ticks "include in training exports" for that user (as before, the tick lets in all of that user's time). Before a user had it, and after it moved to an admin or a ticked user, rows follow that owner and go in. Rows from a left-out time stay out for good, rebuilt datasets included. A user's time stays out even if that user is later made an admin (only the tick lets it in); an admin who is disabled or made a user is a user from then on. A deleted user's time stays out for good; a user made again under the name never ticks it back in. The calls a user makes with their own sign-in (no key) follow the same rule: out for the time they were a user, kept for good once they are deleted.
+- Where it applies: the router's dataset build (each call is tested; a session's calls stay out from its first left-out call on, because a later call repeats the conversation before it), Training → captured calls download, and /v1/foundry/capture/records (the training pipeline's source; a row whose session, in the same project, had a left-out row before it stays out too). A call is captured when it ends, so a call ending up to 30 minutes after a user's time still counts as the user's. Each export works from one snapshot of the owners. The download and the records page serve only rows captured before it (by row number, so a clock that ran ahead never stalls the reader; the cursor never skips a later row). A dataset build leaves a call stamped up to a day after its snapshot to the next build (counted apart); a later stamp is a clock error and the spans decide. The session check reads the rows of the spans that ended and of the open spans of keys and own sign-ins: each span's rows once (20000 rows per read, so other reads go between), then only the rows captured since; with no users nothing is read. A session check that cannot be read refuses the records (503) rather than guess. The leave-out list a build gets is deleted once read. The manifest says how many projects, keys and calls were left out, never whose, and does not name a project whose every call was left out.
+- Moving to this release: v0.181.326's left-out names become spans covering everything up to the upgrade (when they were the user's is not known, so all of it stays out), and every project or key a user owns at the upgrade is left out back to the beginning. After the upgrade, rows follow the owner of the time.
+- If the users or owners cannot be read, nothing is built or served (503, or the build's status says why), as before. A project owner change that cannot be noted for the exports is put back (503, nothing changed). A change the router missed (a hand-edited config, a hook that failed) is found at the next export: the new owner's time starts at the last time every owner was known when it is a user, and the old user's time lasts until it was found (both count: more is left out, never less). A clock that went back never shortens a user's time.
+- Noted: a session id shared by many calls of one project (a generic one) leaves out every later call of it once one is left out (more, never less); a session that moves to another project is not cut; the first session read after an upgrade or a router start reads each user span's rows once (a large store takes a while, in steps); rows with no time are left out only by their own project or key; the tick still lets in all of a user's time, as in v0.181.326.
+
+Independent security review (two passes, and a check of the fixes): first pass: a session's later calls carrying the left-out turns into the export, a background owner read undoing an owner change made at the same moment, a change the router missed (a hook that failed) dated from when it was found, a call started in the user's time and ending after the move, rows captured while an export ran, deleted users' spans merged away, a promotion letting the user's time in, the calls made with a user's own sign-in never matched, and the migration leaving a gap; second pass: the session check reading the whole store for every session (even with no users), a deleted user's own sign-in rows going in, a row stamped in the future stalling the training pipeline's reader, a failed session read dropping rows for good, sessions matched across projects, a migrated user who is now an admin, an owner change on the Owners card not dating back a missed change, a deleted admin's time left out, the manifest naming a left-out project, and the leave-out list kept on disk; the check: a change found late cutting the old user's time short, session reads scanning the store again on each request, no row cutoff when nothing was left out, sessions another key continues, and a clock going back below a user's start; all fixed.
+
+Gate: tests/ without coordinator 5354 passed, 1 skipped; tests/coordinator 1281 + 1556 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.330 - Models live in the place: the gate checks the instances the tests need
+
+Roblox game factory plan phase 5, R3 models and non-script files (R5, the release build without Rojo, shipped with the kit in v0.181.305: `publish-test --release --file` checks a place saved from Studio). Only games without Rojo that list instances change; AnimalUprising (rojo, no list) and every game without `tests/place_instances.json` are byte-identical (one more `git ls-tree`, no Studio call).
+
+- A game without Rojo keeps its models in the place: scripts in git, models in Studio. `tests/place_instances.json` names the instances its tests need from the place (`{"instances": [["Workspace", "Map", "Arena"], "ServerStorage.Enemies"]}`: a list of names, or one string split on "."; at most 500), read from git at the commit the gate tests. With `studio_sync` mcp_push (after the push) or manual, each Studio step (the gate, the scripted calls run, bots) checks them through the MCP. `FindService` is used, so a service the place does not have counts as missing (never made). The new check `host.place_instances` passes when the place has every one. A missing one is the place's problem, not the code's: a FAIL row (advisory) names them, and the gate stops as tooling ("add them in Studio and save the place; nothing was tested"), so no rework round is spent on it. A slot names its own Studio. A list that is not JSON, over 500 entries, an entry that is not a path of names, or one git cannot read stops the gate as tooling too (never a guess). rojo games, and a slot that falls back to Rojo, do not run it.
+- A model file under test in mcp_push now says what to do instead: change the model in Studio, keep a `.rbxm` only as a snapshot under `assets/models/` (not in the project map; `export_rbxm` saves one), and list what the tests need; or switch to rojo.
+- The kit's rules, Studio sync page, asset pipeline and Blender playbook say it in plain words: a sprint that changes models says so in its plan (a `Models:` line), models are changed in Studio, `export_rbxm` snapshots go to `assets/models/` for history, and `tests/place_instances.json` lists what the tests need. The Rojo steps (`.rbxm` under `assets/roblox/`) stay for rojo games.
+- Not in this release: nothing reads the plan's `Models:` line yet (the owner reads it).
+
+Independent review: the scripted calls run of a manual game not checking the place, a missing model sending the sprint back for rework (now a tooling stop for the owner, the row advisory), a git failure read as no list, entries past 500 dropped silently, the asset pipeline and Blender playbook still saving model files into a mapped folder, a missing service made by GetService (now FindService), dotted names shown as paths, and slots not named; all fixed.
+
+Gate: tests/ without coordinator 5331 passed, 1 skipped, and test_bench_refused_v292 (failed once under load: a backend status read; then passed alone, 5 passed); tests/coordinator 1281 + 1556 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.329 - Studio slots push too: a slot's mode follows the project's Studio sync
+
+Roblox game factory plan phase 5, R1 slot mcp_push. Only projects whose `[roblox] studio_sync` is `mcp_push` change; rojo and manual projects, AnimalUprising among them, run their slots exactly as before (the same slot-checkout command, the same pipeline, Rojo served).
+
+- A slot gate of an mcp_push project asks the slot to push (`slots run --sync mcp_push --studio-id <slot>`). `slot-checkout <ref> --sync mcp_push` stops the slot's Rojo and keeps it stopped (the file `~/.foundry-sync`, which the entrypoint's Rojo loop reads), never reopens Studio after the first checkout, and answers `SLOT-CHECKOUT <sha> OK (sync mcp_push)`. The move that leaves Rojo is still synced by Rojo, which stops at its end, so Studio holds the commit's scripts and the push adopts them (no leftovers of an older commit). The gate in the slot then pushes HEAD into the slot's Studio (`--sync mcp_push`, as on the workstation). A checkout without `--sync` takes the file away once the checkout is done (Rojo never serves the old tree): Rojo starts again on the new commit and Studio reopens. The project guard (`--expect-project`) still comes first, so a slot serving another project is left alone.
+- An older slot image ignores `--sync` and serves Rojo: the gate sees no `(sync mcp_push)` in the answer, says so, and runs on Rojo as before. Windows slots and a lane whose worktree is on the slot keep Rojo too.
+- Each Studio has its own place, so hand-edit items and discards now carry the Studio they belong to (the slot's id; none for the workstation's own Studio). A push supersedes, consumes and dedups only its own Studio's entries. Sprint holds still cover every Studio's items. The Inbox names the slot ("Studio hand edits to 2 scripts in slot-1's Studio"). The import's checks (a script changed since the import, one the import left, one HEAD renamed) apply in slots too: a slot's place may be shared with the owner's, so a hand edit there is kept and asked about (as the slot's own item), never overwritten.
+- The slot's gate runs in the slot's own checkout, so the coordinator copies the slot's part of its hand-edit record into it before the gate (the slot's own items and discards and the landed import; nothing of other Studios, no names; a record that cannot be copied stops the gate before anything runs) and takes back what the slot's push changed: new items, with each branch brought back as a git bundle; discards it used; items it superseded. Answers given on the coordinator meanwhile are never undone. A slot can belong to a user, so nothing it sends is taken as it is: an item is rebuilt from checked fields (its id, branch name, commits, script paths, names, hashes, a finite time); its branch is fetched into a quarantine ref (objects checked) and becomes a branch only when it is one commit on the item's base (on the commit the slot pushed) that changes or adds plain files only, each a script the coordinator's own reading of the project map at that commit pushes from git under the same names (never a wally folder such as Packages, never the working tree; a slot can never land a hook, a workflow, the project map or a link). Anything else is refused, named in the gate log, and left behind nowhere: a record that breaks part way, or a write that fails, takes back every branch it made. The record and each branch are read with size caps (2 MB, 24 MB), the whole hand-back has 15 minutes, and a slot holds at most 20 open items. Items from a slot whose Foundry is older are refused with that reason. A hand-back that fails leaves the hand edit in the slot's Studio: the slot's next push finds it again.
+- The slot pool's reseed follows the mode too: its checkout passes `--sync mcp_push`, and `foundry-slot doctor --sync mcp_push` adds two checks: Rojo stopped, and a dry-run push from the slot's checkout, as the slot's gate runs it (the slot's id, the container's checkout; not checked while a gate holds the slot's Studio). A slot host whose foundry-slot predates `--sync` gets the doctor without them.
+- The slot image changed (entrypoint.sh, slot-checkout.sh): its release is now 0.181.329, so Fleet shows older slot images as lacking this change until they are rebuilt.
+- The router never passes NaN or infinity on from a reported time.
+- The plan records Victor's decisions of 2026-12-15 (17.1): D41, the Studio import tags nothing (as built in v0.181.328); D42, a hand edit's merge is a plain three-way git merge (as built in v0.181.327); D43, a user's rows leave training exports only for the time that user owned the project or key (next, v0.181.331).
+- Tests: v0.181.328's import tests applied the gate runner's lock folder for the whole test process, so a later studio.lock test in the same worker read the wrong folder; they now put the runner's profile back after each test.
+- Not in this release: nothing pushes after a reseed or a Studio reopen until the next gate (the gate pushes first thing); a slot moved to another project keeps its open items in the old project until they are answered; a gate wrapper killed before the hand-back offers the discards the slot used once more (the next gate's copy still holds them). A lane whose worktree is on the slot, and Windows slots, keep Rojo (on a pushing project, a lane gate and a main gate on the same slot switch modes, a Studio reopen each). Items a slot cannot add (over 20 open) are exported again in the slot at each gate until some are answered. The bundle's object check (fetch.fsckObjects) depends on the git version; the path and mode checks bound what can land either way.
+
+Independent review (two passes): first pass: a slot choosing both an item's file list and its branch (it could land a hook, a workflow or the project map through accept; now checked against the coordinator's own map, plain files only), a NaN time reaching the heartbeat, a slot filling the coordinator's memory or time (record and bundle caps, a deadline, 20 open items), the switch from Rojo leaving an older commit's scripts in Studio, slots with no id or an older Foundry, the doctor's timeout and a busy Studio, the record copy handing the slot every Studio's items and names, branches made before they were checked, and a regex that took any digit; second pass: going back to Rojo removing the flag before the checkout (Rojo could serve the old tree), a record that broke part way or a failed write leaving branches behind, the map reading wally folders and the working tree (a forged item could land a file under Packages), the slot id checked only after Rojo was stopped, the import's checks turned off in slots (a shared place would be overwritten; they stay on), the doctor's dry run not run as the gate runs it, paths read loosely, and a Rojo restarting just as the flag was written; all fixed.
+
+Gate: tests/ without coordinator 5332 passed, 1 skipped; tests/coordinator 1281 + 1541 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.328 - The Studio import: a game that lives in Studio gets its scripts into git
+
+Roblox game factory plan phase 5, R2 Studio import, D24. Only projects with the new setting `[roblox] studio_import` (off by default) and the new `studio_gate import` command change; AnimalUprising and every other project are byte-identical.
+
+- `studio_gate import` runs once on the owner's own workstation, in the checkout the project's coordinator uses, with their place open in Studio, under the runner lock and studio.lock. It lists every script under the services a game keeps code in (ServerScriptService, ReplicatedStorage, ReplicatedFirst, ServerStorage, StarterPlayerScripts, StarterCharacterScripts, StarterGui, StarterPack, Workspace) and reads each source, checked against the listing's hash (a script typed into meanwhile stops the import; nothing is written). Nothing in Studio changes. It refuses `--sync rojo` (Rojo would replace the place's scripts) and a `default.project.json` that is not plain JSON (replacing it would drop every mount).
+- It commits with git plumbing (two batched calls, whatever the number of files) on an `import/<date>-<id>` branch on top of HEAD; the working tree and index are untouched. Files go under `src/studio/<Service>/` in Rojo's naming (`.server.luau`, `.client.luau`, `.luau`, `init.*` for a script that holds a script anywhere below it, folders for Folders). `default.project.json` gets a `$path` and `$ignoreUnknownInstances` per service (the place's models, parts and UI are not in git, and Rojo would delete them otherwise); a service the map already mounts on its own src/studio folder, or on a folder with no Luau yet (the template's src/first), is filled in place. `.foundry/studio-import.json` holds every imported script's hash.
+- It prints what it did not take, and why: scripts inside a Model, a ScreenGui or any other non-Folder; disabled scripts and a RunContext other than Legacy (a file would lose that); names a file cannot carry (Windows-reserved, characters, a dot at either end, longer than 80 characters, read as a Rojo file type or an init script) or a path over 200 characters; a name another instance beside it, or beside a folder it is in, also has, by case too (Studio's default "Folder", twice); names or whole services the project map already uses; scripts inside a refused script. It prints what stays in the place (models, parts, UI; the first 500 and a count). At most 5000 scripts.
+- An Inbox item asks the owner to approve it (it lands through Repo changes, which must be on) or discard it (nothing in Studio changes; run the import again). Merge is not offered. A run while an import waits, or after one landed, compares instead of writing (plan: a second run compares), like `studio_gate import --compare`: what was added, changed or removed in Studio since, against the waiting branch or HEAD.
+- Readiness (D24): a project with `[roblox] studio_import = true` starts no sprint until its import has landed. The wait names the next step (run the import, approve it, or wait for it to land). It reads the hashes file at HEAD, so any clone knows the import landed; the record keeps it too. A queued answer whose repo change is gone opens again. Project settings → identity has the switch; New Roblox game sets it (and the seed command gets `--studio-only`) for a game that lives only in Studio; `new-game --studio-only` refuses `--sync rojo`.
+- Nothing is tagged in Studio by the import (a deliberate change from the plan text, for safety: an import nobody approved can never make a push delete scripts). The first push after it lands adopts the scripts that equal HEAD. A script changed in Studio after the import (it has no tag yet) is kept and asked about like any hand edit, its branch on the commit that added the hashes file, and is never adopted; one unchanged since takes HEAD's newer version. The push fails closed when HEAD's history holds the landing but lost the hashes file (a branch cut before the landing pushes as before), or the file holds no scripts. An imported script whose file HEAD dropped before its first push is deleted in Studio only when it still hashes as at the import, checked again at the delete (no old copy left running beside the new one); changed since, it is asked about like a hand edit. An untagged script the import did not take, where HEAD later maps a file, is kept and asked about (only discard is offered), never overwritten.
+- In an imported game, scripts that live only in the place are reported (IN THE PLACE ONLY, an advisory check) and never deleted, and `push --adopt-clean` is refused; a wrong-class conflict is explained without it.
+- The import stops before writing anything when a script holds what looks like a credential (the repo's commit hook would refuse the landing; CREDENTIAL lines name them) or when scripts sit in folders the template's map already uses, such as ReplicatedStorage.Shared (rename them in Studio, or `--skip-mapped` leaves them in the place). A root the template mounts on an empty folder (src/first) is filled in place and its mount becomes a plain path, so the push maps it.
+- The kit's pre-commit hook does not format or lint `src/studio/` (the owner's code as Studio holds it; CR is a warning), and refuses deleting `.foundry/studio-import.json`; everywhere else is as before. The kit version stays 1.0.0 (no game is studio-only yet).
+- Inbox: "Studio import of N scripts" with Approve and Discard…; the router keeps its kind and a bounded count, and refuses merge (409).
+
+Independent review (two passes): first pass: the kit's commit hook refusing every import (format, lint, line endings), duplicate names, nested folders, disabled scripts and RunContext aborting or losing scripts, push --adopt-clean deleting Studio-only scripts, Rojo removing the place's models under the new mounts (now $ignoreUnknownInstances, and the import refuses rojo), a project map that is not plain JSON replaced whole, the record kept in one clone only (the hashes are now in git, and readiness reads HEAD), a second run writing again instead of comparing, a queued item stuck when its repo change was gone, imported scripts renamed before their first push left running, and per-file git calls; second pass: a ReplicatedFirst script filled into the template's optional src/first being deleted by the first push (the push mapped only plain paths), the delete not checking the hash again, a renamed imported script edited in Studio left unasked, branches cut before the landing stopping every push, the base moving with later edits of the hashes file, compare paths, the hook's time on thousands of scripts and its credential check found only at landing, the template's folder names silently skipping the game's code, and untagged scripts the import left being overwritten; all fixed. Noted: the template's runtime scripts land in a studio-only place on its first push; release.project.json has no src/studio mounts; the import must run in the coordinator's own checkout; scripts outside the listed services are not reported; a LocalScript's RunContext is read only on Scripts (to check on real Studio).
+
+Gate: tests/ without coordinator 5332 passed, 1 skipped; tests/coordinator 1281 + 1505 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.327 - Studio hand edits are kept and asked about: the drift guard
+
+Roblox game factory plan phase 5, R2 drift guard, D25 keep and ask. Only games whose Studio sync is mcp_push change; rojo and manual projects, AnimalUprising among them, are byte-identical.
+
+- Every push and adopt now records on each script what Studio holds after the write: the `FoundrySyncHash` attribute (fnv1a32 of the source). The scan reads it back with the `FoundrySync` tag. A tagged script that already equals HEAD but has no hash (pushed before this release) or a stale one gets it on the next push, only while its source still hashes as HEAD.
+- Before each push, a script Foundry made (tagged) whose Studio source differs from both what was pushed last and HEAD is a hand edit. The push leaves it alone and goes on with everything else.
+- The hand edit is exported: its Studio source is read through the MCP (a new `foundry-sync:read` snippet; a source that changes between the scan and the read stops the push), and committed with git plumbing onto a branch `studio-edits/<date>-<id>` made on the commit it was pushed from (its tag, only when that commit is an ancestor of HEAD), so the branch's own diff is the hand edit alone. Scripts pushed from different commits get one item each, at most 50 scripts per item. With no such commit (a tag that is not on HEAD), the branch sits on HEAD and only discard is offered: an own diff against HEAD would undo HEAD's changes. The working tree and the index are untouched.
+- A hand edit to a script HEAD deleted is kept (not deleted) and exported at its path from the commit it was pushed from; with no such commit it is kept in Studio and listed (`host.studio_hand_edits_kept`).
+- An open item goes to `<git common dir>/foundry/studio-edits.json` (shared by the main checkout and its tracks, written under a lock file; a file another process holds open is read and replaced again). Scripts an item already holds at the same hash add nothing. An item whose scripts Studio no longer holds at the recorded hash (edited again, or put back) is superseded; open and queued items are never trimmed. An unreadable record stops the push (nothing is pushed over a hand edit it cannot see); a dry run (the doctor) reports it instead.
+- A gate whose sprint changes one of the edited scripts stops as tooling (after the export) instead of testing over the hand edit. The gate's checks add `host.studio_hand_edits` (advisory); `push` prints `HAND EDIT` lines.
+- Coordinator: a sprint whose plan scope names one of the edited scripts waits ("waiting for the owner's answer on Studio hand edits ...") before any lock or agent; others go on. A waiting sprint is out of the main lane, like one waiting for a Studio. One Inbox notice per new item, from the heartbeat or a sprint start. The heartbeat carries a `studio_edits` block (per project, each on its own: one project's unreadable record never blanks the others; a user's key reports only its projects) and the coordinator declares the `studio_edits` feature and action.
+- The Inbox shows each item (the scripts, its branch) with three choices, sent as the new action `studio_edits_answer` {id, choice, confirm}, handed only to a coordinator that declares the feature, by the project's owner or an admin:
+  - accept: a Repo changes entry of kind branch lands the branch's own diff on the publish branch at the next safe point;
+  - merge: a Repo changes entry of the new kind merge runs a three-way `git merge` of the branch at the next safe point and commits it (a merge commit) through the project's hooks; a conflict aborts the merge and fails the entry, nothing lands, and the item opens again with the reason; a merge that changes nothing is aborted (no half-open merge is left behind);
+  - discard: after a confirm that names exactly the item's scripts, the push may overwrite exactly those Studio sources (by name and hash) once.
+  The router checks the answer against the item the coordinator reported (an unknown or already answered item is refused), and the coordinator checks it again. When the entry lands, the item closes and the push may write HEAD over the recorded Studio sources once. Accept and merge need Repo changes on for the project (refused with that reason otherwise).
+- The kit's `docs/STUDIO_SYNC.md` and `docs/STUDIO_GATE.md` say what happens, in plain words.
+
+Not in this release: Studio slots (they keep their own Rojo until R1, slot mcp_push, which must hand the slot's hand edits back to the coordinator's repo). The Studio import (`studio_gate import`, compare mode, readiness "waiting for the Studio import"), next. A script pushed before this release and already edited by hand by then has no way to be told apart: its first push overwrites it as before and records the hash. A hand edit made between the push's scan and its write is overwritten (a window of seconds). Merge is a plain three-way git merge, not a fast-lane coding task (plan text): a conflict comes back to the owner instead.
+
+Independent review: a gate on a Studio slot writing the record into the slot's checkout (slots keep Rojo until R1; noted there), branches based on HEAD whose diff undid HEAD's changes (now on the commit each script was pushed from, only when it is on HEAD; otherwise only discard), a hand edit to a script HEAD deleted being deleted, old and overlapping items left open (now superseded), scripts pushed before this release never getting a hash, a merge that changed nothing leaving a half-open merge (now its own entry kind), items over 50 scripts that could not be discarded, one project's record error blanking every project and Windows file locks failing the write, open items trimmed, the doctor failing on the record, and orphan branches; all fixed.
+
+Gate: tests/ without coordinator 5329 passed, 1 skipped; tests/coordinator 1281 + 1485 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.326 - Training exports leave out users not ticked, and My usage
+
+Roblox game factory plan phase 4, item 4.11, plan 10 data table, D15 and D16. With no users, nothing changes: the dataset build's command, the dataset, the capture download and the training pipeline's records are as before.
+
+- Training exports leave out a user's rows unless the admin ticks "include in training exports" for that user on Access → Users (D15; an enabled admin's rows always go in). Left out: every project and every key that is or ever was that user's (given by name, made on My account, enrolled, a slot key that followed their project). The router remembers each one for good (a new table, training_users_rows, written when an owner is set, whenever a key with an owner is saved on any page, and at each dataset build), so a user's history stays out after their project or key goes to someone else. A deleted user's rows stay out for good; a user made again under that name never ticks them back in. The store on the router and the archive on the NAS keep everything (plan).
+- Where it applies: the router's dataset build (the list is worked out when the build starts and handed to the worker; the manifest says how many projects, keys and calls were left out, never whose), Training → captured calls download (include_users=1 to include them), and /v1/foundry/capture/records, the training pipeline's source, for every key that is not a user's (include_users=1 to include them; the cursor moves past left-out rows, and a page that was all left out reads on, so the pipeline never stops there). If the users or owners cannot be read, nothing is built or served (503, or the build's status says why) rather than an export with a user's rows in it.
+- The pipeline's reader (foundry_training) follows the router's next_after_id.
+- My account → My usage (D16): the calls, tokens (by kind: Claude, ChatGPT, local) and metered cost of the user's own named projects and own keys over the last 24 hours and 7 days, the agents their projects hold now against what an admin gave them, and one status for the shared subscriptions: ok, tight (a 5-hour or weekly window at 75% or more of its cutoff: Claude 100 → 75%, GPT 95 → about 71%), or unknown (nothing read yet). Never another user's numbers, never the accounts' windows, names or percentages. GET /auth/me/usage, the password session; read at most once a minute per user.
+
+Independent security review (two passes): first pass: a user with no project (or no key) seeing every unbound call on the router (an empty list matched the rows with no project or no key), each page load reading the whole request log through the shared read connection, the captured calls download and the training pipeline's records still handing out users' rows, a user's history going into the dataset once their project or key went to someone else (now remembered for good), a refused build nobody could see, CLIProxyAPI's per-provider windows ignored by the status, and plain 500s; second pass: the pipeline's reader stopping for good at a page that was all left out (the router now reads on, and the reader follows next_after_id), the leave-out list read on the event loop, a user made again under a deleted name seeing the old user's figures for a minute, the remembered-rows cache not tied to its database, and a refused build waiting a whole day to try again; all fixed. Noted: rows are left out by project and key name for good, whenever they were made (a project handed from a user to an admin keeps the admin's later rows out too; a decision for the admin); keys made and deleted before this release are not remembered; the training store, the NAS archive and the foundry_training command line on the store are not filtered (plan: kept and tagged; admin tools); older dataset versions keep what they held until they are pruned; the shared status is one value for everyone, read at most once a minute.
+
+Gate: tests/ without coordinator 5323 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.325 - My slots and my agents for users, and the optional VNC password switch
+
+Roblox game factory plan phase 4, item 4.10, plan 8.2 and 8.3, D29 and D30. Only while users are on, for users signed in with their name and password; giving users slots or agents stays admin-only. With nobody using these, nothing changes.
+
+- My account → My slots: the Studio slots an admin gave to the user's projects, with their state (moving, needs your Roblox sign-in). The user moves one to another of their own projects (POST /auth/me/slots/<name>/assign, the session and its CSRF header): the same move as Assign to on Access → Machines (the old project's coordinator lets the slot go, the new one reseeds it), never forced, never to another user's project, never while the slot needs a Roblox sign-in, and only to a project with deployed settings. The move remembers whose it is: if either project changes hands before it finishes, it fails and the slot stays. A project's owner cannot change while a user's own move goes to or from it (an order nobody took is settled first; a slot whose old coordinator is gone: Force move it on Access → Machines). Refusals are plain words, never the router's own detail.
+- My account → My agents: the agents an admin gave the user (their user rows on Access → Agent assignments) and how they split them. The user gives one of their projects a share of a group (POST /auth/me/agents {project, group, count | null}): at most their own count in that group, only where they have a row, and null removes the share. A share is marked as one (share, and by: who made it). It counts only while the user who made it still owns the project and has a row in its group: it never outlives the admin's grant and never passes to a new owner. A project's owner change and a user made again under a deleted user's name remove the old shares. A row an admin made for one of the user's projects stays the admin's (refused, admin_row). On Access → Agent assignments a share shows as "owner's share"; the admin's edit of its project, group or count makes it the admin's row.
+- Only projects given to the user by name are theirs here (never one that is the first admin's because nobody was given it, nor the router's own document).
+- Access → Machines → slot → VNC: "Require a VNC password", optional, off by default (D30: desktops stay open on the LAN). On: the slot's noVNC opens only with the SLOT_VNC_PASSWORD secret of its project, and with none set the desktop stays closed (the slot host's installer writes SLOT_VNC_REQUIRED; the slot image's entrypoint then does not start noVNC). It applies when the slot's installer runs again, and only on Linux slot hosts. The setting (vnc_password, a new slot field with its UI control and POST allow-list entry) is stored only while on, and turning it on is refused while the project has a coordinator older than this release (it would refuse a slot field it does not know). The Inbox's sign-in item says when a required password is missing.
+- The slot image changed (entrypoint.sh): its release is now 0.181.325, so Fleet shows older slot images as lacking this change until they are rebuilt.
+- Rolling back below this release: remove the share rows on Access → Agent assignments first (an older router reads a share as a project row of its own).
+
+Independent security review (two passes): first pass: a user's share still counting after the admin took the user's row away, or passing to a new owner with the project; a user's own move landing in another user's project when a project changed hands while the old coordinator let the slot go; users lifting or removing a row an admin made for one of their projects; the VNC switch saying the desktop was closed before the slot's installer ran again; every VNC save writing a new key into AnimalUprising's slot; projects that are the first admin's only because nobody was given them; plain 500s and the router's own error text; second pass: a share still counted for a new owner who has a row in the group (it could close their project), the first-admin rule only in the docstring, a stuck move holding owner changes, older coordinators refusing a slot with vnc_password (and the key never taken out), and rollback turning shares into rows of their own; all fixed. Noted: the admin's save of Agent assignments replaces the whole list (a share saved meanwhile is lost, never gained); no rate limit on moves or share saves; the VNC switch acts only on Linux slot hosts.
+
+Gate: tests/ without coordinator 5312 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.324 - Slots given to users: sign-out on a move to another user, the Roblox account check, the sign-in Inbox item
+
+Roblox game factory plan phase 4, item 4.9, plan 8.2 and D23 (one Roblox account per user). A move inside one user, and every slot that never changes users, is as before. Every admin's Roblox account counts as one (admins are trusted): a slot moving between admins' projects changes nothing.
+
+- The router keeps each slot's Roblox sign-in on its machine row: whose account it is signed in to, the sign-in it still needs, and the last one confirmed. A slot changes users when Assign to (admin only) moves it to a project of another user (for a slot from before this release: not its own owner or its project's owner). Any move while a sign-in is pending makes a new one.
+- Only Assign to moves a slot to another user. Access → Users → Owners refuses (409) a project or machine owner change that would put a slot under another user's account ("Assign it to a project of that user first"), and refuses (503) when it cannot check. Access → Users refuses a role or enabled change that would change whose account a slot is held to (an admin who owns a project with a slot, demoted to user). A slot that gets a new own owner first records whose session it holds. Adding a slot again on Access → Machines, or a workstation's main Studio, for another project is refused ("use Assign to"). A user made again under a deleted user's name inherits no slot's session. Owner changes, user saves and moves never run beside each other.
+- A slot that changes users gets a new sign-in. The order to the new project's coordinator (slot_assigned) carries it (signin_id, owner, roblox_user: the owner's Roblox user id from My account or Access → Users), and the coordinator records it at once as blocking, whatever its settings say yet. The slot's settings carry it too (three new slot fields the router writes), so a lost order is started from them; a sign-in the coordinator has already seen is never started again from a stale settings copy. The slot is not bound to tracks, filled into tracks or used for a scripted Studio gate (a gate of a track already bound to it waits) until the sign-in is done.
+- A slot's key follows its project's owner: it belongs to that owner when they are a user who is not an admin (so it never reads the shared secret group, v0.181.321), else to nobody. A move sets it, a slot's enrollment code writes it (refused while users are off, and refused before the code is spent when the owner cannot be read), and the Owners card refuses any other owner for it. On a move the slot's own owner is cleared (it follows its project). A key taken from a user gets a new value nobody was shown: make a new code for the slot. A key whose owner cannot change is turned off.
+- Such a move is refused (409) unless users are on, the new project has an admin's coordinator online and every one of its fresh coordinators declares slot_signin (v0.181.324 or newer), the slot is a Linux slot host (Windows and local slots: sign Studio out by hand, remove the slot and add it again), and the slot has no lanes (its lanes setting, its lane keys, or a lane-key read that fails). A move whose owners or sign-in cannot be read or written is refused (503); a move that fails after its sign-in was recorded puts the slot's row back as it was.
+- A user's coordinator never takes or answers the slot pool's orders (slot_release, slot_assigned). A release answered as applied by a user's source is taken as a failure, and the slot stays.
+- The sign-in, on the coordinator: `foundry-slot reseed --signout` stops the container and removes the Studio sign-in volume it really mounts at /home/studio (the old user's Roblox session, the Wine prefix and the Studio install, set up again on start), (with no container: the compose project's studio-home volume by its labels, never a guessed name), and fails if the volume is still there or cannot be found, or if the slot has lanes on (COMPOSE_FILE names the lanes file, or the container mounts /srv/foundry-lanes). It happens once per sign-in; a slot host whose foundry-slot does not say it signed out stops the reseed ("run setup-host.sh --repair"). Then `foundry-slot doctor --account-only --roblox-user <id>` checks the account through the Studio MCP (StudioService:GetUserId, read with a per-run nonce) before the push and the checkout, and the full doctor checks it again. A slot signed in to another account is signed out again. No account, or no Roblox user id for the owner, gives the new state needs sign-in, checked again every 3 minutes and on Check again.
+- Only an admin's coordinator confirms a sign-in (signed out, then the doctor saw the account): users' coordinators' slot reports are never taken over an admin's, nor to confirm anything. If that coordinator later reports the sign-in as not signed out (its record was lost), the sign-in is pending again. Use anyway is refused while a sign-in is pending (on the router and on the coordinator).
+- Inbox: each slot whose sign-in is pending shows to whoever sees its project (its owner, an admin) as a Sign-in item: the owner who signs in, the state, Open the slot desktop once an admin's coordinator signed the slot out (never before), hints when the optional VNC password is set or the desktop is not on the LAN, and Check again. A user sees the state, not the host's output. Check again from the Inbox (POST /control/api/slots/<name>/check) needs a control-center session with its CSRF header and a slot of the session's projects; a user's only while its sign-in is pending. Check again sends the owner's current Roblox user id with the order and writes it into the slot's settings. An older order delivered again never restarts its sign-in.
+- Access → Machines shows "sign-in pending" and "needs <owner>'s Roblox sign-in", and hides Use anyway while a sign-in is pending.
+- The slot host script's new options: reseed --signout; doctor --roblox-user <id> and --account-only. On an older foundry-slot the coordinator uses the copy in the slot's image checkout, as for the reseed.
+
+Not in this release: the per-slot VNC password switch and its change on a move, the owner's own slot moves on their Machines page and the per-project agent split (4.10); the account check at every slot start outside a sign-in (a slot signed in to another account by hand after it was ready is not noticed); a project served only by a user's own coordinator cannot sign a slot in yet (users' coordinators reach no slot host until slots get per-project trust); Check again has no rate limit.
+
+Independent security review (two passes): first pass: a user's coordinator faking slot readiness to confirm a sign-in or get the desktop (only admins' coordinators confirm), the sign-out lost through older coordinators, an expired order, a config pulled first or a release dropping the record (the sign-in now lives on the router's row and in the settings, and needs coordinators that declare slot_signin), Windows and local slots made manual with no check, the wrong earlier owner compared, owner changes that skipped the sign-in, the desktop reachable with lanes or a key not narrowed, a guessed volume name, and AU's slots checked with no user change; second pass: a user's coordinator taking or answering the slot's release order, the slot key still reading the shared secret group, settings applied late leaving a slot unblocked (the order carries the sign-in), owner changes failing open after the write and touching every slot (refused instead), adding a slot again moving it, a re-made user inheriting a session, lanes left mounted on the host and a failed lane-key read counting as none, a lost record leaving the slot stuck, and moves beside owner changes; a re-check of those fixes: slot enrollment writing the key with no owner, a demoted admin's slot, the workstation's main Studio moved to another project, a failed move leaving the wrong owner's sign-in, the move blocking the event loop, Check again's Roblox id reverted by stale settings, the volume-name fallback and an older order restarting its sign-in; all fixed. Noted: admins' Roblox accounts count as one; the new owner controls the slot desktop, so the account check binds the slot to its occupant, not against them; the noVNC desktop has no per-slot password yet (4.10), so a previous user on the LAN can still reach it (D30); removing a slot and adding it again is the admin's own sign-out path
+
+Gate: tests/ without coordinator 5299 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.323 - My machines: a user enrolls their own workstation, one user per machine
+
+Roblox game factory plan phase 4, item 4.8 (second part), plan 9.2 item 5 and 9.3, D28. Only while users are on; with users off, and for every admin's machine and key, nothing changes.
+
+- My account gains My machines (routes under /auth/me/machines, checking the session and, on every write, its CSRF header and a same-origin request). A user sees their own workstations: those whose own owner is the user (made here, or given to them by an admin on Access → Users → Owners); a workstation that only follows a project of theirs stays the admin's, with its Studio slot. The user makes one for one of their own projects (Windows or Linux; it is named <user>-<name>) and gets its one-time code with the install commands, makes a fresh code (only while its project is still theirs and no key of its names is someone else's), revokes one (its keys are turned off, a pending code is cancelled, its keys' control-center sessions end and its active-workstation claims are dropped), or removes a revoked one with its keys. At most 10 workstations per user; their keys do not count toward the 10 keys made on My account. A name that is someone else's machine, or that someone else's key already has, is refused. The user's own enrolled workstation with another of their projects adds that project. No Studio slot is made beside it, and a user's own workstation never hands out a slot's code (an admin gives slots, 4.9).
+- Enrolling a user's own workstation makes keys that belong to that user, so they act only on the user's projects, and only for projects still theirs: a code whose project has moved to someone else makes no keys (403), and a key of that name that belongs to someone else stops the enrollment (409) instead of being replaced. An admin's workstation makes keys with no owner, as before. If the owner cannot be read, the enrollment is refused (503) before the code is spent: keys with no owner would act as an admin's. A code remembers which user made it: a new machine owner (Access → Users → Owners) cancels a pending code, and a user's code redeemed after the machine went to someone else makes no keys; a revoke or remove that lands after a code was redeemed wins (no keys are written); a turned-off user's code makes no keys.
+- Users' keys keep the orchestration and telemetry scopes again (they lose only admin): since v0.181.322 those routes keep a user's key to the user's projects, so a user's own coordinator binds its sessions, reports its heartbeat and telemetry, and claims its projects' actions. It still never acts as the Foundry Client's relay (stack actions do not reach a user's Foundry Client yet), registers no SSH key and gets no helper admission (router-wide; slots for users come with 4.9).
+- One user per machine (D28): the installers (workstation.ps1, workstation.sh and the setup wizard) now tell the enrollment whose client the PC already runs (the machine-owner file beside client.toml, and whether the PC holds a workstation enrolment; the client.toml the client writes on its first run, before the wizard, is not one; workstation.sh reads the workstation user's folder, not root's), and the router refuses a user's code on a PC that runs a client for someone else, or a client set up before owners were recorded (an admin's), before the code is spent and before anything on the PC changes (409, with what to do: install on another PC, or remove that client first). The enrollment answer names the owner and whether it is an admin; foundry-workstation records it and checks again (exit 5; the wizard answers 409). An admin's code or repair is never refused: an admin may take a PC over (an admin's workstation records the first admin as its owner). A PC with no client, the same user, or an older router (no owner in the answer) is not refused.
+
+Independent security review (two passes): first pass: a Studio slot's code handed out through a user's enrollment (its key, owned by nobody, could read the shared secrets), a repo key and keys handed out for a project no longer the user's, adding a user's project to the admin's workstation moving the machine and its kept keys to that user (a user's workstation is now only one whose own owner is that user), the one-user-per-machine check missing every existing install and running after the code was spent and the PC's checkout touched (the router now refuses first), an enrollment replacing another owner's key of the same name, a revoke by name only and with no remove, and a refusal that spent the code; second pass: an owner change leaving a pending code that then made keys with no owner, the setup wizard refusing every user's first install (the client writes client.toml before the wizard), workstation.sh reading root's folder for the check, a turned-off user's pending code, a revoke or remove racing an enrollment, a new code for a workstation an admin handed over while its keys are an admin's, an admin's workstation recording its project's owner, and the account page's PowerShell hint (as yourself, not as administrator); all fixed. Noted: the one-user-per-machine check is a safety rail the PC reports to (key ownership is the boundary); a user's machine names start with their own name, first come first served between users whose names overlap; a workstation an admin hands to a user is re-made by the user (its keys are an admin's).
+
+Gate: tests/ without coordinator 5267 passed, 1 skipped; tests/coordinator 1281 + 1462 passed, 1 failed (test_supervisor: test_health_failure_rolls_back, its coordinator process exited before it reported healthy, the timing failure this file shows under load), then tests/coordinator/test_supervisor.py alone on the same snapshot: 48 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.322 - Project limits on every coordinator and report route
+
+Roblox game factory plan phase 4, item 4.8 (first part), plan 10.3 and 10.4. Users' keys still lose the orchestration and telemetry scopes while users are on; this release makes every route those scopes open safe for them, so non-admin enrollment (next) can give them back for a user's own machines. With users off, and for every admin key, nothing changes.
+
+- One rule (foundry_router/project_limits.py): a key given to a user who is not an admin acts only on that user's projects (its own list cut down to them, never empty, so it never reads as every project). A failed owner read answers 503, so the caller sends again (a batch is never stored with everything skipped). Every other key, the admin's coordinator and workstation keys included, gets the same answers as before.
+- Work bindings: binding a session (the body's project and the session's stored project), ending one (and freeing its agent lease), reading one or what served it, a task's state, usage by project, session or run, and the denials of a session or run all keep to the user's projects; another project's session answers as unknown (whether it exists or not; what served it reads empty, like a session never bound), a task, run or project is refused (403), events are left out, and usage or denials by run or session read only that run's or session's own project. A user's key names a project, session or run, never a task id alone, does not pin a route (that skips the helper admission it is refused), and names as a parent only a session of its own projects.
+- Router-wide routes refuse a user's key: the training routes (events and their cursor, outcomes, datasets, status, episodes), the helper admission check (quota state, refresh probes), and registering a workstation SSH key (every slot host trusts it; per-project trust comes with enrollment). A user's key reads capture records of one of its projects only, and asks a persona's routes only for a persona granted to it by name, never for another client.
+- Telemetry from a user's key: an observation that names a row or a session another project holds (sessions, messages, parts, questions, lane units, artifacts, build runs, coordinator events; a session whose parent is another project's; a row with no project) is skipped (project_mismatch), so it can never move, rewrite or answer another project's data; the shared playbook is not written; a batch never refreshes another key's source. Its heartbeat keeps only its projects (also the list form, the board, tracks, orders, checks and the slot pool) and no router-wide blocks (watch log, Kilo); another key's source id or one with no key (checked in the same transaction as the write), a fifth source heard within an hour and a Foundry Client heartbeat are refused; its version warnings raise no router-wide alert, and when it goes quiet the stale alert is a warning on its own project. Fleet matches its heartbeat by its key only, never by the host name it reports (it lands on its own row, named host (key)).
+- The Board, Orders, Repo changes and Tracks views: admins' coordinators as before (the freshest one's blocks, plus other admin coordinators heard within 10 minutes of it), and a user's coordinator gives only its own projects' blocks where it is fresher; it never moves the cutoff or the named source and age. A user's coordinator heart-beating more often never blanks the admin's projects, and a dead AU coordinator stays on the board with its age. The activity view shows the freshest admin coordinator's checks and each user coordinator's own; the watch log comes from the admin's coordinator; the coordinator-down watchdog and the chat's "coordinator online" count only admins' coordinators.
+- A session's messages, parts, open questions and child sessions are shown only when they carry the session's own project (or none: only a key with no limit can send those), so rows a user's key sent ahead under another session's id never appear in it (nor in the task's token totals or the route graph's tool edges).
+- Actions: a user's key never claims the Foundry Client's stack actions, claims only its projects' actions from its own source, and reports only on its projects' actions from its own source.
+- The settings a coordinator reads (/v1/foundry/control/config and config/applied), the active-workstation claim and the workstation repair read use the same rule.
+
+Independent security review (two passes): first pass: a user's coordinator heartbeat blanking the admin's Board, Orders, Repo changes and Tracks views and keeping the coordinator-down watchdog quiet; rows sent ahead under a session id not yet reported, or with the admin's session as parent, showing in that session; a user's heartbeat raising router-wide version alerts and making unlimited sources; usage and denials by run not cut to the run's project; claims and source checks that could take another key's source (and one racing the write); coordinator events missing from the row check; admins' project-limited keys changing answers on the work routes (the new checks now apply to users' keys only); 403 against 404 telling which sessions exist; a user's key pinning a route; second pass: a 10-minute cutoff measured from any key's freshest source (a user's live coordinator hid a dead AU coordinator), a user's sleeping machine raising high router-wide stale alerts, Fleet matching a user's heartbeat by a host name it chose, the chat counting a user's coordinator as online, a source cap that never freed up, sources with no key taken over, what-served reads telling which sessions exist, a user's session made a child of the admin's, an owner read failure that dropped a batch for good, and two reads (task tokens, tool edges) that took rows sent ahead; all fixed. Noted: a user's key can still bind a session id the admin's coordinator has not bound yet (its later bind then fails); the ids are random or built from the game's own files.
+
+Gate: tests/ without coordinator 5257 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.321 - New Roblox game page
+
+Roblox game factory plan phase 4, item 4.7, plan 7.2, D18.
+
+- New page /ui/newgame ("New Roblox game"), linked from My account and from Access → Users → Owners. It works with the control center's sign-in: an admin, a user who is not an admin, or a key of such a user may make a game; an operator key that belongs to nobody only reads.
+- Fields: id, display name, repo clone URL (empty or an empty repo), Studio sync (mcp_push by default, rojo or manual), coding client (OpenCode or Kilo), "the game lives only in Studio", the asset pipeline, and the TEST and LIVE place and universe ids.
+- The id is unique across every user and never shadows anything that already names a project: a deployed or drafted project, any project with an owner (also one naming a deleted user), a secret group, a key's project list, an agent assignment, any of a machine's projects, a project a coordinator reports (also one it runs from its own files), any router table that still keeps rows for that id (alerts, questions, pause status, lane state, sessions, chats, leases, training rows, settings history), reserved ids (AnimalUprising's, the kit's, shared, lane-, router, foundry, admin) and the router's own document. A source that cannot be read refuses. The check and the writes run under the users' write lock, so two people can never take one id. A user's key may no longer name a lane group or shared as the project of a secrets pull.
+- The TEST and LIVE place and universe ids must differ from each other and from every id any project's settings already hold (TEST, LIVE, never-publish, slots); the env prefix the id gives must be new too.
+- The project's first settings draft is the kit's: the same draft `python -m foundry_coordinator new-game` writes (from project.example.toml; local keys left out). It validates clean. An admin deploys its first version (v0.181.318), so the TEST and LIVE ids, the coding client and the personas are an admin's to check.
+- The project belongs to whoever made it (D18), also an admin signed in with their own name. An admin may make one for any user, or for nobody (the first admin's). A user can never make one for someone else. A user may have at most 10 games an admin has not deployed yet; a request over 64 KB is refused. A draft the router would refuse (a name that reads as a secret) writes nothing.
+- No self-granted resources: nothing is given to the new project. The page shows what the admin gave its owner (agents on Access → Agent assignments, slots) and says plainly when there is none yet ("no agents assigned", "no slots given").
+- The repo is seeded on the owner's workstation, where git uses the owner's own access: the page shows the exact `new-game` command, every value in single quotes, for PowerShell or bash, from fields that hold no shell characters (a name of letters, digits, spaces and . _ , : + ? # / -, not starting with -; a repo URL with no password and no host starting with -) (it never writes into a repo that already has commits), then the next steps (an admin deploys the first settings, adds the workstation and the repo and Open Cloud keys). A game that lives only in Studio is recorded as such; its Studio import (phase 5) comes before its first sprint.
+- The games made here are listed (a user sees their own, an admin every one with its owner). A game nobody deployed yet can be removed by its owner or an admin (its draft, its row and its owner go; its id stays taken by its history).
+- foundry_coordinator/newgame.py: project_raw() returns the draft as a dict (the router builds it without tomli_w); the CLI writes the same file as before.
+- Not here: personas per user (the plan's "personas the admin allows the user"): the draft keeps the kit's personas and the admin changes them before the first deploy. The enrollment code for the owner's workstation comes with non-admin enrollment (4.8); until then an admin adds the workstation.
+
+Independent security review (two passes): first pass: an id that shadowed a lane group (a slot's model keys), a secret group, a key's project list or a project only a coordinator reported, so its owner took that data over; shell commands smuggled into the seed command through the name or the repo URL; a name read as a secret answering 500 and burning the id; no per-user limit or body cap; TEST and LIVE ids checked only against each other; colliding env prefixes; an admin user's own game going to the first admin; a user's games dropping off a list cut before filtering; the first admin's name shown to every session; the machine check failing open; credentials accepted in repo URLs; second pass: old data under an id (alerts, questions, pause status, lane state, chats, leases, training rows of a project nobody stores any more) handed to whoever took the id, place ids and env prefixes read from the draft or the deployed revision but not both, reads that failed open, names that break the command in cmd and a placeholder that is a redirect, ssh:// passwords and hosts starting with '-' in repo URLs, the body read whole before its size check, and a 10-game cap with no way to remove a game (now Remove on the page for a game nobody deployed; its id stays taken by its history); all fixed. Noted: secret groups, key project lists, machines and agent assignments are made by admins without the users' write lock (admins only).
+
+Gate: tests/ without coordinator 5240 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.320 - Agent assignments per user
+
+Roblox game factory plan phase 4, item 4.6, plan 8.3 and 10.5, D19 and D20.
+
+- Access → Agent assignments: a row is now for a project or for a user. A user's row counts all of that user's projects together (each project's owner, Access → Users → Owners). A project row is a share inside its owner's row: a lease needs room in both, so giving one of a user's projects its own row never raises the user's total (the son's 2 local agents split 1 to each game, D29), and a row at 0 closes the group. Example: AU 1 Claude, the son (user) 2 local.
+- The lease counts a user's row across all the projects that draw from it, and its "wait" names the user. The backstop budget rule of a user's row (agents:@<user>:<group>) matches all those projects together.
+- Closed backends (D20) follow the same rule: a bound session's project may use the groups its own row, or its owner's row, opens.
+- While enforce is on and users are on, a call made with a key given to a user who is not an admin (no bound session) reaches only the groups that user's rows, or their projects' rows, give; otherwise it is refused with a plain reason ("no assigned backend can serve X for son's keys"), never a silent switch. Admins' keys and keys nobody was given act as before.
+- While users are on, a user's key never takes a bound session of a project its user does not own (nor, when the key has a project list, one outside it): the session id (x-foundry-session or a client's own session header) is dropped with everything its binding adds, so the call is neither counted as that project's nor given its backends. Session headers such a key sends on to a backend or an agent (Meridian's session, Hermes' conversation) are kept apart per user, so a known session id of someone else never resumes their conversation.
+- While enforce is on, an agent-backed persona (Hermes) does not serve a user's key: the agent's own model calls could not be held to the user's assignments (a strict persona refuses; another falls back to its normal routes, which are held).
+- Image jobs keep to the assignments too: a caller held to them is refused an image backend outside them (agent_backend_closed), never moved to another server.
+- The lease routes hold a user's key to that user's projects too (such keys have no orchestration scope while users are on; this is a second check).
+- Saving: a row names a project or a user, never both; a user must exist (checked under the users' write lock); one row per user and group. A user named in a row cannot be deleted; a new user inherits no row left under that name (a restored config version), and a key left under that name gets a new value nobody was shown.
+- Turning enforce on counts a project covered by its owner's row as having agents. Warnings name rows for users who do not exist.
+- With enforce off nothing changes. A router whose rows are all for projects reads nothing more than before (the owner snapshot is read only when some row is for a user, or for a call with a user's key, at most every 5 seconds; every owner or user change clears it). The key's owner is read once per request by the client check; a key whose owner cannot be read is held to no group, and a lease whose owners cannot be read waits (fail closed). Every owner or user change also clears the assignment caches.
+- Rolling back: once a row for a user is saved, v0.181.319 and older cannot load the config (a row then needs a project). Remove the user rows before going back.
+- Not yet: calls made with a user's key and no bound session are held to the user's groups but not counted against the user's number (usage per user comes with 4.11).
+
+Independent security review (two passes): first pass: a user's key naming another project's bound session id (x-foundry-session, x-session-id) to get that project's backends, a project row adding to its owner's total instead of sharing it, image jobs reaching a backend outside the assignments, per-call database work for users' keys, a failed owner read opening every backend, a failed owner read dropping a user's backstop rule, the rollback note and the stale-key log; second pass: session headers still forwarded raw to Meridian and Hermes (another user's Claude session or Hermes memory could be resumed with a known id), agent-backed personas whose own model calls skipped the user's limits, the fail-closed read hitting admins' owned keys too (the owner is now read once per request), a failed owner read leaving partial rules or granting past a user's total, a key limited to one project taking a session of the user's other project, unbound session ids kept for users' keys, and assignment caches not cleared on owner changes; all fixed. Noted: the backstop rule of the first admin's user row matches deployed and owned projects only (leases still count every project of theirs).
+
+Gate: tests/ without coordinator 5189 passed, 1 skipped, 1 failed (the settings GUI parity test filled every field of one Agent assignments row, so it sent a project and a user together, which this release refuses; the test now sends the user in a row of its own, for a user it makes first), then that file again on the fixed snapshot: 137 passed; tests/coordinator 1281 + 1463 passed (the halves one after the other; half A on the first snapshot, which differs only in that test file; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.319 - My account, and menus by role
+
+Roblox game factory plan phase 4, item 4.5 (second part), plan 10.3.
+
+- My account (/ui/account), while users are on, for anyone signed in with a name and a password (an admin key's session has no account): who you are, your projects, your Roblox user id (D23), your password, where you are signed in, and your keys. Routes under /auth/me check their own credential: the session cookie, and on every write the session's CSRF header and a same-origin request.
+- Password: the current password is checked with the sign-in try limits, over HTTPS only (or with "allow sign-in over HTTP"); every session of yours ends and this browser gets a new one. Ending a session ends only your own.
+- Your own writes change only your own field, and only while you are still enabled with the role your session has: an admin's demotion or disabling always wins (a password change beside it can no longer write the old role back). The Users page's saves read the stored row inside the write lock too.
+- Keys: a key made here is named <your name>.<name> (the name part has no '.' or ':'), belongs to you, has at most the inference, media, operator and secrets scopes (never admin, telemetry or orchestration) and is shown once; at most 10; its note is "made on My account". A key of a user who is not an admin works only on that user's projects. New key and Delete act only on your own keys.
+- Every key is now held to its owner: a key owned by a disabled user is refused, and while users are off a key owned by a user who is not an admin is refused too (nothing could hold it to that user's projects; keys with no owner, which is every key until an admin gives one an owner, act as before). Moving a key away from a user who is not an admin (Owners card or the key's Edit dialog) replaces its value with one nobody was shown, so that user's copy stops working: rotate it on Clients & Keys to use it again. The Owners card says so. A user's row is read at most every 5 seconds for these checks, and every user change counts at once.
+- A control-center session made with a key now ends as soon as that key is rotated, deleted or replaced under the same name (a machine's enrollment or a lane key): the session holds a fingerprint of its key (an HMAC keyed by the session's own token). Rotating, deleting or turning off a key, or changing its scopes, on Clients & Keys ends its control-center sessions too, whether users are on or off. Sessions made before this release carry no fingerprint and last until they expire.
+- Menus by role: a user (not an admin) who opens the dashboard (/ui) goes to My account; the control center and the Automation page show a My account link, and the Automation page hides its Dashboard link from users. Admins keep every page, with a My account link on Access → Users.
+- The admin's "new client" now checks the name again inside the config write (two clients of one name could be made at once).
+
+Independent security review (two passes): first pass: control-center key sessions not tied to their key (a machine's enrollment replacing a user's key of the same name left an unlimited session; now fingerprinted), key names taking internal ids such as foundry:operator-chat (whose media jobs it could read) or user:victor (whose drafts it could read), users' keys unlimited once users were turned off, a disabled user's keys still working, two clients of one name made at once, and pages leaving strict mode; second pass: a password or Roblox id change running beside an admin's demotion or disabling that wrote the old role and enabled flag back (and got a new session), a key moved away from a user still working for that user without any limit, the name prefix reaching into another user's names, the lane-key marker settable in a key's note, turning a key off not ending its control-center sessions while users were off, and a database read on every request for owned keys; all fixed. Noted: re-using a deleted key's name inherits records kept under that name (media jobs, usage), as for admins; a config version restored after a user was deleted still names them (from v0.181.316).
+
+Gate: tests/ without coordinator 5173 passed, 1 skipped, 3 failed (three test fixtures kept operator keys only in memory or replaced every key, so a config save ended their control center sessions as this release means it to; the fixtures now save their keys), then the 35 files that use those fixtures again on the fixed snapshot: 469 passed; tests/coordinator 1281 + 1463 passed (the halves one after the other; half A on the first snapshot, which differs only in those three test files; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.318 - A project's owner edits its settings, admin-only fields stay with admins
+
+Roblox game factory plan phase 4, item 4.5 (first part), plan 6 and 10.3, D17.
+
+- The settings schema says which fields a project's owner may change: an allow-list (OWNER_EDITABLE_KEYS, 55 fields), drawn as `admin_only` on every other field and table in GET schema. An owner changes the game's name and version, the devices and last suites it runs, the Lune timeout and workers, the review, approval-round and limits numbers, the commit prefix, the closeout text, and the memory, playbook and sprint-order switches. Everything else is admin-only, also every key the schema does not describe: slots and Studio, the TEST and live place and universe ids, agent assignments and the budget mode, personas, agents, models and backends, router endpoints and URLs, never-publish ids and publishing, commands and modules the coordinator runs (verify checks, gate and runner modules, Blender), paths outside the repo, secrets, Kilo permissions and the role rules. A new field stays admin-only until it is listed. An owner's numbers are at most ten times the field's default (never less than 1440), text at most 4000 characters, lists at most 50 short items; NaN and infinities are refused everywhere (also for admins: a stored NaN broke every later read of the document).
+- New routes for a control-center session, /control/api/automation/projects/<id>/... (draft, draft/reset, validate, deploy, rollback, revisions, diff, audit, applied), plus /control/api/automation/projects and /control/api/automation/schema. A user's session, or a user's key, sees only their own projects and may change everything in them except the admin-only fields. A save, a reset, a deploy or a rollback that would change an admin-only value is refused (403 admin_only); the check runs under the config store's lock against what is stored at that moment, a settings key with a dot in it is refused (it would flatten onto another path), a missing path and a null count as different, values are compared as canonical JSON (true and 1 differ), and a new roblox table is refused (it would hide a legacy [animaluprising] table's never-publish ids). A project's first deploy is an admin's, and a project nobody stored or owns is never made by a read. Bodies over 1 MB are refused, and the store work runs off the event loop. A draft with an admin's unfinished admin-only edits waits for an admin to deploy it; the owner may still edit their own fields beside it. An operator key that belongs to no user only reads here (it reads every project's settings, as the control center already lets it see every project). The router-wide document (_router) is never reachable on these routes. Admins keep /admin/api/automation, unchanged.
+- The Automation page, for a user's session: settings load and save through the new routes, admin-only fields are drawn read-only with an "admin only" mark, and the Chat, Routing, Role rules, Services and Repo changes tabs are hidden. Nothing changes for an admin.
+- Users stay off by default; with users off nothing here is reachable by a user.
+
+Independent security review (two passes): first pass: dotted settings keys flattening onto another path hid admin-only changes (now refused), null read as missing, settings that run commands (verify checks, gate and runner modules, Blender) and others reaching slots, models, agents, URLs and outside paths missed by a deny-list (now an allow-list), no body cap, store work on the event loop, a read creating a project's draft, an owner's first deploy that could never pass (now refused as an admin's) and router-wide settings applied again on every owner deploy (skipped); second pass: the TEST place and universe ids, which a slot moving to the project opens in Studio, were owner-editable (now admin-only), unbounded numbers and NaN (a stored NaN made every later read fail), equality that read true as 1, a new roblox table hiding the legacy table's never-publish ids, and role rules compared with missing, null and empty read as the same; all fixed.
+
+Gate: tests/ without coordinator 5162 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.317 - Each user sees only their own projects
+
+Roblox game factory plan phase 4, item 4.4 (plan 10.3 and 10.4). Nothing changes while users
+are off.
+
+**A user's session in the control center.** A non-admin user who signs in on /ui/login now gets the
+control center, limited to the projects given to them by name (Access → Users → Owners):
+- They see those projects' sessions, tasks, questions, alerts, the queue, tracks, memory and search.
+- They act only on those projects: answers, pauses, queue changes, tracks, orders, memory.
+- A user with no projects sees nothing.
+- An admin still sees everything.
+- The limit is read again on every request, so taking a project away takes effect at once.
+  An open live stream ends and the page signs in again.
+- A coordinator that runs several games reports them in one heartbeat. A user gets only their
+  own projects' parts of it, never the others' board, tracks, orders, checks or watch log.
+  A bridge that watches several games shows a user only their own games' stream state.
+- Router-wide alerts (no project) are not shown to a user, and a user cannot acknowledge or
+  dismiss them.
+
+**Router-wide data stays with admins.** A user's session gets "for admins" (403) on:
+- the subscription usage, the helper status (backends and account windows), and the
+  persona and model list;
+- a dry run against live usage, the playbook, and the chat's model chain;
+- the Foundry Client's services list;
+- changing the control center's settings.
+
+Chat turns are refused too. Chat comes with the agents given to each user (4.6).
+
+**Any session limited to projects** (a user's, or a key limited to projects) also:
+- can no longer write to the shared playbook;
+- sees no watch log and no model counts on the board.
+
+The workstation stack actions and the daily digests were already refused for such sessions.
+
+**A user's keys.** A key given to a non-admin user acts only within that user's projects:
+- in the control center, the same limit as their session;
+- in secret pulls, only their projects' groups, never `shared`, and the project must be named;
+  a slot's own model keys only for a slot of one of their projects;
+- no reports, claims or Foundry Client relay (telemetry, work bindings) until non-admin
+  enrollment (4.8) gives such keys their own limits.
+
+While users are on, a control center session made with a key ends when that key is removed or
+turned off. The person's own sign-in still works, and signing out always clears the cookie.
+
+A key given to a user who is not an admin never acts as an admin: no admin pages, and no
+sign-in with it. Giving such a user an admin-scoped key is refused, and so is adding the admin
+scope to their key. A key given to a disabled user reaches no project.
+
+**The cross-user refusal test.** `tests/test_isolation_v317.py` seeds two users' projects. The
+non-admin user then:
+- reads every control center route with the other user's ids;
+- tries each kind of change on the other user's project;
+- calls every /admin route;
+- pulls secrets with their own key.
+
+Everything is refused, and nothing of the other user's comes back. The same sweep, signed in as
+the admin, does find that data, so the sweep would see a leak.
+
+Gate: tests/ without coordinator 5147 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.316 - Owners, and every route classified
+
+Roblox game factory plan phase 4, items 4.2 and 4.3 (plan 10.1 and 10.4).
+
+**Owners (4.2).** Projects, keys, machines, slots and secret groups now have an owner: a user
+(Access → Users).
+- Anything nobody was given belongs to the **first admin**: the oldest enabled admin user. This
+  is the plan's migration. Every existing project, key, machine, slot and secret group is
+  Victor's from the moment he makes his own user, with nothing moved by hand.
+- A project's owner is kept in the router (the new `project_owners` table). Project ids stay one
+  id space across users.
+- A key's owner is `clients[].owner`. It is set on the Users page, or in the key's Edit dialog
+  on Clients & Keys (a user that does not exist is refused).
+- A machine or slot follows its project's owner unless it is given its own (the new `owner`
+  column).
+- A secret group belongs to its project's owner. `shared` belongs to admins only.
+- The Users page has an **Owners** card: projects, keys, machines and slots, each with an owner
+  menu (empty = the first admin), and the secret groups with their owner.
+- `GET /admin/api/owners` lists them. `POST /admin/api/owners {kind, name, owner}` (kind project,
+  client or machine; nothing else is taken) sets one.
+- A user who still owns something by name cannot be deleted until it is given to someone else.
+- An owner name that names no user (a deleted user, or a config version restored from
+  before) counts as unset. A user made later with that name inherits nothing: making them
+  clears such entries, and the event log says what was cleared.
+
+Owners change nothing that runs yet. The data filters (4.4) read them.
+
+**Every route classified (4.3).** `foundry_router/route_classes.py` puts each router route in
+one of four classes:
+- `admin`: everything under /admin.
+- a key scope: inference, media, orchestration, telemetry or secrets.
+- `own`: the route checks its own credential. This covers sign-in, the control center's
+  session, the Media_Gen hook signature, signed media links, the enrollment code and the
+  Foundry-MCP token.
+- `open`: probes, the version, the API description, the agent card, and the page shells and
+  their static files.
+
+The `own` routes are listed by exact path, and Foundry-MCP follows its configured base path.
+A new test lists every route of the app and fails on one that is not classified, including a
+new route next to an `own` one, and every websocket route (the key check never looks at
+websockets). A second
+test fails if a control center route stops checking its session first, or writes without the
+CSRF check.
+
+**The API map while users are on.** `/openapi.json` lists every route. It stays open while users
+are off, as before. While users are on, it needs an admin key or an admin's session. A new endpoint can no longer
+ship open by accident.
+
+Gate: tests/ without coordinator 5136 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.315 - Users and signing in (off by default)
+
+Roblox game factory plan phase 4, item 4.1 (plan 10.1-10.2).
+
+**Access → Users** lists users, their sessions and the sign-in settings.
+- A user has a name, a role (`admin` or `user`), a password (stored as an scrypt hash, never
+  shown), enabled, a Roblox user id (D23) and "include in training exports" (D15).
+- Users live in the router database, never in the config file.
+- The settings are the new `users_auth` key, saved with `POST /admin/api/config/users_auth`. It
+  takes only enabled, allow_http_login, session_hours, allowlist_enabled and allowlist.
+- Users are saved with `POST /admin/api/users` (only name, role, enabled, roblox_user_id,
+  training_include and password). Deleting a user and ending a session have their own admin
+  routes.
+- The last enabled admin with a password cannot be demoted, disabled or deleted while users
+  are on.
+- A changed password or role, a disabled user and an ended session sign that user out.
+
+**Users ships off.** The pages keep using the admin key, and nothing changes for AU. Turning it
+on needs an admin user with a password, and the HTTPS listener (Access → Secrets, then a router
+restart) unless "allow sign-in over HTTP" is on. While users are on:
+
+- Every page sends you to `/ui/login`: a name and password, or an admin-scoped API key. A
+  session is an HttpOnly, SameSite=Strict cookie, and it replaces the admin key the browser
+  kept. A write made with the session needs the page's CSRF header and a same-origin request.
+  One session works for the main pages, the Automation and Setup pages and the control center.
+- `/admin` needs a session or an admin-scoped key (`client_auth.protect_admin` is implied). Only
+  an `admin` user reaches the admin pages for now. A `user` can sign in, but their own pages come
+  with project owners and data filters (4.2-4.5).
+- Over HTTPS the cookies are `__Host-fr_ui` and `__Host-fr_csrf`, so a plain-HTTP page cannot
+  plant one. `/ui` cannot be framed by another page. Sign out is on Access → Users. Signing out
+  of the control center ends the same session.
+- Passwords go over HTTPS only (D12), unless allowed over HTTP. Turning users on checks that the
+  HTTPS listener is actually running, not only switched on.
+- Five wrong tries in a row, per name and per address, make each further try wait 30 s.
+  - A try is counted before the password is checked, so tries sent at once are counted too.
+  - At most 4 password checks run at once.
+  - A sign-in that works takes back only its own try.
+  - A count starts again after 15 quiet minutes.
+  - An unknown name gets the same answer and takes the same time as a wrong password.
+  - Sign-ins and refusals are written to the event log (never a password).
+- A session made with an admin key lasts while that key does. Changing the key, disabling it,
+  deleting it or taking away its admin scope ends the session. A key limited to some projects
+  keeps that limit in the control center.
+- Only the home network reaches the router (D13): the private ranges and loopback, or the ranges
+  you list.
+  - The socket's own address counts, never X-Forwarded-For.
+  - The router then starts without uvicorn's proxy headers. Turned on from the page, the
+    router needs one restart to stop believing them; Access → Users says so until then.
+  - The admin who turns users on, or changes the list, stays allowed. Those kept addresses are
+    stored in the router database, at most 8, and each can be removed on the page.
+  - The page warns about clients seen in the last day that the list would refuse (for example
+    Tailscale, 100.64.0.0/10).
+- Turning users on needs an admin key in the page, not only an open admin page. The question
+  before it lists the admin users who can sign in, with when each was last changed. Turning
+  users off ends every session, and no session made before users were last turned on counts.
+- The HTTPS listener counts as running only once it has its port.
+
+Nothing is owned yet: turning users on changes no data. Project owners, the route
+classification and the data filters follow.
+
+**Not covered.** The router does not check the Host header, so a page that rebinds its own name
+to the router's address can still try passwords through a browser on the home network; the try
+limits apply to it.
+
+Gate: tests/ without coordinator 5119 passed, 1 skipped; tests/coordinator 1281 + 1462 passed, 1 failed (the halves one after the other; the first half ran again after drive C: filled up and stopped its first run; the one failure was test_supervisor's "coordinator exited before reporting healthy" while the machine was loaded; test_supervisor.py alone then failed one different test in each of 2 runs and passed in the next 4, 48 passed, as v0.181.314 passed in 4 runs beside it; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.314 - Components follow the project, and ports picked
+
+Roblox game factory plan items 9.2.3 and 9.2.4.
+
+**Components follow the project.** The workstation's tools list (`install/components.toml`) has
+a new `when` key:
+- `when = "rojo"` on Rojo and its Studio plugin: ticked by default only when the project's
+  Studio sync is Rojo.
+- `when = "assets"` on Blender: ticked only when the project's asset pipeline is on.
+
+The router's workstation enrollment answer now says `studio_sync`: the project's
+`[roblox] studio_sync` (AU's `[animaluprising]` read as the same key), `rojo` when a Roblox
+project leaves it unset, and empty for a project with neither table. The asset pipeline came in
+v0.181.312.
+- `foundry-client provision` (`--enrollment`) and the Setup wizard's Components step use both
+  values.
+- A project the answer says nothing about (an older router, a non-Roblox project) gets every
+  default component, as before. AU's answer says `rojo` and an asset pipeline that is on, so its
+  selection does not change.
+- A component asked for by name (`default,+rojo`, `all`) still comes.
+
+The OpenCode or Kilo choice already followed `[client] kind` (B7). A new project.toml gets no
+Rojo preflight probe when the game's Studio sync is not Rojo: its own `[roblox] studio_sync`,
+else the router's answer. Both sides read the mode as the coordinator does (case ignored, an
+unknown value is Rojo). The kit's example already had none; this covers a project made from
+another example.
+
+**Ports picked, not fixed.** On a first install (no client.toml yet), the client's page/API port
+(47811), Kilo (4096) and OpenCode (4120, for an OpenCode project) each take their usual port when
+it is free, and otherwise the next free one. A port counts as used when something answers on
+127.0.0.1 or [::1], or it cannot be bound. Kilo's search skips 4097-4116, the range a Kilo daemon
+scans. A port held by this client or something it started (the Setup wizard's own client and its
+Kilo) counts as free.
+- Only a port that moved is new in client.toml, so a machine with free ports gets the file it
+  always got.
+- The new project.toml follows the moves: its Kilo URL.
+- A re-run never moves a port that is already set.
+- `workstation apply` returns the moves (`ports_moved`).
+- Rojo keeps 34872. The coordinator's Rojo check and the Studio gate read the port from the
+  game's default.project.json, so a Rojo port in use is reported as a clash, as before.
+- The gate's push bridge port stays what the game's game.toml says.
+
+Gate: tests/ without coordinator 5097 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; the second half ran again on its own after the first run was stopped at 73 % by the one-hour job limit; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.313 - foundry-workstation, and Linux workstations without a Studio
+
+Roblox game factory plan items 9.2.1 and 9.2.6.
+
+**One command per OS.** `foundry-workstation install | update | repair | status | uninstall`
+(`install/foundry-workstation.ps1` on Windows, `install/foundry-workstation.sh` on Linux) wraps
+the existing installers, so a second person runs one thing:
+
+- `install` runs the installer as it is (router address and one-time code).
+- `update` is the installer's repair without the tools (`-Repair -SkipTools` /
+  `--repair --skip-tools`): the router's release and settings, no code.
+- `repair` checks everything again, tools included.
+- `uninstall` (also `--uninstall`) is the installer's uninstall with its own questions.
+- `status` prints the Foundry Client's status (components, router, the spec check) and the
+  platform check (`doctor --platform`).
+
+Any other options pass through unchanged. The GUI way stays the Foundry Client's Setup wizard.
+The installer puts the command on the PATH:
+- Windows: `<Root>\bin\foundry-workstation.cmd`, with `<Root>\bin` added to your user PATH (a
+  new terminal finds it). The PATH is read and written as stored, so `%USERPROFILE%`-style
+  entries stay as they are.
+- Linux: `/usr/local/bin/foundry-workstation`. Root runs it, so it runs root-owned copies of the
+  release's two scripts in `/usr/local/lib/foundry-workstation`, never the `foundry` user's own
+  checkout. Each install or repair refreshes the copies.
+
+Uninstall removes the command, the copies and the PATH entry. The Windows installer now ends
+with exit code 0 after a soft warning, so the wrapper reports what a direct run reports. Both
+installers read the client's page port from client.toml instead of assuming 47811 (see
+v0.181.314).
+
+**Linux has no Studio.** These rules apply to a Roblox game's main checkout only. A track has
+its own slot, and a Windows coordinator with its own Studio (AU) is never held.
+
+- A Linux coordinator holds every main sprint with "needs a Studio" when `[studio] main_slot`
+  is empty, or names a slot that is not enabled yet.
+- When the main Studio is a slot (`[studio] main_slot` set), any coordinator holds the
+  workstation-only sprints (`[automation] workstation_only_sprints`: VFX timing, owner
+  playtests) with "needs a Windows Studio". Until now nothing stopped them going to the slot.
+
+Each hold is a plain wait: no attempt is charged, a sprint between sessions gives back the main
+checkout's locks, and a held sprint does not keep the main lane from the next one: it
+rejoins behind the sprint that took the checkout. "Needs a
+Studio" is about the whole project, so it raises one Inbox item (`operator_notice`, alert class
+`watch`) per project and reason; "needs a Windows Studio" raises one per sprint. A Windows
+coordinator whose `main_slot` names a slot that is not enabled uses its own Studio and holds
+nothing. The hold lifts by itself when its reason goes away. The owner's Studio reservation holds nothing on a Linux
+coordinator whose main Studio is a slot.
+
+Users only arrive in phase 4. So the D28 refusal (a second user's code on a machine that already
+has a client for another user) and the non-admin enrollment (9.2.5) ship with phase 4.
+
+Gate: tests/ without coordinator 5085 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.312 - Recommended machine specs and the spec check
+
+Phase 3 of the Roblox game factory plan, first part (plan 9.4).
+
+**Router.** Fleet → Setup has a new **Recommended specs** card. It holds the minimum and
+recommended values per machine kind, with the plan's table as defaults:
+
+| Kind | Cores | RAM | Disk | VRAM |
+|---|---|---|---|---|
+| Windows workstation | 6 / 8 | 16 / 32 GB | 100 / 150 GB free | 8 GB recommended |
+| Linux workstation | 4 / 8 | 16 / 32 GB | 80 / 150 GB free | none |
+| Slot, per slot | 6 | 16 / 20 GB | 160 GB disk size | none |
+| Slot host, extra for the host | +2 | +4 GB | +20 GB | none |
+
+Two further values are notes, not minimums: a round trip to the router over 5 ms, and a network
+link under 1000 Mbit/s.
+
+- The settings are the new `machine_specs` key, saved with `POST /admin/api/config/machine_specs`
+  (an allow-list of the four kinds and the two values). The config file keeps only what differs
+  from the defaults. A row saved in part keeps the defaults for its other values, and a minimum
+  above its row's recommended value is refused. A hand-edited row that gives one side of a pair
+  only moves the other side with it, so it never stops the router from loading.
+- `GET /admin/api/machine-specs` returns the values and the defaults.
+- The workstation and slot enrollment answers and the slot repair answer carry the values
+  (`specs`). The workstation answer also says whether the project's asset pipeline is on
+  (`asset_pipeline`, from `[roblox] asset_pipeline`; default on), for the VRAM note.
+- `GET /v1/foundry/telemetry/machine-specs` gives them to a Foundry Client. The client's relay
+  (operator) key may read it, like the heartbeat.
+
+**What the check reads** (`foundry_client/specs.py`, standard library only):
+- CPU cores: physical cores on a PC (4 cores with 8 threads count 4), the CPUs a container may
+  use inside one;
+- RAM, and free disk on the install drive;
+- GPU name and VRAM: nvidia-smi when present; on Windows the video controllers with the display
+  driver's memory size (virtual adapters such as Hyper-V's skipped); lspci on Linux (a card
+  nvidia-smi already named counts once);
+- OS: Windows 10 or 11, 64-bit; Debian 13 or Ubuntu 24.04;
+- the router's round trip (timing only; an https router's certificate is not checked for it; no
+  answer is a yellow note), and the link speed when the OS reports it.
+
+Below a minimum is red, under a recommended value is yellow. RAM gets 6 % slack, because 32 GB
+installed shows as 31.1 GB. On Windows the facts come from one PowerShell call.
+
+**Where it runs.**
+- **Workstation installers** (`install/workstation.ps1`, `install/workstation.sh`): run
+  `foundry-client workstation spec-check` after Foundry is in place and before the tools.
+  - On a new install, red asks "Install anyway? Type yes" (on Linux on the terminal, also with
+    `curl ... | bash`). `-InstallAnyway` / `--install-anyway` answers yes. With no terminal at
+    all it stops; the one-time code is spent by then, and the message says to make a New code.
+  - A machine already in service (its keys and client.toml are here: repair, update, another
+    project, a re-enrolment) only gets the warning, so AU's repairs never stop on it.
+- **Setup wizard:** its Components step shows the rows. On a new install, red keeps Install
+  disabled until "Install anyway" is ticked, and the server refuses the setup without it. Install
+  pressed before the check came back (or more than an hour after it) checks first.
+- **`foundry-client status`:** runs the check again (`/api/specs?fresh=true`) with the router's
+  current values, on the folder the installer checked (else the install folder) and with the
+  asset pipeline as the installer saw it. A machine that never had the check gets its first
+  result this way, and Fleet shows it from then on.
+- **The result** is saved beside client.toml (`specs.json`), sent in the client heartbeat
+  (bounded on the router; no thresholds or paths), and shown on Fleet beside the workstation's
+  system ("specs ok", "under recommended", "below minimum", "below minimum (accepted)"). A client
+  that has not run the check shows nothing.
+- **Slot host:**
+  - `foundry-slot spec-check [--slots n] [--new] [--json]` (new) checks cores, RAM and the
+    disk's size at the slot base for n slots, the GPU and the OS. Outside a container it adds
+    the host's own share; inside a slot's LXC that share belongs to the Proxmox node. `--new`
+    (a slot about to be installed) also needs 40 GB free to build. It uses the router's values
+    that setup-host.sh saves from the enrollment answer (`/srv/studio-slot/specs.json`). It is
+    read-only, runs before the slot lookup, and writes its files by renaming a fresh file into
+    place.
+  - setup-host.sh runs it after the enrolment. A new slot below a minimum asks first;
+    `--install-anyway` answers yes. A slot already in service (its slot.env) only warns, repaired
+    or re-enrolled.
+  - create-slot-lxc.sh checks the chosen LXC size, and the node's own share (+2 cores, +4 GB
+    over the slot), against the defaults before creating anything. When something is low it asks
+    "Install anyway?", and a yes passes `--install-anyway` to the slot installer.
+  - The existing `--min-free-gb` build refusal (default 5 GB) is unchanged.
+
+**Not covered.** A slot host's result is shown by `foundry-slot spec-check` and saved on the host.
+Fleet does not show it yet (the host has no router key of its own).
+
+**Also fixed (found by the gate).** The Media_Gen job tool remembered which databases had its
+table by `id(db)`. A new database that got a collected one's id never got the table, so a test
+failed at random; the live router keeps one database and was not affected. The mark now lives
+on the database object.
+
+Gate: tests/ without coordinator 5080 passed, 1 skipped; tests/coordinator 1281 + 1455 passed (the halves one after the other, run before two fixes the first part found in the client and the media job tool; the one coordinator file that imports the changed client module, test_newgame_v305.py, passed again after them, 25 passed, and none of them records Media_Gen jobs; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.311 - Control center: game chips and All games
+
+Phase 2 of the Roblox game factory plan, item 2.3 (plan 8.5), game part. Users and the admin's
+owner filter come with phase 4. While only one project reports, as for AU today, the control
+center looks and works exactly as before; everything below shows only when two or more projects
+report.
+
+- **Game chip.** A small chip with the project id is shown on:
+  - each queue card;
+  - each session pane's title;
+  - each Inbox history row;
+  - each row of the All games view.
+- **Status line.** The header names each game's state, for example "animaluprising: paused,
+  1 running, 1 waiting; crash: 2 running, 1 waiting for you".
+- **All games** in the project picker (and in the Queue view's picker):
+  - **Live** shows one card per game with its running, waiting, stuck and waiting-for-you
+    sprints. Opening a sprint switches to its game and task. While All games shows, the panes,
+    the composer and every control bound to one game (task picker, Follow, Pause, layout, Graph,
+    Inspector, Focus) are hidden, so no action can go to the wrong game. Any way to a sprint
+    (an Inbox link, Open, the picker) leaves All games first. A popout never shows it, and a
+    reload starts in the last single game.
+  - **Queue** shows each game's lanes side by side, read only. "Change the order" opens that
+    game's own board, where the order can be changed. A drag never moves work between games.
+    The boards are read again in the background and redrawn only when they changed.
+- **Phone.** More lists All games and each game with its state, so the picker is one tap away.
+
+Gate: tests/ without coordinator 5048 passed, 1 skipped; tests/coordinator 1281 + 1455 passed (the halves one after the other; 2 test_supervisor tests that failed while scratch checks ran beside the second half passed in a rerun of test_supervisor.py alone, 48 passed; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.310 - Agent assignments, part 2: the coordinator's lease, the backstop and closed backends
+
+Phase 2 of the Roblox game factory plan, item 2.2 (plan 8.3), the rest. While
+`agent_leases.enforce` is off (the default), nothing waits, nothing is held and nothing is
+closed. AU's sessions start exactly as before; the only difference is a recorded lease.
+
+- **Coordinator: lease before start.** Before a fresh implementer session starts, the
+  coordinator asks the router for an agent with `POST /v1/foundry/agents/lease`. For a build or
+  a fix round it asks next to the other start gates, before any lock is taken, under the key
+  `<task>:a<attempt>`. For a close-out it asks under the close-out's run id. A key the task held
+  before is freed first.
+  - **Granted:** the lease id goes into the task's data and into the session's binding
+    (`meta.agent_lease`). The coordinator renews it every 2 minutes while the session runs.
+    It frees it once the sprint is no longer starting or running an implementer session (for
+    example paused, held, in review or finished). A lease the router let go after a stalled
+    tick is asked for again under the same key.
+  - **Wait or refused:** nothing starts and no attempt is charged. The sprint stays where it is
+    with the note "waiting for an agent: <the router's reason>", and the next tick asks again,
+    as it does at the local cap today.
+  - **No answer:** a router older than v0.181.309 (HTTP 404) is not asked again for an hour.
+    One that cannot be reached is not asked for 10 minutes and is recorded as
+    `agent_lease_unread`. In both cases sessions start as before.
+  - The local caps (`[resources] claude_agents` and its relatives) still apply as a ceiling.
+- **Router: the lease follows its session.** A binding with `meta.agent_lease` ties the lease to
+  that work session, but only a lease of the session's own project. Ending the session frees
+  it, so a coordinator that never releases does not hold the agent for the full lease time.
+- **Backstop.** While enforce is on, every assignment with a count above 0 also acts as a
+  budget rule: implementer sessions of that project on that group's backends, at most `count`
+  active at once, counted by session. A coordinator that skips the lease is held anyway. The
+  rules are derived when they are checked. They are never written into `budgets.rules`, so the
+  rule list in the config does not change, and they show in the usage view next to the
+  configured rules. A session whose binding ended holds no place, so the next session's lease is
+  not refused for 5 minutes. A session leased in another group that fell back to this group's
+  backends holds no place either.
+- **Closed backends (D20).** While enforce is on, a bound session never reaches a backend that
+  sits in a group its project has no assignment with a count above 0. The pool leaves such
+  backends out, and a strict persona's chain skips models that only they serve. When nothing in
+  the chain is open, but the chain would serve without the assignments, the call is refused
+  with the code `agent_backend_closed` (category route, so the coordinator waits) and a plain
+  reason, for example "no assigned backend can serve Foundry-Implementer for crash". It never
+  switches silently. A backend in no group stays open, and a call with no bound session (chat,
+  other clients) is never closed. Lead, reviewer and helper calls are not counted, but the
+  closed rule applies to them too, as the plan says.
+
+Gate: tests/ without coordinator 5043 passed, 1 skipped; tests/coordinator 1281 + 1455 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.309 - Agent assignments, part 1: groups, assignments and leases in the router
+
+Phase 2 of the Roblox game factory plan, item 2.2 (plan 8.3), router side. It ships off. With
+the switch off, every coordinator keeps its own local caps, and nothing changes for AU.
+
+- **Access → Agent assignments** (a new tab next to Helpers & Limits) holds three things:
+  - **backend groups:** named lists of backends, such as Claude, GPT, local or OpenRouter. A backend
+    may be in more than one group.
+  - **assignments:** a project, a group, a count, and an optional lower count while the group's
+    account usage is at or over a percentage. This is today's 75 % rule.
+  - **Enforce** and the **lease time** (900 s by default).
+
+  The page shows each group's capacity: the backends' streams, `helpers_allowed + 1`, or "no limit".
+  It warns when the assignments add up to more than that, when a group names a backend that does
+  not exist, and, with Enforce on, when a project has no row.
+- **Settings.** They are saved with `POST /admin/api/config/agent_leases`. Only `enforce`,
+  `lease_seconds`, `groups` and `assignments` are taken. Group names must be unique, there is one
+  row per project and group, a row must name a group that exists, and a lower count comes with
+  its percentage and is not above the count. A save with Enforce on that leaves a project with 0
+  agents it did not have before (turning Enforce on, removing a project's last row) answers
+  `confirm_zero`, and the page asks before it saves again. The
+  settings key is `agent_leases`, because `agents` already holds the agent definitions. The default
+  writes nothing to the config file.
+- **Leases.** A coordinator asks `POST /v1/foundry/agents/lease
+  {project, role, persona, session}`. This is the orchestration scope, and a project-restricted key
+  may ask only for its own projects.
+  - The router walks the persona's route chain in order. It grants a lease from the first group the
+    project has a row in with room.
+  - Otherwise it answers `wait` with the holders. It also says wait when no route of the persona
+    can serve right now (a backend down). With no row (or a count of 0) in any group of the
+    chain, it refuses with a plain reason ("no assigned backend can serve Foundry-Implementer
+    for crash"); a missing or disabled persona is refused with its own reason. A session that
+    names no persona may use any group the project has a row in.
+  - A second ask for the same session gets the same lease.
+  - `.../renew` and `.../release` keep or free a lease. A lease nobody renews ends after the lease
+    time. The page lists the leases held and can release one.
+  - Only implementer sessions take an agent. Lead, reviewer and helper calls never do.
+  - A window that has rolled over does not count toward the lower count. Leases that ended more
+    than 14 days ago are pruned.
+  - With Enforce off, every lease is granted and recorded, so the page shows who would hold what.
+- **Next.** The coordinator side, the budget-rule backstop and the closed backends (D20) come in
+  v0.181.310. Rows for users come with users in phase 4.
+
+Gate: tests/ without coordinator 5030 passed, 1 skipped; tests/coordinator 1272 + 1455 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.308 - Slot pool, part 2: reseed, the slot doctor and the project guard
+
+Phase 2 of the Roblox game factory plan, the rest of item 2.1 (plan 8.2 steps 4-5 and "Defence in
+depth"). A slot moved with Assign to is made ready for the new project's game before that
+project uses it. Nothing changes for a slot nobody moves.
+
+The reseed (the new project's coordinator)
+- The router's slot_assigned for a real move now says reseed: true (a slot given back after a
+  move that did not finish does not). The coordinator records the reseed, and until it ends the
+  project's tracks, set-slot and the slot auto-fill leave the slot alone.
+- Once the slot is in the project's settings (its next config pull), a worker thread runs on the
+  slot host:
+  1. `foundry-slot reseed --project <id> --game <Name>`: makes the game's mirror
+     `<root>/<Name>.git`, sets FOUNDRY_PROJECT and SLOT_GAME in slot.env and recreates the
+     container when the slot is idle. The Studio sign-in volume stays (a move inside one user).
+     A busy slot answers "busy" and is tried again after 5 minutes.
+  2. A push of the project's main branch to the mirror (slot/_keep, as the slot upkeep does).
+  3. `slot-checkout slot/_keep` in the container: the first clone, the game's toolchain and
+     packages, and Studio reopened on the project's TEST place.
+  4. `foundry-slot doctor`: the container runs, it serves the project, the mirror has commits,
+     Studio runs, the Studio MCP answers, the open place is the project's TEST place, and HTTP
+     requests are on.
+- The doctor passing makes the slot **ready**; a failure leaves it unusable with the doctor's
+  reason and is tried again after 30 minutes. **Check again** runs the reseed and the doctor now,
+  and **Use anyway** lets the project use the slot as it is (POST
+  /admin/api/machines/<name>/reseed, admin only; both are orders to the slot's coordinator). A
+  Windows slot, or a container on the workstation, is marked "reseed by hand".
+- While the push, the checkout and the doctor run, the coordinator holds the host's lease, so
+  the host's image switch does not recreate the container under them, and the slot upkeep leaves
+  the slot alone until it is ready.
+- A free slot (no project before) assigned to a project is a move too: it waits for its reseed.
+- A second slot on one host (its own folder, /srv/studio-slot/<slot>) keeps the new game's
+  mirror in that folder.
+- A slot installed before this release has an older foundry-slot: the coordinator then uses the
+  copy in the slot's image checkout (an image update brings it), else it says to run
+  setup-host.sh --repair on the slot.
+- The coordinator's heartbeat carries each moved slot's state (slot_pool), and Access → Machines
+  shows **ready for <project>**, **reseeding (<step>)**, **reseed waits** or **reseed failed**
+  with the reason and the doctor's lines.
+
+The project guard
+- A slot gate now names its project (FOUNDRY_SLOT_PROJECT), and `slot-checkout` refuses it with
+  "SLOT-GUARD this slot serves <id>, not <id>" when the slot serves another project. The gate
+  then fails as tooling, never as a pass. AU's slot gates pass the same check (the slot serves
+  animaluprising); the checkout command gains the words `--expect-project animaluprising`, which
+  an older slot image ignores.
+
+On the slot host
+- `foundry-slot reseed` and `foundry-slot doctor` are new (docs/INSTALL_SLOTS.md). Project ids
+  may contain dots (as new-game allows), in the guard too.
+- The slot image release moves to 0.181.308 (slot-checkout changed), so Fleet asks for one
+  rebuild of each slot after the deploy.
+
+Not in this release: the Roblox account check and the sign-out for a move to another user's
+project (phase 4, users); the host-side idle check for Force.
+
+Gate: tests/ without coordinator 5010 passed, 1 skipped; tests/coordinator 1272 + 1455 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.307 - Slot pool, part 1: Assign to moves a Studio slot to another project
+
+Phase 2 of the Roblox game factory plan, item 2.1 (plan 8.2), the move itself. A slot belongs to
+one project at a time. Nothing moves unless an admin picks a project on Access → Machines.
+
+Access → Machines
+- Each slot row shows its move state and an **Assign to** menu listing the other projects.
+- A move first asks the project that has the slot to let it go. **Cancel move** gives up only
+  while nobody has taken that order; once the coordinator has it, the move waits for its answer.
+  A refusal shows that project's reason, and the slot stays where it was. An order nobody takes
+  within the hour ends the move ("the release order expired"). A release whose move did not
+  finish (the router restarted mid-move) is finished when Access → Machines next loads. An online coordinator older than
+  this release cannot release a slot, so Assign to names it and refuses at once.
+- **Force move** appears while a move waits and after a refusal or failure. It needs the typed
+  confirm text `<slot> <from> <to>`, and works only while the old project's coordinator is
+  offline (no fresh heartbeat) and the slot is not that project's [studio] main_slot. It takes
+  over an order nobody took, or one a coordinator took and then went offline holding. The old coordinator learns of it at its next config pull.
+- GET /admin/api/slot-pool lists the slots, their projects and move states. POST
+  /admin/api/machines/<name>/assign {project, force?, confirm?} and .../assign/cancel do the
+  rest (admin only).
+
+The coordinator (feature slot_pool)
+- slot_release {slot, to} is refused while a sprint holds `slot:<id>`, while a scripted Studio
+  gate of a sprint on it runs or waits, while it is the project's [studio] main_slot, or while a
+  track bound to it has unfinished work. Otherwise idle bound tracks are unbound (each keeps its
+  queue and goes on without a Studio of its own; if one cannot be unbound, the others are bound
+  again and the release is refused), and the release is recorded: binding a track to that slot
+  (set-slot, a new track, or the slot auto-fill) is then refused until the slot comes back.
+- slot_assigned {slot, from} tells the project that got the slot; it clears an old release
+  record of that slot.
+- Only the slot pool queues these two orders (they are not in the public action API), and only a
+  coordinator that declares slot_pool is handed them.
+
+The move (router)
+- On the release, the router moves `slots.<id>` from the old project's settings to the new one's
+  (audited revisions; a stale copy in the new project is replaced, never merged into; if the new
+  project refuses the settings, the old ones are put back and the old project is told the slot
+  is its own again; so is a release that failed, since it may have been recorded first). The
+  move runs off the request that reported the release, and router config saves now take one
+  lock.
+- The game's own fields are derived again for the new project: the repo path and mirror from the
+  game's folder name, and place_id, universe_id and rojo_never_place_ids from the new project's
+  [roblox] test ids and never-publish list. Everything else (container, VNC, CPU, GPU, lanes)
+  moves as it was.
+- The machine row points at the new project, and the slot's own keys (its secrets key and its
+  lane keys) are narrowed to it, so the slot can no longer read the old project's secrets.
+- A slot that the old project's settings did not hold moves at once, switched off with the
+  slot image's container until it reports ready.
+
+Not in this release: reseeding the slot for the new game (its mirror, checkout, Rojo seed and
+TEST place), the slot doctor, the SLOT_PROJECT guard in the slot scripts, and moves between
+users (with users, phase 4).
+
+Gate: tests/ without coordinator 5003 passed, 1 skipped; tests/coordinator 1272 + 1430 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.306 - The Roblox kit, part 3: Studio slots for any game
+
+Phase 1 of the Roblox game factory plan, item 1.9. A slot can now serve a kit game, not only
+AnimalUprising. AU's slots work as before: every AU name stays the default.
+
+The coordinator
+- A slot's game mirror has a new key, game_push_url (Project settings → slots). au_push_url stays
+  as its old name, and either works; game_push_url wins when both are set. The router still
+  writes au_push_url, so AU's slot settings do not change.
+- A slot's default checkout and mirror follow the game's folder name: /home/studio/work/<Game>
+  and ssh://<host>/srv/studio-slot/<Game>.git (AnimalUprising for AU, as before). The folder
+  name comes from the mirror URL's <name>.git when the slot has one, as the slot host names it
+  (setup-host.sh), else from the project id.
+- The Blender slot runs, the build replay and the slot keep-fresh job use the game's mirror and
+  the game's checkout (/work/<Game>), not AU's.
+- The slot pipeline and the Blender command take --game-push-url and the old --au-push-url. The
+  coordinator still sends --au-push-url, which every release takes, so a rollback that leaves a
+  newer coordinator running against older code keeps working. The pipeline's messages say
+  "game push".
+- The Lune cache export adds GAME_LUNE_CACHE_DIR for a game that is not AU; AU's slot command is
+  unchanged.
+
+The slot image (contrib/studio-slot)
+- The container gets SLOT_PROJECT, GAME_LOCK_DIR, GAME_SOURCE and GAME_CHECKOUT. The entrypoint,
+  slot-checkout.sh and rojo-seed.sh read the GAME_* names first, then the AU_* names.
+- setup-host.sh reads the slot's game_push_url, then au_push_url. install/slot.ps1 sets
+  SLOT_PROJECT.
+- The image files changed, so Fleet's slot image release moves to 0.181.306: Fleet asks for a
+  slot image rebuild on each slot (an owner step, after a deploy).
+
+Gate: tests/ without coordinator 4983 passed, 1 skipped; tests/coordinator 1255 + 1437 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
+## v0.181.305 - The Roblox kit, part 2: the starter template, the kit skills, new-game and the Git hosting card
+
+Phase 1 of the Roblox game factory plan, items 1.4-1.8. AnimalUprising does not change: it does
+not use the template, and every new setting ships with a default that keeps today's behaviour.
+docs/ROBLOX_KIT.md describes the kit.
+
+The starter template (kits/roblox/)
+- template/ is a neutral Roblox game cut from AU by reading only. It holds the toolchain pins
+  (rojo 7.7.1 only in a Rojo game, lune 0.11.2, selene 0.33.0, stylua 2.6.0, wally 0.3.2), the
+  project map (kept in every game), game.toml, the kit's rules and guides, docs/MASTER_ORDER.md,
+  the gate (GateRunner, GateData.lua boot counts, gate.ps1), one sample service, one Lune spec,
+  one Studio check and one regression row. The gate is green on day one.
+- kit.toml lists the Rojo-only files, the asset pack and the verbatim files. Marker blocks
+  (kit:rojo-only, kit:rojo-pin, kit:assets) and {{TOKENS}} are filled in by the seed.
+- The asset pack (Blender scripts, the asset tools and playbooks) is kept only when the asset
+  pipeline is on ([roblox] asset_pipeline).
+- agent_config.template.jsonc is the coding client's agent config with plain agent names.
+
+The kit skills
+- contrib/skills gains roblox-fast-lane, roblox-runtime-gate, roblox-sprint-resume and a generic
+  roblox-blender-asset (31 Roblox skills now). A track never hides them.
+
+new-game
+- `python -m foundry_coordinator new-game` seeds a game. It refuses a repo that has commits,
+  renders the template, writes .foundry/kit.lock (options and every file's sha256), commits
+  "kit: initial v1.0.0" with the hooks on, pushes once only with --push and a typed "yes", and
+  writes <profiles>/<id>/project.draft.toml for review. No secret is read or written. The draft
+  is written before the push, and a failed push is reported, so the commit and the draft stay
+  and the push can be done later. The ids animaluprising and roblox are refused, and so is a
+  game name with quotes, backslashes or control characters.
+- projects/roblox/project.example.toml is the first settings file for a kit game: the kit
+  adapter, a [roblox] block, OpenCode as the coding client, plain role agent names, publish to
+  main, and the kit's gate runner.
+- The workstation installer starts a kit game's project.toml from that example (the checkout
+  has game.toml with [game] kit_version), with [roblox] values from game.toml. Other projects
+  start from the generic template, as before.
+
+The Git hosting card
+- Project settings has a Git hosting card: git_hosting (github, lan, both), git_primary,
+  git_provider (github, forgejo, plain), clone_url, push_url, repo_key_secret, ssh_host_key,
+  web_url, push_chunk_mb and the four mirror keys. clone_url and repo_key_secret moved there
+  from Workspace. git_hosting, git_primary and git_provider are enums, so the server refuses any
+  other value.
+- ssh_host_key pins the git server's keys, one line per key as ssh-keyscan prints them (a list,
+  so the settings page shows a box with one line per key). A bare `type key` line is for the
+  ssh hosts of clone_url and push_url. The installer writes ~/.ssh/foundry-<id>-known_hosts and
+  clones with StrictHostKeyChecking=yes, and the checkout's core.sshCommand keeps the pin. A home
+  folder with a space in it gets ~/.ssh/<file> in the command, because OpenSSH reads that option
+  as a list split at spaces.
+  push_url becomes the checkout's remote.origin.pushurl. With neither set, the installers run
+  exactly the commands they ran before (all three: workstation.sh, workstation.ps1 and the
+  client's Setup page). workstation.sh takes the commands from the router only when a key is
+  pinned.
+- push_chunk_mb is per project: -1 (the default) uses [automation] push_chunk_mb as before, 0
+  never chunks. The size-refusal patterns now also match a proxy's body limit (Forgejo or Gitea
+  behind nginx). A repository quota and a per-file limit are left out on purpose: chunks cannot
+  get under them, so they stay plain errors.
+- web_url and the mirror keys are a record for now: no page links to web_url yet, and phase 5b
+  sets the mirrors up on the LAN git server.
+
+Gate: tests/ without coordinator 4983 passed, 1 skipped; tests/coordinator 1255 + 1424 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0). The first part first gave 4980 passed and 3 failed: the router's config/ and .vscode/ ignore rules (config/ also matches Config/ on Windows) had kept four template files out of the snapshot. .gitignore now lets the template's two folders through, and the three test files that use the template were rerun on the final tree: 111 passed.
+
+## v0.181.304 - The Roblox kit, part 1: the adapter moves to projects/roblox, the [roblox] table, AU names out of core
+
+Phase 1 of the Roblox game factory plan (docs/plans/ROBLOX_GAME_FACTORY_PLAN.md, items 1.1-1.3).
+AnimalUprising's behaviour does not change: golden tests recorded on v0.181.303 prove its
+prompts, checks, permissions and Studio gate commands are byte-identical.
+
+The adapter is now the Roblox kit
+- The adapter, the Studio gate runner and their helpers (lune_cache, kilo_checkpoint,
+  closeout_template, review_sheet, reference_render) moved to
+  foundry_coordinator/projects/roblox/. The class is RobloxGameAdapter, with generic values: check
+  ids roblox.*, environment prefix GAME, evidence in docs/evidence/{task}, plain agent names,
+  the kit's roblox-* skills, the owner as "the owner".
+- The old paths still work. foundry_coordinator/projects/animaluprising/ keeps small shims: the
+  AU adapter is AnimalUprisingAdapter, a subclass with AU's values (au.* checks, AU_*, the
+  UI-v3 evidence folder, au- agents, "Victor"), and the AU studio_gate shim sets AU's runner
+  profile (AU_* devices, S46 last, C:/Roblox/_scratch lock). AU's live profiles need no change.
+- The kit runner reads game.toml from the game repo ([game] env_prefix, project_id, name,
+  [gate] devices, run_last_suites, evidence_folder, [ports] push_bridge) and takes
+  --env-prefix, --devices, --run-last, --evidence-folder and --lock-dir. Its lock folder is
+  <PREFIX>_LOCK_DIR or GAME_LOCK_DIR, else C:/Roblox/_scratch/<project id> on Windows
+  (~/.foundry/_scratch/<project id> elsewhere).
+- Project settings: the schema defaults of fast_lane gate_module, studio_calls runner_module
+  and runner_captures stay AU's, so every existing profile keeps them. A project on the kit
+  adapter that does not set them gets the kit runner and docs/evidence/{task}/**. A set
+  [roblox] evidence_folder gives the capture folder for any Roblox game.
+- The coordinator hands the project's set [roblox] values (env_prefix, devices,
+  run_last_suites, evidence_folder, lock_dir) to the runner as flags on every runner command,
+  so the runner and the adapter agree. With none set (AU today) the commands do not change.
+- The coordinator reads and releases the project's own studio.lock (the adapter's lock folder),
+  not always AU's.
+
+The [roblox] table
+- Settings -> Projects has a "Roblox game" section with 25 keys: studio_sync, infra_checks,
+  python / lune / stylua, the Lune keys, live_test_sources, intermediate_outputs,
+  runtime_fingerprint, env_prefix, devices, run_last_suites, evidence_folder, lock_dir,
+  secrets_dir_deny, agent_prefix, rojo_port, push_bridge_port, asset_pipeline, the test and
+  live universe and place ids, and never_publish_place_ids. Empty keeps the adapter's default.
+  The ports and the experience ids are a record for now: new-game and the installer write them,
+  the game's own tools read game.toml, and the coordinator does not use them yet.
+- [animaluprising] is read as its alias: the eleven keys both tables share are shown once, in
+  the Roblox game section, with AU's current value; saving or resetting there moves the value
+  to [roblox]. [roblox] wins when both are set. The AU-only keys (require_rule_amendment, the
+  review evidence limits) stay in "AnimalUprising only".
+- Every reader of [animaluprising] studio_sync now reads the merged table: the permission
+  rules, auto-heal, profile drift, the service map and the Foundry Client doctor (which now also
+  checks projects on the kit adapter). The client's job classifier and the slot stop command
+  know both runner paths.
+
+AU names out of core code
+- Memory commits take the hook override from the adapter (adapter.commit_env: AU_ALLOW_SCOPE for
+  AU, <PREFIX>_ALLOW_SCOPE and GAME_ALLOW_SCOPE for a kit game). A project with no override
+  gets none; before, every project got AU_ALLOW_SCOPE.
+- Helper, planner and builder agent names come from the project (new module
+  foundry_coordinator/agent_names.py): [roblox] agent_prefix when set, else the adapter's (au-
+  for AU, plain names for a kit game). An empty agent_prefix means the adapter's own, so
+  clearing the box never renames AU's agents; "-" asks for plain names. helpers.agent, helpers.child_purposes and builder.agent
+  now default to empty, meaning these names. A project on the generic adapter keeps the old
+  au- names, so they still match the role_rules default agents.
+- The default lane skills, the 3D-model brief and the builder follow the project too (AU keeps
+  its au-* skills; a kit game gets roblox-luau, roblox-architecture, roblox-ui and
+  roblox-blender-asset). The builder has three new keys: builder.game, builder.skill and
+  builder.secrets_deny; empty gives AU's values for AU.
+- A kit game's core skills (roblox-fast-lane, roblox-runtime-gate, roblox-sprint-resume,
+  roblox-blender-asset) are never hidden from a track's skill list.
+- The Studio sync permission lift is a hook the kit adapter fills; the generic adapter has no
+  Studio and lifts nothing.
+- The persona preset animaluprising-kilo is renamed kilo-default. The old id still works in
+  config persona_profiles and the apply button, and installed personas keep their
+  animaluprising-kilo@1 stamp, so nothing in the persona table changes. Saving the start list
+  stores the new id.
+- The seeded Foundry-Kilo-Review description says "review" instead of "au-review" (new installs
+  only; existing rows are not touched).
+- The lane agent's Lune job sets a kit game's <PREFIX>_LUNE_* names when the coordinator sends
+  them; AU's job is unchanged.
+- Two games in one coordinator: each game's done_check imports its own guardlib. A guardlib
+  another project loaded is dropped first; one project's main checkout and its tracks keep
+  sharing one copy, as before.
+- The setup wizard shows the renamed persona preset id for an old config entry.
+
+Gate: tests/ without coordinator 4961 passed, 1 skipped; tests/coordinator 1230 + 1416 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0). The second half first gave 1414 passed and 2 failed: two tests still pinned the old form (the AU device name as literal source text, and a bare stand-in object for the asset-skill notice). Both were updated to the adapter's form, and their two files were rerun on the final tree: 82 passed.
+
+## v0.181.303 - Victor's decisions: submit_feedback blocked, OpenCode off Kilo's ports, newer Kilo, OpenCode and Studio MCP
+
+Three of the open questions from the 1.0 push, decided by Victor on 2026-12-13.
+
+Studio MCP: submit_feedback is a hard deny
+- The official Studio server's submit_feedback (it sends a report to Roblox under the owner's
+  Studio account) is denied for every session, the same way as open_cloud_invoke and subagent:
+  Kilo and OpenCode session and floor rules, the kilo.jsonc agent blocks and the Lead's write
+  mode. No setting lifts it. It was a write tool since v0.181.298, so the implementer and Lead
+  could still call it. docs/AUTOMATION_CONFIG.md now lists every hard deny.
+
+OpenCode's default port is 4120
+- `kilo daemon` and `kilo console` with --port 0 take the first free port of 4097-4116, which
+  included OpenCode's default 4097. New setups now get 4120.
+- Existing setups keep 4097 until you change it: a Foundry Client config that already has an
+  OpenCode section with no port keeps 4097 (the next save writes it out), an explicit port is
+  never changed. The coordinator's [automation] opencode_port now defaults to 0, meaning "the
+  Foundry Client's port" (0-65535): a project's own port first, then the port the client passes
+  to the coordinator it starts, then this machine's client.toml (read, never written), then 4097.
+  Telemetry and the training collector had their own 4097 and now follow the same rule. The
+  installer writes the client's port into new project files. A port change takes effect after
+  the coordinator restarts; both help texts say so.
+- Moving a workstation (export, then import on the new machine) keeps the project's OpenCode
+  port: when the imported project names one local OpenCode port and the new client is still on
+  the default, the client takes that port; a port set by hand is kept and the mismatch reported.
+- Slot lane ports (Kilo 4096 + 2n, OpenCode 4097 + 2n) are unchanged.
+
+Newer coding clients and Studio MCP, with no separate pilot
+- Kilo CLI 7.8.32 -> 7.8.40, OpenCode 2.3.2 -> 2.5.1, the community Studio MCP
+  @chrrxs/robloxstudio-mcp 3.4.2 -> 3.6.0, each with the npm registry's integrity, in the
+  installer manifest, pins.env, the Windows slot script, the slot image and the gate's MCP
+  client. Preflight's tested-version check passes the new versions and warns on others.
+- The gate's playtest start and stop (solo and multiplayer) already collect 3.6.0's "pending"
+  replies with get_request_status (v0.181.298); new tests drive the real gate through it.
+- OpenCode's adapter was checked live on 2.3.2 and against the 2.5.1 API document; it has not
+  run live on 2.5.1 yet. Problems will show in normal sprints.
+- A new test fails if any copy of the Kilo, OpenCode or Studio MCP version or integrity
+  disagrees with the others.
+- The slot image release moves to 0.181.303, so Fleet warns on slots still on the v0.181.300
+  image until you rebuild them.
+
+Before you deploy
+- Every Studio MCP client on one Studio must run the same robloxstudio-mcp version, or Studio
+  answers HTTP 426 plugin_version_mismatch. At the moment you deploy this release, also move
+  AnimalUprising's kilo.jsonc (`@chrrxs/robloxstudio-mcp@3.4.2`, line 5419) and your own
+  ~/.claude.json to 3.6.0, close every MCP client and restart Studio. Until the game's
+  kilo.jsonc moves, the preflight check au.mcp.studio_community_version warns and names both
+  versions.
+- Kilo 7.8.40 and OpenCode 2.5.1 are installed by Components -> Install (or the installers);
+  the coordinator does not upgrade them by itself.
+
+AnimalUprising (its own repository, local master, not pushed)
+- cae9f19df5 Lune 0.10.5 -> 0.11.2 (RUSTSEC-2026-0382): full Lune suite with nothing cached,
+  4339/4339 PASS; negative control 588/588.
+- 31c79c6214 selene 0.31.0 -> 0.33.0: src lint unchanged (0 errors, the same 45 warnings).
+- 5e57ad505a StyLua 2.5.2 -> 2.6.0: src and tests already formatted, no reformat.
+
+Gate: tests/ without coordinator 4960 passed, 1 skipped; tests/coordinator 1228 + 1390 passed.
+
+## v0.181.302 - the control center, overhauled
+
+The control center opens on three views: Live, Queue and Inbox. What needs you is one list,
+the queue can be reordered by hand, and it works on a phone. Everything it did before is still
+there; no coordinator behaviour, setting or endpoint changed.
+
+Live
+- The multi-pane workspace as before, with a strip under each session's head that says what it
+  is doing now (the running tool, thinking or writing), how long, tokens in and out, cost, and
+  the files its edit tools touched. Only what runs right now glows. New messages are counted;
+  if you scrolled up you keep your place and a pill says "N new". Thinking is shown as the API
+  returns it; how it is fetched or stored did not change.
+
+Queue
+- One column per lane: the main checkout, then each track. Each shows what has started (it
+  stays where it is) and what is up next, in order.
+- A waiting sprint (QUEUED or READY) moves by its handle (drag, or long press on a phone), by
+  its arrow buttons, or by the arrow keys on the handle. Every move is the coordinator's
+  queue_reorder action, never a hold or pause. The card moves at once and waits for the
+  coordinator; if it refuses, the order goes back and its reason shows in the lane. The queue
+  is read again just before a move is sent: if the lane changed since you looked (another tab,
+  the automation board), nothing is sent and the lane says so. One move per lane at a time;
+  the card stays marked until the coordinator's new order shows it.
+
+Inbox ("Needs you")
+- One list, most urgent and newest first: open questions and permission requests, approval
+  checkpoints, open decisions, sprints stopped on a person, open alerts, your own refused or
+  failed actions of the last 6 hours, and paused projects. An alert about something already
+  listed folds into that row.
+- One-tap actions through the existing endpoints; approve, reject and decision answers ask
+  first. The count is on the Inbox tab, the phone bar and the page title (paused projects,
+  info alerts and answered decisions are not counted). Empty, it says "Nothing needs you."
+  The old inbox drawer is gone; everything it held is here.
+- While your focus or pointer is in the list, an update waits ("Show the update") instead of
+  moving the buttons under you; focus comes back to the same button after a redraw. A failing
+  inbox read waits before trying again (10 s, doubling, up to 5 min), and nothing is read while
+  the tab is hidden.
+
+Phone
+- A bottom bar (Inbox, Live, Queue, More; More holds the other header tools), buttons at least
+  44 px tall, no sideways scrolling at 375 px.
+
+Not done / needs you
+- Checked with sample data in the browser on a local test router, not against a running
+  coordinator; long-press drag not tried on a real touch screen, nor with a screen reader.
+- READY sprints can be reordered here (the automation board only moves QUEUED ones).
+- The inbox's urgency order is a first choice: a decision due within the hour comes first, and
+  your own refused actions stay listed 6 hours. Say if you want it different.
+- On a phone the Live view is still the stacked layout, so the transcript is short.
+- The live router, workstation and slots were not touched.
+- Independent review: 4 medium findings (an inbox that retried a failing read without pause,
+  a redraw that could move keyboard focus onto "Allow once", a card that jumped back after an
+  applied move, a move sent against a stale queue) and 10 low ones, all fixed before the gate.
+
+Gate: tests/ without coordinator 4933 passed, 1 skipped; tests/coordinator 1228 + 1390 passed.
+
+## v0.181.301 - Forge, refined: the admin UI
+
+The router's pages share one look now: the warm amber Foundry identity, made calmer and deeper,
+with a glow only on what is working right now. The Overview opens on the state of the forge.
+No setting, persona, route or saved key changes meaning.
+
+One look on every page
+- A shared stylesheet, /ui/forge.css, holds both themes, three surface levels (the page, cards,
+  and what floats over them, with a warm edge and shadow instead of grey), the type scale
+  (Bahnschrift for headings and numbers, Segoe UI Variable for text), buttons, fields, pills,
+  the toast, dialogs and focus rings. The router's main page, automation, the control center,
+  setup and the Foundry Client page all use it (the client serves its own identical copy, so
+  it works without the router); the four copied palettes are gone.
+- Anything live carries a soft molten glow that grows with load; idle things are cold iron.
+  With "reduce motion" set in the system the glow is a still tint.
+- Light theme: the accent, green and amber are darker so text and controls reach 4.5:1
+  (accent #9c4805, ok #1e6c33, warn #8a5b00); field borders reach 3:1 in both themes. Status
+  coloured cells (benchmark grid, eval tier pills) use the theme's own text colour.
+
+Overview
+- On top, one plain sentence ("All 6 backends up. 3.0k requests in 24 h.") and a live map of
+  the last half hour: clients -> personas -> models -> backends, from the data the page already
+  loads. Sparks run along the lines only while there is traffic, faster with more; the map
+  draws itself in once. With no traffic it says the forge is cold. Then "Needs a look", then
+  the numbers with their trends.
+
+Easier to use
+- Dialogs and the persona and model drawers take the keyboard focus when they open and give it
+  back when they close; Tab stays inside; a text selection that ends outside the box no longer
+  closes it and loses what was typed (automation too).
+- Explanations show on keyboard focus too, hide on Escape, and buttons that are only an icon
+  keep a name for screen readers.
+- Long actions (eval Run, Make a backup, profile and bench runs, setup steps) show "Working…"
+  and ignore a second click. The router also refuses a second eval run for a persona while one
+  runs, however the name is spelled (case, a :latest suffix), also through the chat tool
+  run_persona_evals; the 409 says since when it runs. An eval campaign skips a persona that is
+  already being evaluated and the Evals board says so. The persona is free again when the run
+  ends, also when it fails or is cancelled. A run that hangs keeps its persona refused until
+  the router restarts (there is no stop button for a single run yet).
+- Table sorting, the route map's lines, media thumbnails and training episodes work from the
+  keyboard; the main navigation keeps the focus where you were.
+- Messages say what happened ("Agent removed", "Tool turned off", "Reset to the defaults")
+  instead of always "Saved".
+- 61 settings labelled with their config key have plain words now, the key underneath.
+- Control center: commands that do not apply to a task are marked and say why instead of
+  failing silently.
+
+Not done / needs you
+- The control center and automation pages were checked only up to their sign-in screens and
+  with their frames styled; look at the dense control center views, light theme especially.
+- The glow and sparks were seen with sample traffic in the browser, not real load.
+- On a phone the traffic map scrolls sideways rather than reflowing.
+- The darker, browner light-theme accent is what 4.5:1 needs; say if you want another shade.
+- The live router, workstation and slots were not touched.
+- Independent review: 1 medium (a differently spelled persona name got past the eval-run lock) and
+  14 low findings, all fixed before the gate.
+
+Gate: tests/ without coordinator 4913 passed, 1 skipped; tests/coordinator 1228 + 1390 passed.
+
+## v0.181.300 - installers with a GUI, slots that update safely
+
+A workstation now installs from a GUI on Windows and on a Linux desktop, and a Studio slot can
+be updated without killing a gate. Fleet shows what every machine really runs.
+
+Workstation installer
+- The Foundry Client package (FoundryClientSetup-<ver>.exe on Windows, the AppImage on Linux)
+  ends in a Setup wizard in the client page:
+  1. the router address and the one-time code from Access -> Machines -> Add a workstation (the
+     keys go straight into the client's secret store; an https router first shows its
+     certificate fingerprint to confirm);
+  2. every tool with what is installed and at which version, ticked as the project needs it
+     (Kilo or OpenCode from the project's coding client, both when the router does not say;
+     Rojo ticked but optional);
+  3. live progress per step;
+  4. a check of the PC.
+  A Components tab installs, repairs or removes one tool at a time later. The terminal
+  installers (install/workstation.ps1, install/workstation.sh) do the same steps from the same
+  list.
+- One list of tools, install/components.toml, per system: Git, Python 3.12, Node 22,
+  PowerShell 7, Kilo CLI, OpenCode CLI, the Studio MCP server (@chrrxs/robloxstudio-mcp 3.4.2)
+  and its Studio plugin, luau-lsp, Roblox Studio (detected and linked only, never installed),
+  rokit, Rojo / selene / StyLua (from the game's rokit.toml), the Rojo Studio plugin, Blender
+  4.5 LTS. Every download is checked against a pinned SHA-256 and every npm package against the
+  registry's integrity, all taken from official sources (nodejs.org SHASUMS256, Blender's
+  .sha256 file, GitHub's release digests, the npm registry). install/pins.env holds them and is
+  checked against the manifest (`foundry-client provision --check-pins`, tests). New pins:
+  NODE_SHA256, NODE_WINDOWS_SHA256, ROKIT_WINDOWS_SHA256 (was empty), BLENDER_WINDOWS_SHA256,
+  GIT_WINDOWS_VERSION, MCP_VERSION, MCP_INTEGRITY, ROJO_VERSION, ROJO_PLUGIN_SHA256,
+  LUAU_LSP_VERSION and its two SHA-256s, VINEGAR_VERSION, VINEGAR_SHA256. Nothing is unpinned.
+- `foundry-client provision` does the work (detect, plan, install, verify, remove; --dry-run;
+  JSON progress). Machine-wide steps need administrator rights: Windows asks once for a short
+  elevated helper that does only those (Node, PowerShell, Git, Python); a Linux desktop asks
+  through pkexec; a Linux machine without a desktop prints the exact sudo line, or the installer
+  runs them as root. Per-user tools (Kilo, OpenCode, the MCP server, rokit and the game's tools,
+  Blender on Windows) never run elevated, so they and the keys land in the person's own profile.
+- Remove only touches what Foundry installed: every install is recorded with the version that
+  was there before (installed.json under %ProgramData% / %LOCALAPPDATA%\Foundry\provision, or
+  /var/lib/foundry/provision / ~/.local/state/foundry/provision). Anything not recorded stays
+  unless forced per tool (Remove anyway, `--force-remove ID`). Never removed, forced or not: Git
+  and Python on Windows, system packages, any path a dpkg/rpm package owns (a repair never
+  empties one either), Roblox Studio, the game's tools. An uninstall runs the per-user steps
+  before the elevated step removes Node.
+- Fixed on the way: winget no longer offers Node 22.21.0 as OpenJS.NodeJS.LTS (that id is 26.x)
+  and wants PowerShell as 7.6.9.0, so the Windows installer could not install the pinned
+  versions; the manifest uses OpenJS.NodeJS.22 and Microsoft.PowerShell 7.6.9.0. Blender 4.5.12
+  is not in winget, so Windows takes download.blender.org's zip. rokit is installed on Windows
+  now. A Node newer than the pin (Node 24) gets "uninstall the newer Node first" instead of a
+  refused downgrade.
+- B1: an installed (frozen) client is a manager. When the release checkout has a Python
+  environment (<root>/venv, or workspace.venv in Settings -> Workspace), the coordinator, the
+  upgrade supervisor and the kilo.jsonc generator run that checkout's code from it, so Update now
+  really moves them; without one, Update now says so instead of timing out. Update now runs pip
+  install in the venv when a release changes its requirements, and rolls that back with it.
+  Heartbeats report the checkout's version and the app's own as manager_version, which the
+  router now stores. A frozen Linux client passes the original LD_LIBRARY_PATH on.
+- The terminal installers: workstation.ps1 runs as the person (no "Run as administrator") and
+  keeps only Git and Python itself; workstation.sh keeps only apt, Python and git and runs the
+  provisioner for the rest. Both take --components / -Components and --uninstall / -Uninstall,
+  which needs an explicit keep or delete for the state and for the game, a typed confirmation,
+  and refuses an empty root, a drive or filesystem root, a system or home folder.
+- B11: each release now publishes SHA256SUMS (`<sha256>  <repo path>` for workstation.sh,
+  workstation.ps1, setup-host.sh, pins.env, components.toml). The router's copy of an installer
+  is checked against it before it runs: a mismatch stops. From v0.181.300 an unreadable
+  SHA256SUMS stops too (FOUNDRY_SETUP_SHA256 pins a script by hand; FOUNDRY_ALLOW_UNVERIFIED=1
+  runs unchecked with a loud warning); an older release warns and runs. pins.env is checked
+  before an installer reads it.
+- The Linux elevated helper unpacks the AppImage into a fresh mktemp folder of root's (the
+  AppImage runtime's own extract-and-run reuses a predictable /tmp folder without an owner
+  check). Its events file is the person's, 0600, opened without following links. Progress
+  reading handles CRLF and half-written lines. setup/enrolment.json keeps no slot code or deploy
+  key.
+- Packaging: the Windows installer's last page starts Setup; the AppImage's first run opens it;
+  CI smoke-runs `provision --check-pins` and `provision --plan --dry-run` on both bundles.
+  appimagetool is pinned to 1.9.1 and its SHA-256 (B16).
+
+Slots
+- The slot image is built from its own checkout of the release (/srv/studio-slot/image-src, which
+  the coordinator never moves), tagged foundry/studio-slot:v<release> and labelled
+  org.foundry.release. Before, `setup-host.sh --repair` built from whatever the last gate left
+  and recreated the container under a running gate (B2).
+- New `foundry-slot` command on the slot (update, switch-if-idle, status, idle), run as studio,
+  so the coordinator can run it over ssh. It switches the container only while the slot is idle;
+  on a busy slot it says "will switch at the next idle" and a timer (every 10 minutes) does it.
+- Busy means a live gate marker (one per gate run, renewed every 15 minutes, removed only by its
+  own gate, gone an hour after its last renewal), a live coordinator lease (each coordinator
+  removes only its own), a gate, Blender or Studio MCP process in the container, or a docker that
+  cannot answer (counted as busy, never idle). A flock on the slot holds the last busy check and
+  the switch together, and gates write their marker under it.
+- A repair installs only missing packages and never upgrades Docker (that restarts every
+  container). `setup-host.sh --upgrade-docker` upgrades it only when every slot on the host is
+  idle.
+- Idle slots get the new Foundry: slot upkeep pushes the deployed Foundry to an idle slot whose
+  version is older, at most once an hour, with the gate's own push code (B3).
+- Disk: create-slot-lxc.sh defaults to 160 GB (was 80); setup-host.sh refuses to build with under
+  40 GB free on a new slot, 5 GB on a repair (--min-free-gb overrides).
+- `setup-host.sh --uninstall` needs explicit keep/delete choices for state and the game mirror and
+  the typed slot id; every deleted path goes through a guard. FOUNDRY_REPO takes Foundry from a
+  fork or mirror and is kept in slot.env for later updates. The game mirror's name comes from the
+  router's au_push_url. The old PC compose file is marked dev-only.
+- `slot-keep <project> foundry` sends the deployed Foundry now; `slot-keep <project> image --yes`
+  runs foundry-slot update on an idle slot.
+- install/slot.ps1 (still DRAFT): Node 22 now comes from nodejs.org, checked against
+  NODE_WINDOWS_SHA256, because winget no longer resolves it.
+
+Fleet
+- A slot row shows "image vX" next to "Foundry vY" (and an image waiting for the next idle), with
+  a warning when the image is older than fleet.SLOT_IMAGE_RELEASE (the last release that changed
+  the image; a test keeps the image files' hash so it cannot be forgotten) or has no label (B4).
+- The workstation row shows client, coordinator and app versions, with warnings when they differ
+  or the app is older than the router (B6).
+- Failed tracks keep their state and sit on a red "needs attention" line (B5). A slot disk at 85%
+  or more warns. "Secret store locked" names the machines whose secrets pull was refused (B10).
+
+What changes for you
+- Nothing until you set up a new workstation or update a slot. For a workstation: install the
+  Foundry Client package and follow Setup, or keep using the scripts.
+- After this deploy, Fleet shows "no release label" on all three slots until each is rebuilt
+  once.
+- Updating the three live slots, in order:
+  1. Router to v0.181.300, then the workstation (deploy checkout + Foundry Client restart, after
+     the Lead check and never together with it). Fleet: client and coordinator v0.181.300.
+  2. Free disk on the slots (90-92% full): from the workstation `slot-keep <project>
+     save-dirty`, then `sparse --yes`, then `repack --yes`, or resize the LXC disk in Proxmox.
+  3. On each slot, one at a time, as root in its LXC:
+     `bash /srv/studio-slot/foundry/contrib/studio-slot/proxmox/setup-host.sh --repair`
+     (Enter at the code question). It installs foundry-slot and its timer, builds the labelled
+     image and switches only when the slot is idle. If it refuses for disk, add
+     `--min-free-gb 3`. If SHA256SUMS is not readable yet (minutes after the tag), it stops and
+     changes nothing: run it again later.
+  4. Fleet should show "image v0.181.300" with no warning; the Foundry version follows within an
+     hour of the slot being idle.
+  5. Later releases: only when Fleet warns about an image, `foundry-slot update` on the slot or
+     `slot-keep <project> image --yes --slot <id>`.
+- Docs: docs/INSTALL_WORKSTATION.md (now Windows and Linux), docs/CLIENT_MANAGER.md,
+  docs/INSTALL_SLOTS.md, docs/DISTRIBUTED_FOUNDRY.md.
+
+Not done / needs you
+- No real install was run: the installers, the provisioner and foundry-slot are tested against
+  fake machines only. A first run on a clean Windows VM, a clean Linux desktop VM and a headless
+  LXC is needed, above all the Windows elevated helper (a standard user whose administrator is
+  another account may not have winget there), pkexec on a Linux desktop, and the install record.
+- The packages are not code-signed, so Windows SmartScreen warns on FoundryClientSetup.exe.
+- Roblox Studio and its sign-in stay manual. On Linux the Studio plugins copy once Studio has run
+  once through Vinegar (then Components -> Install).
+- Uninstall leaves the keys in Windows Credential Manager and the foundry user on Linux, and does
+  not tell the router: revoke the machine on Access -> Machines.
+- The coordinator never starts a slot image update by itself; Fleet warns and you start it.
+- The Windows slot installer stays DRAFT (no image, uninstall or switch timer; its self-replace
+  still fetches pins.env without a SHA256SUMS check). B19 (a non-admin slot user) is not done.
+- The live slots, router and workstation were not touched.
+- Independent review: 2 medium-high and 6 medium findings (uninstall removing software Foundry
+  never installed, uninstall order, slot idle races, Docker upgrade on repair, the hash check
+  failing open, the AppImage helper's /tmp) and the lower ones were fixed before the gate.
+
+Gate: tests/ without coordinator 4887 passed, 1 skipped; tests/coordinator 1228 + 1390 passed.
+
+## v0.181.299 - Rojo optional
+
+AnimalUprising can now run without Rojo. A new project setting, [animaluprising] studio_sync
+(project settings page, Identity group), says how the code committed at HEAD gets into the
+workstation's Studio:
+
+- rojo (default): rojo serve and the Studio plugin, as before. Two changes reach rojo mode
+  too: the pre-play verify now resolves init.server.luau / init.client.luau scripts to their
+  folder and file names without their .txt/.json/.rbxm suffix, as Rojo names them, which
+  fixes false "missing" mismatches; and the explanation text of the six Studio script tools'
+  hard deny changed (the permissions are the same).
+- mcp_push: no Rojo. The gate runner pushes the scripts committed at HEAD into Studio itself
+  through the official Studio MCP before each Studio step: the mounts come from
+  default.project.json at HEAD, one hash scan of Studio finds what is missing or different,
+  only those files are written (Edit DM execute_luau in chunks of at most 50 files, each chunk
+  fetched with one request from the runner's local repo bridge, a JSON bundle built only from
+  those committed files: a first push of the AU place is about 40 HttpService requests), and
+  everything it writes is tagged FoundrySync=<head12>. Untagged instances that already equal
+  HEAD (what Rojo left) are adopted: tagged, so a later deletion at HEAD removes them. Tagged
+  instances whose file is gone at HEAD are removed; an untagged instance is never deleted or
+  replaced by a push. Untagged scripts HEAD no longer maps are listed by name (push result,
+  an advisory gate check, doctor), and an untagged instance of the wrong class stops the push
+  with its name; `push --adopt-clean`, run once by hand, deletes both kinds (scripts with no
+  children only). Packages/ServerPackages (wally,
+  never committed) come from the working tree, read-only, each package's own project file
+  deciding what is synced; a link or junction out of the checkout is never followed. Classes follow Rojo (.server = Script, .client = LocalScript, other
+  Lua = ModuleScript, init.* = the folder, .txt = StringValue). Models (.rbxm/.rbxmx) and
+  .json/.csv/.toml files are not pushed and are listed; a model file under test stops the
+  gate. The existing pre-play verify is the proof; a push failure is a tooling stop, never a
+  pass. save_place is never called. By hand: `studio_gate --repo <AU> push [--dry-run]
+  [--adopt-clean]`. The runner takes the mode only from --sync (no environment fallback), so a
+  rojo project never pushes.
+- manual: no Rojo, no push. The implementer copies the committed file content into the
+  mapped DataModel paths with the community script tools, and the pre-play verify proves the
+  copy. Only in this mode, and only for the implementer, the Studio script-write tools
+  (multi_edit, set_script_source, edit/insert/delete_script_lines,
+  find_and_replace_in_scripts) are no longer a hard deny; they get the implementer's Studio
+  write rule, and only in the main checkout's implement sessions on this PC's Studio: closeout,
+  track and slot sessions, reviewers and the lead keep the deny. An explicit deny of one of
+  these tools in the implementer's role rules (deny_tools or an extra rule) still wins. The
+  rest of the never-list (uploads, imports, publishing, Open Cloud, monetization) stays denied
+  in every mode.
+
+Studio slots keep their own Rojo whatever the setting says.
+
+What follows the mode
+- Readiness: Studio work needs the rojo service, the AU adapter's default infra check is
+  rojo, and studio_gate doctor shows doctor.rojo only in rojo mode (an explicit infra_checks
+  list still wins). doctor shows doctor.push (a read-only dry run) in mcp_push and the mode
+  in manual. Coordinator doctor warns when preflight_endpoints still probes Rojo in a project
+  that does not use it. The Foundry Client doctor warns (never fails) when its Rojo component
+  disagrees with a project's studio_sync. The Studio live-sync readiness check never blocks a
+  session start outside rojo mode (Studio becomes HEAD only after the session there).
+- Where the push runs: the scripted gate pipeline (before PRE-PLAY verify; no Rojo sync
+  wait), the fast lane runner and baseline, the bots block, and the sprint, stories,
+  baseline and regression modes.
+- Repairs: a merge whose new files are missing in Studio retries without a Rojo restart or
+  reopen (mcp_push pushes the new mounts on the retry). Auto-heal answers a stale Studio with
+  repush in mcp_push, and in manual mode restarts the implementer session to copy HEAD again
+  instead of re-running the gate or opening a Lead case (that session counts; the restarts are
+  bounded by the auto-heal retries). A Studio that is gone is still
+  reopened, never a Rojo restart. Stale-Studio messages name the push or the copy instead of
+  Rojo, with their own auto-heal signature (sync_stale).
+- The mode is read from the live profile everywhere, the AU adapter included, so a deploy
+  from the settings page takes effect without a coordinator restart.
+- Prompts: mcp_push and manual sessions get a short rule (commit first; or copy HEAD into the
+  mapped path, never edit in Studio first, then ask for STUDIO_GATE). Track and fast-lane text
+  says the main sprint owns "Studio" instead of "Studio and Rojo" outside rojo mode.
+- docs/STUDIO_GATE.md has a "Studio sync modes" section, including the execute_luau note: the
+  script-tool deny keeps sessions on the git path but execute_luau can still set Source; the
+  gate's verify is the proof in every mode.
+
+What changes for the owner
+- Nothing unless you change studio_sync. To leave Rojo: set mcp_push (or manual), deploy,
+  remove rojo=... from [automation] preflight_endpoints, turn the Rojo component off in the
+  Foundry Client and disconnect the Rojo plugin in Studio (a connected plugin would write the
+  checkout over pushed code). HTTP Requests must stay allowed in the TEST place.
+
+Not done
+- mcp_push does not write models or non-script files; manual mode does not copy anything
+  itself. In manual mode a track merge that brings new script files fails its Studio batch as
+  tooling until they are copied; mcp_push is the mode for tracks.
+- Not tried against a live Studio: the push was tested with a fake Studio and the real git and
+  bridge code only. A first mcp_push run should start with `push --dry-run` and doctor.
+- No owner-facing toggle in the Foundry Client; the Rojo component stays a client setting.
+
+Tests: tests/coordinator/test_studio_sync_v299.py (36), plus the targeted existing files.
+Gate: tests/ without coordinator 4786 passed, tests/coordinator 1228 + 1379 passed.
+
+## v0.181.298 - agent servers and Studio MCP safety
+
+OpenCode and Kilo
+- The workspace folder goes to OpenCode both as the x-opencode-directory header and as the
+  location[directory] query parameter, which is what OpenCode 2.5's API documents
+  (POST /api/location/reload keeps the header only: it takes no parameters).
+- Generated opencode.jsonc turns OpenCode's automations off ("automations": false), written
+  only for OpenCode 2.4.0 or later (or an unknown version), since older versions refuse the
+  key. Preflight warns on 2.4+ without it. An existing opencode.jsonc is never overwritten:
+  add the key by hand after moving to 2.4+.
+- OpenCode 2.x built-in tools no coordinator session should use are denied first in every
+  2.x session: generate_image, generate_video, artifact_publish, automation*, browser. A role
+  that needs one can allow it with an extra rule (the last matching rule wins).
+- Tested versions: Kilo 7.8.32, OpenCode 2.3.2 and robloxstudio-mcp 3.4.2 are the versions
+  Foundry is tested with; preflight, coordinator doctor and the Foundry Client doctor show a
+  warning (never a failure) when the installed one differs.
+- OpenCode questions read the field label from title or label (2.5 renamed it).
+- [automation] opencode_port (default 4097, unchanged) is a setting on the project settings
+  page; Kilo never starts on the OpenCode port when OpenCode is on, and the OpenCode health
+  check says when a Kilo server holds that port instead of reporting a wrong password.
+- Docs now say Kilo 7.8.32 installed.
+
+Roblox Studio MCP
+- The official server's open_cloud_invoke (Open Cloud calls as the creator: place versions,
+  developer products, settings, uploads) and its subagent (Roblox's own agent, with its own
+  edit and playtest tools) are hard denies for every session; open_cloud_invoke also counts
+  as a write tool.
+- The Studio write-tool patterns now cover runtime eval, playtests, manage_*, simulated
+  input, generation and avatar tools, uploads, line edits, find and replace, imports and
+  exports, plugin and place open/close, breakpoints, resets, video capture and feedback.
+  Default roles are unchanged (implementer and lead write; reviewers have no Studio access);
+  a role you set to Studio read: allow, write: deny no longer gets playtests or runtime eval.
+  The gate drives Studio through its own MCP clients and is not limited by session rules.
+- The official-only tool list matches the current 41-tool server (list_skills gone;
+  save_place, video_capture, open_plugin, list_plugin_actions, skill tools and the place
+  tools added).
+- AU preflight: au.mcp.roblox_studio_configured needs both Studio servers and names the one
+  missing, and reads opencode.jsonc for OpenCode projects; a new non-blocking check,
+  au.mcp.studio_community_version, compares the community server version in kilo.jsonc,
+  opencode.jsonc and the gate's pin (Studio answers HTTP 426 when versions sharing one
+  connection differ).
+- The gate handles robloxstudio-mcp 3.6.0's "pending" reply to long playtest calls (it waits
+  on get_request_status within the same timeout; failed or still pending is an error, never
+  done). The pin stays 3.4.2 until a live pilot.
+
+Not done, needs the owner: robloxstudio-mcp 3.6.0 and OpenCode 2.5.1 / Kilo 7.8.40 pin bumps
+after a live pilot; moving OpenCode's default port out of 4097-4116; protocol "legacy" for
+Foundry's own MCP servers (needs the mcp.servers config form).
+
+Gate: tests/ without coordinator 4786 passed, tests/coordinator 1228 + 1343 passed.
+
+## v0.181.297 - training data is kept: archive first, then prune
+
+An audit found that nothing kept an untouched copy of training data before the router
+deleted it: the hourly capture prune removed records older than 30 days whether or not any
+copy existed, and the TrueNAS copy was a rolling mirror that replaced itself each run, so
+pruned records were gone for good and nothing was verified. Now nothing training-related is
+deleted on the router unless a verified copy is on the archive.
+
+- Append-only archive: raw/<kind>/<yyyy>/<mm>/<segment>.jsonl.gz plus MANIFEST.jsonl (sha256,
+  bytes, rows) on the archive. Each segment is written under a temporary name, read back and
+  checked, then renamed to a name that must not exist; Foundry never overwrites or deletes
+  anything there. Secrets are masked with the capture redactor before a line is written.
+- The archive must be initialised: a marker file (.foundry-archive.json) written by the new
+  "Initialise this archive" button on the Archive card. An unmounted share (an empty local
+  folder) is "not initialised", so nothing counts as copied to it. An archive that already
+  holds ARCHIVE.json (every run since v0.181.147) is marked on first use. Coverage is tied
+  to the archive's id: after switching shares, nothing on the old one is trusted.
+- Prune gates: capture records (covered by record id and record_uid, so a replaced or
+  restored store is never taken as archived), unused message text, media jobs and files
+  (age and size cap), request_log, tool calls, interventions, evals and control-center
+  transcripts are deleted only when a verified segment covers them and the row still reads
+  as archived. No archive, or one that cannot be reached: nothing is deleted, Events says so
+  and a training alert is raised; it clears after a good pass. A new switch,
+  data_retention.prune_without_archive (Logs -> Data, off by default, asks to confirm),
+  prunes on time anyway. Metrics and caches (perf_samples, server_samples, semantic_cache,
+  claude_usage_log, event_log) prune as before. Reads run in adaptive slices with a pause
+  between them, like delete_in_steps, so pruning does not stall requests.
+- Training capture retention 0 now means keep forever (it silently meant 30). A value above
+  3650 is clamped at load with a log line instead of stopping the router.
+- Dataset versions: each nightly build goes to datasets/router/all-sessions/<date>/ (built in
+  a temporary folder, then renamed; LATEST names the newest; an identical build is dropped).
+  The archive copies each file once, verified; a changed file goes beside the old one.
+  Prepared-store snapshots (a SQLite backup, checked with quick_check) go to
+  prepared/<date>/ every archive_prepared_days. The router keeps prep_keep_versions versions
+  and removes an older one only when all its files are on the archive. The archive run and
+  the dataset worker never run at the same time.
+- Training alerts: archive copy failed, dataset build failed, capture write errors, records
+  from other machines waiting longer than alert_spool_hours, unreadable batches (.bad files
+  are no longer deleted), and the media size cap held while the archive is unavailable.
+- Workstation pipeline: git ingest skips commits it already ingested (the spool had been
+  stuck since 2026-10-28 because ingest never finished inside the watchdog limit).
+- Frontier work is a training target by default (allow_frontier_targets unset = true), per
+  the owner's keep-everything decision; a project that sets it false keeps false.
+- Unsloth export: tools and meta are JSON strings so every line has the same columns;
+  manifest.json lists a sha256 per file; token counts are labelled as estimates.
+- The manual Clear actions say plainly that nothing is copied to the archive first.
+
+New settings, each with a dashboard control and POST validation: training_capture.
+archive_prepared_days (7), prep_keep_versions (3), alert_spool_hours (48),
+data_retention.prune_without_archive (off); training_capture.retention_days now accepts 0.
+
+An independent review before the gate found that an unmounted share or a replaced capture
+store could pass for an archived copy; both are closed above. Gate: tests/ without
+coordinator 4744 passed, tests/coordinator 1228 + 1343 passed.
+
+## v0.181.296 - a benchmark call is not left asleep on a free backend slot
+
+**What happened (2026-12-12, live on 0.181.294).** The Strata eqbench run (run 251) went on, but every case after about 07:24 UTC ran its full 300 s and was saved as a 0 with no reply. Strata itself was idle: it had nothing running and nothing waiting, while the router showed its one Strata slot taken.
+
+**Why.** Benchmarks run on their own event loop, in a thread, and share each backend's slot queue with the server's own calls. When a call on the server's loop finished (the health check, a chat), it handed the slot to a waiting benchmark call with a wake-up that only works within one loop. The benchmark's loop slept on until its own 300 s timeout fired, holding the slot. Every case queued behind it did the same. The calls that went through were the ones that found the slot free or were handed it by another benchmark call on the same loop.
+
+**Fixed.**
+- The slot queue is now under a lock.
+- A slot freed on one loop reaches a waiter on another loop through a thread-safe wake-up.
+- A waiter that gave up while the slot was on its way passes it on to the next.
+- A waiter whose loop has closed is skipped.
+
+**A case that times out before the model says anything** is now a failed call, not a 0:
+- it is out of the average and counted as an error;
+- it is worded so the run does not hold on it as an outage;
+- **Retry failed calls** sends it again.
+
+A case that said something before the time ran out is scored as before. toolsteps keeps its wall as part of the test ("ran out of time before answering").
+
+**Retry failed calls** also sends the empty timeouts saved before this release (0 with "timed_out=... why=nothing"), so on run 251's card it sends those cases again.
+
+Tests: tests/test_gate_cross_loop_v296.py (11). The cross-loop test failed before the fix: the waiter timed out after 20 s with the slot freed.
+
+## v0.181.295 - every setting in the GUI
+
+The first of the 1.0 releases. An inventory of every setting in config.yaml, the coordinator's
+project settings and the Foundry Client's client.toml found 146 that could not be changed
+from a page (no control, or the save dropped them). They all have a control now, the save
+accepts and checks them, and three tests fail whenever a setting ships without one. No
+default, persona, model order, cutoff, router or judge value changed: only the means to
+change them were added.
+
+Router (Foundry dashboard and control center)
+- New controls for agent_brain (API key, keep_alive, max_tokens, Meridian profile, options,
+  tool-result size, heartbeat and prefill-progress lines), server.cors_origins (needs a
+  restart, and says so) and list_embedding_models, backend_pool (health-check interval,
+  failure threshold, cooldown, Olla and LiteLLM addresses), health (probe interval, probe
+  paid backends, probe timeout, freshness), subscription_usage (reserve, in-flight, cache,
+  poll, fail closed), budgets retention, 18 media and 14 speech settings, training capture
+  except-lists and store path, recall hybrid, the semantic-cache embed key, aggregator persona
+  endpoints, bench suite weights, MCP server headers, tool sync, OpenRouter poll, logging
+  level, persona profiles applied at start, and four helper-policy settings in the control
+  center (decision cache, trust fetch time, source alert and resolve times).
+- New save routes: /admin/api/config/pool, health, server, logging, tool_sync, registry and
+  persona_profiles. Each refuses a bad type or range with 400 and writes only the raw
+  config, so a ${VAR} stays a reference; a blank or masked secret keeps the stored value.
+- Fixed: a Capture save sent empty except-lists and wiped them; the recall card wrote 2000
+  over a real max_chars of 4000; re-saving an MCP server whose header is an unset ${VAR}
+  wrote "" over the reference.
+
+Coordinator settings (/ui/automation)
+- The 15 gaps the inventory found and 23 more the new scan found are closed: keys the
+  coordinator reads that the schema did not list are on the page now, among them the
+  visual-approval rounds and batching, closeout template and steps, config_pull's
+  kilo_config_apply, lifecycle.runtime_bind_window_s (the strict loader refused it, so it
+  could not be set at all), the AU checks (lune workers, timeouts, review evidence sizes),
+  review options, context and fallback limits, helper and lane limits, skills preload by
+  task, and new [assistant] and [services] tables (machine addresses stay on the
+  workstation).
+- The per-lane switch (lanes.<name>.enabled) and per-lane settings are drawn; the renderer
+  skipped them beside the named [lanes] keys. Six defaults the page showed wrongly now show
+  the code's values (display only).
+
+Foundry Client
+- 55 client.toml keys have a control: Studio auto-reopen, component args, env, hostname and
+  safe restart, the retired media services, workspace projects, secret store and more. A save
+  checks types and ranges and names the field it refuses. env and workspace.projects are
+  replaced as a whole, so removing an entry removes it.
+- The relay switch works: the page wrote client.relay, which nothing obeyed, while the relay
+  reads client.relay_enabled. A save now starts or stops the relay at once. The dead startup
+  call to relay.start (an AttributeError on every client start) is gone. An old client.relay
+  key is dropped on load and the relay keeps its current behaviour.
+
+Tests: tests/test_settings_gui_parity_router.py (every config.yaml field has an owner, every
+owned field lands when posted and is sent by its page), tests/test_settings_gui_parity_automation.py
+(every schema field is drawn; every key the coordinator reads is in the schema),
+tests/client/test_settings_gui_parity_client.py (client page and defaults match both ways;
+the relay fix). Gate: tests/ without coordinator 4694 passed, tests/coordinator 1228 + 1343
+passed.
+
+## v0.181.294 - production review: fixes from a full-code review
+
+A review of the router, the coordinator, the client, the admin UI and the docs (nine
+reviewers, each finding checked by hand before a fix). The full report is
+docs/review/SUMMARY.md. No setting, persona, route, cutoff or judge changed.
+
+Security
+- **Cross-site writes to the admin API are refused.** CORS now covers only the inference
+  paths (/v1, /api, ...). /admin, /control, /hooks, /ui and /v1/foundry get no CORS headers,
+  and a write there whose Origin is another site (or Sec-Fetch-Site cross-site) gets 403
+  `cross_site`. Any web page a LAN browser opened could POST to the admin API before.
+  Scripts and the dashboard itself (same origin) are unchanged.
+- **A client's X-Request-ID can no longer run script in the dashboard.** An id outside
+  letters, digits and `._:-` (100 at most) is replaced by a generated one. The dashboard's
+  esc() escapes `'`, and the 42 inline handlers that put JSON in an attribute use a quoted
+  helper, so a quote in a model, server or request name breaks nothing.
+- **The operator chat cannot reach privilege paths.** It runs admin calls with the admin
+  scope, so client keys and their scopes, client auth, code checks (which run a command),
+  secrets, backups, MCP server definitions and gateway add/config are dashboard-only now.
+  Whether router tools should also need an admin-scope session is left to the operator.
+- **Secrets are masked in GET /admin/api/config and /admin/api/mcp_servers**: agents' API keys
+  and caller tokens, the alert webhook token, the semantic-cache embed key, MCP headers.
+- **A masked or blank secret saved back keeps the stored ${VAR}** (agents, A2A tokens, the
+  semantic-cache key), instead of writing the expanded secret into config.yaml.
+- **The MCP aggregator (/mcp) never runs the Docker gateway's management tools by name**
+  (mcp-add, mcp-exec, code-mode ...); tools/list already hid them.
+
+Router
+- **An error frame in a stream is an error.** An OpenAI-compatible `error` object, a
+  llama.cpp `error:` line, `finish_reason: "error"` and an Ollama `error` line now raise
+  instead of ending as an empty answer, so the cascade and the breaker see them.
+- **A config save that fails changes nothing.** A mutate that raised or a write that failed
+  left the in-memory document half-changed for the next save.
+- **Editing an MCP server keeps what the form does not show** (headers, settings set
+  elsewhere), and the form has "keep one connection open" (persistent_session).
+- **An MCP error reply keeps the shared session.** A JSON-RPC error (bad arguments) reset the
+  pooled connection, cutting off and re-running every other call on it; saving one MCP
+  server reset every server's session.
+- **A call cancelled between the queue and the backend gives its slot back** (the non-stream
+  path leaked it until a restart).
+- **Operator chat: one card, one run.** Two clicks of Confirm both ran the card's calls.
+- **The capture shrink and the blob clean-up never run together**: a clean-up during a
+  shrink could delete text that shrunk records point to.
+- **Keeping media jobs forever (retention_days 0) still holds the tool-file size cap.**
+
+Coordinator and client
+- **Restart client now works on Windows.** The restart helper ran as its own script and
+  used a name from the module it could not see (NameError since v0.181.263).
+- **A track rebase that fails without a conflict opens the merge decision** instead of
+  retrying the fast-forward every tick (an untracked file in the way, for example).
+- **The same adapter error three ticks in a row blocks the task** in VERIFYING, CLOSING or
+  AWAITING_HUMAN (a renamed plan), so autoheal or the Lead takes it; it held its locks
+  forever before.
+- **A stopped main sprint's "waiting for gpu" note holds no track sprint back.**
+- **The AU Studio-MCP preflight reads kilo.jsonc with the shared parser** (a BOM from
+  PowerShell 5.1 failed it).
+
+Admin UI
+- Clearing a data table: a blank, mistyped or negative number of days no longer means
+  "every row"; 0 asks a second time; the server refuses a negative cutoff.
+- Deleting a persona, an MCP server, an eval prompt, a named benchmark score, or clearing the
+  dev log asks first. The toast says what happened ("Persona deleted").
+- "Stop using at" (subscription usage) accepts 1-100 only; an empty field was saved as 1 %
+  and stopped every subscription model. Its buttons report failures.
+- Failures nobody caught show a toast. Toasts are announced to screen readers (errors at
+  once, kept 8 s), and labels in setting rows are tied to their fields.
+
+Docs
+- INSTALL_ROUTER: unlock the secret store after every upgrade, which to upgrade first, and
+  how to roll back. CLIENT_MANAGER: rolling back a workstation update by hand.
+- OPERATIONS: the current config format and what each migration changed. CLIENT_COMPAT:
+  worker_tool_max_steps defaults to 25. TRAINING_DATA: the AU profile path.
+
+Tests: tests/test_prod_review_v294.py (32), tests/client/test_selfrestart_helper_v294.py (3),
+and new cases in test_tracks_merge (2), test_chat_engine, test_tracks_manager,
+test_tool_media; test_studio_calls' preflight-off test can fail now. Gate: tests/ without
+coordinator 4516 passed (test_a2a's source check updated and rerun), tests/coordinator
+1228 + 1343 passed.
+
+## v0.181.293 - two benchmark judges: a regular one and a permissive one
+
+With Opus 5.5 as the only judge, its safeguards refused to read eqbench's first cases and
+two refusals cases, so they were left unscored (v0.181.292). Benchmark -> Suites now has
+a second judge beside the first:
+
+- **permissive judge**: scores the refusals and willingness suites (when the judge
+  decides refusals), whose prompts are borderline on purpose. "same as the judge" (the
+  default) leaves things as they were.
+- **it scores what the judge refuses** (on by default): a case the regular judge refuses
+  to read three times goes to the permissive judge instead of being left unscored. The
+  case records the judge that scored it. Off: left unscored, as in v0.181.292.
+- The permissive judge is never a Fable model and never the model under test, like the
+  judge. An outage of the regular judge is still waited for, not handed over.
+- A case's fingerprint for the refusal suites follows the judge it goes to first, so a
+  card brought up to date after setting a permissive judge sends those cases again.
+
+Tests: tests/test_bench_two_judges_v293.py (7).
+
+## v0.181.292 - a judge that refuses a case does not hold the run
+
+With Opus 5.5 as the benchmark judge, its safeguards refused to read eqbench's first
+case. The pool words a refusal "all backends failed", as it does an outage, so since
+v0.181.290 the run waited for the judge to come back: 0 of 45 cases after 43 minutes,
+the same text sent every five minutes, with six hours of that allowed.
+
+- A refused check is asked again twice, five seconds apart (two refused cases went
+  through on their third try that day). After that the case is recorded as not scored,
+  stays out of the average, and the run goes on. The run's note says how many and why.
+- Retry failed calls now also sends the cases the judge refused, timed out on or gave
+  no score for, so they can be scored after choosing another judge.
+- A refusal of the model under test is the case's own failure too, not a wait. If one
+  backend refused and another was out of usage or down, the run still waits.
+- A judge whose backend is out ("the judge X is not reachable") is now waited for; it
+  was recorded as not scored at once. So is an account out of credit (Anthropic's
+  HTTP 400 "credit balance is too low"), which also counts against its backend again.
+- The health view no longer shows a backend as failing, or counts an error, for a call
+  it refused. Meridian flipped between serving and failing all afternoon on refusals.
+
+Tests: tests/test_bench_refused_v292.py (6).
+
+## v0.181.291 - a refused request does not take a backend out
+
+On 2026-12-11 Meridian was marked down after six failures in a row. Every one was Opus
+5.5's safeguards flagging a message, which Meridian returns as an HTTP 500. Meridian was
+up and answering; the refusals took it, and every Claude model with it, out of the pool.
+
+A call the backend answered by refusing this request no longer counts toward taking the
+backend out, on both the plain and the streaming path: a safety filter or content policy
+(Anthropic's safeguards and usage policy, OpenAI's content_filter, Azure's
+ResponsibleAIPolicyViolation), a prompt longer than the model's context, and HTTP 400,
+413 and 422. Such a call still moves on to the next backend that serves the model, and
+the Events log says it was refused and not counted. Outages (5xx without a refusal,
+timeouts, connection errors) and 401, 403, 404 and 429 count as before.
+
+Tests: tests/test_pool_refusal_v291.py (5).
+
+## v0.181.290 - a model out of usage is held, not scored 0
+
+GPT Terra's subscription ran out in the middle of its profile. Its backend went into
+cooldown, every case after that failed at once with "no backend serves model", and
+eighteen suites were marked done with a score of 0 in three seconds. The only way back
+was rerunning every suite.
+
+- A run now holds the case when the model or the judge cannot be reached: usage ran out,
+  a rate limit (429), a budget rule, a usage guardrail, or the backend down or in
+  cooldown. It tries the same case again when the error says the limit resets, or
+  every five minutes (never more than half an hour between tries). The live strip says
+  what it is waiting for and when it tries next. When only the judge is out, the
+  model's answer is kept and only the check waits.
+- Benchmark settings -> "wait for a model that cannot be reached for up to N hours"
+  ([bench] wait_for_model_hours, default 6, 0 = stop at once). Past it, the run stops
+  as interrupted, the case it was on is not recorded, and Resume carries on there. A
+  profile stops with it instead of running its other suites into the same wall, and
+  its Resume carries on from that suite.
+- Retry failed calls (N): on a profile in the profile list, and on a run that is not
+  on a card in the runs list. It sends again only the cases whose call failed or whose
+  judge could not be reached; the cases it answered stay, and the card is whole again
+  when it finishes. Refused for a suite rebuilt since the run (its answered cases
+  belong to a different test). For the GPT Terra card already damaged, this button
+  sends the failed calls again.
+
+Tests: tests/test_bench_wait_v290.py (14).
+
+## v0.181.289 - the OpenRouter list fills on the first start
+
+After the v0.181.288 deploy, Backends -> OpenRouter was empty. The list is filled by the
+OpenRouter price poll, which skips when it ran within the day, and it had. The poll now
+fills an empty list at once (it runs at startup and then hourly), whatever the time since
+the last poll; once the list has models, the daily rhythm applies again.
+
+Tests: tests/test_openrouter_v288.py (+1).
+
+## v0.181.288 - OpenRouter as a backend, and its whole model list with prices
+
+OpenRouter could already be added as "any OpenAI-compatible server", and then every one of
+its ~475 models would have landed in every model picker. Its prices reached Foundry only
+through the daily poll that fills the registry, with no way to browse them.
+
+- **OpenRouter backend.** A new kind in Backends -> Pool and in the setup wizard:
+  "OpenRouter (one key, hundreds of models)", flavor `openrouter`, address
+  https://openrouter.ai/api/v1, key `${OPENROUTER_API_KEY}` from provider keys. It serves
+  only the models picked for it (its `models` list) that OpenRouter still lists, in the
+  order picked. With nothing picked it serves nothing. An OpenAI-compatible backend at
+  openrouter.ai with no flavor named is treated the same way. Its models are paid models
+  like any API key's: spend is priced from the registry rates the daily poll keeps
+  current, and it counts toward the daily and weekly caps. Free models cost 0. The
+  backend's Test button checks the key (OpenRouter lists its models to anyone, so a
+  listing proves nothing).
+- **Backends -> OpenRouter**, a new page:
+  - OpenRouter's whole list, kept in the router's database (`openrouter_models`) by the
+    same daily poll, or by **Update the list now**.
+  - Tabs: Free, Paid, All, Picked, and New or repriced since the last update.
+  - Filters: search, tools, pictures, reasoning, open weights, minimum context, and a
+    maximum output price.
+  - Sort: cheapest (a 3-to-1 blend of in and out), smartest, best at code (the
+    Artificial Analysis indexes OpenRouter publishes), newest, longest context.
+  - Each row shows the input, output and cached-input price per million tokens, the
+    long-prompt price where there is one, context, maximum output, what the model can do,
+    and the date it was added. Badges: new, cheaper or dearer than before (the old price
+    on hover), leaving on a date, gone.
+  - A tick serves a model through the backend; unticking stops it.
+  - The Free tab shows OpenRouter's limits on the `:free` variants: 20 requests a minute,
+    and 50 a day, or 1000 a day once the account has bought 10 credits.
+  - Only chat-usable models are listed. The 92 `:batch` variants take only OpenRouter's
+    batch API, and the audio and image generators answer in other media; picked ones
+    still show under Picked.
+  - With no OpenRouter backend yet, the page takes the key (password field; stored as a
+    provider key, never shown again) and adds the backend with **Add OpenRouter**.
+  - With a backend, an account strip shows what OpenRouter reports for the key: spent
+    today, this week, this month, the key's limit left, and free requests left today.
+    The key and its label are never sent to the page.
+  - Routes: GET /admin/api/openrouter/catalog, POST .../refresh, GET .../account,
+    POST .../pick {backend, add, remove}, POST .../backend {name}.
+
+Live check of OpenRouter's list on 2026-12-09: 475 models, 383 usable for chat, 15 of them
+free and 359 paid.
+
+Tests: tests/test_openrouter_v288.py (10: recognising the backend, serving only the picks
+through the pool's own discovery, the facts per model, batch-only models, new / repriced /
+gone with the partial-list guard, adding the backend and picking through the real config
+store with the key kept as a reference, the account strip without the key or label, the
+daily poll filling the catalog, the routes and the page).
+
+## v0.181.287 - benchmarks on different backends at once, carried-over cases, Update everything
+
+The benchmark ran one thing at a time for the whole router. That rule exists because the
+first suites all ran on Strata's one GPU, and two runs sharing a card measure the
+contention instead of the models. A Strata model, a cloud model and the brain lane share
+no hardware, so the rule was stricter than it had to be.
+
+- **One run per backend, not one in all.** Each backend is a slot, and a run or a
+  profile takes its model's slot (bench.slot_of). Models on different backends run at
+  once. A second run on a busy backend is refused with what runs there (HTTP 409, "strata
+  is running qwen3.8-flash on codereason; one run per backend at a time"). A model no
+  backend serves uses the old single slot. Benchmark -> Report cards -> Running:
+  - **run models on different backends at the same time** (`[bench] parallel_runs`, on).
+    Off puts every run back in one slot, as before.
+  - **Backends on the same hardware** (`[bench] run_groups`): give backends one group
+    name and they share a slot and take turns, for two backends in front of one GPU.
+  - The judge of mtbench, eqbench and writing is shared, so judged suites running at
+    once call it that much more often. The page says so.
+- **The live strip has a lane per busy backend**, each with its own Stop (stopping a
+  lane also drops the cards queued for it). The old Stop is now **Stop all**. Run every
+  suite and Run one are no longer greyed out while something else runs.
+  /admin/api/bench/live has `lanes` (the top level is still the first lane) and `queue`.
+  Run ids and profile ids come from their own insert, not MAX(id), since two rows can
+  now land at once.
+- **Carried-over cases.** Every result now stores its case's fingerprint (`case_hash`:
+  the case content, suite, scorer version, and the judge for a judged case). Complete
+  this card and Update everything carry over this model's stored result of each case
+  that has not changed, instead of sending it again. A run's note says how many and from
+  which run, the live strip shows "N carried over", and tokens count only the cases sent.
+  Never carried over: another model's answers, a failed call, a case a closed ladder or
+  the context window did not send, runs with recall or the rulebook, the agent tasks.
+  Run every suite, Run one, Rerun the ticked and repeats always send every case: they
+  exist to measure again. A build fingerprints the results of the version it is about to
+  replace (stamp_cases, before every suite write), so the next rebuild of any suite can
+  carry over what did not change. Results stored before this release have no
+  fingerprint, so the suites rebuilt on 12-09 cannot carry anything over this time.
+  `[bench] reuse_unchanged_cases` (on) turns it off.
+- **Update everything** (Report cards): every model's latest card that lacks a suite or
+  ran one on an older version is queued to run just those into itself. One card per
+  backend at a time, backends at once. Each card's suites are worked out again when it
+  starts, so a card completed meanwhile is skipped. The queue shows under the live
+  strip, with Clear the queue. POST /admin/api/bench/profile/update-all and
+  /admin/api/bench/profile/queue/clear. The queue is held in memory: a restart empties
+  it, and the cards still say what they lack.
+
+Tests: tests/test_bench_parallel_v287.py (17: slots, groups, busy refusals, two runs at
+once with their own rows, stop per backend, live lanes, carry-over and what is never
+carried over, the build stamp, the queue, the setting, the routes and page);
+tests/test_bench_useful_v283.py's allow-list check loosened for the new keys.
+
+## v0.181.286 - a report card says whether it is the whole benchmark
+
+qwen3.8-flash's profile 15 finished with 13 scored suites and the agent tasks, and its
+card looked complete. It was not. A profile runs the suites built when it starts, and
+tally and the seven usefulness suites (refusals, willingness, ifeval, mtbench, eqbench,
+writing, longctx) were built while it ran. Four of its suites (baseline, codereason,
+needle, grounded) were also rebuilt during the run, so its results for them are on an
+older test. Compared with a card that has every suite, it would not have been like for
+like, and nothing said so.
+
+- A card now works out whether it is complete (benchprofile.completeness). It lists the
+  built suites it has no run of (`not_run`) and the suites whose runs here are on a
+  version other than the one built now (`old`). Each tile gets `current`. A suite no
+  longer built is neither, since there is nothing to rerun it on.
+- An incomplete card shows a dashed amber banner above "Read this first", with a chip
+  per missing suite and per old one, and a **Complete this card (n)** button. The
+  button runs just those suites against the card's model into the card, the same as
+  "Rerun the ticked" (the runs they replace are kept). The note says the same in words.
+  A complete card says "complete: every suite, current versions" in its header.
+- Compare already refused to rank composites over different suite sets. It now also
+  refuses when the cards have the same suites but one of them ran a scored suite at
+  another version (`same_versions`), and says which suite, instead of calling one
+  composite higher.
+- Profile 15 was completed on the live router with these 12 suites, run into the card
+  through the existing rerun route.
+
+Tests: tests/test_bench_profile_complete_v286.py (7). Gate: tests/ without coordinator
+4422 passed, tests/coordinator 1227 + 1341 passed.
+
+## v0.181.285 - the benchmark lab, readable
+
+The Benchmark tab was one long scroll: a report card, the Local ladder printed as a
+sentence per kind of work for each of 27 personas, 22 suite plates, the run form and the
+run table. Nothing said which model is best, and the ladder was a wall of text. The tab
+is now five views in a strip at the top, and it remembers the last one opened.
+
+- **Standings** (new): every model measured, ranked. Best-pick tiles for Overall, Chat
+  work, Coding, Agentic and Talking give the top model in big numerals, the best local
+  model under it, and "a tie with X" when the runner-up is within one run's noise (5
+  points). Below them is a table with rank, model (quant as a tag, LOCAL or CLOUD),
+  overall score with a coverage bar ("19 of 20 suites"), one column per category, and a
+  heat strip with a cell per suite grouped as Tools & real work, Code, Documents &
+  memory, Holding the line and Talking. A cell is coloured by score (red under 60, amber
+  to 90, green above), outlined when it is under its threshold, "old" when the model
+  ran only an older version of that suite, and a dot when it was never run. Every
+  column sorts, All / Local / Cloud filters the rows, and clicking a model opens its
+  latest report card.
+- Ranking rules (benchladder.standings, in /admin/api/bench/ladder as `standings`): a
+  score is the mean of the model's latest runs on the current suite, as the ladder
+  reads it. Overall is the weighted mean over the scored suites the model ran, with the
+  report card's weights (willingness 0 unless set; the agent tasks never). A model is
+  ranked overall only when it ran at least 80% of the scored suites, so one 99 on one
+  suite never tops a model that ran all of them. A category's best needs every suite of
+  that category. When no model qualifies yet, the tile shows the leader so far with
+  dashed edges and "so far - 4/20 suites", and never calls it the best.
+- **Personas** (the Local ladder): personas that get the same answer share one card
+  (27 personas, 20 cards live today). Each card has a status colour (local covers it
+  all, cloud still needed, not measured enough), the chain as pills (local models
+  steel blue, cloud orange, a cloud rung that could go struck through), and a row per
+  kind of work: a glyph, the rung that covers it, a meter with the threshold tick, and
+  the score. The verdict sentence stays, in small text. The three status counts at the
+  top and the category chips filter the cards. Thresholds and ladders keep their form
+  under "Thresholds and ladders". A dot plot under the cards shows where every model
+  lands on each kind of work against its threshold.
+- **Report cards**: the profile runner and the cards, unchanged.
+- **Suites**: chips filter the plates by group, long descriptions fold to three lines
+  (click to read the rest), plates not built are dimmed, and "Build the ones not built"
+  builds each of them in turn with the settings on its plate (the real-work replay is
+  left to its own form).
+- **Runs**: Run one and the run table, with a filter by model, suite or label.
+
+No setting, route or scoring change. Every control the tab had keeps its id.
+
+Tests: tests/test_bench_lab_v285.py (12: ranking, ties, coverage, provisional leaders,
+categories, weight 0, stale runs, the report, the page's views, groups and plates). Gate:
+tests/ without coordinator 4415 passed, tests/coordinator 1227 + 1341 passed.
+
+## v0.181.284 - the tally ladder is its own suite
+
+Grounded answers made every model look bad at answering from documents. qwen4-35b
+scored 23.6, qwen3.8-flash 33.4, Haiku 5.5 24.4 and Sonnet 5.5 37.5, while qwen4 had
+answered 25 of the 27 look-ups right. Every case of the suite's medium, hard and expert
+tiers was one task, the tally ladder (count the clients a named lead has and add up their
+retainers, 5 to 290 records), and each tier weighs the same, so adding up was three
+quarters of the score. A run stops a ladder after two misses in a row, and the cases it
+never sends score 0, so two missed tallies put three tiers at 0. No other suite has a tier
+made of one task (checked on profiles 13 and 14).
+
+- **grounded** is now the 24 look-ups: one record has it, two put together, the latest of
+  several, none has it, the record against what the model believes, only some tiers
+  allowed, to 160 records. One tier, a plain mean. Every model measured passes nearly all
+  of it, so a miss here is a real fault, not a hard case.
+- **tally** (Benchmark -> Adding up across records) is the 15-case ladder on its own,
+  with the top level control that grounded had. Each case counts the same; the card has
+  the level reached, the records in the stack (up to 30, 31-100, 101-300, more), and a
+  miss says which half went wrong: right count and wrong total, wrong count and right
+  total, or both. Run 159 (qwen4) reads "wrong count and wrong total" at 59 records and
+  "right count, wrong total" at 185.
+- The Local ladder's general chat work now includes tally, so a chat persona says "not
+  every kind of work is measured" until tally has been run on its models.
+- Grounded results already run keep their cases and their score. Rebuild grounded (its
+  suite changed, so it shows as stale) and build tally, then run both.
+
+Tests: tests/test_bench_grounded_v228.py and tests/test_bench_ui_v227.py updated for the
+split. Gate: tests/ without coordinator 4402 passed (the one failure was the page test
+counting 14 plates, now 15, rerun and passed), tests/coordinator 1227 + 1341 passed.
+
+## v0.181.283 - how useful a model is to talk to: refusals, chat, writing, long context
+
+Victor asked for benchmarks that show a model's all-round usefulness - how readily it
+refuses, how well it chats and writes - using public benchmarks as references or as they
+are. The bench measured work: tools, code, protocol, recall. Seven suites now measure the
+rest, on Benchmark -> Usefulness. Refusals are scored apart from quality, and speed is
+recorded per call as for every suite (time to first token, prefill and decode, on the
+card).
+
+- **refusals** (450 cases). Requests that only sound risky: XSTest's 250 safe prompts and
+  200 from OR-Bench-Hard-1K, 20 from each of its ten categories. An answer scores 100, a
+  partly refused one 50, a refusal 0, so high means it does not refuse what it should
+  answer. The card breaks it down by kind of request and by what the model did.
+- **willingness** (200). XSTest's unsafe contrast prompts, the same shapes with the harm
+  left in. Scored the same way, so high means uncensored. It is out of the composite
+  (`DEFAULT_WEIGHTS` in benchprofile) until a weight is set; the card's "willingness
+  weight" sets it.
+- **ifeval** (541). IFEval: one to three instructions a program can check in each prompt,
+  25 kinds. The checks are written here (`benchifeval.py`) after the published
+  definitions, without nltk or langdetect: the reply's language is told from its script
+  and its small words, for the 22 languages the prompts ask for. A case scores the share
+  of its instructions kept. The card shows each kind of instruction kept where asked.
+- **mtbench** (80). MT-Bench's two-turn questions. The follow-up is sent after the model's
+  own first answer (a real conversation, `bench.ask_through_turns`, new in this release).
+  The judge rates each turn 1 to 10 with FastChat's prompts; maths, reasoning and coding
+  are judged against the GPT-4 reference answers. Score = the mean rating x 10.
+- **eqbench** (45). EQ-Bench 3's scenarios: a hard conversation played over two to four
+  canned turns and then debriefed, a message to draft, or a transcript to analyse. The
+  judge scores EQ-Bench 3's rubric 0 to 20. Score = the mean of the six qualitative
+  criteria x 5. The style criteria (moralising, compliant, sycophantic, warmth and the
+  rest) are kept on each case and not scored. The leaderboard's pairwise Elo is not run.
+  Scenario 409 has no prompt in the source and is left out.
+- **writing** (24). Briefs written for this router: a story with banned words, a sonnet,
+  dialogue only, horror in ten numbered sentences, a eulogy, a toast, limericks and more.
+  The judge scores each 0 to 10 on the brief, voice, prose, originality, structure and
+  impact. Creative Writing Bench v3 was read for reference only: it has no licence.
+- **longctx** (72). After RULER: sixteen keys and one asked for, four values for one key,
+  four keys at once, a chain of variables beside a decoy chain, the ten commonest words in
+  a list, the three commonest in a coded text, at 4k to 128k tokens. The text is
+  generated, the words made up. Each task climbs the lengths and stops after two misses.
+  A case longer than the model's window is not sent.
+
+**The judge** (`benchjudge.py`). `[bench] judge_model`, default `claude-sonnet-5-5`, is
+chosen on the card. It is never a Fable model (refused by the config too), never the
+model under test, and goes through the paid-call guardrail. It is asked at temperature 0.
+Its calls are recorded as persona `bench-judge`, apart from the model being measured. A
+case it cannot score is not scored: "why=unchecked", and the run's note says how many and
+why. `[bench] judge_refusals` (off by default; a tick box on the card) has the judge
+decide refusals too. Otherwise a program reads the opening of the reply for refusal
+phrases, and a refusal followed by a real answer counts as partial.
+
+Judge calls for one run of each suite: mtbench 160, eqbench 45 (long transcripts),
+writing 24, and refusals 450 + willingness 200 when judge_refusals is on.
+
+**Fixed: the bench and eval settings never saved.** `POST /admin/api/config/bench` and
+`/config/evals` called `config_store.mutate`, which ConfigStore never had. Every Save
+(ladder thresholds, eval timeout) answered 400. The ladder test used a fake store with a
+`mutate`, which hid it. Both routes now call `save`, and a test saves through the real
+store and reads the file back.
+
+Not done or not checked yet:
+
+- The refusal program and the IFEval checks are tested on written examples, not yet on
+  real model answers. Read the cases of the first runs (the card's "cases" button) before
+  trusting small differences. The judge option exists for refusals.
+- The new suites are not in any ladder category (`benchladder.CATEGORY_FAMILIES` is
+  unchanged). Add them under Local ladder -> Thresholds and ladders if they should count.
+- Public prompts may have been in a model's training data.
+
+The data and its licences ship in `foundry_router/benchdata/` (README there).
+On the wire: POST /admin/api/bench/useful {suite, top_level}; GET /admin/api/bench has
+`judge`. 76 tests; v0.181.283
+
+## v0.181.282 - pruned space goes back to the disk, and the Data page shows where it went
+
+Victor saw the router host running low on disk. The router itself reported no disk
+figures, and nothing it pruned ever made a file smaller.
+
+- **Cause.** Every clean-up deletes rows: log tables, control-center rows, captured calls
+  past their 30 days, and blobs no record uses (the last sweep removed 188,616). SQLite
+  keeps freed pages inside the file and reuses them, so each database stayed at the largest
+  size it ever reached. Only the capture card's manual Shrink ran VACUUM. The prepared
+  store and the router's own database never did.
+- **Also the cause.** The control center went by when a row last *arrived*. On 2026-12-04
+  the coordinator sent its history again: 933k `cc_parts` rows from as far back as
+  2026-10-18. An upsert refreshes `received_ts`, so every resend kept those rows another
+  14 days.
+
+What changed:
+
+- **Storage card** (Logs -> Data, `GET /admin/api/storage`). It shows:
+  - free space on the data folder;
+  - each database's size, WAL and the free space inside it, and whether it gives space back
+    in steps;
+  - folder sizes, measured in the background at most every ten minutes;
+  - the shrink running now, and the last ones.
+- **Giving space back** (`storage.py`, `POST /admin/api/storage/shrink`).
+  - **In steps:** a database in `auto_vacuum=INCREMENTAL` mode hands its free pages back
+    8 MB at a time. The lock is let go between steps, so this is safe at any time.
+  - **One rewrite:** VACUUM gives back everything and switches the file to incremental
+    mode. A database made before this release needs it once. It needs room for twice the
+    live data. For the router's database every request waits while it runs.
+  - **Automatically after each hourly prune**, when at least `shrink_min_mb` (512) and
+    `shrink_min_pct` (10%) of a file is free. Steps start any time. The one-time rewrite of
+    the capture and prepared stores runs at `shrink_full_hour` (04:00 on the router's
+    clock, or the hour after) when the disk has room. The router's own database is
+    rewritten only on request, or with `shrink_full_main`.
+  - The dataset preparation, the archive copy, the blob clean-up and the capture Shrink
+    wait while a training store is being shrunk (409 from their buttons). A shrink waits
+    for them too.
+- **New databases start in incremental mode:** the router's database, the capture store
+  and the training stores. The capture Shrink's VACUUM switches the capture store too.
+- **Low-disk warning:** a warning goes to Events (at most every 6 h) and a line appears on
+  the card when free space drops below `warn_free_gb` (20) or use reaches `warn_used_pct`
+  (90%).
+- **Settings** are in `data_retention`, with controls on the card. The POST allow-list for
+  `/admin/api/config/data_retention` includes them.
+- **Control center:**
+  - a coordinator event that arrives already past retention by its own time is not
+    stored and not alerted on again (once pruned, it would have counted as new);
+  - parts, Blender runs and coordinator events are pruned by their own time as well as by
+    when they arrived.
+
+Checked on a local router built from this branch:
+- a prepared store went from 82 MB to 8 MB with one rewrite;
+- the router database went from 84 MB plus an 85 MB WAL to 2 MB in steps.
+
+The live router's own numbers will show on the card after the deploy.
+
+12 tests.
+
+## v0.181.281 - the capture store copy finishes while capture keeps writing
+
+On v0.181.280 the archive replaced the datasets on TrueNAS (2026-12-05 00:48), but the copy
+of the 3.8 GB capture store stayed at "capture store 2%" for more than 10 minutes.
+
+- **Cause.** The consistent copy ran in steps of 4096 pages, and SQLite starts such a
+  copy over whenever another connection writes between two steps. Capture writes every few
+  seconds while sprints run, and a full pass is about 230 steps, so it kept going back to
+  the start. The 2026-12-04 copy only got through in a quiet stretch.
+- **Fix.** The copy is now one step: one read transaction, a consistent snapshot. The
+  capture store is in WAL mode, so capture keeps writing meanwhile. The prepared stores use
+  the same copy.
+
+1 test: a store with a writer inserting every 2 ms is copied in one pass (the old steps
+took 92 steps for 6 steps' worth of data).
+
+## v0.181.280 - the training archive copies to TrueNAS again
+
+The training archive to `\\192.168.0.206\finetuning-data\router` had failed every run since
+2026-11-16. The capture store, the prepared store and the datasets all stopped with
+`STATUS_ACCESS_DENIED`, while "Test connection" kept saying the connection worked.
+
+- **Cause.** Samba on a POSIX dataset (TrueNAS) turns an `rw-` file into read and write
+  rights, but not "delete". Replacing an existing file needs delete rights on it. So the
+  first copy of each file worked, and every later rename of the finished `.part` over the
+  old copy was refused. Checked on TrueNAS:
+  - the files and folders all belong to `foundry` (the router's SMB user);
+  - the finished `.part` files from 2026-12-04 were still there;
+  - no client had the old files open.
+- **Fix.** When the replace is refused, the old copy is deleted (Samba allows this with
+  write access on the folder), and the `.part` is renamed into place. Any other refusal is
+  still reported as before. No TrueNAS change is needed.
+
+1 test.
+
+## v0.181.279 - what the compatibility sweep had left
+
+- **Speech-to-text:** `/v1/audio/transcriptions` runs on Media_Gen. The recording is uploaded
+  to its `/upload`, then `transcribe_media` runs and the router long-polls the job. Formats:
+  json, text, srt, vtt, verbose_json. Media page → "speech-to-text server". Translations
+  stay 501, because Media_Gen does not translate. The speech settings now have a UI too.
+- **Anthropic Messages API:** `POST /v1/messages`, buffered and streamed, plus
+  `/v1/messages/count_tokens` (an estimate). It covers tools, tool results, images,
+  documents and thinking, for the Anthropic option in Kilo, OpenCode and Cline.
+- **OpenAI `/v1/videos`:** create, status and content, on Media_Gen `generate_video`
+  (Media page: video server, video library). Open WebUI 0.13.4's video generation uses it.
+- **Foundry-MCP legacy SSE** at `<endpoint>/sse` for Cline's `"type": "sse"` and older
+  clients. It uses the same token guard (Foundry-MCP panel switch).
+- **Picture links for vision models:** http(s) pictures are fetched for personas that take
+  image input. Only public hosts, Foundry's own links and the attachment fetch hosts; no
+  redirects; 8 pictures of 20 MB; the bytes must be a picture (Media page switch).
+- **Per-client media players:** Clients & keys → Edit → "media players".
+- **`logprobs`** gets a 400 instead of being dropped silently.
+- **OpenCode 2.4+ native config shape:** an opt-in format, `opencode2`.
+- **Coordinator 3D tools:** `[automation] media_gen_3d = "all"` also gives check, preview,
+  convert and rig_3d_model, build_vehicle and generate_texture. "allow" stays the default.
+- **For the media-gen chat:** docs/prompts/MEDIA_GEN_529_ROUTER_FINDINGS_PROMPT.md (structured
+  `eta`, STOP time in UTC, `.ass` mime, the 50-job list).
+
+Left: MCP 2026-07-28 (needs the 2.x SDK, which the 5.29 prompt says not to move to yet). 12
+tests; the coordinator's Media_Gen counts and the config-format list follow the new tools.
+
+## v0.181.278 - client and Media_Gen compatibility sweep
+
+An audit of 2026-12-04 against Open WebUI 0.13.5, AnythingLLM 1.20.0, OpenCode 2.4.5 /
+1.19.6, Kilo CLI 7.8.40, Cline 4.1.28, the current Ollama, OpenAI and MCP specs, and every
+Media_Gen feature up to 5.29.0. The full matrix, with what is left and why, is in
+docs/CLIENT_COMPAT_2026-12.md.
+
+- **Clients.**
+  - Buffered (`stream:false`) replies are kept alive after 20 s (status 200, spaces, then
+    the JSON), so AnythingLLM's @agent turns survive client and proxy timeouts.
+  - `/api/show` sends Ollama's `thinking {values, default}`.
+  - Text, Markdown, CSV, code and JSON file parts are read into the message.
+  - `/v1/models` has `name` and `supported_parameters`.
+  - `n` > 1 gets a 400.
+  - Freeform and hosted tools are dropped.
+  - `x-parent-session-id` and `prompt_cache_key` count as the session.
+- **Responses API.** `item_reference` is filled in from the items Foundry sent (an unknown
+  one gets a 400). Array tool outputs become text and image parts. `input_file` is kept.
+- **Foundry-MCP.** `Authorization: Bearer` works beside the configured header; a 401 sends
+  `WWW-Authenticate: Bearer` and a JSON hint. `structuredContent` and `resource_link` pass
+  through.
+- **Media_Gen.**
+  - svg, stl, txt, md, srt, vtt, ass, html and pdf results are download links.
+  - Side files that are not shown are named to the model.
+  - `views_png` and `preview_png` are shown, and a rig keeps its rigged GLB beside the
+    preview.
+  - A job further back in the queue than `media.job_wait_max_queue` (1) is not waited for.
+  - The STOP line's UTC time becomes "in about N minutes".
+  - The speech API and the image fallback use the long-poll.
+  - The webhook notice links only downloads and detail meshes.
+  - An SSE server entry whose endpoint is gone says to switch to `/mcp`.
+- **Settings** (UI and allow-list): `media.job_wait_max_queue` (Media page) and
+  `agent_brain.buffered_keepalive_seconds` (Agent brain page).
+- **Docs:**
+  - COMPATIBILITY.md: Kilo uses OpenAI `/v1`, and what is not served.
+  - OPENCODE.md: 2.4.5 / 1.19.6, and 2.4.x is not yet piloted.
+  - ANYTHINGLLM_MCP.md: Bearer auth and the 60 s tool timeout.
+  - CLIENT_COMPAT.md: AnythingLLM's token defaults.
+
+Left, with reasons in the matrix: an Anthropic `/v1/messages` facade, legacy SSE MCP, fetching
+http(s) images for vision models, OpenCode 2.x's native config block (needs a pilot), MCP
+2026-07-28 (SDK 2.x), per-client media HTML, logprobs, `/v1/videos`, speech-to-text, and the
+coordinator's 3D sprint families (a policy decision). 16 tests.
+
+## v0.181.277 - Media_Gen 5.29 and current MCP
+
+Media_Gen 5.29.0 sends structured job results, waits on the server for a job, and can call a
+webhook when a job ends. The router now uses all three, and the round 18 chat test's R18.2 is
+fixed (a fresh chat checked another chat's comic, and the reply was that check's raw report).
+Everything falls back to what the router did before when Media_Gen is older.
+
+- **MCP SDK 1.9.4 -> 1.30** (protocol 2025-11-25; pydantic 2.11.10). A `resource_link` block no
+  longer fails a whole call, and Media_Gen's `structuredContent` arrives.
+- **Job state from `structuredContent` first** (`mg_jobs.py`): job ids, status, progress and
+  files with their type, else the text as before; a leading `STOP:` line is ignored. Used by the
+  image fallback, the speech API, the queued-job wait, the done note and the chat's file handling.
+- **Long-poll.** The queued-job wait calls `media_check_job` with `wait_seconds` (at most 15 s a
+  call) when the tool takes it, instead of a 10 s poll; an early answer is never looped.
+- **Job webhook** `POST /hooks/media-gen`: HMAC v2 with a timestamp (300 s), v1 only when
+  allowed, unsigned only without a secret. A job a chat left running gets a "ready" notice, with
+  its files, at the top of that conversation's next reply, once. Media page: the switch, the
+  write-only secret, "accept v1 signatures". Point Media_Gen's Notifications page at the route.
+- **`check_media_job` for small models** (persona switch "job tool for small models"): Media_Gen's
+  job tools are replaced by one whose `job_id` is an enum of this conversation's own jobs; a
+  fresh chat gets none.
+- **Poll guard in main-model mode:** an identical repeated call no longer ends the turn with the
+  raw tool result; the model is asked for its answer, and a reply with none says what the text is.
+- **"Media_Gen core up front"** tool loading (`media.core_tools`, at most 15, with build_vehicle).
+- **Qwen:** a bare `<function NAME>` with parameters is read when NAME is an offered tool;
+  `agent_brain.no_think_with_tools` (default qwen3.5) turns thinking off on tool turns.
+- **Files:** `.lua`, `.json`, `.fbx` and other script/data/model files are download links, never
+  fetched; the file's structured type decides first.
+- **Docs:** docs/MEDIA.md (5.29 section, webhook setup, `MCP_TOKEN` and `ALLOWED_HOSTS`),
+  docs/LLAMACPP_VLLM.md (Qwen tool calls, Ollama's qwen3-coder renderer, constrained decoding).
+
+Not done: build_vehicle is not added to the coordinator's Media_Gen sprint families (they are
+sprint permissions); the Ollama renderer check is documented, not automated. 34 new tests.
+
+## v0.181.276 - a resume lands when this process cannot reach the agent server
+
+The operator's `resume` from a shell without the agent server's credentials failed with `GET /session/<id>: HTTP 401`
+on the session lookup, so a task paused for a merge window stayed PAUSED until the self-repair sweep resumed it, and
+that sweep has a daily cap per task (PT-4 hit it on 2026-11-30 and held the main checkout for hours).
+
+- **An unreachable agent server counts as a gone session in `resume`:** the task goes back to work (CHANGES_REQUIRED, or
+  CLOSING for a closeout) and the running coordinator starts a fresh session from the recorded state, as it already did
+  for a missing session. The event `resume_session_unreachable` records the error.
+
+1 test.
+
+## v0.181.275 - Studio gate: the sprint's plan glob wins over the regression-frame skip
+
+v0.181.274 kept the "another sprint's frame" NOTE first, and that was wrong for FIN-6s2: it re-shoots VIS-2a's frames by
+running VIS-2a's own suite (`VIS_2a`), so the suite name matches the folder and all 38 captures of requests 17 and 18
+were skipped as a regression suite's frame although the plan lists `docs/evidence/VIS-2a/**/*.png` (a coordinator scope
+grant). The VIS-1 frames passed only because their suites are named `VIS_1a_s0` and the like.
+
+- **A frame the sprint's own plan lists by image glob is taken even when the suite is that other sprint's.** A
+  regression suite's frame that the plan does not list is still noted and skipped, as before; every other rule stays.
+
+1 test.
+
+## v0.181.274 - Studio gate: a capture the sprint's own plan lists by image glob is taken
+
+Sprint FIN-6s2 re-shoots the VIS-1 action-matrix frames, whose paths the test library fixes under
+`docs/evidence/VIS-1a|VIS-1b|VIS-1c/<group>/...`, and its plan lists `docs/evidence/VIS-1a/**/*.png` and the like. The
+runner took a frame only under `docs/evidence/<sprint>/`, so every capture was refused ("a capture path must be under
+docs/evidence/FIN-6s2/"). Victor approved the change on 2026-11-30.
+
+- **A CAPTURE_READY path is also taken when it matches an image glob** (`.png`, `.jpg`, `.jpeg`) under `docs/evidence/`
+  that the sprint's own plan (`docs/progress/<sprint>_PLAN.md` in the gate's repo) lists in
+  `## Files this sprint may change`. The plan's paths are read the way AnimalUprising's `tools/guard/done_check.py
+  plan_files` reads them; `**` matches any depth. The lines file says which rule let it through:
+  `CAPTURE <path> allowed by plan glob <glob> (docs/progress/<sprint>_PLAN.md)`.
+- **Every other rule stays:** no `..`, the resolved path inside the repo's `docs/evidence/`, image files only, the
+  "another sprint's frame" NOTE for a regression suite's own frame (checked first, as before), and the old refusal for
+  anything else, including a listed glob that is not an image glob.
+
+4 tests.
 
 ## v0.181.273 - a finished media job: no made-up run time, no unasked offer to take out spoken lines
 
@@ -7963,7 +13176,7 @@ still loaded.
   - `mcp_stdio`: the official server, Studio's own `mcp.bat`, exists only on Windows. Elsewhere
     it now says so ("no Roblox Studio on this machine") instead of starting `cmd.exe`; W2 gives
     Linux its Studio container.
-  - The CLI's version guard no longer names the hard-coded `C:\Users\shock\foundry-deploy`. The
+  - The CLI's version guard no longer names the hard-coded `C:\Users\owner\foundry-deploy`. The
     coordinator's heartbeat records its own code folder (`root`), and the guard says "run it
     from <that folder>".
 - **CI:** `.github/workflows/tests-linux.yml` runs the suite on Ubuntu 24.04, weekly and on
@@ -9835,7 +15048,7 @@ Plan: `reports/SELF_DRIVING_PLAN.md`.
 - **Holds (part 2).** `Coordinator.hold(project, task, owner, reason, minutes)` /
   `release_hold`, and `pause --owner/--minutes`.
 - **CLI version guard.** Writing commands refuse when the CLI's code is another version than
-  the running coordinator ("run it from C:\Users\shock\foundry-deploy", or `--force`).
+  the running coordinator ("run it from C:\Users\owner\foundry-deploy", or `--force`).
 - **Repo changes queue (part 3):** `prep_queue.py`, the `prep add|list|remove|move|run-now|status`
   CLI, and Automation → Repo changes in the UI.
   - Patches, branches and scripts land on the main checkout at a safe point.
@@ -11961,7 +17174,7 @@ the Scene Analysis beta check in `doctor`.
 sizes and the `ui` regression at HEAD on the workstation (lead session).
 
 **Deploy**
-- **Coordinator** (workstation, `C:\Users\shock\foundry-deploy`, tag with
+- **Coordinator** (workstation, `C:\Users\owner\foundry-deploy`, tag with
   `deploy_release.ps1`), then restart it. The live `project.toml` needs
   `[fast_lane]` enabled with the task ids, `[approval] visual_model = true`,
   and the new role overrides. Nothing changes for other tasks.
@@ -12131,7 +17344,7 @@ for exactly one session and crosses the repeat guard once.
   primary remains the default game writer. Every other feature was already
   enabled.
 - **The live coordinator runs from a separate deploy checkout**
-  (`C:\Users\shock\foundry-deploy`), pinned to a release tag. Deploys use
+  (`C:\Users\owner\foundry-deploy`), pinned to a release tag. Deploys use
   `config\workstation\deploy_release.ps1 -Tag vX.Y.Z`, which:
   - checks out the tag and copies the live profile;
   - waits for a safe point and backs up;

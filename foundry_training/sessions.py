@@ -27,13 +27,18 @@ whole body of work needs:
   32,768-token example for 131 of 220 conversations, and the first run left 5,540
   conversations out. `--tools all` keeps every definition (use a larger
   `--max-tokens` with it).
-* **A turn larger than a whole example is shortened in the middle**, with a line
-  saying how many characters were left out, instead of being dropped.
+* **A turn larger than a whole example is shortened in the middle** (its longest
+  text, a message or what a tool call was given), with a line saying how many
+  characters were left out, instead of being dropped. One that cannot be made to
+  fit, and calls that name no session, are counted in the manifest's `skipped`.
 * **Two files per split**, the same examples:
     chat   `{"messages": [...], "tools": [...], "meta": {...}}`  OpenAI-style
            messages with tool calls (TRL, Unsloth, Axolotl)
     text   `{"text": "...", "meta": {...}}`  the conversation rendered in Qwen
            ChatML with `<tool_call>` blocks, for any trainer that takes plain text
+  With `nested="json"` (v0.181.297; the router's dataset and the CLI default)
+  `tools` and `meta` are JSON strings, so the HF datasets loader reads every line
+  with one schema; manifest.json lists each file's sha256.
 
 Output folder: `<store>/datasets/<name>/` with train.jsonl, validation.jsonl,
 train.text.jsonl, validation.text.jsonl, README.md and manifest.json.
@@ -203,26 +208,57 @@ def used_tools(messages: list, tools: list) -> list:
     return [t for t in tools if t.get("name") in names]
 
 
-def _shorten(unit: list, over_tokens: int) -> list:
-    """The unit with its longest message cut in the middle by about `over_tokens`."""
-    i = max(range(len(unit)), key=lambda k: len(unit[k].get("content") or ""))
-    text = unit[i].get("content") or ""
-    cut = min(len(text) - 200, int(over_tokens * 3.2) + 400)
-    if cut <= 0:
-        return unit
-    keep = len(text) - cut
-    head, tail = text[:keep * 2 // 3], text[len(text) - keep // 3:]
-    out = list(unit)
-    out[i] = {**unit[i], "content": head + ELIDED.format(n=len(text) - len(head) - len(tail)) + tail}
+def _texts(x, at=()) -> Iterator[tuple]:
+    """(where, text) of every string inside a tool call's arguments."""
+    if isinstance(x, str):
+        yield at, x
+    elif isinstance(x, (dict, list)):
+        for k, v in x.items() if isinstance(x, dict) else enumerate(x):
+            yield from _texts(v, (*at, k))
+
+
+def _put(x, at: tuple, text: str):
+    """`x` with the string at `at` replaced; nothing in `x` itself is changed."""
+    if not at:
+        return text
+    out = dict(x) if isinstance(x, dict) else list(x)
+    out[at[0]] = _put(out[at[0]], at[1:], text)
     return out
 
 
-def pieces(messages: list, tools: list, max_tokens: int, tok=None) -> list:
+def _shorten(unit: list, over_tokens: int) -> list:
+    """The unit with its longest texts cut in the middle by about `over_tokens`: a message, or
+    what a tool call was given (a large file written). A cut text keeps 200 characters."""
+    found = [((i, "content"), m.get("content") or "") for i, m in enumerate(unit)]
+    for i, m in enumerate(unit):
+        for j, tc in enumerate(m.get("tool_calls") or []):
+            found += _texts(tc.get("arguments"), (i, "tool_calls", j, "arguments"))
+    left = over_tokens * 3.2                    # as written in the example, where \n is two
+    for at, text in sorted(found, key=lambda x: -len(x[1])):
+        if len(text) < 300 or left <= 0:        # the mark would be as long as what it replaces
+            break
+        wide = (len(json.dumps(text, ensure_ascii=False)) - 2) / len(text) if len(at) > 2 else 1.0
+        cut = min(len(text) - 200, int(left / wide) + 400)
+        left -= (cut - 100) * wide
+        keep = len(text) - cut
+        head, tail = text[:keep * 2 // 3], text[len(text) - keep // 3:]
+        unit = _put(unit, at, head + ELIDED.format(n=len(text) - len(head) - len(tail)) + tail)
+    return unit
+
+
+def _shortened(m: dict) -> bool:
+    mark = ELIDED.split("{n:,}")[1].strip()
+    return mark in (m.get("content") or "") or any(
+        mark in t for tc in m.get("tool_calls") or [] for _, t in _texts(tc.get("arguments")))
+
+
+def pieces(messages: list, tools: list, max_tokens: int, tok=None,
+           lost: Optional[list] = None) -> list:
     """The conversation as it is when it fits; otherwise consecutive pieces of at
     most max_tokens, cut before a user turn or an assistant turn (never between a
     tool call and its result). A turn too large for a piece of its own is
     shortened in the middle (`_shorten`); nothing is left out for its size unless
-    the system prompt and tools alone fill the example."""
+    the system prompt and tools alone fill the example. Such a turn goes to `lost`."""
     def size(ms):
         return _tokens(_render_chatml(to_chatml(ms, tools)["messages"], tools), tok)[0]
 
@@ -252,16 +288,49 @@ def pieces(messages: list, tools: list, max_tokens: int, tok=None) -> list:
         if piece and any(m["role"] == "assistant" for m in piece):
             out.append(opener() + piece)
         piece = u
-        for _ in range(6):                     # too large even alone: shorten it
+        for _ in range(60):                    # too large even alone: shorten it
             over = size(opener() + piece) - max_tokens
             if over <= 0:
                 break
-            piece = _shorten(piece, over)
+            piece, was = _shorten(piece, over), piece
+            if piece is was:
+                break                          # nothing left in it to cut
         if size(opener() + piece) > max_tokens:
             piece = []                         # the system prompt and tools fill the example
+            if lost is not None:
+                lost.append(u)
     if piece and any(m["role"] == "assistant" for m in piece):
         out.append(opener() + piece)
     return out
+
+
+def _file_sha(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(4 * 1024 * 1024)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def chat_line(chat: dict, meta: dict, nested: str = "object") -> dict:
+    """One chat-format line. nested="json": `tools` (always present, "[]" when the
+    example calls none) and `meta` are JSON strings, so every line has the same keys
+    with the same types (v0.181.297)."""
+    if nested != "json":
+        return {**chat, "meta": meta}
+    msgs = []
+    for m in chat["messages"]:
+        m = dict(m)
+        for k in ("content", "reasoning_content"):     # strings in every line, never a list here
+            if k in m and not isinstance(m[k], str):
+                m[k] = json.dumps(m[k], ensure_ascii=False) if m[k] is not None else ""
+        msgs.append(m)
+    return {"messages": msgs,
+            "tools": json.dumps(chat.get("tools") or [], ensure_ascii=False),
+            "meta": json.dumps(meta, ensure_ascii=False)}
 
 
 def _split(group: str, seed: str, fraction: float) -> str:
@@ -269,19 +338,65 @@ def _split(group: str, seed: str, fraction: float) -> str:
     return "validation" if (h / 0xFFFFFFFF) < fraction else "train"
 
 
+def _find_moved(store, leave_out_clients, leave_out_call) -> None:
+    """v0.181.340 (gap audit, D43): every session a left-out call began under a key, from the
+    training store itself (it keeps what the capture store's retention pruned), handed to
+    the test's add_moved, so that key's later calls of the session in other projects are
+    left out too. A test without add_moved: nothing."""
+    add = getattr(leave_out_call, "add_moved", None)
+    if add is None:
+        return
+    rows = store.norm.q(
+        "SELECT project_id, session_id, timestamp, cid FROM (SELECT project_id, session_id, "
+        "timestamp, json_extract(facts, '$.client_id') AS cid FROM events WHERE deleted=0 AND "
+        "event_type='model_call' AND session_id IS NOT NULL AND session_id != '') "
+        "WHERE cid IS NOT NULL AND cid != ''")
+    for r in rows:
+        cid = str(r["cid"])
+        if cid in leave_out_clients or leave_out_call(r["project_id"], cid,
+                                                      r["timestamp"]) is True:
+            add(cid, r["session_id"], r["timestamp"])
+
+
 def export(store, projects: list, name: str = "", max_tokens: int = 32768,
            validation_fraction: float = 0.05, seed: str = "sessions-v1",
            include_reasoning: bool = True, tools: str = "used", tags: Optional[list] = None,
            tiers: Optional[list] = None, tokenizer_path: Optional[str] = None,
-           known_secrets=(), out_root: Optional[str] = None, log=print) -> dict:
+           known_secrets=(), out_root: Optional[str] = None, log=print,
+           out_dir: Optional[str] = None, nested: str = "object",
+           leave_out_clients=(), leave_out_call=None, hide_projects=(),
+           bench: Optional[dict] = None, tick=None) -> dict:
     """Write the keep-everything dataset for `projects`. `tags` / `tiers` narrow
-    it only when given (the default is everything)."""
+    it only when given (the default is everything).
+
+    `out_dir` writes into that folder instead of <out_root or store/datasets>/<name>.
+    `nested="json"` (v0.181.297; what the router's dataset uses) writes each chat
+    line's `tools` and `meta` as JSON strings, so every line has the same columns of
+    the same types: the Hugging Face datasets loader (what Unsloth Studio reads JSONL
+    with) infers one schema from the lines, and tool parameter schemas and the
+    per-model `meta.models` counts differ from line to line.
+
+    `leave_out_clients` (v0.181.326, D15): calls made with these keys are left out (the
+    router's dataset leaves out users not ticked "include in training exports"); they stay
+    in the store, tagged. `leave_out_call` (v0.181.331, D43): a test (project_id, client_id,
+    timestamp) -> True for a call made in a left-out user's time.
+
+    v0.181.372 (05/T2): a conversation of a group held out for evaluation in the same store, or
+    one a bench case was cut from (`bench`: {"conversations": [...], "tasks": [...]}, the
+    router's suites), goes into the validation split, never into train, with `heldout` /
+    `in_bench` in its meta. Nothing is left out; the manifest lists their ids.
+
+    `tick` (v0.181.397) is called after each session; what it raises ends the export."""
+    from pathlib import Path as _P
+
     from .export import load_tokenizer
     from .redact import Redactor
+    if nested not in ("object", "json"):
+        raise ValueError("nested must be 'object' or 'json'")
     redactor = Redactor(known_secrets)
     tok = load_tokenizer(tokenizer_path)
     name = name or f"all-sessions-{time.strftime('%Y%m%d-%H%M%S')}"
-    out_dir = (store.root / "datasets" if not out_root else __import__("pathlib").Path(out_root)) / name
+    out_dir = _P(out_dir) if out_dir else (store.root / "datasets" if not out_root else _P(out_root)) / name
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {(sp, kind): open(out_dir / f"{sp}{'.text' if kind == 'text' else ''}.jsonl", "w",
                               encoding="utf-8")
@@ -290,13 +405,52 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
              "tiers": Counter(), "tags": Counter(), "models": Counter(), "skipped": Counter(),
              "pieces_of_long": 0, "redacted_again": 0, "shortened": 0}
     seen: set = set()
+    from .export import _eval_groups
+    held = _eval_groups(store)
+    b_conv = {str(x) for x in (bench or {}).get("conversations") or []}
+    b_task = {str(x) for x in (bench or {}).get("tasks") or []}
+    marked = {"heldout": set(), "in_bench": set()}
+    hidden: set = set()          # projects whose every call was left out (never named)
+    kept_any: set = set()
     try:
+        _find_moved(store, leave_out_clients, leave_out_call)
         for pid in projects:
+            # calls that name no session cannot be put into conversations: they stay in the
+            # store, and the manifest says how many they are
+            n = store.norm.q("SELECT COUNT(*) AS n FROM events WHERE project_id=? AND deleted=0 "
+                             "AND event_type='model_call' AND session_id IS NULL", (pid,))[0]["n"]
+            if n:
+                stats["skipped"]["calls_without_a_session"] += n
             outcome_labels: dict = defaultdict(list)
             for e in store.events(pid, "event_type='router_outcome'"):
                 if e.get("request_id"):
                     outcome_labels[e["request_id"]].append(e["facts"].get("label"))
             for sid, calls in _calls(store, pid):
+                if leave_out_clients or leave_out_call is not None:
+                    kept, why = [], None
+                    for c in calls:              # in time order: the first left out ends it
+                        if str(c["facts"].get("client_id") or "") in leave_out_clients:
+                            why = True
+                        elif leave_out_call is not None:
+                            if getattr(leave_out_call, "wants_session", False):
+                                why = leave_out_call(pid, c["facts"].get("client_id"),
+                                                     c.get("timestamp"), session=sid)
+                            else:
+                                why = leave_out_call(pid, c["facts"].get("client_id"),
+                                                     c.get("timestamp"))
+                        if why:
+                            break
+                        kept.append(c)
+                    if len(kept) < len(calls):
+                        late = why == "late"     # after the snapshot: the next build has it
+                        stats["skipped"]["after_snapshot" if late else "left_out_user"] += \
+                            len(calls) - len(kept)
+                        if not late:
+                            hidden.add(pid)
+                    if not kept:
+                        continue
+                    kept_any.add(pid)
+                    calls = kept
                 stats["sessions"] += 1
                 for last, inside in conversations(store, calls):
                     ex = build_example(store, last, inside, outcome_labels)
@@ -314,20 +468,32 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                     stats["conversations"] += 1
                     group = f"{pid}:{meta['task_id'] or ('session:' + (sid or ''))}"
                     sp = _split(group, seed, validation_fraction)
+                    meta["heldout"] = group in held
+                    meta["in_bench"] = str(meta.get("conversation_id") or "") in b_conv or \
+                        bool(meta.get("task_id")) and str(meta["task_id"]) in b_task
+                    if meta["heldout"]:
+                        marked["heldout"].add(group)
+                    if meta["in_bench"]:
+                        marked["in_bench"].add(str(meta.get("conversation_id") or ""))
+                    if meta["heldout"] or meta["in_bench"]:
+                        sp = "validation"
                     # cut with no tool list (each piece gets only the tools it uses),
                     # or with all of them
                     cut_tools = ex["tools"] if tools == "all" else []
                     reserve = 0 if tools == "all" else min(max_tokens // 4, 6000)
-                    parts = pieces(ex["messages"], cut_tools, max_tokens - reserve, tok)
+                    lost: list = []
+                    parts = pieces(ex["messages"], cut_tools, max_tokens - reserve, tok, lost)
                     if not parts:
                         stats["skipped"]["system_prompt_fills_the_example"] += 1
                         continue
+                    if lost:
+                        stats["skipped"]["turn_too_large"] += len(lost)
                     if len(parts) > 1:
                         stats["pieces_of_long"] += len(parts)
                     full_tools = ex["tools"]
                     for i, ms in enumerate(parts):
                         ex["tools"] = full_tools if tools == "all" else used_tools(ms, full_tools)
-                        if any(ELIDED.split("{")[0].strip() in (x.get("content") or "") for x in ms):
+                        if any(_shortened(x) for x in ms):
                             stats["shortened"] += 1
                         # anything that still looks like a secret is blanked in place and
                         # the example is kept. Done on the messages BEFORE tool-call
@@ -344,11 +510,13 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                             continue
                         seen.add(key)
                         n = _tokens(text, tok)[0]
-                        m = {**meta, "piece": i + 1, "pieces": len(parts), "tokens": n}
-                        files[(sp, "chat")].write(json.dumps({**chat, "meta": m},
+                        m = {**meta, "piece": i + 1, "pieces": len(parts), "tokens": n,
+                             "tokens_estimated": tok is None}
+                        files[(sp, "chat")].write(json.dumps(chat_line(chat, m, nested),
                                                              ensure_ascii=False) + "\n")
-                        files[(sp, "text")].write(json.dumps({"text": text, "meta": m},
-                                                             ensure_ascii=False) + "\n")
+                        files[(sp, "text")].write(json.dumps(
+                            {"text": text, "meta": json.dumps(m, ensure_ascii=False)
+                             if nested == "json" else m}, ensure_ascii=False) + "\n")
                         stats["examples"][sp] += 1
                         stats["tokens"][sp] += n
                         stats["tiers"][meta["tier"]] += 1
@@ -356,15 +524,25 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                             stats["tags"][t] += 1
                         for mdl, k in meta["models"].items():
                             stats["models"][mdl] += k
+                if tick is not None:
+                    tick()
                 if stats["sessions"] % 200 == 0:
                     log(f"  {stats['sessions']:,} sessions, {sum(stats['examples'].values()):,} examples")
     finally:
         for f in files.values():
             f.close()
+    data_files = [f"{sp}{'.text' if kind == 'text' else ''}.jsonl"
+                  for sp in ("train", "validation") for kind in ("chat", "text")]
     manifest = {
         "dataset": name, "kind": "sessions", "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "projects": projects, "max_tokens": max_tokens,
+        "projects": [p for p in projects
+                     if (p not in hidden and p not in hide_projects) or p in kept_any],
+        "max_tokens": max_tokens,
         "token_count": "tokenizer" if tok is not None else "estimate (chars/3.2)",
+        "tokens_are_estimates": tok is None,
+        "nested_fields": ("json_strings" if nested == "json" else "objects"),
+        # v0.181.297: what a trainer (or the archive) checks the files against
+        "sha256": {f: _file_sha(out_dir / f) for f in data_files},
         "validation_fraction": validation_fraction, "seed": seed,
         "reasoning_included": include_reasoning, "filters": {"tags": tags or [], "tiers": tiers or []},
         "sessions": stats["sessions"], "conversations": stats["conversations"],
@@ -378,6 +556,9 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                   os.path.getsize(out_dir / f"{sp}{'.text' if kind == 'text' else ''}.jsonl")
                   for sp in ("train", "validation") for kind in ("chat", "text")},
         "frontier_targets_allowed": True, "restrictions": RESTRICTIONS,
+        # v0.181.372: in validation only, never in train
+        "heldout_groups": sorted(marked["heldout"]),
+        "bench_conversations": sorted(marked["in_bench"]),
     }
     with open(out_dir / "manifest.json", "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
@@ -385,6 +566,16 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
         f.write(card(manifest))
     manifest["path"] = str(out_dir)
     return manifest
+
+
+def _nested_note(m: dict) -> str:
+    if m.get("nested_fields") != "json_strings":
+        return ""
+    return ("\n`tools` and `meta` are JSON strings (`json.loads` them), so every line has the same "
+            "columns of the same types and `datasets.load_dataset(\"json\", ...)` reads the files "
+            "as they are. Train on the assistant turns only (Unsloth: `train_on_responses_only` "
+            "with the Qwen ChatML markers); the text files train on every token unless those "
+            "markers are set. `manifest.json` has each file's sha256.\n")
 
 
 def card(m: dict) -> str:
@@ -404,10 +595,10 @@ nothing filtered out. Built {m['created']} by `foundry_training.sessions`.
 
 In Unsloth Studio pick the chat files with format `chatml` (or `auto`). If the trainer
 does not apply tool calls from `messages`, use the text files and train on the `text` column.
-
+{_nested_note(m)}
 Examples: {m['examples'].get('train', 0):,} train, {m['examples'].get('validation', 0):,} validation,
 from {m['conversations']:,} conversations in {m['sessions']:,} sessions.
-Longest example: {m['max_tokens']:,} tokens ({m['token_count']}); a longer conversation was cut
+Longest example: {m['max_tokens']:,} tokens ({m['token_count']}{'; every token count here is an estimate from the character count, not a tokenizer' if m.get('tokens_are_estimates') else ''}); a longer conversation was cut
 between turns into several examples ({m['examples_from_long_conversations']:,} examples came from such cuts).
 Tool definitions per example: {'only the tools that example calls' if m.get('tools') != 'all' else 'all of them'}.
 {m.get('examples_with_a_shortened_turn', 0):,} examples hold a turn that was shortened in the middle to fit.
@@ -465,12 +656,16 @@ def main(argv=None) -> int:
                     help="tool definitions per example: the ones it calls (default), or all")
     ap.add_argument("--tokenizer")
     ap.add_argument("--out", help="write the dataset folder under this directory")
+    ap.add_argument("--nested", choices=("json", "object"), default="json",
+                    help="tools and meta as JSON strings (json, default: loads in HF datasets / "
+                         "Unsloth Studio with one schema) or as objects")
     a = ap.parse_args(argv)
     store = TrainingStore(a.store, allow_in_repo=True)
     projects = a.project or store.projects()
     m = export(store, projects, name=a.name, max_tokens=a.max_tokens,
                validation_fraction=a.validation, include_reasoning=not a.no_reasoning,
                tools=a.tools, tags=a.tag, tiers=a.tier, tokenizer_path=a.tokenizer, out_root=a.out,
+               nested=a.nested,
                log=lambda s: print(time.strftime("%H:%M:%S"), s, flush=True))
     print(json.dumps({k: m[k] for k in ("path", "sessions", "conversations", "examples", "tokens",
                                         "tiers", "tags", "skipped", "files")}, indent=1))

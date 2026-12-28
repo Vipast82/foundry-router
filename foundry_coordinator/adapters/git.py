@@ -6,7 +6,10 @@ import foundry_platform as _plat
 import hashlib
 import os
 import subprocess
+import time
 from typing import Optional
+
+from .. import procjob
 
 
 class GitError(RuntimeError):
@@ -14,6 +17,54 @@ class GitError(RuntimeError):
 
 
 LONGPATHS = "'core.longpaths'='true'"
+
+# v0.181.368: git can be told to show one commit in place of another (`git replace`, the old
+# grafts file). A push sends the real one, so every check reads the real one too.
+REAL_OBJECTS = {"GIT_NO_REPLACE_OBJECTS": "1",
+                "GIT_GRAFT_FILE": os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                               "no-grafts")}
+
+
+def unquote(name: str) -> str:
+    """A path as git lists it: one with a quote, a control character or a letter outside ASCII
+    comes in quotes with escapes (core.quotePath)."""
+    if len(name) < 2 or name[0] != '"' or name[-1] != '"':
+        return name
+    out, i, body = bytearray(), 0, name[1:-1]
+    plain = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+    while i < len(body):
+        c = body[i]
+        if c == "\\" and i + 1 < len(body):
+            n = body[i + 1]
+            if n in plain:
+                out.append(plain[n])
+                i += 2
+                continue
+            if body[i + 1:i + 4].isdigit():
+                out.append(int(body[i + 1:i + 4], 8) & 255)
+                i += 4
+                continue
+        out += c.encode("utf-8")
+        i += 1
+    return out.decode("utf-8", "replace")
+
+
+def z_names(text: str) -> list:
+    """The names of a `git ... -z` listing: exactly as stored, never in quotes."""
+    return [p for p in str(text or "").split("\0") if p]
+
+
+def parse_named(text: str) -> list:
+    """[(sha, [files])] of `git log --format=%x1e%H --name-only`. The mark is a control
+    character, which git always escapes in a name, so no file name can pass for a commit."""
+    res: list = []
+    for line in str(text or "").split("\n"):
+        line = line.rstrip("\r")
+        if line.startswith("\x1e"):
+            res.append((line[1:].strip(), []))
+        elif line and res:
+            res[-1][1].append(unquote(line))
+    return res
 
 
 def git_env(base: Optional[dict] = None, **extra) -> dict:
@@ -25,12 +76,21 @@ def git_env(base: Optional[dict] = None, **extra) -> dict:
     rebase and merge, where no "--" can be added. Passed as GIT_CONFIG_PARAMETERS
     (appended to what is already there), so argv and the repo's config stay as they are;
     the AU gate's GIT_CONFIG_COUNT keys are a separate list and are untouched."""
-    env = dict(os.environ if base is None else base, **extra)
+    env = {**(os.environ if base is None else base), **REAL_OBJECTS, **extra}
     if _plat.is_windows():
         have = env.get("GIT_CONFIG_PARAMETERS", "")
         if "core.longpaths" not in have.lower():
             env["GIT_CONFIG_PARAMETERS"] = f"{have} {LONGPATHS}".strip()
     return env
+
+
+# v0.181.371: the last push of each workspace by this coordinator. The heartbeat names it, and
+# the router asks the LAN git server to sync its copy at once (git_repos.after_push)
+PUSHES: dict = {}
+
+
+def note_push(path: str, branch: str) -> None:
+    PUSHES[str(path)] = {"ts": time.time(), "branch": str(branch)}
 
 
 class Workspace:
@@ -58,7 +118,8 @@ class Workspace:
         """(returncode, stdout, stderr) of `git -C <path> args`: the ONE place this workspace
         runs git (Distributed Foundry phase b: RemoteWorkspace replaces it with the slot's
         lane agent). Raises subprocess.TimeoutExpired like subprocess.run."""
-        r = subprocess.run(["git", "-C", self.path, *args], capture_output=True, text=True,
+        # a timeout ends git's helpers too (a push's transport kept the call waiting)
+        r = procjob.run_tree(["git", "-C", self.path, *args], text=True,
                            timeout=timeout, env=env, encoding="utf-8", errors="replace",
                            input=input)
         return r.returncode, r.stdout, r.stderr
@@ -76,13 +137,13 @@ class Workspace:
         if base == head:
             return []
         out = self.run("diff", "--name-only", "--no-renames", f"{base}..{head}", "--")
-        return sorted({l.strip() for l in out.splitlines() if l.strip()})
+        return sorted({unquote(l) for l in out.split("\n") if l.strip()})
 
     def commits(self, base: str, head: str) -> list[tuple[str, str]]:
         if base == head:
             return []
         out = self.run("log", "--format=%H %s", f"{base}..{head}", "--")
-        return [tuple(l.split(" ", 1)) if " " in l else (l, "") for l in out.splitlines()]
+        return [tuple(l.split(" ", 1)) if " " in l else (l, "") for l in out.split("\n") if l]
 
     def diff(self, base: str, head: str, max_bytes: int = 60000) -> tuple[str, bool]:
         out = self.run("diff", "--stat", "--patch", "--no-color", f"{base}..{head}", "--")
@@ -97,6 +158,13 @@ class Workspace:
         rc, out, _ = self._proc(["show", f"{revision}:{rel}"], timeout=120, env=git_env())
         return out if rc == 0 else None
 
+    def bytes_at(self, revision: str, rel: str) -> Optional[bytes]:
+        """The file's bytes at `revision`, or None. On this machine: a slot lane's come from its
+        read mirror here."""
+        r = procjob.run_tree(["git", "-C", getattr(self, "mirror", "") or self.path, "show",
+                              f"{revision}:{rel}"], timeout=120, env=git_env())
+        return r.stdout if r.returncode == 0 else None
+
     def blob_at(self, revision: str, rel: str) -> Optional[str]:
         """The git blob id of the file at `revision` (provenance), or None."""
         rc, out, _ = self._proc(["rev-parse", f"{revision}:{rel}"], timeout=60, env=git_env())
@@ -110,7 +178,7 @@ class Workspace:
             meta, _, path = line.partition("\t")
             parts = meta.split()
             if len(parts) >= 3 and parts[1] == "blob":
-                res.append((path, parts[2]))
+                res.append((unquote(path), parts[2]))
         return res
 
     def diff_files(self, base: str, head: str) -> list[dict]:
@@ -119,10 +187,11 @@ class Workspace:
             return []
         out = self.run("diff", "--numstat", "--no-renames", f"{base}..{head}", "--")
         res = []
-        for line in out.splitlines():
+        for line in out.split("\n"):
             parts = line.split("\t")
             if len(parts) == 3:
                 a, d, path = parts
+                path = unquote(path)
                 res.append({"path": path, "added": int(a) if a.isdigit() else 0,
                             "deleted": int(d) if d.isdigit() else 0, "binary": a == "-"})
         return res
@@ -139,10 +208,7 @@ class Workspace:
         for line in out.splitlines():
             if len(line) < 4:
                 continue
-            p = line[3:].strip().strip('"')
-            if " -> " in p:
-                p = p.split(" -> ")[-1]
-            res.append((line[:2], p))
+            res.append((line[:2], unquote(line[3:].strip().split(" -> ")[-1])))
         return res
 
     def file_hash(self, rel: str) -> str:
@@ -206,7 +272,7 @@ class Workspace:
         out = self.run("log", "--format=%H%x1f%(trailers:key=Co-Authored-By,valueonly,"
                               "separator=%x1e)", f"{base}..{head}", "--")
         res = set()
-        for line in out.splitlines():
+        for line in out.split("\n"):                    # splitlines() cuts at %x1e too
             sha, _, who = line.partition("\x1f")
             if any(w.strip().lower().startswith("claude") for w in who.split("\x1e")):
                 res.add(sha.strip())
@@ -216,16 +282,8 @@ class Workspace:
         """[(sha, [files])] for each commit in base..head (newest first)."""
         if base == head:
             return []
-        out = self.run("log", "--format=@@%H", "--name-only", "--no-renames", f"{base}..{head}",
-                       "--")
-        res: list[tuple[str, list[str]]] = []
-        for line in out.splitlines():
-            line = line.strip()
-            if line.startswith("@@"):
-                res.append((line[2:], []))
-            elif line and res:
-                res[-1][1].append(line)
-        return res
+        return parse_named(self.run("log", "--format=%x1e%H", "--name-only", "--no-renames",
+                                    f"{base}..{head}", "--"))
 
     def commit_paths(self, paths: list[str], message: str, env: Optional[dict] = None) -> str:
         """Commit exactly `paths` (added, modified or deleted) with `message`; other
@@ -241,20 +299,22 @@ class Workspace:
         fd, spec = tempfile.mkstemp(prefix="foundry-pathspec-", suffix=".txt")
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-                f.write("\n".join(paths) + "\n")
-            self.run("add", "-A", f"--pathspec-from-file={spec}")
+                f.write("\0".join(paths) + "\0")       # names as they are, never read as quoted
+            self.run("add", "-A", f"--pathspec-from-file={spec}", "--pathspec-file-nul")
             want = {p.replace("\\", "/") for p in paths}
-            staged = [p for p in self.run("diff", "--cached", "--name-only",
-                                          "--no-renames").splitlines() if p.strip() in want]
+            staged = [p for p in z_names(self.run("diff", "--cached", "--name-only", "-z",
+                                                  "--no-renames")) if p in want]
             if not staged:
                 return ""
             try:
-                self.run("commit", "-q", "-m", message, f"--pathspec-from-file={spec}", env=env)
+                self.run("commit", "-q", "-m", message, f"--pathspec-from-file={spec}",
+                         "--pathspec-file-nul", env=env)
             except (GitError, OSError) as e:
                 # audit D: a commit a hook refused left the paths staged, and the next
                 # track merge (or any later commit) stalled on them. Unstage exactly them.
                 try:
-                    self.run("reset", "-q", f"--pathspec-from-file={spec}", check=False)
+                    self.run("reset", "-q", f"--pathspec-from-file={spec}",
+                             "--pathspec-file-nul", check=False)
                 except (GitError, OSError):
                     pass
                 raise GitError(f"{e} (the coordinator unstaged the {len(paths)} path(s) "
@@ -274,4 +334,9 @@ class Workspace:
 
     def push(self, remote: str, branch: str) -> str:
         """One plain push of the current branch (never --force, never tags)."""
-        return self.run("push", remote, f"HEAD:refs/heads/{branch}", timeout=300)
+        if self.branch().startswith("merge-check/"):
+            raise GitError(f"not pushed: the checkout holds {self.branch()}, a merge that is "
+                           f"being tested, not {branch}")
+        out = self.run("push", remote, f"HEAD:refs/heads/{branch}", timeout=300)
+        note_push(self.path, branch)
+        return out

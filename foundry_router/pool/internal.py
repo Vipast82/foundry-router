@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -21,10 +22,53 @@ import httpx
 from ..config import BackendConfig, BackendPoolConfig
 from ..db import Database
 from ..errors import describe_exception
+from ..livecount import BURST, Count, meter_of, note_whole
+from ..openrouter import is_openrouter, visible as openrouter_visible
 from .base import AllBackendsFailed, BackendPool
+from . import caching
 from .protocols import BaseProtocol, ChatResult, ProtocolError, make_protocol
 
 log = logging.getLogger(__name__)
+
+# v0.181.291: the backend answered and refused THIS request - a safety filter, a
+# content policy, a malformed or oversized request. Meridian wraps Opus 5.5's
+# "safeguards flagged this message" in an HTTP 500; six of those in a row took
+# Meridian, and every Claude model with it, out of the pool, though Meridian was
+# up and answering everything else. Such a call still moves on to the next
+# backend, but it is not evidence that this backend is down.
+_REFUSAL_MARKERS = ("safeguards flagged", "/legal/aup", "acceptable use policy",
+                    "usage policy", "content policy", "content_policy", "content_filter",
+                    "content management policy", "responsibleaipolicyviolation",
+                    "flagged as potentially violating", "prompt was blocked",
+                    "prompt is too long", "context length exceeded",
+                    "maximum context length", "context_length_exceeded")
+# answered, but the request itself was wrong: bad payload, too large, unprocessable
+_REQUEST_STATUSES = {400, 413, 422}
+# how such a call starts its detail in the usage ledger, so the health view can
+# tell it from a backend failing (v0.181.292)
+REFUSED = "refused: "
+
+
+def refused_request(detail: str) -> bool:
+    """True when a failed call's error is the backend refusing this request,
+    not the backend failing; such calls do not count toward taking it out."""
+    import re
+    low = str(detail or "").lower()
+    if "credit balance" in low:        # Anthropic's HTTP 400 for an account out of credit
+        return False
+    if any(k in low for k in _REFUSAL_MARKERS):
+        return True
+    m = re.search(r"\bhttp (\d{3})\b", low)
+    return bool(m) and int(m.group(1)) in _REQUEST_STATUSES
+
+
+def rate_limited(detail: str) -> bool:
+    """HTTP 429: the backend answered and asked to wait. The call fails over, and it does not
+    count toward taking the backend out of rotation (v0.181.368)."""
+    import re
+    m = re.search(r"\bhttp (\d{3})\b", str(detail or "").lower())
+    return bool(m) and int(m.group(1)) == 429
+
 
 # how often a queued streaming call reports its place in the queue
 QUEUE_REPORT_SECONDS = 5.0
@@ -51,6 +95,16 @@ class BackendState:
     listing_ok: Optional[bool] = None  # the last model-list check
 
 
+def usable(s) -> bool:
+    """In rotation, or due its trial call: what a route asks instead of `healthy` (v0.181.368).
+    A backend taken out for failing generations whose cooldown is over is due one: the next call
+    that would use it is the trial. Until this release every route asked for healthy backends
+    only, so the trial never came, and a paid backend (no automatic probes) stayed out until
+    someone reset it."""
+    return bool(s.healthy or (getattr(s, "failing_live", False)
+                              and time.monotonic() >= getattr(s, "cooldown_until", 0.0)))
+
+
 class QueueTimeout(Exception):
     pass
 
@@ -62,6 +116,14 @@ class _Waiter:
     cls: str
     since: float
     info: dict = field(default_factory=dict)
+    loop: Any = None            # the loop the waiter sleeps on (v0.181.296)
+
+
+def _this_loop():
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
 
 
 class FairGate:
@@ -69,7 +131,15 @@ class FairGate:
     wait. A freed slot goes to the best queue class waiting (queue_class.py:
     A interactive, B required, C optional, D background, with aging), then to
     the next CLIENT in turn inside that class (round robin), first in first
-    out within a client, so one client's burst can't starve another."""
+    out within a client, so one client's burst can't starve another.
+
+    v0.181.296: callers come from more than one event loop - benchmarks run on
+    their own asyncio.run() loop in a thread (loopclient.py) beside the server's.
+    A slot freed on one loop was handed to a waiter on another with
+    fut.set_result(), which does not wake that loop: the waiter slept on until its
+    own timeout, holding the slot, the backend idle (every Strata eqbench case
+    after a health probe or a chat call waited 300 s). The state is now under a
+    lock and a slot goes to another loop's waiter through call_soon_threadsafe."""
 
     def __init__(self, capacity: int):
         self.capacity = max(1, int(capacity))
@@ -78,6 +148,7 @@ class FairGate:
         self.order: deque = deque()             # clients, in turn order
         self.served_from_queue = 0
         self.timeouts = 0
+        self._lock = threading.RLock()
 
     def waiting_count(self) -> int:
         return len(self.waiters)
@@ -86,31 +157,37 @@ class FairGate:
     def waiting(self) -> dict:
         """client -> how many of its calls wait (status / older callers)."""
         out: dict = {}
-        for w in self.waiters:
-            out[w.client] = out.get(w.client, 0) + 1
+        with self._lock:
+            for w in list(self.waiters):
+                out[w.client] = out.get(w.client, 0) + 1
         return out
 
     async def acquire(self, client: str, timeout: float, cls: str = "A",
                       info: Optional[dict] = None) -> float:
         """Seconds waited. Raises QueueTimeout."""
-        if self.active < self.capacity and not self.waiters:
-            self.active += 1
-            return 0.0
         loop = asyncio.get_running_loop()
-        fut = loop.create_future()
-        t0 = time.monotonic()
-        w = _Waiter(fut, client, cls or "A", t0, dict(info or {}))
-        self.waiters.append(w)
-        if client not in self.order:
-            self.order.append(client)
+        with self._lock:
+            if self.active < self.capacity and not self.waiters:
+                self.active += 1
+                return 0.0
+            fut = loop.create_future()
+            t0 = time.monotonic()
+            w = _Waiter(fut, client, cls or "A", t0, dict(info or {}), loop=loop)
+            self.waiters.append(w)
+            if client not in self.order:
+                self.order.append(client)
         try:
             await asyncio.wait_for(asyncio.shield(fut), timeout)
         except (asyncio.TimeoutError, asyncio.CancelledError) as e:
-            if fut.done() and not fut.cancelled():
+            with self._lock:
+                arrived = fut.done() and not fut.cancelled()
+                if not arrived:
+                    # a slot already on its way from another loop finds the future
+                    # cancelled and passes itself on (_grant)
+                    fut.cancel()
+                    self._forget(w)
+            if arrived:
                 self.release()                  # the slot arrived just as we gave up
-            else:
-                fut.cancel()
-                self._forget(w)
             if isinstance(e, asyncio.TimeoutError):
                 self.timeouts += 1
                 raise QueueTimeout(f"waited {int(timeout)}s for a free slot") from None
@@ -153,31 +230,54 @@ class FairGate:
 
     def ahead_of(self, fut) -> int:
         """How many waiters are served before the one holding `fut`."""
-        for i, w in enumerate(self._ordered()):
-            if w.fut is fut:
-                return i
+        with self._lock:
+            for i, w in enumerate(self._ordered()):
+                if w.fut is fut:
+                    return i
         return 0
 
     def release(self) -> None:
-        for w in self._ordered():
-            self.waiters.remove(w)
-            # its client goes to the back of the line for its next waiter
-            try:
-                self.order.remove(w.client)
-            except ValueError:
-                pass
-            if any(x.client == w.client for x in self.waiters):
-                self.order.append(w.client)
-            if not w.fut.done():
-                w.fut.set_result(True)          # slot handed over: active unchanged
+        here = _this_loop()
+        with self._lock:
+            for w in self._ordered():
+                self.waiters.remove(w)
+                # its client goes to the back of the line for its next waiter
+                try:
+                    self.order.remove(w.client)
+                except ValueError:
+                    pass
+                if any(x.client == w.client for x in self.waiters):
+                    self.order.append(w.client)
+                if w.fut.done():
+                    continue                    # gave up already
+                if w.loop is None or w.loop is here:
+                    w.fut.set_result(True)      # slot handed over: active unchanged
+                    self.served_from_queue += 1
+                    return
+                try:
+                    # another loop: wake it (v0.181.296); set_result from here
+                    # left it asleep until its own timeout, holding the slot
+                    w.loop.call_soon_threadsafe(self._grant, w)
+                except RuntimeError:
+                    continue                    # its loop has closed: next waiter
                 self.served_from_queue += 1
                 return
-        self.active = max(0, self.active - 1)
+            self.active = max(0, self.active - 1)
+
+    def _grant(self, w: _Waiter) -> None:
+        """On the waiter's own loop: take the slot, or pass it on when the waiter
+        gave up while the slot was on its way."""
+        with self._lock:
+            if not w.fut.done():
+                w.fut.set_result(True)
+                return
+        self.release()
 
     def status(self) -> dict:
         from .. import queue_class
         now = time.monotonic()
-        ordered = self._ordered()
+        with self._lock:
+            ordered = self._ordered()
         by_class: dict = {}
         for w in ordered:
             by_class[w.cls] = by_class.get(w.cls, 0) + 1
@@ -195,9 +295,9 @@ class FairGate:
                 "served_from_queue": self.served_from_queue, "timeouts": self.timeouts}
 
 
-def _estimate(messages) -> int:
+def _estimate(messages, model: str) -> int:
     from ..budget import estimate_tokens
-    return estimate_tokens(messages)
+    return estimate_tokens(messages, model)
 
 
 class InternalPool(BackendPool):
@@ -210,6 +310,11 @@ class InternalPool(BackendPool):
         # before it is sent and settled after. None = no budget enforcement.
         self.ledger = None
         self.gates: dict[str, FairGate] = {}
+        from ..connections import Models
+        self.plan_models = Models(db)         # what the subscriptions serve, also while down
+        for b in backends:
+            self.plan_models.remember(b)
+        self.book = caching.Book()            # which conversation a call goes on with
         self.backends: dict[str, BackendState] = {}
         # Disabled backends are kept only for the status list: nothing probes,
         # routes to, or raises alerts about them.
@@ -222,9 +327,7 @@ class InternalPool(BackendPool):
                 config=b, protocol=make_protocol(b.type, b.url, b.api_key, client,
                                                  flavor=getattr(b, "effective_flavor", None),
                                                  meridian_profile=getattr(b, "meridian_profile", None),
-                                                 meridian_agent=getattr(b, "meridian_agent", None),
-                                                 meridian_session_affinity=bool(
-                                                     getattr(b, "meridian_session_affinity", False))))
+                                                 meridian_agent=getattr(b, "meridian_agent", None)))
         for b in backends:
             st = self.backends.get(b.name)
             if st is not None and b.type == "anthropic-api":
@@ -246,8 +349,20 @@ class InternalPool(BackendPool):
     # -- lifecycle ----------------------------------------------------------------
 
     async def start(self) -> None:
+        self._health_task = asyncio.create_task(self._health_loop())    # sleeps first
         await self.check_all()  # synchronous first pass so startup has a model map
-        self._health_task = asyncio.create_task(self._health_loop())
+
+    def keep_states(self, old) -> None:
+        """This pool replaces `old`: a backend whose settings are the same keeps its health,
+        breaker, busy count and queue, because the old pool's calls still run on it."""
+        self.book = getattr(old, "book", None) or self.book
+        for name, s in self.backends.items():
+            was = (getattr(old, "backends", None) or {}).get(name)
+            if was is None or (was is not s and (was.config is s.config or was.config != s.config)):
+                continue
+            self.backends[name] = was
+            if name in old.gates:
+                self.gates[name] = old.gates[name]
 
     async def stop(self) -> None:
         if self._health_task:
@@ -299,9 +414,13 @@ class InternalPool(BackendPool):
                 s.models = list(s.config.models)
             return changed
 
-        if not models and s.config.models:
+        if is_openrouter(s.config):
+            # OpenRouter lists every model it sells: serve the picked ones it still lists
+            models = openrouter_visible(s.config, models)
+        elif not models and s.config.models:
             models = list(s.config.models)
         s.listing_ok = True
+        self.plan_models.note(s.config, models)
         if s.failing_live:
             # It answers its model list and fails its generations. The list is
             # the cheaper evidence and must not overrule the dearer one: until
@@ -388,6 +507,12 @@ class InternalPool(BackendPool):
             except Exception:
                 log.exception("pool state listener failed")
 
+    def _claim_trial(self, s: BackendState) -> None:
+        """One trial at a time: a call on a backend that is out holds the others off for another
+        cooldown. Its success puts the backend back at once (_live_ok)."""
+        if s.failing_live:
+            s.cooldown_until = time.monotonic() + self.cfg.cooldown_seconds
+
     # -- resolution --------------------------------------------------------------------
 
     def _candidates(self, model: str, every: bool = False) -> list[BackendState]:
@@ -406,6 +531,15 @@ class InternalPool(BackendPool):
         healthy.sort(key=lambda s: -s.config.priority)
         retryable.sort(key=lambda s: -s.config.priority)
         out = healthy + retryable
+        # v0.181.310 agent assignments (agent_guard.py): a bound session never reaches a
+        # backend in a group its project has no assignment for (empty while enforce is off)
+        from ..agent_guard import closed_now
+        closed = closed_now()
+        if closed:
+            out = [s for s in out if s.config.name not in closed]
+        if any(self._per_use(s) for s in out):
+            plans = self._plans()
+            out = [s for s in out if not self._held_by(s.config, model, plans)]
         from ..request_context import backend_pin
         pin = backend_pin()
         if pin == "*first":
@@ -414,17 +548,88 @@ class InternalPool(BackendPool):
             return [s for s in out if s.config.name == pin]
         return out
 
+    @staticmethod
+    def _per_use(s: BackendState) -> bool:
+        from ..connections import per_use
+        return per_use(s.config) or bool(getattr(s.config, "no_plan", False))
+
+    def _held_by(self, b, model: str, plans=None) -> list[str]:
+        """The subscriptions, whether they answer or not, for which this connection does not take
+        a call for the model: it is paid per use, and they serve the model too, or it is one of
+        Claude and they are for Claude (connections.py)."""
+        from ..connections import billed, claude_at, same_name
+        if not billed(b, model):
+            return []
+        plans = self._plans() if plans is None else plans
+        claude, name = bool(plans and claude_at(b, model)), same_name(model)
+        return [n for n, ms, has in plans if name in ms or (claude and has)]
+
+    def _plans(self) -> list[tuple[str, set[str], bool]]:
+        """[(a subscription, the models it serves, is it one for Claude)]. A Claude subscription
+        that was in the list and is not any more counts on ("gone")."""
+        if self.cfg.paid_may_take_over:
+            return []
+        from ..connections import is_plan
+        out = []
+        for b, now in [*((s.config, s.models) for s in self.backends.values()),
+                       *((b, []) for b in self.disabled)]:
+            if is_plan(b):
+                known = self.plan_models.of(b, now)
+                out.append((b.name, known, self.plan_models.claude(b, known)
+                            or self.plan_models.knows(b)))
+        if self.plan_models.had and not any(has for _, _, has in out):
+            out.append((self.plan_models.had, set(), "gone"))
+        return out
+
+    def blocked(self, b, model: str, plans=None) -> str:
+        """Why this connection does not serve this model ("" = it may)."""
+        from ..connections import SETTING, claude_at, same_name
+        plans = self._plans() if plans is None else plans
+        by = self._held_by(b, model, plans)
+        if not by:
+            return ""
+        off = f"while '{SETTING}' is off (Backends, Add or edit)"
+        same = [n for n, ms, _ in plans if same_name(model) in ms]
+        if same:
+            return (f"{b.name} has {model} too and is paid per use: it does not take over from "
+                    f"the subscription {', '.join(same)} {off}")
+        what = f"{model} at {b.name} is blocked: it {claude_at(b, model)} and {b.name} is paid per use"
+        if any(has == "gone" for n, _, has in plans):
+            return (f"{what}. You had the Claude subscription {by[0]}, and nothing takes its place "
+                    f"{off}. Switch it on if you pay for Claude by use now")
+        return f"{what}, so it stays out beside the subscription {', '.join(by)} {off}"
+
+    def held_back(self, model: str) -> str:
+        """Why a paid connection that has this model, or the same one with another tag, does not
+        take the call ("" = none does). Without a name: any model that is kept back."""
+        plans, base = self._plans(), model.split(":")[0]
+        has = [(s.config, m) for s in self.backends.values() for m in {*s.models, *s.config.models}] \
+            if plans else []
+        for fits in (lambda m: m == model, lambda m: not base or m.split(":")[0] == base):
+            for b, m in sorted((x for x in has if fits(x[1])), key=lambda x: x[1]):
+                if w := self.blocked(b, m, plans):
+                    return w
+        return ""
+
+    def _nobody(self, model: str) -> AllBackendsFailed:
+        held = self.held_back(model)
+        return AllBackendsFailed(f"no backend serves model {model!r}" + (f": {held}" if held else ""))
+
     def available_models(self, lanes: bool = False) -> dict[str, list[str]]:
-        """Healthy backends' models. Lane backends (lanes.py) are left out unless
-        `lanes` is set: nothing routes to a lane by ranking, only by name or divert."""
+        """The models of backends in use, a backend that is due its trial call last. Lane
+        backends (lanes.py) are left out unless `lanes` is set: nothing routes to a lane by
+        ranking, only by name or divert."""
         out: dict[str, list[str]] = {}
-        for s in sorted(self.backends.values(), key=lambda s: -s.config.priority):
-            if not s.healthy:
+        plans = self._plans()
+        for s in sorted(self.backends.values(), key=lambda s: (not s.healthy, -s.config.priority)):
+            if not usable(s):
                 continue
             if not lanes and getattr(s.config, "lane", False):
                 continue
+            paid = bool(plans) and self._per_use(s)
             for m in s.models:
-                out.setdefault(m, []).append(s.config.name)
+                if not (paid and self._held_by(s.config, m, plans)):
+                    out.setdefault(m, []).append(s.config.name)
         return out
 
     def backend_info(self, model: str) -> Optional[dict]:
@@ -517,6 +722,11 @@ class InternalPool(BackendPool):
         return self._metrics
 
     def backend_status(self) -> list[dict]:
+        plans = self._plans()
+
+        def held(s) -> dict:
+            why = {m: w for m in s.models if (w := self.blocked(s.config, m, plans))}
+            return {"blocked": why} if why else {}
         return [{
             "name": s.config.name, "type": s.config.type, "url": s.config.url,
             "flavor": getattr(s.config, "effective_flavor", None),
@@ -524,7 +734,7 @@ class InternalPool(BackendPool):
             "priority": s.config.priority, "healthy": s.healthy,
             "consecutive_failures": s.consecutive_failures,
             "models": s.models, "last_error": s.last_error, "busy": s.busy,
-            "enabled": True,
+            "enabled": True, **held(s),
         } for s in self.backends.values()] + [{
             "name": b.name, "type": b.type, "url": b.url,
             "flavor": getattr(b, "effective_flavor", None), "priority": b.priority,
@@ -572,6 +782,9 @@ class InternalPool(BackendPool):
                         "client": c.get("client", ""), "addr": c.get("addr", ""),
                         "persona": c.get("persona", ""),
                         "progress": c.get("progress"),
+                        # v0.181.402: what it has written so far (None: asked for in one piece)
+                        "written": round(c["count"].tokens) if c.get("count") else None,
+                        "tps": c["count"].speed() if c.get("count") else None,
                         "phase": ("generating" if c.get("generating") else
                                   "reading prompt" if (c.get("progress") or {}).get("prefill")
                                   else "writing tool call" if c.get("progress")
@@ -607,11 +820,13 @@ class InternalPool(BackendPool):
                    fmt: Any = None) -> tuple[ChatResult, str]:
         candidates = self._candidates(model)
         if not candidates:
-            raise AllBackendsFailed(f"no backend serves model {model!r}")
+            raise self._nobody(model)
         errors = []
-        est = _estimate(messages) if self.ledger else 0
-        call_id = self._inflight_enter(model, candidates[0].config.name)
+        due = {s.config.name for s in candidates if s.failing_live}      # their trial call
+        est = _estimate(messages, model) if self.ledger else 0
+        call_id, named = self._inflight_enter(model, candidates[0].config.name), None
         try:
+            named = caching.Call(self.book, model, messages)
             for s in candidates:
                 # Budget: reserved per attempt (retries count); a denial is raised
                 # as-is, never answered by trying another backend.
@@ -626,17 +841,45 @@ class InternalPool(BackendPool):
                 except BaseException:
                     self._settle(eid, "released", detail="cancelled while queued")
                     raise
-                await self._recheck_optional(s, eid)
+                from ..budget import BudgetDenied
+                try:
+                    await self._recheck_optional(s, eid)
+                except BudgetDenied:
+                    raise                   # _recheck_optional gave the slot back itself
+                except BaseException:
+                    # v0.181.294: cancelled (or failed) between admission and the
+                    # call: give the slot and the reservation back, as chat_stream
+                    # does; the slot used to stay taken until a restart
+                    self._release(s)
+                    self._settle(eid, "released", detail="cancelled while queued")
+                    raise
+                if s.config.name in due and not usable(s):
+                    # another call became the trial while this one waited its turn
+                    self._release(s)
+                    detail = f"{s.config.name}: out of rotation, its trial call is running"
+                    errors.append(detail)
+                    self._settle(eid, "released", detail=detail)
+                    continue
                 s.busy += 1
+                self._claim_trial(s)
                 settled = False
                 cap = getattr(self, "capture", None)
                 ctok = cap.begin_call(s.config.name) if cap is not None else None
                 csettings = {"options": options, "max_tokens": max_tokens, "think": think,
                              "format": fmt, "keep_alive": keep_alive}
                 try:
+                    sent = time.monotonic()
+                    named.use()
                     result = await s.protocol.chat(model, messages, tools=tools,
                                                    options=options, max_tokens=max_tokens,
                                                    keep_alive=keep_alive, think=think, fmt=fmt)
+                    note_whole(meter_of(self), (model, s.config.name), result, sent)
+                    if isinstance(result, ChatResult):
+                        result.conversation, result.streamed = named.watched, False
+                        result.context_tokens = self._size(named, model, messages, tools,
+                                                           result.prompt_tokens, result.context_tokens,
+                                                           result.completion_tokens, s)
+                        named.end(result.content, result.tool_calls, done=True)
                     self._live_ok(s)
                     from ..budget import ended_final
                     self._settle(eid, "settled", result.prompt_tokens, result.completion_tokens,
@@ -652,13 +895,27 @@ class InternalPool(BackendPool):
                 except (httpx.HTTPError, ProtocolError, OSError, ExceptionGroup) as e:
                     detail = describe_exception(e)
                     self._settle(eid, "released" if isinstance(
-                        e, (httpx.ConnectError, httpx.ConnectTimeout)) else "error", detail=detail)
+                        e, (httpx.ConnectError, httpx.ConnectTimeout)) else "error",
+                        detail=(REFUSED if refused_request(detail) else "") + detail)
                     settled = True
                     errors.append(f"{s.config.name}: {detail}")
                     if ctok is not None:
                         cap.finish_call(ctok, model=model, backend=s.config.name,
                                         messages=messages, tools=tools, settings=csettings,
                                         error=detail, status="error")
+                    if refused_request(detail):
+                        # it answered: refused this request, not down (v0.181.291)
+                        self.db.log_event("info", "backend_pool",
+                                          f"{s.config.name} refused a call for {model} "
+                                          "(not counted as a backend failure), trying next",
+                                          detail)
+                        continue
+                    if rate_limited(detail):
+                        self.db.log_event("info", "backend_pool",
+                                          f"{s.config.name} is rate limited for {model} "
+                                          "(not counted as a backend failure), trying next",
+                                          detail)
+                        continue
                     if self._record_failure(s, detail, live=True):
                         self._notify()
                     self.db.log_event("warning", "backend_pool",
@@ -676,8 +933,22 @@ class InternalPool(BackendPool):
                                             error="call did not complete (cancelled)",
                                             status="cancelled")
         finally:
+            if named is not None:
+                named.end()
             self._inflight_exit(model, call_id)
         raise AllBackendsFailed(f"all backends failed for {model!r}: " + " | ".join(errors))
+
+    def _size(self, named: "caching.Call", model: str, messages, tools, used: int,
+              told: int, answered: int, s: BackendState) -> int:
+        """The size of the conversation where it is not the tokens used (0 = it is)."""
+        try:
+            size, aside = caching.context_size(self.book, named.name, model, messages, tools,
+                                               int(used or 0), int(told or 0), int(answered or 0),
+                                               caching.way(s.config.effective_flavor).inner)
+        except Exception:                                        # noqa: BLE001
+            log.exception("the size of a conversation was not worked out")
+            return 0
+        return size if aside else 0
 
     def _gate(self, s: BackendState) -> Optional[FairGate]:
         cap = getattr(s.config, "max_concurrent", None)
@@ -826,12 +1097,13 @@ class InternalPool(BackendPool):
         client's turn (num_predict caps a runaway generation)."""
         candidates = self._candidates(model)
         if not candidates:
-            raise AllBackendsFailed(f"no backend serves model {model!r}")
+            raise self._nobody(model)
         s = candidates[0]
+        due = s.failing_live                         # this would be its trial call
         from .. import request_context
         from ..budget import ended_final
         t_wait = time.monotonic()
-        est = _estimate(messages) if self.ledger else 0
+        est = _estimate(messages, model) if self.ledger else 0
 
         async def _admit():
             eid_ = await self._reserve(model, s, est)
@@ -882,9 +1154,16 @@ class InternalPool(BackendPool):
             self._release(s)
             self._settle(eid, "released", detail="cancelled while queued")
             raise
+        if due and not usable(s):
+            # another call became the trial while this one waited its turn
+            self._release(s)
+            detail = f"{s.config.name}: out of rotation, its trial call is running"
+            self._settle(eid, "released", detail=detail)
+            raise AllBackendsFailed(detail)
         request_context.slot_wait_note((time.monotonic() - t_wait) * 1000.0)
         usage = {"pt": 0, "ct": 0, "status": "error", "detail": "stream did not complete"}
         tools_seen: list = []
+        said: list = []
         cap = getattr(self, "capture", None)
         ctok = cap.begin_call(s.config.name) if cap is not None else None
         if ctok is not None:
@@ -892,11 +1171,18 @@ class InternalPool(BackendPool):
             cacc = stream_accumulator()
         call_id = self._inflight_enter(model, s.config.name)
         s.busy += 1
+        self._claim_trial(s)
         calls = getattr(self, "_calls", None) or {}
+        count = Count(meter_of(self), (model, s.config.name))
+        if call_id in calls:
+            calls[call_id]["count"] = count
+        named = None
         try:
+            named = caching.Call(self.book, model, messages)
             if reported:
                 # admitted: clear the "queued behind N" status the client was shown
                 yield {"content": "", "done": False, "progress": {"queued": None}}
+            named.use()
             async for chunk in s.protocol.chat_stream(model, messages, tools=tools,
                                                       options=options,
                                                       keep_alive=keep_alive,
@@ -908,9 +1194,22 @@ class InternalPool(BackendPool):
                 elif (chunk.get("content") or chunk.get("thinking")) and call_id in calls:
                     calls[call_id].pop("progress", None)
                     calls[call_id]["generating"] = True
+                count.chunk(chunk)
                 if chunk.get("tool_calls"):
                     tools_seen.extend(chunk["tool_calls"])
+                if chunk.get("content"):
+                    said.append(chunk["content"])
                 if chunk.get("done"):
+                    if chunk.get("timing_source") == "estimated" and \
+                            count.not_a_speed(chunk.get("completion_tokens") or 0,
+                                              chunk.get("reasoning_tokens") or 0,
+                                              (chunk.get("eval_duration_ns") or 0) / 1e9):
+                        chunk = {**chunk, "timing_source": BURST}
+                    chunk = {**chunk, "conversation": named.watched,
+                             "streamed": True, "context_tokens": self._size(
+                                 named, model, messages, tools, chunk.get("prompt_tokens"),
+                                 chunk.get("context_tokens"), chunk.get("completion_tokens"), s)}
+                    named.end("".join(said), tools_seen, done=True)
                     usage.update(pt=chunk.get("prompt_tokens") or 0,
                                  ct=chunk.get("completion_tokens") or 0)
                 if ctok is not None:
@@ -920,14 +1219,20 @@ class InternalPool(BackendPool):
             usage.update(status="settled", detail="")
         except (httpx.HTTPError, ProtocolError, OSError, ExceptionGroup) as e:
             detail = describe_exception(e)
-            usage.update(detail=detail, status="released" if isinstance(
+            usage.update(detail=(REFUSED if refused_request(detail) else "") + detail,
+                         status="released" if isinstance(
                 e, (httpx.ConnectError, httpx.ConnectTimeout)) else "error")
-            if self._record_failure(s, detail, live=True):
+            # a refusal of this request is not the backend failing (v0.181.291)
+            # and neither is a rate limit (v0.181.368)
+            if not refused_request(detail) and not rate_limited(detail) \
+                    and self._record_failure(s, detail, live=True):
                 self._notify()
             raise AllBackendsFailed(f"stream from {s.config.name} failed: {detail}") from e
         finally:
             s.busy = max(0, s.busy - 1)
             s.last_done = time.monotonic()
+            if named is not None:
+                named.end()
             self._release(s)
             self._inflight_exit(model, call_id)
             self._settle(eid, usage["status"], usage["pt"], usage["ct"], usage["detail"],
@@ -949,7 +1254,7 @@ class InternalPool(BackendPool):
         """Embeddings with the same priority-ordered failover as chat()."""
         candidates = self._candidates(model)
         if not candidates:
-            raise AllBackendsFailed(f"no backend serves model {model!r}")
+            raise self._nobody(model)
         errors = []
         for s in candidates:
             try:

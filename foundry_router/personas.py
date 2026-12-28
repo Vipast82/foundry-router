@@ -27,7 +27,7 @@ PERSONA_FIELDS = ["description", "benchmark_category", "local_bias_strength",
                   "capabilities", "kind", "enabled", "route_footer", "mcp_tool_mode",
                   "max_tool_steps", "media_attachments", "queue_class",
                   "divert_when_busy", "pin_conversation", "helpers", "code_checks", "recall",
-                  "lessons"]
+                  "lessons", "media_job_tool"]
 
 
 class PersonaStore:

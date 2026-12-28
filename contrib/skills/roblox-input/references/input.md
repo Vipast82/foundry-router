@@ -451,7 +451,7 @@ A custom on-screen action button (attack, throw, use) replaces a mouse click. Ge
 
 - **Button-owned touches:** an action fires only for a touch that **began** on the button. Track that touch's `InputObject` from began to ended. A camera drag that slides across the button must not fire it, and a tap anywhere else on screen must not act as an attack while the camera uses drag-to-look.
 - **Placement from the jump button:** the default jump button lives under `PlayerGui.TouchGui` (find `JumpButton` there) and changes size with screen size (70 vs 120 pixels at the ~500 px min-axis preset in the default control script). Place custom buttons from its measured `AbsolutePosition`/`AbsoluteSize`, keep a gap, and fall back to the size rule only when it isn't present. Clear the thumbstick zone (lower-left).
-- **Re-place when the screen state changes:** other HUD elements may appear beside the button in some states (an out-of-round menu, a spectate bar). Check each state on the smallest phone (`roblox-gui` §11.5).
+- **Re-place when the screen state changes:** other HUD elements may appear beside the button in some states (an out-of-round menu, a spectate bar). Check each state on the smallest phone (`roblox-ui` (`gui.md`) §11.5).
 - **One aim contract:** if the button fires toward the screen center, show a reticle. Offset the camera slightly (a shoulder view) so the reticle isn't hidden behind the character, and use the same aim for gamepad (below).
 - **Feedback on the control:** pressed state, cooldown fill and disabled state belong on the button itself, because the player's thumb covers it and the rest of the HUD is out of view.
 - **Hide when it can't act:** unarmed, dead, a window open, a cutscene.
@@ -496,7 +496,7 @@ Use Studio's Device Simulator with Controller Emulator (Emulation tab): emulate 
 
 1. Controller-only cold join: move, look, jump with no mouse or keyboard touched.
 2. Every action: tap, hold, release, and cancel by opening a window, opening the Roblox menu and disconnecting the pad mid-hold. Nothing should fire on cancel.
-3. Every window: enter, navigate in all four directions to the last row, act, Back, and confirm focus lands somewhere visible each time (`roblox-gui` §8).
+3. Every window: enter, navigate in all four directions to the last row, act, Back, and confirm focus lands somewhere visible each time (`roblox-ui` (`gui.md`) §8).
 4. Touch: drag the camera across every on-screen button (nothing fires), and move, jump, look and attack at the same time on the smallest phone.
 5. Hybrid: on a touch device, use a controller, then touch again. Buttons, reticle and hints follow the active input.
 
@@ -527,9 +527,10 @@ For placement, anchor to the safe area (a child `ScreenGui` with `ScreenInsets =
 ```luau
 -- Recompute position from the safe-area screen size each frame
 local RS = game:GetService("RunService")
+local screen = frame:FindFirstAncestorOfClass("ScreenGui")
 RS.RenderStepped:Connect(function()
     if not frame.Visible then return end
-    local size = frame.Screen.AbsoluteSize
+    local size = screen.AbsoluteSize
     local minAxis = math.min(size.X, size.Y)
     local buttonSize = (minAxis <= 500) and 70 or 120
     frame.Size = UDim2.fromOffset(buttonSize, buttonSize)
@@ -602,12 +603,23 @@ end)
 ```
 
 ### Disable default jump and handle custom
+A humanoid cannot enter a disabled state at all, so `humanoid.Jump = true` does nothing while `Jumping` is off. Turn the state on for the jumps the game allows, and off again when that jump is over.
+
 ```luau
-humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, false)
+local Jumping = Enum.HumanoidStateType.Jumping
+humanoid:SetStateEnabled(Jumping, false)
 
 UIS.JumpRequest:Connect(function()
-    if canJump() then
+    -- in the air no jump starts, and the state would stay on for the next one
+    if canJump() and humanoid.FloorMaterial ~= Enum.Material.Air then
+        humanoid:SetStateEnabled(Jumping, true)
         humanoid.Jump = true
+    end
+end)
+
+humanoid.StateChanged:Connect(function(old)
+    if old == Jumping then
+        humanoid:SetStateEnabled(Jumping, false)
     end
 end)
 ```

@@ -8,10 +8,17 @@ usage, timings, finish reason) and re-emits it in the client's own protocol.
 
 | Client | Protocol | Gets |
 |---|---|---|
-| Cline, Kilo | Ollama `/api/chat` | live content + `message.thinking`, tool calls (original ids), real `eval_duration` / `prompt_eval_duration` / `load_duration`, `done_reason: "length"` on truncation |
+| Cline | Ollama `/api/chat` (or its OpenAI-compatible provider) | live content + `message.thinking`, tool calls (original ids), real `eval_duration` / `prompt_eval_duration` / `load_duration`, `done_reason: "length"` on truncation |
 | Open WebUI (Ollama connection) | Ollama `/api/chat`, `/api/generate`, `/api/ps`, `/api/show`, `/api/embed` | same as above; its tok/s badge uses the backend's real decode time; running models from `/api/ps` |
-| AnythingLLM | Ollama API or generic OpenAI | thinking, streaming, embeddings via `/api/embed` |
-| OpenCode, Open WebUI (OpenAI connection), SDKs | OpenAI `/v1/chat/completions` | tools → `tool_calls` (original ids), reasoning as `delta.reasoning_content`, `finish_reason` `tool_calls` / `length` / `stop`, `usage` with `prompt_tokens_details.cached_tokens` and `completion_tokens_details.reasoning_tokens`, llama.cpp-style `timings`, `served_by` |
+| AnythingLLM | Ollama API or generic OpenAI | thinking (and the `/api/show` `thinking` level menu, v0.181.278), streaming, embeddings via `/api/embed`; buffered `stream:false` turns kept alive |
+| Kilo (CLI 7.8.x, kilo.jsonc), OpenCode 1.x/2.x, Open WebUI (OpenAI connection), SDKs | OpenAI `/v1/chat/completions` (and `/v1/responses`) | tools → `tool_calls` (original ids), reasoning as `delta.reasoning_content`, `finish_reason` `tool_calls` / `length` / `stop`, `usage` with `prompt_tokens_details.cached_tokens` and `completion_tokens_details.reasoning_tokens`, llama.cpp-style `timings`, `served_by`; `/v1/models` with `context_length`, `name` and `supported_parameters` |
+
+Checked against the client releases of 2026-12-04 (Open WebUI 0.13.5, AnythingLLM 1.20.0,
+OpenCode 2.4.5 / 1.19.6, Kilo CLI 7.8.40, Cline 4.1.28); the findings and what v0.181.278 and
+v0.181.279 changed are in docs/CLIENT_COMPAT_2026-12.md. Also served since v0.181.279:
+Anthropic `/v1/messages` (Kilo's, OpenCode's and Cline's Anthropic option), OpenAI
+`/v1/audio/transcriptions` (Media_Gen speech-to-text), OpenAI `/v1/videos` (Media_Gen video),
+and the legacy HTTP+SSE MCP transport at `<endpoint>/sse`.
 
 Both APIs share one dispatcher, so persona routing, direct mode (client tools),
 telemetry and stats are identical whichever protocol a client speaks.
@@ -84,9 +91,9 @@ Foundry sends, on every call: `x-meridian-source: foundry-router`,
 `x-request-id` (so requests are attributable in Meridian's own log),
 `x-meridian-profile` (backend `meridian_profile`), `x-meridian-agent`
 (backend `meridian_agent`, optional) and any client session header
-(`x-opencode-session`, `x-session-affinity`, `x-session-id`, …). With
-`meridian_session_affinity: true` Foundry derives a stable
-`x-session-affinity` per conversation when the client sends none, so Meridian
+(`x-opencode-session`, `x-session-affinity`, `x-session-id`, …). When the client
+sends none, Foundry names the conversation itself in `x-session-affinity`
+(PROMPT_CACHE.md), so Meridian
 resumes the same Claude session — warm prompt cache, and the model sees its own
 previous turns. Effort goes out as `output_config.effort` alongside the
 `thinking` block.
@@ -223,3 +230,72 @@ content types — per tool, per server, and per source (brain / worker / direct 
 aggregator / research / gateway, with persona or endpoint and the external
 client's User-Agent). The **context budget** shows how many tokens each tool
 set's definitions add to every request, as a % of your context window.
+
+## A persona's fixed model list
+
+Since v0.181.387. A persona has a fixed model list when its allow-list ("Only these models") is not
+empty, or, without one, when a route is set by its pinned models. Such a persona **never answers
+from a model outside its list**, on any path: main-model mode, the router model's path, the
+direct path, their failovers, and the route for pictures. A persona with neither is routed as
+before.
+
+When none of its own models can answer, the request fails with one message that names the
+persona and says why, and the event log gets a line (source `routing`, code
+`list_unavailable`):
+
+- none of them is reachable right now;
+- none of the reachable ones can take pictures (a model whose backend reported nothing about
+  itself is still tried);
+- none of them is allowed right now (the guardrail's reason is given), or none answered.
+
+Where the request is dispatched directly (a direct persona, and a main-model persona without
+tools of its own or with the chat program's tools) this is HTTP 503 with
+`code: "list_unavailable"` (category `route`). In main-model mode with the persona's own
+tools, on the router model's path, in pipeline mode and when the router model itself is
+unreachable, it is the text of the reply. On the direct path a picture none of its reachable
+models can take is answered as before, with a plain reply that says so and asks no model; for
+a persona with a list the event log gets its line too. On the router model's path the router
+model's own words are never the answer of such a persona, and neither is a question of its
+own: what one of the persona's models said is sent (else what a tool returned), or the
+failure.
+
+**What this changes for a persona that exists.** A persona whose listed models all sit on one
+provider now fails while that provider is down. It used to be answered by another reachable
+model, without a word. The personas Foundry makes itself:
+
+| persona | its list | what changes |
+| --- | --- | --- |
+| Foundry-Chat | none when it is made; whatever you pin or allow for it | once it has a pinned route it is held to it, also while no pinned model is reachable |
+| Foundry-Local | the local models pinned for Foundry-Chat when it was made (no list if there were none) | no answer from an online model while the local backend is down |
+| Foundry-Max | Foundry-Chat's "Only these models" if it had any, else its own route, paid first | stays on that route |
+| Foundry-Owner | Claude Sonnet, GPT (pinned; no allow-list) | no local model behind the two unless you add one to its route |
+| claude-cline-plan, claude-cline-act, Foundry-FineTune | none as made; docs/CLINE.md asks you to set one | once set: Plan fails while its models cannot answer, where a local model wrote the plan before |
+| Foundry-Kilo-Review and the Kilo profile's personas | their own models, strict routing | nothing: strict routing already held them to their list |
+
+Your own personas are in the database: every one with "Only these models" or pinned models is
+held to them from this release on. A pinned route names its models exactly: a persona whose
+pins name a model that no backend serves under that name any more now fails and says so,
+where the pins were passed over before.
+
+**What stays your own choice**, because it is a setting you switch on for a persona (the page says so at the first three):
+
+- "Divert when busy" may still take a request to a free lane model that is not on the list,
+  and the conversation then stays on that lane.
+- "Escalate when local busy" stays on the persona's list: a paid model of its allow-list, or
+  of its pinned route when it has no allow-list. With no paid model on the list, nothing is
+  escalated.
+- A review model, a helper, the outcome judge and the turn assist's advisor are other models
+  by design. A review model changes the text of the answer, and the advisor's remarks can be
+  shown beside it; the others only inform it.
+- A persona answered by an agent backend is answered by that agent's own model.
+- Pipeline mode takes its three steps from the persona's own models when it has a list.
+- A retired persona name is answered by its stand-in persona, under that persona's list.
+
+**When the guardrail refuses one of its models**, the next of the persona's own models that is
+allowed takes the request (the first six that can be reached are looked at), and the persona
+fails when none of those may. With "fallback when paid denied" set to refuse, the request is
+refused once the pinned models, or without pins the model picked first, are refused.
+
+Also unchanged: an image persona whose image backend fails is still sent to the media
+fallback server (`media.fallback_server`), and an answer kept by the semantic cache is served
+as it was stored.

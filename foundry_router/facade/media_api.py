@@ -34,6 +34,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from .. import client_auth
 from ..media import MediaError
+from ..proxy_trust import base_url
 
 router = APIRouter()
 
@@ -45,7 +46,7 @@ def _media(request: Request):
 
 
 def _base(request: Request) -> str:
-    return str(request.base_url).rstrip("/")
+    return base_url(request)
 
 
 def _err(e: MediaError) -> JSONResponse:
@@ -61,8 +62,8 @@ def _bad(message: str, code: str = "invalid_request", status: int = 400) -> JSON
 
 
 def _owned(row: dict) -> bool:
-    c = client_auth.current()
-    return "admin" in (c.get("scopes") or []) or row.get("client_id") == c.get("client_id")
+    from ..tool_media import _owned as owned
+    return owned(row)
 
 
 def _job_or_404(media, job_id: str):
@@ -194,8 +195,10 @@ async def submit_job(request: Request):
 async def list_jobs(request: Request, limit: int = 20):
     media = _media(request)
     c = client_auth.current()
+    from ..request_context import job_caller
     cid = None if "admin" in (c.get("scopes") or []) else c.get("client_id")
-    return {"jobs": [media.view(r, _base(request)) for r in media.list_jobs(limit, cid)]}
+    return {"jobs": [media.view(r, _base(request)) for r in media.list_jobs(
+        limit, cid, caller=job_caller())]}
 
 
 @router.get("/media/jobs/{job_id}")

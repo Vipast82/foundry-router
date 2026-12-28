@@ -50,17 +50,21 @@ def validate_dataset(path: str, target: str, known_secrets=(), eval_hashes=froze
                     errors.append(f"line {i}: {p}")
                 ep = (ex.get("meta") or {}).get("episode_id")
             elif target == "dpo":
-                for k in ("prompt", "chosen", "rejected", "basis"):
+                for k in ("prompt", "chosen", "rejected", "basis", "group_ids"):
                     if not ex.get(k):
                         errors.append(f"line {i}: missing {k}")
-                ep = None
+                # v0.181.372: a pair is checked for leakage like every other line
+                ep = next((x for x in ex.get("episode_ids") or [] if x in eval_episodes), None)
+                for g in ex.get("group_ids") or []:
+                    if g in eval_hashes:
+                        errors.append(f"line {i}: group {g} belongs to an evaluation set (leakage)")
             else:
                 if ex.get("schema_version") != SCHEMA_VERSION:
                     errors.append(f"line {i}: schema_version {ex.get('schema_version')}")
                 if not (ex.get("provenance") or {}).get("event_ids"):
                     errors.append(f"line {i}: no provenance")
                 if ex.get("kind") == "call" and ex.get("label_strength") not in (
-                        "router_ok", "router_verified"):
+                        "router_ok", "router_verified", "router_rejected", "mixed"):
                     errors.append(f"line {i}: call without a label strength")
                 for where, d in (("diff", ex.get("diff")),
                                  ("original.diff", (ex.get("original") or {}).get("diff")),

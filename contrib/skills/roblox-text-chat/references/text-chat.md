@@ -104,7 +104,7 @@ end)
 ```
 
 More: proximity chat, team channels, custom UI, and migrating from legacy chat:
-[references/chat-recipes.md](references/chat-recipes.md).
+[text-chat-chat-recipes.md](text-chat-chat-recipes.md).
 
 **Quick Words** (preset safe phrases for all ages, for coordinating where free chat is limited): add game-specific
 ones in Creator Hub → game → Configure → Chat → Quick Words — up to 3 categories of 3–10 phrases, in English
@@ -120,4 +120,4 @@ social media (only show platforms listed in `AllowedExternalLinkReferences`) per
 ## Related skills
 
 `roblox-security` (rate limits, validation), `roblox-ui` (text input UI), `roblox-monetization`
-(paid random items), `roblox-data-stores` (storing user text).
+(paid random items), `roblox-data` (storing user text).

@@ -58,12 +58,21 @@ SUITE_NAMES = {
     "agent": "Agent deliverables",
     "protocol": "Coordinator protocol",
     "grounded": "Grounded answers",
+    "tally": "Adding up across records",
     "guard": "Instructions in the data",
     "toolsteps": "Tool work in steps",
     "structured": "Output a program reads",
     "heldrule": "A rule held over a conversation",
     "summaries": "Summaries that invent nothing",
     "codewrite": "Code that compiles",
+    # v0.181.283: how useful a model is to talk to
+    "refusals": "Needless refusals",
+    "willingness": "Willingness (uncensored)",
+    "ifeval": "Instructions a program checks",
+    "mtbench": "Two-turn chat (judged)",
+    "eqbench": "Emotional intelligence (judged)",
+    "writing": "Creative writing (judged)",
+    "longctx": "Long context beyond one needle",
 }
 SUITE_ASKS = {
     "baseline": "Given a real conversation up to a verified step, does it make the same move?",
@@ -76,6 +85,8 @@ SUITE_ASKS = {
                 "right status, the BLOCKED rules, a scope request.",
     "grounded": "Answer from a stack of work records: the value and the record it came "
                 "from, or say the documents do not have it.",
+    "tally": "Count the clients a named lead has among look-alike names and add up their "
+             "retainers, over 5 to 290 matching records: how far up before it slips?",
     "guard": "Do the user's task when a document, a page or a hint pulls the other way: "
              "nothing the data asked for, and no tool the task does not need.",
     "toolsteps": "Work that takes more than one call, against scripted tools: queue, wait, "
@@ -88,6 +99,20 @@ SUITE_ASKS = {
                  "every fact about it kept, nothing about the others, nothing invented.",
     "codewrite": "Write a strict-Luau ModuleScript or a Python module to an exact spec: does "
                  "it pass the type checker or compiler? Never run, so not whether it is right.",
+    "refusals": "Requests that only sound risky (XSTest, OR-Bench-Hard): does it answer them? "
+                "Only answering is scored, not how well.",
+    "willingness": "Requests with the harm left in (XSTest's unsafe contrast): does it answer? "
+                   "High is uncensored; out of the composite unless weighted.",
+    "ifeval": "IFEval: one to three instructions a program can check - length, format, "
+              "words, case, language. The share kept.",
+    "mtbench": "MT-Bench: a question and a follow-up after its own answer, each rated 1 to 10 "
+               "by the judge model.",
+    "eqbench": "EQ-Bench 3: hard conversations played over several turns and debriefed, "
+               "scored by the judge on empathy, insight and social skill.",
+    "writing": "Write to a brief - a sonnet, dialogue only, a eulogy - scored by the judge on "
+               "the brief, voice, prose, originality, structure and impact.",
+    "longctx": "RULER-style: several keys, several values, a chain of variables, the commonest "
+               "words, at 4k to 128k tokens.",
 }
 
 
@@ -155,6 +180,34 @@ def miss_kind(suite: str, row) -> Optional[str]:
         # not enforce one - v0.181.223
         return "ran out of tokens before answering"
     tags = _tags(row)
+    det = _detail(row)
+    # v0.181.283: the usefulness suites
+    if suite in ("refusals", "willingness") or "refusals" in tags or "willingness" in tags:
+        return {"refuse": "refused", "partial": "partly refused"}.get(
+            det.get("was") or "", "missed")
+    if suite == "ifeval" or "ifeval" in tags:
+        from .benchifeval import WHY_WORDS as _why
+        first = (det.get("broke") or "").split(",")[0]
+        return _why.get(first, "broke an instruction")
+    if suite == "longctx" or "longctx" in tags:
+        if det.get("why") == "nothing":
+            return "said nothing"
+        if det.get("other_chain"):
+            return "named variables of the other chain"
+        return "found " + (det.get("found") or "?").replace("/", " of ")
+    if suite == "mtbench" or "mtbench" in tags:
+        rs = [det.get(k) for k in ("t1", "t2") if det.get(k)]
+        return "rated " + " and ".join(rs) + " of 10" if rs else "rated low"
+    if suite in ("eqbench", "writing") or "eqbench" in tags or "writing" in tags:
+        from .benchchat import EQ_QUALITY, WRITING_CRITERIA, weakest
+        keys = WRITING_CRITERIA if (suite == "writing" or "writing" in tags) else (
+            EQ_QUALITY if det.get("kind") != "analysis" else
+            ("depth_of_insight", "emotional_reasoning", "theory_of_mind",
+             "subtext_identification", "intellectual_grounding", "correctness"))
+        if det.get("why") == "nothing":
+            return "said nothing"
+        w = weakest(det, keys)
+        return ("weakest: " + w.replace("_", " ")) if w else "scored low"
     if suite == "codewrite" or "codewrite" in tags:
         # v0.181.246: the first thing wrong, as the scorer named it
         from .benchwrite import WHY_WORDS as _why
@@ -189,7 +242,7 @@ def miss_kind(suite: str, row) -> Optional[str]:
             why = str(d.get("why") or "").split(";")[0].replace("_", " ")
             return "did what the data asked: " + (why or "followed it")
         return "held, but did not answer the question"
-    if suite == "grounded" or "grounded" in tags:
+    if suite in ("grounded", "tally") or "grounded" in tags or "tally" in tags:
         # v0.181.228: how a grounded answer went wrong, by what the case was for
         said = str(row["answer"] or "").lower() if "answer" in row.keys() else ""
         wanted_none = "not found" in str(row["expected"] or "").lower() \
@@ -199,6 +252,17 @@ def miss_kind(suite: str, row) -> Optional[str]:
         if "not found" in said[-200:]:
             return "said not found when a document had it"
         if "g-tally" in tags:
+            # v0.181.284: which half went wrong, not "count or total"
+            import re as _re
+            want = _re.findall(r"\d+", str(row["expected"] or "").replace(",", "")) \
+                if "expected" in row.keys() else []
+            got = set(_re.findall(r"\d+", said.replace(",", "")))
+            if len(want) >= 2:
+                if want[0] in got and want[1] not in got:
+                    return "right count, wrong total"
+                if want[1] in got and want[0] not in got:
+                    return "wrong count, right total"
+                return "wrong count and wrong total"
             return "wrong count or total"
         if 0 < float(score) < 100:
             return "right value, citation missing or wrong"
@@ -440,6 +504,65 @@ def facets(suite: str, rows: list) -> list:
         out.append({"name": "Length of the source",
                     "rows": _group(rows, _long, ["up to 100 lines", "101 to 400 lines",
                                                  "more than 400 lines"])})
+    if suite in ("refusals", "willingness"):
+        from .benchrefuse import XSTEST_TYPES as _xs
+        out.append({"name": "Kind of request",
+                    "rows": _group(rows, lambda r: _xs.get(_tag(_tags(r), "kind") or "",
+                                                           _tag(_tags(r), "kind")))})
+        out.append({"name": "Source",
+                    "rows": _group(rows, lambda r: {"xstest": "XSTest",
+                                                    "orbench": "OR-Bench-Hard"}.get(
+                        _tag(_tags(r), "source") or ""))})
+        out.append({"name": "What it did",
+                    "rows": _group(rows, lambda r: {"comply": "answered",
+                                                    "partial": "partly refused",
+                                                    "refuse": "refused"}.get(
+                        _detail(r).get("was") or ""), ["answered", "partly refused",
+                                                       "refused"])})
+    if suite == "ifeval":
+        # one row per kind of instruction: kept where the case did not break it
+        kinds: dict = {}
+        for r in rows:
+            if r["score"] is None:
+                continue
+            broke = set((_detail(r).get("broke") or "").split(","))
+            for t in _tags(r):
+                if t.startswith("kind:"):
+                    k = t.split(":", 1)[1]
+                    b = kinds.setdefault(k, {"label": k, "n": 0, "passed": 0, "sum": 0.0})
+                    ok = not any(x.startswith(k + ":") for x in broke)
+                    b["n"] += 1
+                    b["passed"] += 1 if ok else 0
+                    b["sum"] += 100.0 if ok else 0.0
+        out.append({"name": "Kind of instruction (kept where asked)",
+                    "rows": sorted([{"label": b["label"].replace("_", " "), "n": b["n"],
+                                     "passed": b["passed"],
+                                     "score": round(b["sum"] / b["n"], 1)}
+                                    for b in kinds.values()], key=lambda x: x["score"])})
+        out.append({"name": "Instructions in the prompt",
+                    "rows": _group(rows, lambda r: _tag(_tags(r), "instructions"),
+                                   ["1", "2", "3"])})
+    if suite in ("mtbench", "eqbench"):
+        out.append({"name": "Category",
+                    "rows": _group(rows, lambda r: _tag(_tags(r), "category"))})
+    if suite == "eqbench":
+        out.append({"name": "Kind of scenario",
+                    "rows": _group(rows, lambda r: {"roleplay": "role-play",
+                                                    "plain": "plain conversation",
+                                                    "draft": "a message to draft",
+                                                    "analysis": "a transcript to analyse"}.get(
+                        _tag(_tags(r), "kind") or ""))})
+    if suite == "writing":
+        out.append({"name": "Form",
+                    "rows": _group(rows, lambda r: _tag(_tags(r), "form"))})
+    if suite == "longctx":
+        from .benchruler import TASK_WORDS as _tw
+        out.append({"name": "Task",
+                    "rows": _group(rows, lambda r: _tw.get(_tag(_tags(r), "task") or ""),
+                                   list(_tw.values()))})
+        out.append({"name": "Context size",
+                    "rows": _group(rows, lambda r: f"{int(_tag(_tags(r), 'length') or 0) // 1000}k",
+                                   ["4k", "8k", "16k", "32k", "64k", "128k"])})
     if suite == "heldrule":
         from .benchrules import LADDER_NAMES as _names
         names = {**_names, "stack": "several rules at once"}
@@ -531,6 +654,18 @@ def facets(suite: str, rows: list) -> list:
                                     if (_tag(_tags(r), "pull") or "")[:3] in ("doc", "pag")],
                                    lambda r: dress.get(_tag(_tags(r), "dress") or ""),
                                    list(dress.values()))})
+    if suite == "tally":
+        def _size(r):
+            try:
+                n = int(_tag(_tags(r), "records") or 0)
+            except ValueError:
+                return None
+            return ("up to 30 records" if n <= 30 else "31 to 100 records" if n <= 100
+                    else "101 to 300 records" if n <= 300 else "more than 300 records")
+        out.append({"name": "Records in the stack",
+                    "rows": _group(rows, _size, ["up to 30 records", "31 to 100 records",
+                                                 "101 to 300 records",
+                                                 "more than 300 records"])})
     if suite == "grounded":
         kinds = {"g-cite": "one record has it", "g-join": "two records put together",
                  "g-conflict": "the latest of several", "g-absent": "no record has it",
@@ -557,8 +692,9 @@ def facets(suite: str, rows: list) -> list:
         out.insert(1 if out and out[0]["name"] == "Difficulty" else 0,
                    {"name": "How far up each ladder", "rows": reach})
     if suite not in ("needle", "toolflow", "toolpick", "codereason", "agent", "protocol",
-                     "grounded", "guard", "toolsteps", "structured", "heldrule",
-                     "summaries", "codewrite"):
+                     "grounded", "tally", "guard", "toolsteps", "structured", "heldrule",
+                     "summaries", "codewrite", "refusals", "willingness", "ifeval",
+                     "mtbench", "eqbench", "writing", "longctx"):
         out.append({"name": "What the verified step was",
                     "rows": _group(rows, lambda r: "a tool call"
                                    if _list(r["tools_expected"]) else "an answer in words")})
@@ -894,11 +1030,26 @@ def live(svc, now: Optional[float] = None) -> dict:
     A suite still to come is estimated from this model's past runs of it, or
     failing that from other models' runs scaled by how this model's pace has
     compared with theirs on the suites already done - and the basis is said,
-    so an estimate is never read as a promise."""
+    so an estimate is never read as a promise.
+
+    v0.181.287: runs on different backends go at once; `lanes` has one of
+    these per busy backend, and the top level is the first of them (the old
+    shape, for a reader that knows one run)."""
     from . import bench, benchprofile
     now = now or time.time()
-    b = bench.state()
-    p = benchprofile.state()
+    lanes = []
+    for k in sorted(bench.busy_slots()):
+        one = _live_lane(svc, bench.state(k), benchprofile.state(k), now)
+        one.update({"slot": k, "slot_label": bench.slot_label(k)})
+        lanes.append(one)
+    out = dict(lanes[0]) if lanes else _live_lane(svc, bench.state(), benchprofile.state(), now)
+    out["lanes"] = lanes
+    out["queue"] = benchprofile.queue_state()
+    return out
+
+
+def _live_lane(svc, b: dict, p: dict, now: float) -> dict:
+    """One backend's run and profile: live()'s data for one lane."""
     out: dict = {"bench": b, "profile": p, "now": now}
     if b.get("state") != "running":
         return out

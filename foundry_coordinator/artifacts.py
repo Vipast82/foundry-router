@@ -50,6 +50,8 @@ import uuid
 import zlib
 from typing import Optional
 
+from . import evidence_images
+from . import states as S
 from .profile import matches_any
 from .store import add_column
 
@@ -76,13 +78,13 @@ from foundry_automation.role_rules import SECRET_NAME_GLOBS as _SECRET_NAMES  # 
 
 DENY = ["_secrets/*", "*/_secrets/*", ".git/*", "*/.git/*", ".env", "*.env", "*.key", "*.pem",
         "*credential*", *_SECRET_NAMES, "*.kdbx"]
-IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 
 # --------------------------------------------------------------------------- images
 
 def inspect_image(data: bytes) -> dict:
-    """Structural completeness of PNG/JPEG bytes (no decoding library).
+    """Structural completeness of PNG/JPEG/WebP bytes (no decoding library).
     {mime, width, height, complete, reason}."""
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         pos, w, h, seen_end = 8, None, None, False
@@ -132,8 +134,10 @@ def inspect_image(data: bytes) -> dict:
         return {"mime": "image/jpeg", "width": w, "height": h, "complete": bool(ok and w and h),
                 "reason": "" if ok and w and h else ("no EOI marker (partial write)" if not ok
                                                      else "no frame dimensions")}
+    if evidence_images.mime(data) == "image/webp":
+        return {"mime": "image/webp", **evidence_images.webp_info(data)}
     return {"mime": "", "width": None, "height": None, "complete": False,
-            "reason": "not a PNG or JPEG"}
+            "reason": "not a PNG, JPEG or WebP"}
 
 
 # --------------------------------------------------------------------------- capture records
@@ -221,6 +225,14 @@ def _is_junction(p: str) -> bool:
 
 # --------------------------------------------------------------------------- the store
 
+def _put(dest: str, data: bytes) -> None:
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = dest + f".t{uuid.uuid4().hex[:4]}"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, dest)
+
+
 class ArtifactStore:
     def __init__(self, store, state_dir: str, clock=time.time):
         self.store = store
@@ -305,11 +317,14 @@ class ArtifactStore:
         if same and same[-1]["status"] == "current":
             return {"status": "duplicate", "artifact": self._out(same[-1]), "path": rel,
                     "reason": "same bytes as an existing generation"}
-        if same and same[-1]["status"] == "superseded":
+        if same and same[-1]["status"] in ("superseded", "expired"):
             # A -> B -> A: the file went back to earlier bytes. That earlier row
             # becomes the newest generation again and B is superseded, so B's
             # findings never reach the primary for an image that no longer shows.
+            # (an expired row, prune(): its copy is written again)
             back = same[-1]
+            if not os.path.exists(back["store_path"]):
+                _put(back["store_path"], data)
             cur = [p for p in prior if p["status"] == "current"]
             gen = max(p["generation"] for p in prior) + 1
             with self.store.tx():
@@ -324,15 +339,12 @@ class ArtifactStore:
             return {"status": "recorded", "artifact": self.get(back["artifact_id"]), "path": rel,
                     "superseded": [p["artifact_id"] for p in cur],
                     "reason": "reverted to an earlier image (now the newest generation)"}
-        ext = os.path.splitext(rel)[1].lower() or (".png" if img["mime"] == "image/png" else ".jpg")
+        ext = os.path.splitext(rel)[1].lower() or {"image/png": ".png", "image/webp": ".webp"}.get(img["mime"], ".jpg")
         # short names keep deep state dirs under Windows MAX_PATH; the full sha256
         # is in the row and re-checked on every read
         dest = os.path.join(self._dir(project_id, task_id), sha[:24] + ext)
         if not os.path.exists(dest):
-            tmp = dest + f".t{uuid.uuid4().hex[:4]}"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, dest)
+            _put(dest, data)
         valid = rec.get("valid") or ("unknown" if source != "reference" else "ok")
         aid = f"art-{sha[:12]}-{uuid.uuid4().hex[:4]}"
         gen = (max(p["generation"] for p in prior) + 1) if prior else 1
@@ -424,7 +436,32 @@ class ArtifactStore:
             self.store.x("UPDATE artifacts SET status='expired' WHERE artifact_id=?",
                          (r["artifact_id"],))
             n += 1
+        self._prune_snapshots(cut, project_id)
         return n
+
+    def _prune_snapshots(self, cut: float, project_id: str = "") -> None:
+        """The source snapshots of finished tasks past retention, and the file copies no
+        remaining snapshot names."""
+        old = self.store.q(
+            "SELECT s.snapshot_id, s.project_id FROM source_snapshots s JOIN tasks t ON "
+            "t.project_id=s.project_id AND t.task_id=s.task_id WHERE s.created_ts < ? AND "
+            "t.state IN (?,?)" + (" AND s.project_id=?" if project_id else ""),
+            (cut, *S.TERMINAL, *([project_id] if project_id else [])))
+        with self.store.tx():
+            for r in old:
+                self.store.x("DELETE FROM source_snapshots WHERE snapshot_id=?",
+                             (r["snapshot_id"],))
+        for pid in {r["project_id"] for r in old}:
+            named = {h[:32] for r in self.store.q("SELECT manifest FROM source_snapshots WHERE "
+                                                  "project_id=?", (pid,))
+                     for h in json.loads(r["manifest"] or "{}").values()}
+            bdir = os.path.join(self.state_dir, "snapshots", pid, "blobs")
+            for name in os.listdir(bdir) if os.path.isdir(bdir) else []:
+                if re.fullmatch(r"[0-9a-f]{32}", name) and name not in named:
+                    try:
+                        os.remove(os.path.join(bdir, name))
+                    except OSError:
+                        pass
 
     # -- source snapshots --------------------------------------------------------
 
@@ -483,10 +520,7 @@ class ArtifactStore:
         for h, b in blobs.items():
             dest = os.path.join(bdir, h[:32])
             if not os.path.exists(dest):
-                tmp = dest + f".t{uuid.uuid4().hex[:4]}"
-                with open(tmp, "wb") as f:
-                    f.write(b)
-                os.replace(tmp, dest)
+                _put(dest, b)
         prior = self.store.q("SELECT project_id, task_id, run_id FROM source_snapshots WHERE "
                              "snapshot_id=?", (sid,))
         if prior and (prior[0]["project_id"], prior[0]["task_id"], prior[0]["run_id"]) != \

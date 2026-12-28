@@ -37,14 +37,17 @@ def cfg(tmp_path, monkeypatch):
     return c
 
 
+SHELL = ["cmd.exe", "/c"] if sys.platform == "win32" else ["sh", "-c"]     # a wrapper this PC has
+
+
 def write_kilo(cfg, tmp_path):
     exe = tmp_path / "tool.exe"
     exe.write_text("")
     proj = {"mcp": {
         "local-ok": {"type": "local", "command": [str(exe), "--x"], "enabled": True},
         "local-gone": {"type": "local", "command": [str(tmp_path / "nope.exe")], "enabled": True},
-        "wrapped": {"type": "local", "command": ["cmd.exe", "/c", str(exe)], "enabled": False},
-        "wrapped-gone": {"type": "local", "command": ["cmd.exe", "/c", str(tmp_path / "x.bat")]},
+        "wrapped": {"type": "local", "command": [*SHELL, str(exe)], "enabled": False},
+        "wrapped-gone": {"type": "local", "command": [*SHELL, str(tmp_path / "x.bat")]},
         "remote-up": {"type": "remote", "url": "http://10.0.0.5:8937/sse", "enabled": False},
         "remote-down": {"type": "remote", "url": "https://example.invalid/mcp"},
         "stub": {"enabled": False},

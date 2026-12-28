@@ -9,6 +9,7 @@ LeadManager had no open_track_repair, and the decision timeout stopped the track
 work never reached master. Fakes only: the fake `kilo serve` through the real KiloClient,
 a fake Foundry, temp git repos."""
 
+import json
 import os
 import time
 
@@ -37,6 +38,16 @@ decision_timeout_minutes = 30
 """
 
 
+def conflict_review(packet: str, verdict: str = "APPROVED", findings=(), repairs=()) -> str:
+    """The independent reviewer's answer about a resolved conflict (v0.181.372)."""
+    line = {x.split(": ", 1)[0]: x.split(": ", 1)[1] for x in packet.splitlines() if ": " in x}
+    return json.dumps({
+        "sprint_id": line["case id (sprint_id)"], "project_id": line["project_id"],
+        "reviewed_commit_sha": line["Head commit (review exactly this)"], "verdict": verdict,
+        "findings": list(findings), "evidence_inspected": ["the diff"], "missing_evidence": [],
+        "required_repairs": list(repairs), "residual_risks": []})
+
+
 @pytest.fixture()
 def env(tmp_path):
     fake = FakeKilo()
@@ -50,6 +61,7 @@ def env(tmp_path):
                                   + EXTRA)))
     P = build_project(prof, str(tmp_path / "state"),
                       client=RecKilo(url, password=fake.password), foundry=LeadFoundry())
+    P.foundry.reviewer = conflict_review
     c = Coordinator(Store(str(tmp_path / "state" / "c.sqlite")), [P], str(tmp_path / "state"))
     lm = LeadManager(c)
     c.lead = lm

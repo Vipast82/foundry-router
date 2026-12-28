@@ -418,8 +418,9 @@ def commit(r, msg="c"):
 
 
 @pytest.fixture
-def repo(tmp_path):
+def repo(tmp_path, monkeypatch):
     r = tmp_path / "au"
+    monkeypatch.setenv("FAKE_STUDIO_REPO", str(r))         # what the fake Studio holds
     (r / "docs" / "progress").mkdir(parents=True)
     (r / "tests" / "lib").mkdir(parents=True)
     (r / ".gitignore").write_text(".plan/\n")
@@ -451,7 +452,7 @@ def regression_rules(extra_off=(), extra_comm=()):
         {"tool": "eval_server_runtime", "match": "S.prep", "text": "PASS: prep"},
         {"tool": "eval_server_runtime", "match": "S.seed", "text": ENV_ARRAY},
         {"tool": "eval_client_runtime", "match": "clientCorrections1", "text": "PASS: corr"},
-        {"tool": "execute_luau", "match": "GetAsync", "text": ENV_BRIDGE},
+        {"tool": "execute_luau", "match": "__GateBridge_", "text": ENV_BRIDGE},
     ]
     return official, community
 
@@ -483,17 +484,20 @@ def test_regression_per_suite_playtests_boot_setup_and_tally(fakes, repo):
     # one fresh playtest per suite that needs one: S28 (bridge, alone), S49, then S46 LAST
     assert [c["args"]["action"] for c in log if c["tool"] == "solo_playtest"] == ["start", "stop"] * 3
     assert sum("WaitForChild(\"GateRunner\")).boot()" in x for x in codes if "ServerScriptService" in x) == 3
-    order = [i for i, x in enumerate(codes) if "GetAsync" in x or "S.prep" in x or "S.seed" in x
+    order = [i for i, x in enumerate(codes) if "__GateBridge_" in x or "S.prep" in x or "S.seed" in x
              or "setupServer" in x]
-    assert ["GetAsync" in codes[order[0]], "S.prep" in codes[order[1]], "S.seed" in codes[order[2]],
+    assert ["__GateBridge_" in codes[order[0]], "S.prep" in codes[order[1]], "S.seed" in codes[order[2]],
             "setupServer" in codes[order[3]]] == [True] * 4
     i4 = codes.index(next(x for x in codes if "setupServer" in x))
     assert "clientFog" in codes[i4 + 1]                                       # tight pair back-to-back
     dyn = next(x for x in codes if "clientCorrections1" in x)
     assert "clientCorrections1(77)" in dyn                                    # S49's own seed, not S46's 99
-    bridge = next(c for c in log if "GetAsync" in c["args"].get("code", ""))
+    bridge = next(c for c in log if "__GateBridge_" in c["args"].get("code", ""))
     assert bridge["kind"] == "community" and bridge["args"]["target"] == "server"
     assert "if true then" in bridge["args"]["code"]                            # re-Boot guard on
+    # v0.181.393: the committed check file's text is in the call itself
+    assert "local src = [[\nreturn 'PASS: c1']]\n" in bridge["args"]["code"]
+    assert "__SRC__" not in bridge["args"]["code"] and "GetAsync" not in bridge["args"]["code"]
     edit = next(c for c in log if "S.src" in c["args"].get("code", ""))
     assert edit["kind"] == "official" and edit["args"]["datamodel_type"] == "Edit"
     code = tally_code(calls)
@@ -584,7 +588,7 @@ def test_assertion_fail_is_never_retried(fakes, repo):
 
 def test_empty_bridge_reply_uses_console_lines_or_fails(fakes, repo):
     set_rules, calls = fakes
-    off, comm = regression_rules(extra_comm=[{"tool": "execute_luau", "match": "GetAsync", "text": ENV_BRIDGE_EMPTY}])
+    off, comm = regression_rules(extra_comm=[{"tool": "execute_luau", "match": "__GateBridge_", "text": ENV_BRIDGE_EMPTY}])
     set_rules(off, comm)
     rc, out, v = run_regression(repo, "R6")
     assert rc == 1
@@ -753,7 +757,7 @@ def test_story_defects_fail_lines_and_wrong_capture_size_fail(fakes, repo):
 def fake_host(repo, lune_ok=True, files_map=None):
     """run_cmd stub for git / hash_fnv / lune (real git for HEAD and status)."""
     def run(argv, cwd, timeout):
-        if argv[0] == "git" and argv[1] in ("rev-parse", "status"):
+        if argv[0] == "git" and argv[1] in ("rev-parse", "status", "log"):
             return G.default_run_cmd(argv, cwd, timeout)
         if argv[0] == "git":
             return 0, ""
@@ -822,13 +826,16 @@ def test_sprint_mode_host_failure_and_plan_checks_fail_gate(fakes, repo, monkeyp
     out = []
     rc = G.main(["--repo", str(repo), "sprint", "--sprint", "UI-T0"], out=out.append,
                 run_cmd=fake_host(repo, lune_ok=False))
-    assert rc == 1 and out[-1] == "GATE UI-T0 FAIL"
+    # v0.181.370: Studio not holding HEAD is a tooling stop (exit 2), as in the calls mode:
+    # nothing is judged on other code. The host and plan checks are still reported.
+    assert rc == 2 and out[-1] == "GATE UI-T0 FAIL"
     assert any(o.startswith("FAIL: lune.specs") for o in out)
     assert any(o.startswith("FAIL: host.live_hash") for o in out)
+    assert any(o.startswith("ERROR: GateTooling: PRE-PLAY verify") for o in out)
     assert any(o.startswith("FAIL: plan.stories") for o in out)
     assert any(o.startswith("FAIL: plan.selection") for o in out)
     v = json.load(open(gate_file(repo, "UI-T0", "latest.json")))
-    assert v["regression"]["selection"] == "ui"                                # ran the affected one
+    assert "PRE-PLAY verify" in v["error"] and not v.get("regression")       # nothing ran
 
 
 def test_live_hash_resolves_testlib_mounts(fakes, repo):
@@ -892,8 +899,10 @@ def test_live_verify_leaves_model_files_out(fakes, repo):
                        "assets/roblox/Props/P.rbxmx": "3"})
         assert g.checks[-1]["result"] == "PASS"
         assert "2 model file(s)" in g.last_verify_text
+        # only model files: the harness baseline is checked instead (v0.181.370: the scripts at
+        # HEAD come from git, so there always is one; before, no host-half file meant SKIP)
         g.live_verify({"assets/roblox/Bosses/BS-KING.rbxm": "2"})
-        assert g.checks[-1]["result"] == "SKIP" and g.checks[-1]["required"] is False
+        assert g.checks[-1]["result"] == "PASS" and "harness baseline" in g.last_verify_text
     finally:
         g.close()
     sent = [c["args"]["code"] for c in calls() if "verifyLive" in c["args"].get("code", "")]
@@ -1034,6 +1043,7 @@ def test_bridge_payload_wraps_hands_over_and_skips_reboot_where_the_runbook_says
     for code in (s33, s20, s30):
         assert G.BRIDGE_PREFIX in code and G.BRIDGE_SUFFIX in code
         assert "return __gateFormat(file, res)" in code and "__PREFIX__" not in code
+        assert 'local src = [[\nprint("PASS: x")]]\n' in code and "__SRC__" not in code
 
 
 def test_runner_lock_refuses_a_second_runner(repo):
@@ -1353,6 +1363,9 @@ def test_carry_keeps_passed_suites_whose_files_did_not_change(tmp_path, monkeypa
     """2026-10-21: every sprint gate re-ran every suite and story, even those that passed and
     depend on nothing that changed. Passed suites with untouched files now carry."""
     monkeypatch.setattr(G, "suite_reader", lambda repo, rev: (lambda f: ""))
+    # the modules a suite uses (the real graph: test_suite_carry_v368.py)
+    hero = "src/client/UI/v3/Screens/HeroSelect.lua"
+    monkeypatch.setattr(G, "suite_inputs", lambda *a: ({"S46": {hero}}, {hero}))
     passed = [_rc("regression.S45", "PASS", "SUITE S45 pass=12 fail=0 expect=12 VERDICT PASS"),
               _rc("regression.S46", "PASS", "SUITE S46 pass=23 fail=0 expect=23 VERDICT PASS"),
               _rc("story.Hud.normal@1920x1080", "PASS", "ok")]
@@ -1385,7 +1398,9 @@ def test_changed_since_diffs_only_the_paths_carry_reads(tmp_path):
     g.run_cmd = lambda argv, cwd, timeout: (seen.append(argv), real(argv, cwd, timeout))[1]
     assert g._changed_since({"head": "a" * 40}, "b" * 40, {}) == ["src/a.lua"]
     diff = next(a for a in seen if "diff" in a)
-    assert diff[diff.index("--") + 1:] == ["src", "tests", "default.project.json", "docs/progress"]
+    assert diff[diff.index("--") + 1:] == list(G.Gate.CHANGED_PATHS)
+    assert {"src", "tests", "default.project.json", "docs/progress", "Packages",
+            "wally.lock"} <= set(G.Gate.CHANGED_PATHS)
 
 
 def _prepared(g, sprint="POL-7"):
@@ -1479,11 +1494,11 @@ def test_live_verify_checks_the_harness_baseline_when_nothing_loaded_is_under_te
     set_rules, calls = fakes
     set_rules([{"tool": "execute_luau", "match": "verifyLive",
                 "text": "VERIFY matched=3/3 mismatched=0 unresolved=0 skipped=0"}])
-    prog = repo / "docs" / "progress"
-    prog.mkdir(parents=True, exist_ok=True)
-    (prog / "L5_gate_expect_full.json").write_text(json.dumps({"rev": "x", "files": {
-        "tests/GateRunner.lua": "aa", "tests/RegressionIndex.lua": "bb",
-        "tests/AS_P7_check.lua": "cc", "src/a.lua": "dd"}}), encoding="utf-8")
+    # v0.181.370: the scripts at HEAD come from git (the sprint's own folder held the old file)
+    for rel in ("tests/GateRunner.lua", "tests/AS_P7_check.lua", "src/a.lua"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(f"-- {rel}\n", encoding="utf-8")
+    commit(repo, "the harness")
     g = G.Gate(str(repo), "L5", "sprint", call_timeout=10)
     try:
         g.live_verify({"assets/roblox/Bosses/BS-KING.rbxm": "2"}, running={"AS_P7_check"})
@@ -1510,7 +1525,9 @@ def test_every_device_switch_pins_landscape_and_the_run_ends_on_it():
         assert "Enum.ScreenOrientation.LandscapeRight" in code
     assert "orientation=" in G.SET_DESKTOP_DEVICE
     src = inspect.getsource(G._run_calls)
-    assert 'g.edit(SET_DESKTOP_DEVICE, "leave Studio on AU_1920x1080 landscape")' in src
+    # v0.181.304: the device name comes from the game's profile (AU: AU_1920x1080)
+    assert 'g.edit(SET_DESKTOP_DEVICE, f"leave Studio on {DESKTOP_DEVICE} landscape")' in src
+    assert G.DESKTOP_DEVICE == "AU_1920x1080"
 
 
 def test_edit_vm_steps_load_a_changed_check_module_fresh(tmp_path):
@@ -1553,7 +1570,8 @@ def test_a_docs_only_commit_keeps_the_host_half_verdicts(tmp_path):
     git("add", "-A")
     git("commit", "-q", "-m", "c1")
     c1 = git("rev-parse", "HEAD")
-    json.dump({"headSha": c1, "lune": True}, open(os.path.join(r, "docs", "progress", "X_gate_verdicts.json"), "w"))
+    json.dump({"headSha": c1, **{k: True for k in G.HOST_STEPS}},     # every step (v0.181.370)
+              open(os.path.join(r, "docs", "progress", "X_gate_verdicts.json"), "w"))
     json.dump({"files": {"src/a.lua": "x"}}, open(os.path.join(r, "docs", "progress", "X_gate_expect.json"), "w"))
     open(os.path.join(r, "docs", "progress", "Y_PLAN.md"), "w").write("plan\n")
     git("add", "docs/progress/Y_PLAN.md")
@@ -1567,3 +1585,58 @@ def test_a_docs_only_commit_keeps_the_host_half_verdicts(tmp_path):
     c3 = git("rev-parse", "HEAD")
     problem, _ = G.calls_preconditions(r, "X", c3)
     assert problem and "must pass at the current HEAD" in problem
+
+
+def test_a_bridge_suites_source_rides_in_the_call_not_over_http(repo):
+    """2026-12-23: Studio 0.751 refused the HttpService request a bridge suite made to
+    127.0.0.1 from MCP-run code ("Request to private/reserved IP addresses is not allowed"),
+    so every bridge suite failed pass=0 fail=1 on the slots. The check file's text, as
+    committed, is part of the call now, whatever it holds, and no server is started."""
+    assert "GetAsync" not in G.BRIDGE and 'GetService("HttpService")' not in G.BRIDGE
+    assert G.BRIDGE.count("__SRC__") == 1
+    odd = ('\n-- an empty first line, a long-bracket end, and text like the runner\'s own blanks\n'
+           'local s = "]] __SRC__ __PREFIX__ __HANDOFF__ __FILE__"\n'
+           'return "PASS: odd " .. #s\n')
+    (repo / "tests" / "S30_check.lua").write_bytes(odd.encode("utf-8"))
+    (repo / "tests" / "S31_check.lua").write_bytes(b"return 'PASS: \xff'")       # no UTF-8 text
+    commit(repo, "suites")
+    (repo / "tests" / "S30_check.lua").write_text(
+        "return 'FAIL: the working tree, not the commit'", encoding="utf-8")
+    g = G.Gate(str(repo), "U1", "regression", create_dir=False)
+    sent = {}
+
+    def fake_call(label, payload, fn):
+        sent["server"] = payload
+        return "PASS: odd", False
+
+    def fake_edit(code, label, timeout):
+        sent["edit"] = code
+        return "PASS: odd", False
+    g._call, g.edit, g.console_lines = fake_call, fake_edit, lambda: []
+    try:
+        assert g.run_bridge({"n": 3, "file": "S30_check.lua", "vm": "server"}) == ("PASS: odd", False)
+        g.run_bridge({"n": 4, "file": "S30_check.lua", "vm": "edit"})
+        bad = g.run_bridge({"n": 5, "file": "S31_check.lua", "vm": "server"})
+        client = g.run_bridge({"n": 6, "file": "S30_check.lua", "vm": "client"})
+        assert g.bridge.httpd is None                     # no server of the runner's was started
+    finally:
+        g.close()
+    for code in (sent["server"], sent["edit"]):
+        assert "local src = [=[\n" + odd + "]=]\n" in code   # the committed text, whole
+        assert "the working tree" not in code and "GetAsync" not in code
+        # every blank of the template is filled; the ones left are the check file's own text
+        assert code.count("__SRC__") == 1 and code.count("__PREFIX__") == 1
+        assert code.count("__HANDOFF__") == 1 and code.count("__FILE__") == 1
+    assert "if true then" in sent["server"] and "if false then" in sent["edit"]
+    assert bad == (f"{G.BRIDGE_LIMIT} S31_check.lua: tests/S31_check.lua is not UTF-8 text", True)
+    assert client[1] is True and "in the server VM or the Edit VM only" in client[0]
+    # a file name that holds one of the template's blanks stays a name
+    (repo / "tests" / "S__PREFIX__x.lua").write_text("return 'PASS: named'", encoding="utf-8")
+    commit(repo, "an odd name")
+    g = G.Gate(str(repo), "U1", "regression", create_dir=False)
+    g._call, g.console_lines = fake_call, lambda: []
+    try:
+        g.run_bridge({"n": 7, "file": "S__PREFIX__x.lua", "vm": "server"})
+    finally:
+        g.close()
+    assert "local file = [[\nS__PREFIX__x.lua]]\nlocal src = [[\nreturn 'PASS: named']]\n" in sent["server"]

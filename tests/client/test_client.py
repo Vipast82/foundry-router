@@ -158,6 +158,9 @@ def test_api_needs_token_and_local_host_and_never_returns_secrets(cfg, monkeypat
     r = c.get("/api/secrets", headers=h).json()
     assert r["secrets"]["FOUNDRY_KEY"] is True and "s3cret" not in str(r)
     assert c.get("/", headers={}).status_code == 200            # the page itself is public
+    css = c.get("/forge.css", headers={})                       # its stylesheet too (v0.181.301)
+    assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
+    assert "--accent" in css.text
     bad = copy.deepcopy(cfg)
     bad["client"]["backend_url"] = "ftp://x"
     assert c.put("/api/settings", headers=h, json={"settings": bad}).status_code == 400
@@ -225,10 +228,11 @@ def test_safe_point_counts_lead_sessions_and_gate_runners(tmp_path, monkeypatch)
 def test_coordinator_restart_never_kills_the_detached_runner_tree(cfg, tmp_path, monkeypatch):
     import foundry_client.manager as M
     calls = []
-    monkeypatch.setattr(M.sys, "platform", "win32")
-    monkeypatch.setattr(M.subprocess, "run", lambda argv, **kw: calls.append(argv))
     monkeypatch.setattr(M.Manager, "_kill_pid", M.REAL_KILL_PID)
     m = Manager(cfg, popen=lambda argv, **kw: FakeProc(argv))
+    # Windows from here on: set before the Manager, Linux's shutil.which took Windows' path
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(M.subprocess, "run", lambda argv, **kw: calls.append(argv))
     for name in ("coordinator", "kilo"):
         pr = m.procs[name]
         pr.p = FakeProc(["x"])
@@ -293,7 +297,8 @@ def test_restart_client_spawns_a_successor_and_keeps_components():
         seen["argv"], seen["kw"] = argv, kw
         return P()
     assert selfrestart.spawn_successor(47811, exe="py.exe", cwd="C:/r", popen=popen) == 777
-    assert seen["argv"][0] == "py.exe" and seen["argv"][3:] == ["47811", "C:/r", "py.exe"]
+    assert seen["argv"][0] == "py.exe" and seen["argv"][3:] == ["47811", "C:/r", "py.exe", "start", "",
+                                                             str(selfrestart.WATCH_S)]
     assert "foundry_client" in seen["argv"][2]
     mgr = type("M", (), {"stop_evt": threading.Event()})()
     exited = []

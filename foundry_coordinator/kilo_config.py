@@ -165,7 +165,7 @@ def merge_block(old: Optional[dict], generated: dict) -> dict:
 
 
 def _write_agents(new: str, data: dict, extra_agents: Optional[dict], out: dict) -> str:
-    """Whole agents Foundry owns (gap 9: the `au-builder` subagent), written when they
+    """Whole agents Foundry owns (gap 9: the builder subagent, au-builder for AU), written when they
     differ; recorded in out["changed"] / out["blocks"] (their permission) for the read-back."""
     agents = (data or {}).get("agent") or {}
     for name, blk in (extra_agents or {}).items():
@@ -379,8 +379,9 @@ def track_rules(role_rules: Optional[dict], needs: list,
     return out
 
 
-# 2026-11-07 token savings: the official Studio MCP server's 36 tool definitions are
-# about 20.8k tokens resent on every turn, and VR asset sessions called it once in 90
+# 2026-11-07 token savings: the official Studio MCP server's tool definitions (36 tools,
+# about 20.8k tokens then; 41 tools on Studio build version-7f4fdf0456f844a4, 2026-12-12, not
+# re-measured) are resent on every turn, and VR asset sessions called it once in 90
 # minutes. With [automation] studio_official_mcp_on_demand a track gets it only when
 # one of its sprint plans names the server or one of its own tools.
 # The two Studio servers do different jobs (Victor 2026-11-07): the official one generates
@@ -390,15 +391,24 @@ def track_rules(role_rules: Optional[dict], needs: list,
 # logs, screenshots, the device simulator, profilers and rbxm import/export. Every tool only
 # the official server has counts (its tools/list minus the community one's), except words a
 # plan uses for other things (skill, subagent, multi_edit is also a Kilo tool).
+# v0.181.298: refreshed from the local build's 41 tools (list_skills is gone; list_roblox_skills,
+# get_roblox_skill, list_plugin_actions, open_plugin, save_place, submit_feedback and
+# video_capture are new) plus open_place / list_place / close_place, which the current docs
+# (create.roblox.com/docs/studio/mcp) list for other builds. execute_luau and insert_asset are
+# on both servers, so they do not count.
 OFFICIAL_STUDIO_MCP = "Roblox_Studio"
 OFFICIAL_ONLY_TOOLS = (
     "auto_setup_avatar", "character_navigation", "create_skill", "edit_skill",
     "generate_animation", "generate_avatar", "generate_material", "generate_mesh",
     "generate_procedural_model", "generate_scene", "generate_texture", "get_console_output",
-    "get_studio_state", "http_get", "inspect_instance", "list_roblox_studios", "list_skills",
-    "open_cloud_invoke", "screen_capture", "script_grep", "script_read", "script_search",
-    "search_asset", "search_game_tree", "segment_mesh", "start_stop_play", "store_image",
-    "upload_image", "user_keyboard_input", "user_mouse_input", "wait_job_finished")
+    "get_roblox_skill", "get_studio_state", "http_get", "inspect_instance",
+    "list_plugin_actions", "list_roblox_skills", "list_roblox_studios", "open_cloud_invoke",
+    "open_plugin", "save_place", "screen_capture", "script_grep", "script_read",
+    "script_search", "search_asset", "search_game_tree", "segment_mesh", "start_stop_play",
+    "store_image", "submit_feedback", "upload_image", "user_keyboard_input", "user_mouse_input",
+    "video_capture", "wait_job_finished",
+    # listed by the current docs page, not in the 2026-12-12 local build
+    "open_place", "list_place", "close_place")
 OFFICIAL_STUDIO_RE = re.compile(
     r"\bRoblox_Studio\b|\bofficial (?:Roblox )?(?:Studio )?MCP\b|\b(?:"
     + "|".join(OFFICIAL_ONLY_TOOLS) + r")\b", re.I)
@@ -427,6 +437,9 @@ DOCS_RE = re.compile(r"\broblox-docs\b|\broblox_docs\b", re.I)
 # list (~120 tokens each in every system prompt; no session loaded one on its own since they
 # were installed 2026-11-02). The project's own au-* skills always stay listed.
 HIDEABLE_SKILL_PREFIX = "roblox-"
+# v0.181.304: a kit game's own core skills are roblox-* too; they always stay listed
+KIT_CORE_SKILLS = frozenset({"roblox-fast-lane", "roblox-runtime-gate", "roblox-sprint-resume",
+                             "roblox-blender-asset"})
 
 
 def _plans(worktree: str, sprints) -> list:
@@ -469,7 +482,7 @@ def _narrow_skills(block: dict, keep: set) -> dict:
     if not isinstance(sk, dict):
         return block
     sk = {k: ("deny" if v == "allow" and k.startswith(HIDEABLE_SKILL_PREFIX) and k not in keep
-              else v) for k, v in sk.items()}
+              and k not in KIT_CORE_SKILLS else v) for k, v in sk.items()}
     return {**block, "skill": sk}
 
 
@@ -497,10 +510,22 @@ def track_text(text: str, needs, role_rules: Optional[dict], workspace: str,
     want -= set(mcp_off)
     mcp = data.get("mcp") if isinstance(data.get("mcp"), dict) else None
     flags: dict = {}
+    from .slots import REFUSED_MCP_COMMAND
     for name in list(SM.CONTROLLED_MCP) + [m for m in mcp_off if m not in SM.CONTROLLED_MCP]:
         on = name in want
         cur = (mcp or {}).get(name)
-        if isinstance(cur, dict):
+        if isinstance(cur, dict) and cur.get("command") == REFUSED_MCP_COMMAND:
+            # v0.181.347 (D60): a block switched off for a Windows slot with no lanes account
+            # (copied from the main kilo.jsonc): one the needs want stays off, marked, until its
+            # slot has its lanes account (slots.patch_kilo_config); one they do not want loses
+            # the mark, so it is never switched on
+            if not on:
+                new = jsonc.replace_value(new, ("mcp", name), {
+                    "type": "local", "enabled": False, "command": ["foundry-studio-not-needed"]})
+            elif cur.get("enabled") is not False:
+                new = jsonc.replace_value(new, ("mcp", name, "enabled"), False)
+            flags[name] = False
+        elif isinstance(cur, dict):
             if cur.get("enabled") is not on:
                 new = jsonc.replace_value(new, ("mcp", name, "enabled"), on)
             flags[name] = on
@@ -560,13 +585,14 @@ def track_kilo_config(track, *, profile=None, role_rules: Optional[dict] = None,
         from .skills_install import allow_rules
         role_rules = with_extra(role_rules, allow_rules(profile))
     # SLOT_BLENDER_PLAN B2: a track bound to a slot (or a project whose Blender is on a slot)
-    # never runs the local blender.exe
+    # never runs the local blender.exe (on Linux the local `blender`: before v0.181.364 a Linux
+    # workstation got only the Windows patterns here)
     from . import slot_blender
     data = _attr(track, "data")
     tslot = str(_attr(track, "slot") or (data.get("slot") if isinstance(data, dict) else "") or "")
     if tslot or (profile is not None and slot_blender.pooled(profile)):
         role_rules = with_extra(role_rules, [{"permission": "bash", "pattern": p, "action": "deny"}
-                                             for p in slot_blender.LOCAL_BLENDER])
+                                             for p in slot_blender.local_patterns()])
     try:
         with open(source, encoding="utf-8") as f:
             text = f.read()

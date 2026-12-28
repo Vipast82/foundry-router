@@ -232,3 +232,18 @@ def test_an_infrastructure_case_is_handed_back_a_bounded_number_of_times(lead_en
     # 3 x auto_heal_retries (2) in six hours; then the Lead keeps the case
     assert n == min(6, int(automation.get(P, "self_heal_max_actions_per_task_per_day")))
     assert lm.case(case["case_id"])["state"] == "NEEDS_VICTOR"
+
+
+# ------------------------------------------------------------------ v0.181.389
+
+def test_a_paused_project_gets_no_rerun_until_it_goes_on(tmp_path):
+    c, P, clk, *_ = game(tmp_path)
+    ts = block(c, REVIEW_REFUSED)
+    upgraded(c, ts)
+    c.store.set_project_paused("game", True, "operator")
+    assert selfheal.upgrade_reruns(c, P) == []
+    assert selfheal.sweep(c, P, force=True) == []
+    assert c.store.task("game", "T1")["state"] == S.BLOCKED          # nothing moved
+    c.store.set_project_paused("game", False, "operator")
+    [act] = selfheal.sweep(c, P, force=True)                         # and nothing was used up
+    assert act["rule"] == "upgrade_rerun" and c.store.task("game", "T1")["state"] == S.READY

@@ -26,9 +26,10 @@ crash resumes from the last completed step and never half-applies:
                       <state>/coordinator.pid: only a VERIFIED process is ever
                       signalled (its recorded creation time / exe match, or a
                       fresh heartbeat with the same pid); a stop-request file
-                      (<state>/coordinator.stop {upgrade_id, supervisor_pid};
-                      SIGTERM on POSIX) first, then that one process is
-                      terminated after --stop-timeout (never a process tree)
+                      (<state>/coordinator.stop {upgrade_id, supervisor_pid},
+                      read between ticks on every OS) first, then that one
+                      process is terminated after --stop-timeout (never a
+                      process tree)
   backing_up          the now quiescent DB (sqlite backup API) plus evidence_blobs
                       into <state>/upgrade_backups/<upgrade_id>/
   installing          `git merge --ff-only <candidate_sha>` in the router
@@ -270,6 +271,22 @@ def pid_alive(pid: int) -> bool:
         wpid, _ = os.waitpid(int(pid), os.WNOHANG)
         return wpid == 0
     except ChildProcessError:
+        pass
+    # another process's child that exited and is not reaped yet (a zombie) is dead too: its
+    # pid answers kill(0) until the parent reaps it (Linux; v0.181.364)
+    try:
+        with open(f"/proc/{int(pid)}/stat", "rb") as fh:
+            stat = fh.read()
+        return stat[stat.rindex(b")") + 2:stat.rindex(b")") + 3] not in (b"Z", b"X")
+    except (OSError, ValueError):
+        # init reaped it between kill(0) and this read, or no /proc here: ask again
+        # (v0.181.366: before, a read that failed counted as running)
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
         return True
 
 
@@ -336,16 +353,43 @@ def write_pid_file(path: str, pid: Optional[int] = None, *, exclusive: bool = Fa
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(text)
-    os.replace(tmp, path)
+    replace_retry(tmp, path)
     return rec
+
+
+# v0.181.356: the rename every pid, heartbeat and stop file write goes through (tests patch it)
+_replace = _plat.replace_file
+
+
+def replace_retry(tmp: str, path: str, *, wait_s: float = 2.0, step_s: float = 0.02) -> None:
+    """Replace `path` with `tmp`, tried again while another process holds `path` open: on
+    Windows a reader's open handle (the supervisor reads the pid file every poll) makes a
+    replace fail with PermissionError (v0.181.335: the coordinator died at start when its
+    pid-file write met the supervisor's read). v0.181.356: the root cause: the readers here
+    open with delete sharing (foundry_platform.read_shared) and the rename uses POSIX
+    semantics (foundry_platform.replace_file), so it lands while they read; the retry stays
+    for other readers. The temp file is removed when it never lands."""
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            _replace(tmp, path)
+            return
+        except OSError as e:
+            if isinstance(e, PermissionError) and time.monotonic() < end:
+                time.sleep(step_s)
+                continue
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
 
 
 def read_pid_file(path: str) -> Optional[dict]:
     """{pid, created, exe, legacy, mtime} from a pid file (JSON, or a legacy
     bare pid: created None, legacy True), or None."""
     try:
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read().strip()
+        text = _plat.read_shared(path).strip()     # v0.181.356: a writer may replace it meanwhile
         mtime = os.path.getmtime(path)
     except OSError:
         return None
@@ -767,8 +811,7 @@ class Supervisor:
 
     def _hb(self) -> Optional[dict]:
         try:
-            with open(self.hb_path, encoding="utf-8") as fh:
-                hb = json.load(fh)
+            hb = json.loads(_plat.read_shared(self.hb_path))    # v0.181.356: shared read
         except (OSError, ValueError):
             return None
         return hb if isinstance(hb, dict) else None
@@ -861,8 +904,9 @@ class Supervisor:
 
     def stop_coordinator(self, upgrade_id: str = "") -> dict:
         """Stop whatever verified coordinator runs on this state dir. Graceful
-        first (the stop command, or a stop-request file / SIGTERM), then that
-        one process is terminated after stop_timeout, re-verified first."""
+        first (the stop command, or a stop-request file the coordinator reads
+        between ticks), then that one process is terminated after stop_timeout,
+        re-verified first."""
         pid, source = self.stop_target()
         ident0 = process_identity(pid) if pid else None
         out = {"pid": pid, "source": source, "was_running": bool(pid and self._alive(pid)),
@@ -881,12 +925,10 @@ class Supervisor:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"upgrade_id": upgrade_id, "supervisor_pid": os.getpid(), "pid": pid,
                            "ts": time.time()}, fh)
-            os.replace(tmp, self.stop_path)
-            if not _plat.is_windows():
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except OSError:
-                    pass
+            # the coordinator reads it between ticks, on every OS. No SIGTERM beside it on
+            # POSIX (before v0.181.364): the coordinator has no handler, so that ended it at
+            # once, mid-tick, and the request was never read
+            replace_retry(tmp, self.stop_path)
             if self._wait_dead(pid, self.stop_timeout):
                 out["how"] = "graceful"
             else:

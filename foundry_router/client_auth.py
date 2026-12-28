@@ -18,6 +18,8 @@ in the logs and budgets) and its scopes decide what it may reach:
   operator   the coordinator control center (/control/api/*): a person signs in
              once with this key and gets an HttpOnly session; the key is never
              kept by the browser (control_api.py). admin also works.
+  owner      <Foundry-MCP base>/owner (owner_door.py): the Owner agent's tools. Such a key
+             asks and never confirms; beside it only inference and media are allowed.
 
 `client_auth.mode`:
   optional (default) — keyless requests pass as client "anonymous" (so Cline's
@@ -28,8 +30,15 @@ in the logs and budgets) and its scopes decide what it may reach:
                        (optional mode only) let it through as anonymous.
 Keys can be managed in the web UI (Access → Clients & Keys); those are stored
 hashed (client_keys.py). Recent unknown keys are listed there by fingerprint.
+`users_auth.keyless_personas` / `keyless_media` (v0.181.371) — while users are on, all a call
+                       without a key may use, whatever `mode` says (nothing by default).
 `client_auth.protect_admin` — also require an admin-scoped key for /admin and
                        /ui (off by default so nobody locks themselves out).
+`users_auth.enabled` (users.py, v0.181.315) — signing in: /admin takes a user's session
+                       cookie (fr_ui) or an admin-scoped key, writes that come with the
+                       cookie need its CSRF header and a same-origin request, and only
+                       the allowed client addresses (private ranges by default) reach
+                       the router at all.
 
 Keys are read from `Authorization: Bearer`, `x-api-key` or `x-foundry-key`.
 Hermes agent caller tokens remain valid (client "agent:<name>").
@@ -49,6 +58,8 @@ import json
 import secrets
 from typing import Callable, Optional
 
+from . import proxy_trust
+
 _client: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "foundry_client", default=None)
 
@@ -61,7 +72,10 @@ CORRELATION_HEADERS = {"x-foundry-session": "session_id", "x-foundry-task": "tas
 # and its PARENT's id in x-session-id (session affinity), so the child binds to itself.
 SESSION_FALLBACK_HEADERS = ("x-opencode-session-id", "x-session-id", "x-opencode-session",
                             "x-session-affinity")
-_OPEN_PATHS = ("/", "/api/version", "/health")          # liveness probes stay open
+_OPEN_PATHS = ("/", "/api/version", "/health",          # liveness probes stay open
+               # v0.181.357 (R1): the release source in effect (URLs; the read account only
+               # over TLS with a key; releases.py, release_read.handout)
+               "/v1/foundry/release-source")
 # Signed media links (see scope_for) — open by design, token-checked by the route.
 PUBLIC_MEDIA_PREFIX = "/media/a/"
 
@@ -74,16 +88,47 @@ INTERNAL_TOKEN = secrets.token_urlsafe(32)
 # admin scope, never sent off the process, a fresh value per start.
 INTERNAL_ADMIN_HEADER = "x-foundry-internal-admin"
 INTERNAL_ADMIN_TOKEN = secrets.token_urlsafe(32)
+# v0.181.360: the admin a Full admin chat acts for (chat_router_tools.admin_request). Read only
+# beside a valid INTERNAL_ADMIN_TOKEN, so only code in this process can name one: the call is
+# then that admin's own (strict-admin routes answer it, the event log names them).
+INTERNAL_ACTOR_HEADER = "x-foundry-internal-actor"
 # The Foundry Client's relay (foundry_client/relay.py) heart-beats, claims its
 # stack actions and reports them with an operator-scoped key. These routes
 # admit that scope; control_api.py then limits such a key to source kind
 # `client` and to client_* actions (it never claims coordinator actions).
-CLIENT_RELAY_PATHS = ("/v1/foundry/telemetry/heartbeat", "/v1/foundry/control/claim")
+CLIENT_RELAY_PATHS = ("/v1/foundry/telemetry/heartbeat", "/v1/foundry/control/claim",
+                      # v0.181.312: the recommended-spec thresholds (no secrets) for `status`
+                      "/v1/foundry/telemetry/machine-specs")
 
 
 def current() -> dict:
     """{client_id, scopes, personas, session_id, task_id, parent_task_id}."""
     return dict(_client.get() or {"client_id": "anonymous"})
+
+
+# work whose text is for nobody but the call itself: the player walk's list (player_walk.py). Its
+# calls are archived like any other; no page, key, search, prompt or training set gets them back
+PRIVATE_WORK = "PLAYER-WALK"
+PRIVATE_SQL = ("(COALESCE(work_task_id, '') = 'PLAYER-WALK' AND COALESCE(role, '') = 'visual_reviewer' "
+               "AND COALESCE(run_id, '') LIKE 'walk-%')")
+
+
+def private(row: Optional[dict] = None) -> bool:
+    """The walk's own call (this one, or a kept record's), as the coordinator bound it: its task, its
+    role and its run. A sprint that only has the name hides nothing. PRIVATE_SQL says the same."""
+    c = current() if row is None else row
+    return str(c.get("work_task_id") or "") == PRIVATE_WORK and c.get("role") == "visual_reviewer" \
+        and str(c.get("run_id") or "").startswith("walk-")
+
+
+def signed_in(user: str) -> None:
+    """v0.181.371: this request comes from a control-center session, which the middleware does
+    not read: it acts for `user` ("" = an admin), not as a call without a key. Set after the
+    session was checked, so what it starts (a chat turn, an eval run) reaches the backends and
+    the stored text of that person. Without users nothing changes."""
+    cur = current()
+    if cur.get("users_on") and "owner_user" not in cur:
+        _client.set({**cur, "owner_user": str(user or ""), "personas": []})
 
 
 def scope_for(path: str) -> Optional[str]:
@@ -95,13 +140,29 @@ def scope_for(path: str) -> Optional[str]:
         # chat's markdown image sends no Foundry key; the HMAC token in the
         # path is the capability. No listing, nothing else under this prefix.
         return None
+    if path == "/hooks/alert-answer":
+        # a button in an alert on the phone (alert_buttons.py): the one-time code in the body is the
+        # credential, for one answer to one question, on the home network only
+        return None
+    if path == "/hooks/media-gen":
+        # Media_Gen's job webhook (facade/media_hooks.py): Media_Gen sends no Foundry key;
+        # the HMAC signature with the secret set on the Media page is the credential
+        return None
     if path.startswith("/mcp/media"):
         return "media"         # Foundry's built-in image tools
     if path.startswith("/mcp"):
         return None            # Foundry-MCP has its own token (mcp_aggregator.token)
+    if path.startswith("/auth/"):
+        # signing in and out (users.py): the route itself checks the password, the session
+        # and the CSRF token; nothing else lives under /auth
+        return None
     if path == "/v1/foundry/enroll":
         # A machine installer trading its one-time enrollment code for its key (machines.py):
         # the code is the credential (single use, expiring, rate-limited, audited).
+        return None
+    if path in ("/v1/foundry/git-server/enroll", "/v1/foundry/git-server/status"):
+        # v0.181.332, a LAN git server (git_servers.py): its installer's one-time code, then its
+        # own report token (a hash on the router), are the credential; no client key
         return None
     if path.startswith("/v1/foundry/secrets/"):
         return "secrets"         # Studio slots / machines pulling their bundle (secrets_api.py)
@@ -117,9 +178,17 @@ def scope_for(path: str) -> Optional[str]:
         return "media"
     if path.startswith("/v1/audio"):
         return "media"         # speech (TTS MCP servers), audio_api.py
+    if path.startswith("/v1/videos"):
+        return "media"         # video jobs on Media_Gen, video_api.py (v0.181.279)
     if path.startswith("/api/") or path.startswith("/v1/"):
         return "inference"
     return None
+
+
+# v0.181.375 (D73): a slot's host still asks which ssh keys to allow and reports what it removed
+# while the slot's user is switched off, or it would keep that user's own ssh key. Public keys only;
+# the routes themselves refuse every key that is not an enrolled slot's.
+SLOT_REFRESH = ("/v1/foundry/secrets/authorized-keys", "/v1/foundry/secrets/limited-keys")
 
 
 def _keys_from(headers: dict) -> list[str]:
@@ -141,6 +210,10 @@ def identify(cfg, headers: dict, agent_tokens: Optional[dict] = None) -> tuple[O
                  "personas": [], "internal": True}, True)
     admin = headers.get(INTERNAL_ADMIN_HEADER)
     if admin and hmac.compare_digest(admin.encode(), INTERNAL_ADMIN_TOKEN.encode()):
+        actor = headers.get(INTERNAL_ACTOR_HEADER)
+        if actor:
+            return ({"client_id": actor, "scopes": ["admin"], "personas": [],
+                     "full_admin_chat": True}, True)
         return ({"client_id": "foundry:operator-chat", "scopes": ["admin"],
                  "personas": [], "internal": True}, True)
     from .client_keys import matches
@@ -150,6 +223,15 @@ def identify(cfg, headers: dict, agent_tokens: Optional[dict] = None) -> tuple[O
             if not c.enabled or not (c.key or getattr(c, "key_hash", None)):
                 continue
             if matches(k, c):
+                if _lanes_mark(c):
+                    # v0.181.351: a slot's lanes key reads secrets only, whatever scopes an
+                    # edit gave it (a key in a request body, e.g. a sign-in, gets no more)
+                    return ({"client_id": c.name, "scopes": [s for s in (c.scopes or [])
+                                                             if s == "secrets"],
+                             "personas": [], "lanes_key": True,
+                             "projects": list(getattr(c, "projects", None) or []),
+                             "secret_names": list(getattr(c, "secret_names", None) or []),
+                             "slots": list(getattr(c, "slots", None) or [])}, True)
                 return ({"client_id": c.name, "scopes": list(c.scopes or ["inference"]),
                          "personas": list(c.personas or []),
                          "queue_class": getattr(c, "queue_class", None),
@@ -161,6 +243,67 @@ def identify(cfg, headers: dict, agent_tokens: Optional[dict] = None) -> tuple[O
                 return ({"client_id": f"agent:{name}", "scopes": ["inference", "media"],
                          "personas": []}, True)
     return None, bool(keys)
+
+
+def _lanes_mark(c) -> bool:
+    """v0.181.351: a client marked as a Windows slot's lanes key (machines.py). The mark only,
+    never the name: an ordinary key named like one (<machine>-lanes) is an ordinary key."""
+    from .machines import is_lanes_key
+    return is_lanes_key(c)
+
+
+# the one route a lanes key reaches (and only to read)
+LANES_KEY_PATH = "/v1/foundry/secrets/bundle"
+
+
+def _lanes_key(scope, client: dict, path: str) -> tuple[str, dict]:
+    """v0.181.351 (item 2): (why a slot's lanes key is refused here, "" = it may go on; the
+    client as it then counts). A lanes key reaches only GET /v1/foundry/secrets/bundle, with
+    its slot key's CURRENT projects, slots and secret names, and only while that key is
+    enabled and has the same owner. Anything that cannot be checked refuses."""
+    from .machines import LANES_KEY_ONLY, lanes_key_slot_key
+    svc = getattr(getattr(scope.get("app"), "state", None), "services", None) \
+        if scope.get("app") is not None else None
+    if svc is None:
+        return LANES_KEY_ONLY, client
+    try:
+        it, machine, sk = lanes_key_slot_key(svc, str(client.get("client_id") or ""))
+    except Exception:                                            # noqa: BLE001
+        return LANES_KEY_ONLY + " (its slot could not be checked)", client
+    if not it:
+        # its mark went while this request ran (an edit on Clients & Keys): refused this once
+        return LANES_KEY_ONLY, client
+    method = (scope.get("method") or "GET").upper()
+    if path != LANES_KEY_PATH or method not in ("GET", "HEAD"):
+        return LANES_KEY_ONLY, client
+    if sk is None or not sk.enabled:
+        return (f"{LANES_KEY_ONLY}, and its slot {machine or '?'}'s key is revoked or gone: "
+                "a lanes key follows it"), client
+    me = next((c for c in svc.config_store.config.clients or []
+               if c.name == client.get("client_id")), None)
+    from .machines import _disable_lanes_key, lanes_key_bound
+    if me is None or not lanes_key_bound(me, sk):
+        # the slot key was rotated (Clients & Keys, My account) since this lanes key was made:
+        # it is revoked as Revoke does (disabled); the slot's installer, run again, makes a
+        # new one
+        try:
+            svc.config_store.save(lambda raw: _disable_lanes_key(raw, machine))
+            svc.machines.event(machine, "lanes_key_revoked", "",
+                               "its slot key was rotated")
+        except Exception:                                        # noqa: BLE001
+            pass                          # refused all the same
+        return (f"{LANES_KEY_ONLY}, and its slot {machine}'s key was rotated since it was "
+                "made: run install\\slot.ps1 on the slot again for a new one"), client
+    if str(getattr(me, "owner", "") or "") != str(getattr(sk, "owner", "") or ""):
+        return (f"{LANES_KEY_ONLY}, and its slot {machine}'s key changed owner: run "
+                "install\\slot.ps1 on the slot again for a new one"), client
+    # v0.181.351 (code review): the key's own scopes cut to secrets, never added: an admin who
+    # took secrets off it on Access -> Keys has switched it off
+    if "secrets" not in (client.get("scopes") or []):
+        return (f"{LANES_KEY_ONLY}, and it has no secrets scope (Access → Clients & Keys)"), client
+    return "", {**client, "scopes": ["secrets"], "personas": [],
+                "projects": list(sk.projects or []), "slots": list(sk.slots or []),
+                "secret_names": list(getattr(sk, "secret_names", None) or [])}
 
 
 def unknown_key_message(sent: str = "") -> str:
@@ -194,17 +337,92 @@ class ClientAuthMiddleware:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1")
                    for k, v in scope.get("headers") or []}
         client, presented = identify(cfg, headers, self.get_agent_tokens())
+        ua = getattr(cfg, "users_auth", None)
+        users_on = bool(getattr(ua, "enabled", False))
+        users_key = False
+        owner_user = ""            # v0.181.320: the non-admin user who owns the key (None: unread)
+        if users_on and client is not None and scope.get("app") is not None:
+            # v0.181.317: a key given to a user who is not an admin never acts as an admin;
+            # since v0.181.323 it reports and coordinates within its user's projects
+            # (project_limits), never as the Foundry Client's relay
+            from .owners import key_owner_user
+            from . import users as U
+            per = None
+            try:
+                ku = key_owner_user(scope["app"].state.services, client["client_id"])
+                users_key = ku is not None
+                owner_user = str(ku["name"]) if ku is not None and ku.get("enabled") else ""
+                if users_key:
+                    # v0.181.338 (D45): the admin's allowed personas for the key's user
+                    per = U.limit_personas(client.get("personas"), U.user_personas(
+                        scope["app"].state.services, str(ku["name"])))
+            except Exception:                                    # noqa: BLE001
+                users_key = True           # fail closed: unknown owner = no extra rights
+                owner_user = None
+                per = [U.NO_PERSONA]
+            if users_key:
+                client = {**client, "scopes": [x for x in client["scopes"]
+                                               if x not in USERS_KEY_DROPS],
+                          "personas": per if per is not None else [U.NO_PERSONA]}
+        if users_on and path == "/openapi.json":
+            need = "admin"             # v0.181.316: the API map, for admins only with users on
+        if users_on:
+            from . import users as U
+            peer_addr = U.known_peer(scope)
+            try:
+                pinned = U.store(scope["app"]).pinned() if scope.get("app") is not None else []
+            except Exception:                                    # noqa: BLE001
+                pinned = []
+            if not U.host_allowed(headers.get("host"), ua, proxy_trust.public_host(cfg, scope.get("app"))):
+                # v0.181.338 (item 29): a name the router does not answer to (DNS rebinding)
+                status, body = _deny(421, "this router does not answer to that host name "
+                                          "(Access → Users → host name check)", "host_not_allowed")
+                await send({"type": "http.response.start", "status": status,
+                            "headers": [(b"content-type", b"application/json")]})
+                await send({"type": "http.response.body", "body": body})
+                return
+            if not U.address_allowed(peer_addr, ua, pinned):
+                status, body = _deny(403, "this router takes requests from the home network only "
+                                          "(Access → Users → address allow-list)"
+                                          + ("; the reverse proxy did not say which address this "
+                                             "one comes from (X-Forwarded-For)"
+                                             if proxy_trust.client_unknown(scope) else ""),
+                                     "address_not_allowed")
+                await send({"type": "http.response.start", "status": status,
+                            "headers": [(b"content-type", b"application/json")]})
+                await send({"type": "http.response.body", "body": body})
+                return
+            if client is not None:
+                # the names known clients reach the router by (the host check's would-refuse
+                # list): only from allowed addresses, with a key
+                U.note_host(headers.get("host"), client.get("client_id") or "")
+            if client is None and need == "admin" and scope.get("app") is not None:
+                client = _cookie_client(scope, headers)
+                if client is not None:
+                    presented = True
         corr = correlation(headers, (client or {}).get("client_id") or "")
+        if users_key and corr.get("session_id"):
+            corr = _own_session_only(scope, client, corr, owner_user)
+        # v0.181.371: while users are on, no key is a caller of its own, with only the rights
+        # Access → Users gives it (none by default); before, it had more than a user's key
+        keyless = users_on and client is None
+        if keyless:
+            corr = _own_session_only(scope, None, corr)      # it names no bound session
         mode = getattr(ca, "mode", "optional") if ca else "optional"
-        protect_admin = bool(getattr(ca, "protect_admin", False)) if ca else False
+        protect_admin = users_on or (bool(getattr(ca, "protect_admin", False)) if ca else False)
         unknown = getattr(ca, "unknown_keys", "refuse") if ca else "refuse"
         problem = None
         from .client_keys import activity
         addr = (headers.get("x-forwarded-for", "").split(",")[0].strip()
                 or headers.get("x-real-ip", "") or (scope.get("client") or ("", 0))[0] or "")
+        if proxy_trust.trusting(scope):
+            # a trusted proxy is named, so nobody else's word is taken for an address
+            addr = str((scope.get("client") or ("",))[0] or "")
         agent = headers.get("user-agent", "")
         if client is not None and need:
             activity.client_seen(client["client_id"], addr, agent)
+        elif client is None and need == "media" and not presented:
+            activity.keyless_call(addr, agent)
         lenient = (unknown == "anonymous" and mode == "optional"
                    and need in ("inference", "media"))
         sent = ""
@@ -214,7 +432,25 @@ class ClientAuthMiddleware:
                                       "allowed as anonymous" if lenient else "refused")
                 from .client_keys import _looks_like
                 sent = _looks_like(k)
-        if need and presented and client is None and getattr(cfg, "clients", None) \
+        owner_off = ""
+        if need and client is not None and scope.get("app") is not None:
+            from .owners import key_refused
+            try:
+                owner_off = key_refused(scope["app"].state.services, client["client_id"], users_on)
+            except Exception:                                    # noqa: BLE001
+                owner_off = "this key's owner could not be checked"      # fail closed
+            if owner_off and path in SLOT_REFRESH:
+                owner_off = ""
+        lanes_why = ""
+        if client is not None and client.get("lanes_key"):
+            # v0.181.351: a Windows slot's lanes key only pulls (every other route, and every
+            # method but GET, refuses it here, whatever the route checks itself)
+            lanes_why, client = _lanes_key(scope, client, path)
+        if owner_off:
+            problem = _deny(403, owner_off, "key_owner_off")
+        elif lanes_why:
+            problem = _deny(403, lanes_why, "lanes_key")
+        elif need and presented and client is None and getattr(cfg, "clients", None) \
                 and not lenient:
             # A key that matches nothing is refused — a typo must not silently
             # become "anonymous" (unless the operator chose unknown_keys:
@@ -227,7 +463,7 @@ class ClientAuthMiddleware:
             # the Foundry Client heart-beats with an operator key (control_api
             # refuses any other source kind from such a key)
             ok = {"telemetry", "orchestration", "admin"} | (
-                {"operator"} if path in CLIENT_RELAY_PATHS else set())
+                {"operator"} if path in CLIENT_RELAY_PATHS and not users_key else set())
             if client is None or not (ok & set(client["scopes"])):
                 problem = _deny(401 if client is None else 403,
                                 "telemetry needs a client key with the telemetry (or "
@@ -239,8 +475,8 @@ class ClientAuthMiddleware:
                                 "insufficient_scope")
         elif need == "orchestration":
             ok = {"orchestration", "admin"} | (
-                {"operator"} if path in CLIENT_RELAY_PATHS or path.startswith(
-                    "/v1/foundry/control/actions/") else set())
+                {"operator"} if (path in CLIENT_RELAY_PATHS or path.startswith(
+                    "/v1/foundry/control/actions/")) and not users_key else set())
             if client is None or not (ok & set(client["scopes"])):
                 problem = _deny(401 if client is None else 403,
                                 "work bindings need a client key with the orchestration "
@@ -249,14 +485,37 @@ class ClientAuthMiddleware:
             if client is None and mode == "required":
                 problem = _deny(401, "this Foundry requires a client key "
                                      "(Authorization: Bearer <key>)", "missing_api_key")
+            elif keyless and not (getattr(ua, "keyless_media", False) if need == "media"
+                                  else getattr(ua, "keyless_personas", None)):
+                problem = _deny(401, "this Foundry has users, so a program needs a client key "
+                                     "(Authorization: Bearer <key>; Access → Clients & Keys). "
+                                     "What a call without one may use is set under Access → "
+                                     "Users", "missing_api_key")
             elif client is not None and need not in client["scopes"]:
                 problem = _deny(403, f"client {client['client_id']!r} has no {need} access",
                                 "insufficient_scope")
+        elif need == "admin" and client is not None and "owner" in client["scopes"]:
+            # v0.181.399: an Owner key asks at the Owner door; an admin decides on the page
+            problem = _deny(403, "an Owner key opens the Owner tools only, never the admin API",
+                            "owner_key")
         elif need == "admin" and protect_admin:
-            if client is None or "admin" not in client["scopes"]:
+            if client is None and users_on:
+                problem = _deny(401, "sign in first (/ui/login)", "login_required")
+            elif client is None or "admin" not in client["scopes"]:
                 problem = _deny(401 if client is None else 403,
-                                "the Foundry admin UI/API needs an admin-scoped client key",
+                                "the Foundry admin UI/API needs an admin-scoped client key"
+                                + (" or an admin user's session" if users_on else ""),
                                 "admin_key_required")
+            elif client.get("via_cookie") and (scope.get("method") or "GET").upper() \
+                    not in ("GET", "HEAD", "OPTIONS"):
+                from .admin_origin import cross_site
+                tok = headers.get("x-foundry-csrf", "")
+                why = cross_site(scope.get("method") or "POST", headers,
+                                 proxy_trust.own_origin(scope))
+                if why or not tok or not hmac.compare_digest(
+                        tok.encode(), str(client.get("csrf") or "").encode()):
+                    problem = _deny(403, why or "missing or wrong CSRF token (reload the page)",
+                                    "csrf")
         if problem is not None:
             status, body = problem
             await send({"type": "http.response.start", "status": status,
@@ -265,7 +524,28 @@ class ClientAuthMiddleware:
             await send({"type": "http.response.body", "body": body})
             return
         info = {**(client or {"client_id": "anonymous", "scopes": [], "personas": []}), **corr,
-                "client_addr": addr[:80], "user_agent": agent[:200]}
+                "client_addr": addr[:80], "user_agent": agent[:200],
+                "peer": str((scope.get("client") or ("",))[0] or "")[:80]}
+        if proxy_trust.via_proxy(scope):
+            from .request_context import _origin_from
+            own, said = proxy_trust.own_origin(scope), {
+                **headers, "x-forwarded-proto": proxy_trust.scheme_of(scope)}
+            info["origin"] = own or _origin_from(said)
+            # the one others may be given: only the Host went through the host name check
+            info["origin_shared"] = own or _origin_from({**said, "x-forwarded-host": ""})
+        if users_on:
+            info["users_on"] = True            # request_context.data_scope
+        if keyless:
+            from .users import NO_PERSONA
+            info["personas"] = list(getattr(ua, "keyless_personas", None) or []) or [NO_PERSONA]
+        if users_on and client is not None:
+            info["owner_user"] = owner_user     # read once here (agent_guard, request_context)
+        if not users_on and path.startswith("/admin"):
+            # v0.181.403: the admin key typed again for this one request (usage_stop.the_owner)
+            from .usage_stop import PROOF_HEADER, owner_proof
+            if headers.get(PROOF_HEADER):
+                info.update(owner_proof(cfg, headers))
+        info.pop("csrf", None)                  # never in the request context or the logs
         token = _client.set(info)
         from .capture import reset_request
         reset_request()
@@ -273,6 +553,64 @@ class ClientAuthMiddleware:
             await self.app(scope, receive, send)
         finally:
             _client.reset(token)
+
+
+def _cookie_client(scope, headers: dict) -> Optional[dict]:
+    """The signed-in user of the fr_ui cookie as a client, or None (users.py)."""
+    from starlette.requests import cookie_parser
+
+    from . import users as U
+    raw = headers.get("cookie", "")
+    if U.COOKIE not in raw:
+        return None
+    try:          # the same parser as request.cookies (/auth and the control center)
+        tok = U.token_of(cookie_parser(raw), proxy_trust.scheme_of(scope))
+    except Exception:                                            # noqa: BLE001
+        return None
+    if not tok:
+        return None
+    try:
+        s = U.store(scope["app"]).session(tok)
+    except Exception:                                            # noqa: BLE001
+        return None
+    if not s:
+        return None
+    return {"client_id": f"user:{s['user']}" if not str(s["user"]).startswith("key:")
+            else str(s["user"]), "scopes": ["admin"] if s["role"] == "admin" else [],
+            "personas": [], "user": s["user"], "role": s["role"], "via_cookie": True,
+            "projects": list(s.get("projects") or []), "csrf": s["csrf"]}
+
+
+# the scopes a key given to a user who is not an admin loses while users are on (v0.181.317).
+# v0.181.323: only admin; the orchestration and telemetry routes keep to the user's projects
+# (project_limits, v0.181.322), so a user's own enrolled workstation reports and coordinates
+USERS_KEY_DROPS = ("admin", "owner")
+_BINDING_FIELDS = ("session_id", "project_id", "run_id", "role", "work_task_id",
+                   "parent_task_id", "purpose")
+
+
+def _own_session_only(scope, client, corr: dict, user=None) -> dict:
+    """v0.181.320: a key given to a user who is not an admin may name only a bound session of
+    that user's own projects (and of the key's own projects, when it has a list). Any other
+    session id, bound or not, is dropped with everything its binding adds (its project, role
+    and run), so the call is neither counted as that project's nor given that project's
+    backends (agent_guard). Whatever the user's key sends, session headers forwarded to a
+    backend are kept apart per user (request_context.capture)."""
+    try:
+        from .owners import owner_of
+        svc = scope["app"].state.services
+        p = str(corr.get("project_id") or "")
+        mine = list((client or {}).get("projects") or [])
+        if user and p and owner_of(svc, p) == user and (not mine or p in mine):
+            return corr
+    except Exception:                                            # noqa: BLE001
+        pass                               # fail closed: the binding is not taken
+    out = {k: v for k, v in corr.items() if k not in _BINDING_FIELDS}
+    if user and corr.get("session_id"):
+        # v0.181.338 (D46): the user's own session header, kept apart per user, so each of
+        # their unbound sessions counts as one agent (never a binding: nothing else reads it)
+        out["session_key"] = f"user:{user}:{corr['session_id']}"[:200]
+    return out
 
 
 def correlation(headers: dict, client_id: str = "") -> dict:

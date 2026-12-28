@@ -17,12 +17,16 @@ from typing import Optional
 # Client headers worth forwarding to a session-aware backend, lower-case.
 SESSION_HEADERS = ("x-session-affinity", "x-opencode-session", "x-session-id",
                    "x-litellm-session-id", "x-opencode-agent-mode",
-                   "x-opencode-agent-name")
+                   "x-opencode-agent-name",
+                   # v0.181.278: OpenCode 2.x sends a sub-agent's parent session too
+                   "x-parent-session-id")
 
 _client_headers: contextvars.ContextVar[dict] = contextvars.ContextVar(
     "foundry_client_headers", default={})
 _request_id: contextvars.ContextVar[str] = contextvars.ContextVar(
     "foundry_request_id", default="")
+# v0.181.406: the caller says that nobody goes on with this conversation (pool/caching.py)
+_one_time: contextvars.ContextVar[bool] = contextvars.ContextVar("foundry_one_time", default=False)
 # How long the current backend call waited in Foundry for a stream / queue slot
 # (pool -> facade, so sent_at and ttft are measured from the real send).
 _slot_wait: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
@@ -46,26 +50,163 @@ def slot_wait_ms() -> float:
     return box[0] if box else 0.0
 
 
+_RID_OK = re.compile(r"[A-Za-z0-9._:\-]{1,100}")
+
+
+def clean_request_id(rid) -> str:
+    """A client's X-Request-Id, kept only when it is a plain token (letters, digits,
+    . _ : -, at most 100). Anything else is dropped and a new id made: the id is
+    stored and shown in the admin UI, so a quote or tag in it was stored XSS
+    (v0.181.294)."""
+    rid = str(rid or "").strip()
+    return rid if _RID_OK.fullmatch(rid) else ""
+
+
+def _owner_user() -> str:
+    """The non-admin user whose key the request carries ("" for none; "?" when it could not
+    be read, so nothing is shared with anyone)."""
+    try:
+        from .client_auth import current
+        cur = current()
+    except Exception:                                            # noqa: BLE001
+        return ""
+    if "owner_user" not in cur:
+        return ""
+    v = cur["owner_user"]
+    return "?" if v is None else str(v or "")
+
+
+def data_scope() -> Optional[str]:
+    """v0.181.371: whose stored text this request may be given. None: no boundary (users are
+    off, or no request). "": an admin's. A name: that user's. "?nokey": a call without a key
+    while users are on. "?": the key's owner could not be read; nothing is stored or found
+    for it. Every store that keeps text between requests has this (or caller_key) in its key."""
+    try:
+        from .client_auth import current
+        cur = current()
+    except Exception:                                            # noqa: BLE001
+        return "?"
+    if not cur.get("users_on"):
+        return None
+    if "owner_user" not in cur:
+        return "?nokey"
+    v = cur["owner_user"]
+    return "?" if v is None else str(v or "")
+
+
+def caller_key() -> str:
+    """v0.181.371: one caller, for what belongs to the program that made it (a tool round, a
+    poll count, an A2A task, a video): its key, and without a key the address the connection
+    comes from (a forwarding header is the caller's own word)."""
+    import json
+    try:
+        from .client_auth import current
+        cur = current()
+        cid = str(cur.get("client_id") or "anonymous")
+        return json.dumps([cid, data_scope() or "",
+                           str(cur.get("peer") or cur.get("client_addr") or "")
+                           if cid == "anonymous" else ""])
+    except Exception:                                            # noqa: BLE001
+        import uuid
+        return "?" + uuid.uuid4().hex                            # shared with nobody
+
+
+def job_caller() -> str:
+    """v0.181.371: who made a media job, for a call without a key while users are on: its
+    address. "" else: then the key's name on the row says it, and while users are off every
+    call without a key sees the others' jobs, as before."""
+    return caller_key() if data_scope() == "?nokey" else ""
+
+
+def scoped(key: str) -> str:
+    """v0.181.371: `key` kept apart per user: unchanged while users are off and for an admin's
+    call, so what was stored under it is still found."""
+    who = data_scope()
+    if who == "?":
+        import uuid
+        return f"{key}|{uuid.uuid4().hex}"
+    return f"{key}|user:{who}" if who else key
+
+
+def project_owner() -> tuple[str, str]:
+    """v0.181.339 (gap audit item 30): (project, owner) of the current request for the logs:
+    the bound session's project, and the non-admin user whose key made the call, else the
+    project's owner while users are on ("" outside a request; never raises)."""
+    try:
+        from .client_auth import current
+        cur = current() or {}
+        project = str(cur.get("project_id") or "")[:80]
+        owner = _owner_user()
+        if not owner and project and "owner_user" in cur:
+            # only while users are on (the middleware sets owner_user only then)
+            from .agent_guard import _owner_of
+            owner = _owner_of(project)
+        return project, str(owner or "")[:80]
+    except Exception:                                            # noqa: BLE001
+        return "", ""
+
+
+def _session_user() -> str:
+    """Whose name a session id of this request carries: "" for an admin's and while users are
+    off. A call without a key names nobody's session (v0.181.371)."""
+    user = _owner_user()
+    return "?nokey" if not user and data_scope() == "?nokey" else user
+
+
 def capture(headers) -> None:
     """Record the forwardable client headers + a request id for this request."""
     import uuid
     picked = {}
     try:
+        user = _session_user()
         for k in SESSION_HEADERS:
             v = headers.get(k)
             if v:
-                picked[k] = str(v)[:200]
-        rid = headers.get("x-request-id") or ""
+                # v0.181.320: a user's key (not an admin's) never names another user's backend
+                # session or agent conversation: its session headers are kept apart per user
+                picked[k] = (f"user:{user}:{v}" if user else str(v))[:200]
+        rid = clean_request_id(headers.get("x-request-id") or "")
+        once = str(headers.get("x-foundry-one-time") or "") == "1"
     except Exception:
-        rid = ""
+        rid, once = "", False
+    _one_time.set(once)
     _client_headers.set(picked)
-    _request_id.set(str(rid)[:100] or uuid.uuid4().hex)
+    _request_id.set(rid or uuid.uuid4().hex)
     _agent_caller.set(agent_caller_from(headers) or "")
-    origin = _origin_from(headers)
+    proxied = _proxied_origins()
+    origin, shared = proxied if proxied else (_origin_from(headers),) * 2
     _origin.set(origin)
-    if origin:
+    if shared:
         global _last_origin
-        _last_origin = origin
+        _last_origin = shared
+
+
+def session_of(user_id) -> str:
+    """The session inside an Anthropic client's metadata.user_id (Claude Code writes
+    "user_..._session_<id>", or JSON with a session_id), or "". A plain user id names a person
+    and not a conversation: as a name it would put all of that person's chats into one."""
+    import json
+    v = str(user_id or "")
+    if v.startswith("{"):
+        try:
+            v = str((json.loads(v) or {}).get("session_id") or "")
+        except (ValueError, AttributeError):
+            return ""
+        return v
+    return v if "session_" in v else ""
+
+
+def session_fallback(value) -> None:
+    """A body-level session id (OpenAI's prompt_cache_key) as x-session-id when the client sent
+    no session header, so prompt caching and the conversation key see one session."""
+    if not value or not isinstance(value, str):
+        return
+    picked = dict(_client_headers.get() or {})
+    if not any(picked.get(k) for k in ("x-session-affinity", "x-opencode-session",
+                                       "x-session-id", "x-litellm-session-id")):
+        user = _session_user()
+        picked["x-session-id"] = (f"user:{user}:{value}" if user else value)[:200]
+        _client_headers.set(picked)
 
 
 # The origin this request reached Foundry on (proxy-aware), for links the
@@ -83,6 +224,14 @@ def _origin_from(headers) -> str:
     if not host or not _HOST_RE.match(host) or proto not in ("http", "https"):
         return ""
     return f"{proto}://{host}"
+
+
+def _proxied_origins():
+    """(its own origin, the one for _last_origin) of a request that came through the trusted
+    proxy (client_auth.py), else None."""
+    from .client_auth import current
+    c = current()
+    return (c["origin"], c.get("origin_shared") or "") if c.get("origin") else None
 
 
 _last_origin = ""     # the most recent chat request's origin (MCP calls have none)
@@ -140,6 +289,14 @@ _route: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "foundry_route", default=None)
 
 
+def route_begin() -> dict:
+    """A record of its own for a request made inside the router (an eval's prompt). Its `all`
+    names every model that worked on the answer, not only the last one."""
+    box: dict = {"all": []}
+    _route.set(box)
+    return box
+
+
 def note_route(**fields) -> None:
     """Record route facts for this request (persona, served_model, backend,
     mode, routing). Later calls overwrite earlier ones (e.g. after failover,
@@ -147,6 +304,9 @@ def note_route(**fields) -> None:
     r = _route.get()
     if r is not None:
         r.update({k: v for k, v in fields.items() if v is not None})
+        m = fields.get("served_model")
+        if m and "all" in r and m not in r["all"]:
+            r["all"].append(m)
 
 
 def route() -> dict:
@@ -174,12 +334,31 @@ def backend_pin() -> Optional[str]:
     return _backend_pin.get()
 
 
+def one_time() -> bool:
+    return _one_time.get()
+
+
 def client_headers() -> dict:
     return dict(_client_headers.get())
 
 
 def request_id() -> Optional[str]:
     return _request_id.get() or None
+
+
+# The client conversation this chat request belongs to (agents.conversation_key): a
+# Media_Gen job queued in it is remembered with it, so the job's webhook can bring
+# its "ready" notice back to that conversation (mg_hooks.py).
+_conversation: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "foundry_conversation", default="")
+
+
+def set_conversation(key: str) -> contextvars.Token:
+    return _conversation.set(key or "")
+
+
+def conversation() -> str:
+    return _conversation.get()
 
 
 # -- MCP call attribution --------------------------------------------------------
@@ -232,9 +411,11 @@ class RequestIdMiddleware:
         import uuid
         headers = list(scope.get("headers") or [])
         rid = next((v.decode("latin-1") for k, v in headers if k == b"x-request-id"), "")
-        rid = rid.strip()[:100]
+        rid = clean_request_id(rid)
         if not rid:
+            # none, or one we will not keep (it is shown in the admin UI): make one up
             rid = uuid.uuid4().hex
+            headers = [(k, v) for k, v in headers if k != b"x-request-id"]
             headers.append((b"x-request-id", rid.encode("latin-1")))
             scope = dict(scope, headers=headers)
         rid_b = rid.encode("latin-1", "replace")

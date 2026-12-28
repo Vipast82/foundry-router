@@ -53,12 +53,22 @@ def _dumps(v: Any) -> str:
     return json.dumps(v, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
+_HEX = frozenset("0123456789abcdef")
+
+
+def _sha(v: Any) -> bool:
+    return isinstance(v, str) and len(v) == 64 and not set(v) - _HEX
+
+
 def is_ref(v: Any) -> bool:
-    return isinstance(v, dict) and len(v) == 1 and isinstance(v.get(KEY), str)
+    """A reference names a SHA-256. v0.181.372: before, any one-key {"$blob": text} was one,
+    so a prompt or tool result holding such an object read back as a missing blob and stopped
+    every dataset build at that record (05/T7). Now it is kept as the text it is."""
+    return isinstance(v, dict) and len(v) == 1 and _sha(v.get(KEY))
 
 
 def is_span(v: Any) -> bool:
-    return isinstance(v, dict) and len(v) == 1 and isinstance(v.get(SPAN_KEY), str)
+    return isinstance(v, dict) and len(v) == 1 and _sha(v.get(SPAN_KEY))
 
 
 def refs(obj: Any, out: set | None = None) -> set:

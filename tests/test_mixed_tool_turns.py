@@ -242,18 +242,18 @@ def test_restore_unit_order_and_idempotence(tmp_path):
     calls = [{"id": "c", "name": "write_to_file", "arguments": {"p": 1}},
              {"id": "o", "name": "web__search", "arguments": {"q": "z"}}]
     mixed_rounds.save(db, "P", calls, {"web__search"},
-                      [{"role": "tool", "tool_call_id": "o", "content": "R"}], calls[:1])
+                      [{"role": "tool", "tool_call_id": "o", "content": "R"}], calls[:1], "me")
     hist = [{"role": "user", "content": "u"},
             {"role": "assistant", "content": "", "tool_calls": [
                 {"id": "c", "function": {"name": "write_to_file", "arguments": '{"p": 1}'}}]},
             {"role": "tool", "tool_call_id": "c", "content": "ok"},
             {"role": "user", "content": "next"}]
-    out, n = mixed_rounds.restore(db, "P", hist)
+    out, n = mixed_rounds.restore(db, "P", hist, "me")
     assert n == 1
     assert [tc.get("id") for tc in out[1]["tool_calls"]] == ["c", "o"]   # model order
     assert [m.get("tool_call_id") for m in out[2:4]] == ["c", "o"]
     assert out[4] == hist[3]
-    again, n2 = mixed_rounds.restore(db, "P", out)
+    again, n2 = mixed_rounds.restore(db, "P", out, "me")
     assert n2 == 0 and again == out
-    other, n3 = mixed_rounds.restore(db, "Other-persona", hist)
+    other, n3 = mixed_rounds.restore(db, "Other-persona", hist, "me")
     assert n3 == 0 and other == hist

@@ -180,8 +180,8 @@ def decode_image_input(value, max_bytes: int, what: str = "image") -> bytes:
     return raw
 
 
-_MG_JOB = re.compile(r"job_id:\s*([0-9a-f]{12})")
-_MG_STATUS = re.compile(r"STATUS:\s*([a-z]+)", re.I)
+# kept for older imports; mg_jobs reads structuredContent first and falls back to these
+from .mg_jobs import JOB_ID as _MG_JOB, STATUS as _MG_STATUS  # noqa: E402, F401
 _MG_FILE = re.compile(r"^\s*([a-z0-9]+):\s*(https?://\S+)", re.I | re.M)
 _MG_RATIOS = {"1:1": 1.0, "2:3": 2 / 3, "3:2": 1.5, "3:4": 0.75, "4:3": 4 / 3,
               "9:16": 9 / 16, "16:9": 16 / 9, "21:9": 21 / 9}
@@ -262,35 +262,53 @@ class MediaService:
         if n:
             self.db.log_event("warning", "media", f"{n} image job(s) interrupted by a restart")
 
-    def prune(self) -> int:
+    def prune(self, gate=None) -> int:
+        """Retention. v0.181.297: `gate` (training_vault.Gate, what the router's hourly
+        retention passes) lets a job and its files go only once their copy is verified
+        on the training archive; without one (a direct call) they go as before."""
         days = self.cfg.retention_days or 0
         if days <= 0:
-            return 0
+            # keep jobs forever, but the tool-output size cap still holds
+            # (v0.181.294: it returned before the cap was enforced)
+            return self.prune_tool_outputs(gate)
         cutoff = time.time() - days * 86400
-        rows = self.db.query("SELECT id FROM media_jobs WHERE created_ts < ? AND status IN "
+        rows = self.db.query("SELECT * FROM media_jobs WHERE created_ts < ? AND status IN "
                              "('succeeded','failed','cancelled')", (cutoff,))
+        return self._drop(rows, gate) + self.prune_tool_outputs(gate)
+
+    def _drop(self, rows: list, gate=None) -> int:
+        if not rows:
+            return 0
+        ok = {r["id"] for r in rows} if gate is None else gate.media(self, rows)
+        n = 0
         for r in rows:
+            if r["id"] not in ok:
+                continue                     # no verified archive copy yet: kept
             shutil.rmtree(self.dir / r["id"], ignore_errors=True)
             self.db.execute("DELETE FROM media_jobs WHERE id=?", (r["id"],))
-        return len(rows) + self.prune_tool_outputs()
+            n += 1
+        return n
 
-    def prune_tool_outputs(self) -> int:
+    def prune_tool_outputs(self, gate=None) -> int:
         """Keep persona-tool files under media.tool_output_max_total_gb: the
         oldest finished tool rows go first. Image jobs are never touched."""
         cap = float(getattr(self.cfg, "tool_output_max_total_gb", 0) or 0) * 1024 ** 3
         if cap <= 0:
             return 0
-        rows = self.db.query("SELECT id, artifacts FROM media_jobs WHERE op IN ('tool','tool_job') "
+        rows = self.db.query("SELECT * FROM media_jobs WHERE op IN ('tool','tool_job') "
                              "AND status IN ('succeeded','failed','cancelled') "
                              "ORDER BY created_ts DESC")
-        total, dropped = 0, 0
+        total, over = 0, []
         for r in rows:
             total += sum(int(a.get("bytes") or 0) for a in _jl(r.get("artifacts"), []))
             if total > cap:
-                shutil.rmtree(self.dir / r["id"], ignore_errors=True)
-                self.db.execute("DELETE FROM media_jobs WHERE id=?", (r["id"],))
-                dropped += 1
-        return dropped
+                over.append(r)
+        n = self._drop(over, gate)
+        if gate is not None and n < len(over) and hasattr(gate, "note_media_cap"):
+            # v0.181.297: kept for want of an archive copy; the gate raises an alert
+            # that names the disk use
+            gate.note_media_cap(total, int(cap), len(over) - n)
+        return n
 
     def _semaphore(self) -> asyncio.Semaphore:
         n = max(1, int(self.cfg.max_concurrent or 1))
@@ -454,6 +472,9 @@ class MediaService:
     def _find_duplicate(self, client_id: str, key: str, window_s: Optional[float]) -> Optional[dict]:
         sql = "SELECT * FROM media_jobs WHERE client_id=? AND idem_key=?"
         args: list = [client_id, key]
+        from .request_context import job_caller
+        sql += " AND COALESCE(caller, '')=?"
+        args.append(job_caller())
         if window_s is not None:
             sql += " AND created_ts >= ? AND status NOT IN ('failed','cancelled')"
             args.append(time.time() - window_s)
@@ -510,6 +531,15 @@ class MediaService:
             if not self.can_fall_back(e):
                 raise
             state, info, fallback = None, {}, self.fallback_server()
+        if state is not None:
+            # v0.181.320 (D20): a caller held to its agent assignments (a user's own key, or
+            # a bound session of a project) never reaches a backend outside them; refused,
+            # never moved to another server
+            from .agent_guard import closed_now, refusal
+            if state.config.name in closed_now():
+                raise MediaError(403, "agent_backend_closed",
+                                 refusal("image jobs") or f"backend {state.config.name} is not "
+                                 "in your agent assignments (Access → Agent assignments)")
         from . import client_auth
         client = client or client_auth.current()
         cid = client.get("client_id") or "anonymous"
@@ -541,13 +571,15 @@ class MediaService:
             if dup:
                 return dup, True
         job_id = "img_" + secrets.token_hex(8)
+        from .request_context import job_caller, project_owner
         self.db.execute(
             "INSERT INTO media_jobs (id, created_at, created_ts, op, status, model, backend, "
-            "persona, client_id, session_id, task_id, idem_key, params) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "persona, client_id, session_id, task_id, idem_key, params, owner, caller) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, utcnow(), time.time(), op, "queued", model_id,
              fallback or state.config.name, persona,
-             cid, client.get("session_id"), client.get("task_id"), key, json.dumps(params)))
+             cid, client.get("session_id"), client.get("task_id"), key, json.dumps(params),
+             project_owner()[1], job_caller()))
         self._inputs[job_id] = (raw_images, raw_mask)
         self._events[job_id] = asyncio.Event()
         self._tasks[job_id] = asyncio.create_task(self._run(job_id))
@@ -750,17 +782,30 @@ class MediaService:
         self.db.log_event("info", "media", f"image job {row['id']} falls back to {server}"
                           + (f" ({reason})" if reason else ""))
         sub = await self.svc.mcp.call_tool_rich(server, tool, args)
-        m = _MG_JOB.search(getattr(sub, "text", "") or "")
-        if not m:
+        from . import mg_jobs
+        ids = mg_jobs.job_ids(sub)
+        if not ids:
             raise MediaError(502, "fallback_failed",
                              f"{server}/{tool} returned no job_id: {(sub.text or '')[:200]}")
-        jid = m.group(1)
+        jid = ids[0]
         deadline = time.time() + max(10, int(cfg.fallback_timeout_seconds))
+        # Media_Gen 5.29: the check waits on the server (wait_seconds) instead of a fast poll
+        from . import tool_media
+        long_poll = tool_media._check_waits(self.svc, server, "media_check_job")
+        early = False
         while True:
-            await asyncio.sleep(max(0.1, float(cfg.fallback_poll_seconds)))
-            chk = await self.svc.mcp.call_tool_rich(server, "media_check_job", {"job_id": jid})
-            text = getattr(chk, "text", "") or ""
-            st = (_MG_STATUS.search(text) or [None, ""])[1].lower()
+            chk_args: dict = {"job_id": jid}
+            if long_poll:
+                chk_args["wait_seconds"] = max(1, int(min(15, deadline - time.time())))
+                if early:                    # the last long-poll came back at once
+                    await asyncio.sleep(max(0.1, float(cfg.fallback_poll_seconds)))
+            else:
+                await asyncio.sleep(max(0.1, float(cfg.fallback_poll_seconds)))
+            t_call = time.time()
+            chk = await self.svc.mcp.call_tool_rich(server, "media_check_job", chk_args)
+            early = long_poll and time.time() - t_call < chk_args.get("wait_seconds", 0) / 2
+            text = mg_jobs.text_of(chk)
+            st = mg_jobs.first_status(chk)
             if st == "done":
                 break
             if st in ("failed", "cancelled", "canceled", "error"):
@@ -769,8 +814,15 @@ class MediaService:
                 raise MediaError(504, "fallback_timeout",
                                  f"{server} job {jid} not done after "
                                  f"{cfg.fallback_timeout_seconds} s (it may still finish there)")
-        urls = [u.rstrip(".,;") for kind, u in _MG_FILE.findall(text)
-                if kind.lower() in ("png", "jpg", "jpeg", "webp")]
+        # structuredContent's files[] (with their mime) first, else the text's "png: <url>" lines
+        sfiles = [f for j in mg_jobs.structured_jobs(chk) for f in j["files"]]
+        if sfiles:
+            urls = [f["url"] for f in sfiles
+                    if (f["mime"] or "").startswith("image/")
+                    or (not f["mime"] and f["key"] in ("png", "jpg", "jpeg", "webp"))]
+        else:
+            urls = [u.rstrip(".,;") for kind, u in _MG_FILE.findall(text)
+                    if kind.lower() in ("png", "jpg", "jpeg", "webp")]
         if not urls:
             raise MediaError(502, "fallback_failed", f"{server} job {jid} lists no image: "
                                                      f"{text[:200]}")
@@ -891,15 +943,16 @@ class MediaService:
             args = "{}"
         job_id = "img_" + secrets.token_hex(8)
         now = time.time()
+        from .request_context import job_caller, project_owner
         self.db.execute(
             "INSERT INTO media_jobs (id, created_at, created_ts, started_ts, op, status, model, "
-            "backend, persona, client_id, session_id, task_id, idem_key, params) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "backend, persona, client_id, session_id, task_id, idem_key, params, owner, caller) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, utcnow(), now, now, op, status, f"{server}/{tool}", "mcp:" + server,
              persona, client.get("client_id") or "anonymous",
              client.get("session_id"), client.get("task_id"), idem_key,
              json.dumps({"prompt": f"{server}/{tool} {args}"[:500], "tool": f"{server}/{tool}",
-                         "arguments": args})))
+                         "arguments": args}), project_owner()[1], job_caller()))
         return job_id
 
     def write_tool_artifacts(self, job_id: str, items: list[dict]) -> list[dict]:
@@ -978,23 +1031,38 @@ class MediaService:
             out["error"] = {"code": "cancelled", "message": row.get("error")}
         return out
 
-    def list_jobs(self, limit: int = 50, client_id: Optional[str] = None) -> list[dict]:
+    def list_jobs(self, limit: int = 50, client_id: Optional[str] = None, *,
+                  mark: Optional[tuple] = None, owner: str = "",
+                  caller: Optional[str] = None) -> list[dict]:
+        """`mark`: owners.row_sql's (expression, args): each row says whose it is, and `owner`
+        leaves only that user's (the admin's view, v0.181.371)."""
         sql, args = "SELECT * FROM media_jobs", []
-        if client_id is not None:
+        if mark:
+            sql, args = f"SELECT *, ({mark[0]}) AS row_owner FROM media_jobs", list(mark[1])
+            if owner:
+                sql += f" WHERE ({mark[0]}) = ?"
+                args += [*mark[1], owner]
+        elif client_id is not None:
             sql += " WHERE client_id=?"
             args.append(client_id)
+            if caller:                           # request_context.job_caller
+                sql += " AND caller=?"
+                args.append(caller)
         return self.db.query(sql + " ORDER BY created_ts DESC LIMIT ?",
                              (*args, max(1, min(500, int(limit)))))
 
-    def summary(self) -> dict:
+    def summary(self, mark: Optional[tuple] = None, owner: str = "") -> dict:
+        """`owner` (with `mark`, owners.row_sql): the job counts are that user's. The budgets are
+        the router's, so what is used of them stays everyone's."""
         now = time.time()
         cfg = self.cfg
         last_ok = {r["model"]: r["t"] for r in self.db.query(
             "SELECT model, MAX(created_at) AS t FROM media_jobs WHERE status='succeeded' "
             "GROUP BY model")}
         counts = {r["status"]: r["n"] for r in self.db.query(
-            "SELECT status, COUNT(*) AS n FROM media_jobs WHERE created_ts >= ? GROUP BY status",
-            (now - 86400,))}
+            "SELECT status, COUNT(*) AS n FROM media_jobs WHERE created_ts >= ?"
+            + (f" AND {mark[0]} = ?" if mark and owner else "") + " GROUP BY status",
+            (now - 86400, *((*mark[1], owner) if mark and owner else ())))}
         backend, backend_error = None, None
         try:
             backend = self.resolve_backend(cfg.default_model)[0].config.name

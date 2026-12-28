@@ -16,6 +16,11 @@ else:
     hidden += ["pystray._xorg", "pystray._appindicator", "pystray._gtk", "Xlib"]
 datas = (collect_data_files("foundry_client") + collect_data_files("foundry_coordinator")
          + collect_data_files("foundry_automation"))
+# v0.181.300: the component manifest the Setup wizard and `foundry-client provision` read
+# (foundry_client/provision/manifest.py looks for <bundle>/install/components.toml)
+REPO = os.path.dirname(SPECPATH)
+datas += [(os.path.join(REPO, "install", "components.toml"), "install"),
+          (os.path.join(REPO, "install", "pins.env"), "install")]
 
 ICON = os.path.join(SPECPATH, "foundry-client.ico")
 ICON = ICON if sys.platform == "win32" and os.path.isfile(ICON) else None

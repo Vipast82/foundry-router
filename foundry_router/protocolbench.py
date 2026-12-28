@@ -403,6 +403,7 @@ def build_protocol(svc, name: str = "protocol", real: int = 20) -> dict:
         found = []
     cases += found
     f = bench._dir(svc) / f"{name}.jsonl"
+    bench.stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in cases:
             fh.write(json.dumps(c, ensure_ascii=False, default=str) + "\n")

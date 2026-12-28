@@ -7,6 +7,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -224,6 +225,19 @@ def test_the_wait_checks_at_the_configured_interval(svc, client, monkeypatch):
         m.job_wait_seconds, m.job_check_every_seconds, svc.mcp.call_tool_rich = old
     checks = sum(1 for c in fake.calls if c[0] == "media_check_job")
     assert 2 <= checks <= 4                                # every 0.3 s for 1 s, not every 0.05
+
+
+def test_a_sleep_that_ends_early_makes_no_burst_of_checks(svc, client, monkeypatch):
+    fake = _QueueServer(["running"] * 100, "job_id: 0123456789ab\nSTATUS: done")
+    real, clock = asyncio.sleep, [0.0]
+
+    async def early(s):                                    # uvloop: up to a millisecond too soon
+        clock[0] += max(s - 0.001, s / 2)
+        await real(0)
+    monkeypatch.setattr(tool_media, "asyncio", SimpleNamespace(sleep=early))
+    monkeypatch.setattr(tool_media, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    _queued(svc, client, monkeypatch, fake, wait=0.5)
+    assert sum(1 for c in fake.calls if c[0] == "media_check_job") in (10, 11)
 
 
 def test_the_check_interval_is_saved_from_the_admin_page(svc, client):

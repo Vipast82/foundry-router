@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<!-- My account (account.py, plan 10.3, v0.181.319). Served at /ui/account while users are on. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My account - Foundry</title>
+<style>
+  body { font: 15px system-ui, sans-serif; background: #12141a; color: #e6e6e6; margin: 0; }
+  nav { display: flex; gap: 18px; align-items: center; padding: 12px 24px; background: #1b1e26;
+        border-bottom: 1px solid #2a2e39; flex-wrap: wrap; }
+  nav b { margin-right: 12px; }
+  nav a, nav button.link { color: #8ab4ff; text-decoration: none; background: none; border: 0;
+        font: inherit; cursor: pointer; padding: 0; }
+  nav a[aria-current] { color: #fff; font-weight: 600; }
+  nav .sp { flex: 1; }
+  main { max-width: 860px; margin: 24px auto; padding: 0 20px; }
+  section { background: #1b1e26; border-radius: 10px; padding: 18px 22px; margin-bottom: 18px; }
+  h1 { font-size: 22px; margin: 0 0 16px; } h2 { font-size: 17px; margin: 0 0 12px; }
+  label { display: block; font-size: 13px; color: #aab; margin: 10px 0 4px; }
+  input[type=text], input[type=password], input[type=number] { width: 100%; max-width: 360px;
+        box-sizing: border-box; padding: 7px 10px; border-radius: 6px; border: 1px solid #3a3f4c;
+        background: #0f1116; color: #eee; font-size: 14px; }
+  button { margin-top: 12px; padding: 7px 14px; border: 0; border-radius: 6px; background: #3d7cf2;
+        color: #fff; font-size: 14px; cursor: pointer; }
+  button.quiet { background: #2c3240; margin-top: 0; padding: 4px 10px; font-size: 13px; }
+  button.danger { background: #8c2f2f; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #2a2e39; }
+  .tscroll { overflow-x: auto; }
+  .hint { color: #8a93a6; font-size: 13px; }
+  .msg { font-size: 13px; margin-top: 10px; min-height: 1em; }
+  .msg.bad { color: #ff8a80; } .msg.ok { color: #9be39b; }
+  .once { background: #0f1116; border: 1px solid #3d7cf2; padding: 10px; border-radius: 6px;
+        font-family: ui-monospace, monospace; word-break: break-all; margin-top: 10px; }
+  .scopes label { display: inline-flex; gap: 6px; align-items: center; margin-right: 14px; color: #ddd; }
+  #mc-once { white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<nav aria-label="Foundry">
+  <b>Foundry</b>
+  <a href="/ui/account" aria-current="page">My account</a>
+  <a href="/ui/control">Control center</a>
+  <a href="/ui/automation#settings">Project settings</a>
+  <a href="/ui/newgame">New Roblox game</a>
+  <a href="/ui" id="nav-admin" hidden>Admin pages</a>
+  <span class="sp"></span>
+  <span class="hint" id="who"></span>
+  <button class="link" type="button" id="out">Sign out</button>
+</nav>
+<main>
+  <h1>My account</h1>
+  <section aria-labelledby="h-prof">
+    <h2 id="h-prof">You</h2>
+    <div id="prof" class="hint">Loading...</div>
+    <form id="f-rid">
+      <label for="rid">Roblox user id</label>
+      <input id="rid" type="number" min="1" step="1" placeholder="the number in your Roblox profile link">
+      <div class="hint">Lets Foundry know which Roblox account is yours (for the TEST place and tests). Leave it empty to clear it.</div>
+      <button type="submit">Save</button>
+      <div class="msg" id="m-rid" role="status"></div>
+    </form>
+  </section>
+  <section aria-labelledby="h-pw">
+    <h2 id="h-pw">Password</h2>
+    <form id="f-pw" autocomplete="on">
+      <input type="text" name="username" autocomplete="username" hidden id="pw-user">
+      <label for="pw-cur">Current password</label><input id="pw-cur" type="password" autocomplete="current-password" required>
+      <label for="pw-new">New password (at least 10 characters)</label><input id="pw-new" type="password" autocomplete="new-password" minlength="10" required>
+      <label for="pw-rep">New password again</label><input id="pw-rep" type="password" autocomplete="new-password" minlength="10" required>
+      <div class="hint">Changing it signs you out everywhere else.</div>
+      <button type="submit">Change password</button>
+      <div class="msg" id="m-pw" role="status"></div>
+    </form>
+  </section>
+  <section aria-labelledby="h-ses">
+    <h2 id="h-ses">Where you are signed in</h2>
+    <div class="tscroll"><table><thead><tr><th>Since</th><th>Last seen</th><th>Address</th><th></th></tr></thead><tbody id="ses"></tbody></table></div>
+    <div class="msg" id="m-ses" role="status"></div>
+  </section>
+  <section aria-labelledby="h-keys">
+    <h2 id="h-keys">My keys</h2>
+    <p class="hint">Keys for your own tools (Kilo, Cline, scripts). A key works only on your projects and is never an admin key. Foundry shows a key once; it keeps only its hash.</p>
+    <div class="tscroll"><table><thead><tr><th>Name</th><th>Scopes</th><th>Key</th><th>Made</th><th></th></tr></thead><tbody id="keys"></tbody></table></div>
+    <form id="f-key">
+      <label for="k-name">New key's name</label><input id="k-name" type="text" maxlength="40" required placeholder="e.g. my-kilo">
+      <div class="scopes" id="k-scopes" role="group" aria-label="Scopes"></div>
+      <button type="submit">Make a key</button>
+      <div class="msg" id="m-key" role="status"></div>
+      <div class="once" id="k-once" hidden></div>
+    </form>
+  </section>
+  <section aria-labelledby="h-mach">
+    <h2 id="h-mach">My machines</h2>
+    <p class="hint">Your own PCs that run a workstation for one of your projects. Make a code here, then run the installer on that PC. Its keys work only on your projects. One person per PC: a PC that already runs someone else's workstation refuses your code. A Studio slot is given by an admin.</p>
+    <div class="tscroll"><table><thead><tr><th>Name</th><th>Projects</th><th>State</th><th></th></tr></thead><tbody id="mach"></tbody></table></div>
+    <form id="f-mach">
+      <label for="mc-name">PC name</label><input id="mc-name" type="text" maxlength="40" required placeholder="e.g. my-desktop">
+      <label for="mc-proj">Project</label><select id="mc-proj" required></select>
+      <label for="mc-os">System</label><select id="mc-os"><option value="windows">Windows</option><option value="linux">Linux</option></select>
+      <button type="submit">Make a code</button>
+      <div class="msg" id="m-mach" role="status"></div>
+      <div class="once" id="mc-once" hidden></div>
+    </form>
+  </section>
+  <section aria-labelledby="h-slots">
+    <h2 id="h-slots">My slots</h2>
+    <p class="hint">Studio slots an admin gave to your projects. Move one between your own projects here: its old project lets it go, the new one gets it ready. A slot that still needs your Roblox sign-in (Inbox) moves once that is done.</p>
+    <div class="tscroll"><table><thead><tr><th>Slot</th><th>Project</th><th>State</th><th>Move to</th></tr></thead><tbody id="slots"></tbody></table></div>
+    <div class="msg" id="m-slots" role="status"></div>
+    <form id="f-slot" hidden>
+      <p class="hint">A slot host of your own: a Linux machine (or a Proxmox container) at home that runs Studio for one of your projects. It stays yours. The admin's workstation can reach it too, as every slot here.</p>
+      <label for="sl-name">Name</label><input id="sl-name" type="text" maxlength="30" required placeholder="e.g. slot-1">
+      <label for="sl-proj">Project</label><select id="sl-proj" required></select>
+      <label for="sl-ip">Its IP address</label><input id="sl-ip" type="text" maxlength="60" required placeholder="192.168.0.60">
+      <button type="submit">Add it and make a code</button>
+      <div class="once" id="sl-once" hidden></div>
+    </form>
+  </section>
+  <section aria-labelledby="h-secrets">
+    <h2 id="h-secrets">My secrets</h2>
+    <p class="hint">The secrets of your own projects (each project's group), for your slots and machines to pull. A value is never shown again once saved: set it again to rotate it. The shared group and other users' projects are an admin's.</p>
+    <div class="tscroll"><table><thead><tr><th>Project</th><th>Name</th><th>File</th><th>Value</th><th></th></tr></thead><tbody id="secrets"></tbody></table></div>
+    <form id="f-secret" autocomplete="off">
+      <label for="se-proj">Project</label><select id="se-proj" required></select>
+      <label for="se-name">Name</label><input id="se-name" required maxlength="64" placeholder="OPEN_CLOUD_KEY">
+      <label for="se-value">Value</label><input id="se-value" type="password" required autocomplete="new-password">
+      <button type="submit">Save the value</button>
+      <div class="msg" id="m-secrets" role="status"></div>
+    </form>
+  </section>
+  <section aria-labelledby="h-agents">
+    <h2 id="h-agents">My agents</h2>
+    <p class="hint">The agents an admin gave you, and how you split them between your projects. A project with no share of its own draws from your total. A share never adds agents: your total stays what the admin gave you, and a share counts only while you have agents in that group. A row an admin set for one of your projects stays the admin's.</p>
+    <div class="tscroll"><table><thead><tr><th>Group</th><th>Your total</th><th>Shares per project</th></tr></thead><tbody id="agents"></tbody></table></div>
+    <form id="f-share">
+      <label for="sh-proj">Project</label><select id="sh-proj" required></select>
+      <label for="sh-group">Group</label><select id="sh-group" required></select>
+      <label for="sh-count">Agents (empty = no share of its own)</label><input id="sh-count" type="number" min="0" max="64">
+      <button type="submit">Save the share</button>
+      <div class="msg" id="m-agents" role="status"></div>
+    </form>
+  </section>
+  <section aria-labelledby="h-usage">
+    <h2 id="h-usage">My usage</h2>
+    <p class="hint">Your own projects and keys only. The shared subscriptions show as one status: ok, or tight when they are near their limits (work may wait or go to local models). Nobody's account details or other users' numbers are shown here.</p>
+    <p>Shared subscriptions: <strong id="u-shared">…</strong></p>
+    <div class="tscroll"><table><thead><tr><th>Period</th><th>Calls</th><th>Tokens in / out</th><th>Metered cost</th><th>By kind</th></tr></thead><tbody id="usage"></tbody></table></div>
+    <div class="tscroll"><table><thead><tr><th>Agent group</th><th>In use now</th><th>Given to you</th></tr></thead><tbody id="u-agents"></tbody></table></div>
+    <div class="msg" id="m-usage" role="status"></div>
+  </section>
+  <section aria-labelledby="h-req">
+    <h2 id="h-req">My requests</h2>
+    <p class="hint">The calls made with your own keys, newest first. What Foundry's coordinator does for your games with an admin's key is in My usage above, not here.</p>
+    <div class="tscroll"><table><thead><tr><th>When</th><th>Key</th><th>Project</th><th>Persona</th><th>Question</th><th>Tokens in / out</th><th>Time</th><th>Cost</th><th>Result</th></tr></thead><tbody id="reqs"></tbody></table></div>
+    <button class="quiet" type="button" id="req-more" hidden>Show older</button>
+    <div class="msg" id="m-req" role="status"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const ESC = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"};
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ESC[c]);
+const when = ts => ts ? new Date(ts * 1000).toLocaleString() : "";
+const SCOPE_TEXT = {inference: "inference (chat and code models)", media: "media (pictures, sound)",
+                    operator: "operator (control center)", secrets: "secrets (your projects' secrets)"};
+let ME = null;
+function csrf() {
+  const m = document.cookie.match(location.protocol === "https:" ? /(?:^|;\s*)__Host-fr_csrf=([^;]+)/ : /(?:^|;\s*)fr_csrf=([^;]+)/);
+  return m ? decodeURIComponent(m[1]) : "";
+}
+async function call(path, body, method) {
+  const o = {method: method || (body === undefined ? "GET" : "POST"), credentials: "same-origin", headers: {"accept": "application/json"}};
+  if (body !== undefined) { o.body = JSON.stringify(body); o.headers["content-type"] = "application/json"; o.headers["x-foundry-csrf"] = csrf(); }
+  const r = await fetch(path, o);
+  let d = {}; try { d = await r.json(); } catch (e) {}
+  const err = d.error && typeof d.error === "object" ? d.error : {message: d.error, code: d.code};
+  if (r.status === 401 && err.code === "login_required") { location.href = "/ui/login?next=/ui/account"; throw new Error("sign in first"); }
+  if (!r.ok) throw new Error(err.message || ("HTTP " + r.status));
+  return d;
+}
+function say(id, text, bad) { const m = $(id); m.textContent = text; m.className = "msg " + (bad ? "bad" : "ok"); }
+function render() {
+  $("#who").textContent = ME.user + (ME.role === "admin" ? " (admin)" : "");
+  $("#nav-admin").hidden = ME.role !== "admin";
+  $("#pw-user").value = ME.user;
+  $("#prof").innerHTML = `<b>${esc(ME.user)}</b>, ${ME.role === "admin" ? "an admin" : "a user"}. ` +
+    (ME.projects === null ? "You see every project." :
+     ME.projects.filter(p => p !== "(none)").length ? `Your projects: ${ME.projects.filter(p => p !== "(none)").map(esc).join(", ")}.` :
+     "No project is yours yet: an admin gives you one on Access → Users.");
+  if (document.activeElement !== $("#rid")) $("#rid").value = ME.roblox_user_id ?? "";
+  $("#ses").innerHTML = ME.sessions.map(x => `<tr><td>${esc(when(x.created_ts))}</td><td>${esc(when(x.last_seen))}</td><td>${esc(x.addr)}</td>
+    <td>${x.current ? "this browser" : `<button class="quiet" type="button" data-end="${esc(x.id)}">Sign out there</button>`}</td></tr>`).join("") ||
+    `<tr><td colspan="4" class="hint">None.</td></tr>`;
+  $("#keys").innerHTML = ME.keys.map(k => `<tr><td>${esc(k.name)}${k.enabled ? "" : " (off)"}</td><td>${esc(k.scopes.join(", "))}</td>
+    <td>${esc(k.key_hint)}</td><td>${esc(k.created)}</td>
+    <td><button class="quiet" type="button" data-rot="${esc(k.name)}">New key</button>
+        <button class="quiet danger" type="button" data-del="${esc(k.name)}">Delete</button></td></tr>`).join("") ||
+    `<tr><td colspan="5" class="hint">No keys yet.</td></tr>`;
+  if (!$("#k-scopes").children.length)
+    $("#k-scopes").innerHTML = ME.key_scopes.map(s => `<label><input type="checkbox" value="${esc(s)}" ${s === "inference" ? "checked" : ""}> ${esc(SCOPE_TEXT[s] || s)}</label>`).join("");
+}
+async function load() { ME = await call("/auth/me"); render(); await loadMachines(); await loadSlots(); await loadSecrets(); await loadUsage(); await loadRequests(); }
+// v0.181.371: a list built again keeps what was chosen in it (after a save it fell back to the
+// first project, and the next secret went to the wrong game)
+function fill(sel, values, empty) {
+  const el = $(sel), was = el.value;
+  el.innerHTML = values.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("") || empty || "";
+  if (was && values.includes(was)) el.value = was;
+}
+let SE = null;
+async function loadSecrets() {
+  try { SE = await call("/auth/me/secrets"); } catch (err) { say("#m-secrets", err.message, true); return; }
+  const rows = [];
+  for (const p of SE.projects) for (const s of p.secrets) rows.push(`<tr><td>${esc(p.project)}</td><td>${esc(s.name)}</td><td>${esc(s.file)}</td>
+    <td>${s.set ? "set " + esc(when(s.set_at)) : "not set"}</td>
+    <td>${s.set ? `<button class="quiet" type="button" data-seclear="${esc(p.project)}/${esc(s.name)}">Clear</button>` : ""}</td></tr>`);
+  $("#secrets").innerHTML = rows.join("") || `<tr><td colspan="5" class="hint">${SE.projects.length ? "No secrets yet." : "You have no projects yet."}</td></tr>`;
+  fill("#se-proj", SE.projects.map(p => p.project));
+  if (SE.store !== "unlocked") say("#m-secrets", "The router's secret store is " + SE.store + ": values cannot be saved until an admin unlocks it.", true);
+  else if (!SE.https) say("#m-secrets", "Values are saved over HTTPS only: open this page over HTTPS.", true);
+}
+const SHARED_TEXT = {ok: "ok", tight: "tight (near their limits)", unknown: "unknown (not read yet)"};
+async function loadUsage() {
+  let u;
+  try { u = await call("/auth/me/usage"); } catch (err) { say("#m-usage", err.message, true); return; }
+  $("#u-shared").textContent = SHARED_TEXT[u.shared] || u.shared;
+  const row = (label, f) => f ? `<tr><td>${label}</td><td>${esc(f.calls)}</td><td>${esc(f.input_tokens)} / ${esc(f.output_tokens)}</td>
+    <td>$${esc(Number(f.cost_usd || 0).toFixed(2))}</td><td>${Object.entries(f.by_family || {}).map(([k, v]) => `${esc(k)}: ${esc(v.calls)}`).join(", ") || "none"}</td></tr>` : "";
+  $("#usage").innerHTML = row("Last 24 hours", u.day) + row("Last 7 days", u.week) ||
+    `<tr><td colspan="5" class="hint">No project or key of yours yet.</td></tr>`;
+  $("#u-agents").innerHTML = u.agents.map(a => `<tr><td>${esc(a.group)}</td><td>${esc(a.in_use)}</td><td>${a.given == null ? "none" : esc(a.given)}</td></tr>`).join("") ||
+    `<tr><td colspan="3" class="hint">No agents given to you yet.</td></tr>`;
+}
+// v0.181.371 (plan 10): the user's own request rows
+let REQ = [], REQ_NEXT = 0;
+function reqRow(r) {
+  return `<tr><td>${esc(r.ts ? new Date(r.ts).toLocaleString() : "")}</td><td>${esc(r.key)}</td><td>${esc(r.project)}</td><td>${esc(r.persona)}</td>
+    <td>${esc(r.summary)}</td><td>${esc(r.input_tokens)} / ${esc(r.output_tokens)}</td><td>${r.duration_ms == null ? "" : esc((r.duration_ms / 1000).toFixed(1)) + " s"}</td>
+    <td>$${esc(Number(r.cost_usd || 0).toFixed(2))}</td><td>${esc(r.status)}</td></tr>`;
+}
+async function loadRequests(older) {
+  const last = older ? REQ_NEXT : 0;
+  let d; try { d = await call("/auth/me/requests" + (last ? "?before=" + encodeURIComponent(last) : "")); } catch (err) { say("#m-req", err.message, true); return; }
+  REQ = last ? REQ.concat(d.requests) : d.requests;
+  REQ_NEXT = d.next || 0;
+  $("#reqs").innerHTML = REQ.map(reqRow).join("") || `<tr><td colspan="9" class="hint">No call with a key of yours yet.</td></tr>`;
+  $("#req-more").hidden = !d.more;
+}
+$("#req-more").addEventListener("click", () => loadRequests(true));
+let MS = null;
+const SLOT_STATE = {assigned: "assigned", free: "free", releasing: "moving", refused: "move refused", failed: "move failed"};
+async function loadSlots() {
+  try { MS = await call("/auth/me/slots"); } catch (err) { say("#m-slots", err.message, true); return; }
+  $("#slots").innerHTML = MS.slots.map(s => {
+    const st = s.signin ? "needs your Roblox sign-in (Inbox)" : s.state === "releasing" ? `moving to ${esc(s.moving_to)}` :
+      esc(SLOT_STATE[s.state] || s.state) + (s.ready ? ` (${esc(s.ready)})` : "");
+    const opts = (MS.move_to || []).filter(p => p !== s.project).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+    const tr = (s.tracks || []).map(t => `<div class="hint">track ${esc(t.track)}${t.sprint ? ` (${esc(t.sprint)})` : ""}</div>`).join("");
+    const ac = s.access || {keys: []};
+    const key = ac.keys.map(k => `<div class="hint">${esc(k.name)}: ${k.state === "allowed" ? "reaches this slot" : ac.needs_code ? "the slot's host needs a new code: ask an admin" : ac.supported ? "waits for the slot's host (up to 5 minutes)" : "the slot's host must be installed again with a new code"}</div>`).join("");
+    const own = s.own ? `<div class="hint">your own host${s.enrolled ? "" : s.code_pending ? ", waiting for its installer" : ", not installed"}</div>` : "";
+    return `<tr><td>${esc(s.slot)}${own}</td><td>${esc(s.project)}</td><td>${st}${tr}${key}</td>
+      <td>${opts && !s.signin && s.state !== "releasing" ? `<select data-sto="${esc(s.name)}">${opts}</select>
+        <button class="quiet" type="button" data-smove="${esc(s.name)}">Move</button>` : ""}
+        ${s.windows ? `<button class="quiet" type="button" data-spw="${esc(s.name)}" title="The password of the slot's Studio account, for Remote Desktop (made when the slot moved to you)">Studio password</button>` : ""}
+        ${s.own ? `<button class="quiet" type="button" data-slcode="${esc(s.name)}">New code</button>
+        <button class="quiet danger" type="button" data-slrm="${esc(s.name)}">Remove</button>` : ""}</td></tr>`;
+  }).join("") || `<tr><td colspan="4" class="hint">No slot serves your projects yet (an admin gives slots).</td></tr>`;
+  $("#f-slot").hidden = !MS.own_keys; fill("#sl-proj", MS.move_to || []);
+  const a = MS.agents;
+  $("#agents").innerHTML = a.rows.map(r => `<tr><td>${esc(r.group)}</td><td>${esc(r.count)}</td>
+    <td>${a.shares.filter(x => x.group === r.group).map(x => `${esc(x.project)}: ${esc(x.count)}${x.admin ? " (set by an admin)" : ""}`).join(", ") || "none"}</td></tr>`).join("") ||
+    `<tr><td colspan="3" class="hint">No agents given to you yet (an admin gives them on Access → Agent assignments).</td></tr>`;
+  fill("#sh-proj", MS.projects); fill("#sh-group", a.rows.map(r => r.group));
+}
+let MY = null;
+async function loadMachines() {
+  try { MY = await call("/auth/me/machines"); } catch (err) { say("#m-mach", err.message, true); return; }
+  $("#mach").innerHTML = MY.machines.map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.projects.join(", "))}</td>
+    <td>${m.enrolled ? "enrolled " + esc(when(m.enrolled_ts)) : m.code_pending ? "code made, not installed yet" : "no code"}</td>
+    <td><button class="quiet" type="button" data-mcode="${esc(m.name)}">New code</button>
+        <button class="quiet danger" type="button" data-mrev="${esc(m.name)}">Revoke</button>
+        <button class="quiet danger" type="button" data-mrm="${esc(m.name)}">Remove</button></td></tr>`).join("") ||
+    `<tr><td colspan="4" class="hint">No machines yet.</td></tr>`;
+  const sel = $("#mc-proj"), keep = sel.value;
+  sel.innerHTML = MY.projects.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("") ||
+    `<option value="" disabled selected>no project is yours yet</option>`;
+  if (MY.projects.includes(keep)) sel.value = keep;
+}
+// the commands for the router's own port, and those for its DNS name when it has one (first when
+// this page is open through it)
+function ways(i, one) {
+  const own = one(i) + (i.router_note ? "\n\n" + i.router_note : "");
+  if (!i.public) return own;
+  const a = `THROUGH YOUR DNS NAME (no fingerprint is needed; if the installer asks about one here, stop)\n\n${one(i.public)}`;
+  const b = `IN YOUR OWN NETWORK\n\n${own}`;
+  return i.public.first ? `${a}\n\n\n${b}` : `${b}\n\n\n${a}`;
+}
+function showCode(r) {
+  const box = $("#mc-once"); box.hidden = false;
+  box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\n` + ways(r.install || {}, i => `Windows, in PowerShell as yourself (not as administrator):\n${i.windows || ""}\n\nLinux (Debian or Ubuntu), as root:\n${i.inside_lxc || ""}`) + "\n\nThe installer asks for the code.";
+}
+function showSlotCode(r) {
+  const box = $("#sl-once"), two = (r.install || {}).public; box.hidden = false;
+  box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\n` + ways(r.install || {}, i => `On a Proxmox host, as root (makes the container${two ? "; it asks for the router's address: " + i.router_url : ""}):\n${i.proxmox_host || ""}\n\nOr inside a Debian 13 machine, as root:\n${i.inside_lxc || ""}`) + "\n\nThe installer asks for the code.";
+}
+$("#f-slot").addEventListener("submit", async e => {
+  e.preventDefault();
+  try {
+    const r = await call("/auth/me/slots", {name: $("#sl-name").value.trim(), project: $("#sl-proj").value, ip: $("#sl-ip").value.trim()});
+    showSlotCode(r); say("#m-slots", "Code made: run the installer on that machine."); $("#sl-name").value = ""; await loadSlots();
+  } catch (err) { say("#m-slots", err.message, true); }
+});
+function showOnce(key, note) {
+  const box = $("#k-once"); box.hidden = false;
+  box.textContent = key; box.title = note || "";
+}
+$("#f-rid").addEventListener("submit", async e => {
+  e.preventDefault();
+  const v = $("#rid").value.trim();
+  try { ME = await call("/auth/me", {roblox_user_id: v === "" ? null : Number(v)}); render(); say("#m-rid", "Saved."); }
+  catch (err) { say("#m-rid", err.message, true); }
+});
+$("#f-pw").addEventListener("submit", async e => {
+  e.preventDefault();
+  if ($("#pw-new").value !== $("#pw-rep").value) return say("#m-pw", "The two new passwords differ.", true);
+  try {
+    await call("/auth/me/password", {current: $("#pw-cur").value, new: $("#pw-new").value});
+    e.target.reset(); say("#m-pw", "Password changed. Every other session was signed out."); await load();
+  } catch (err) { say("#m-pw", err.message, true); }
+});
+$("#ses").addEventListener("click", async e => {
+  const b = e.target.closest("[data-end]"); if (!b) return;
+  try { await call(`/auth/me/sessions/${encodeURIComponent(b.dataset.end)}/end`, {}); await load(); say("#m-ses", "Signed out there."); }
+  catch (err) { say("#m-ses", err.message, true); }
+});
+$("#keys").addEventListener("click", async e => {
+  const rot = e.target.closest("[data-rot]"), del = e.target.closest("[data-del]");
+  try {
+    if (rot) {
+      if (!confirm(`Make a new key for ${rot.dataset.rot}? The old one stops working at once.`)) return;
+      const r = await call(`/auth/me/keys/${encodeURIComponent(rot.dataset.rot)}/rotate`, {});
+      showOnce(r.key, r.shown_once); say("#m-key", r.shown_once); await load();
+    } else if (del) {
+      if (!confirm(`Delete the key ${del.dataset.del}? Tools using it stop working.`)) return;
+      await call(`/auth/me/keys/${encodeURIComponent(del.dataset.del)}/delete`, {});
+      say("#m-key", "Deleted."); await load();
+    }
+  } catch (err) { say("#m-key", err.message, true); }
+});
+$("#f-key").addEventListener("submit", async e => {
+  e.preventDefault();
+  const scopes = [...document.querySelectorAll("#k-scopes input:checked")].map(x => x.value);
+  try {
+    const r = await call("/auth/me/keys", {name: $("#k-name").value.trim(), scopes});
+    showOnce(r.key, r.shown_once); say("#m-key", r.shown_once); $("#k-name").value = ""; await load();
+  } catch (err) { say("#m-key", err.message, true); }
+});
+$("#f-mach").addEventListener("submit", async e => {
+  e.preventDefault();
+  try {
+    const r = await call("/auth/me/machines", {name: $("#mc-name").value.trim(), project: $("#mc-proj").value, os: $("#mc-os").value});
+    showCode(r); say("#m-mach", "Code made: run the installer on that PC."); $("#mc-name").value = ""; await loadMachines();
+  } catch (err) { say("#m-mach", err.message, true); }
+});
+$("#mach").addEventListener("click", async e => {
+  const c = e.target.closest("[data-mcode]"), v = e.target.closest("[data-mrev]"), rm = e.target.closest("[data-mrm]");
+  try {
+    if (c) {
+      const r = await call(`/auth/me/machines/${encodeURIComponent(c.dataset.mcode)}/code`, {});
+      showCode(r); say("#m-mach", "New code made."); await loadMachines();
+    } else if (v) {
+      if (!confirm(`Revoke ${v.dataset.mrev}? Its keys stop working at once.`)) return;
+      await call(`/auth/me/machines/${encodeURIComponent(v.dataset.mrev)}/revoke`, {});
+      say("#m-mach", "Revoked."); await loadMachines();
+    } else if (rm) {
+      if (!confirm(`Remove ${rm.dataset.mrm} and its keys? Revoke it first.`)) return;
+      await call(`/auth/me/machines/${encodeURIComponent(rm.dataset.mrm)}/remove`, {});
+      say("#m-mach", "Removed."); await loadMachines();
+    }
+  } catch (err) { say("#m-mach", err.message, true); }
+});
+$("#slots").addEventListener("click", async e => {
+  const pw = e.target.closest("[data-spw]");
+  if (pw) {
+    try { const r = await call(`/auth/me/slots/${encodeURIComponent(pw.dataset.spw)}/studio-password`, {});
+          say("#m-slots", `Remote Desktop to the slot as ${r.account}, password ${r.password}. The account has a fresh profile: install Roblox Studio in it first (roblox.com/create), then open Studio and sign in to Roblox with your own account.${r.pending ? " The account is being reset again: this password may stop working soon; show it again later." : ""}`);
+          // not left on the page
+          setTimeout(() => { const el = $("#m-slots"); if (el && el.textContent.includes(r.password)) say("#m-slots", "The Studio password was hidden again (show it again if you need it)."); }, 120000); }
+    catch (err) { say("#m-slots", err.message, true); }
+    return;
+  }
+  const c = e.target.closest("[data-slcode]"), rm = e.target.closest("[data-slrm]");
+  if (c || rm) {
+    try {
+      if (c) { showSlotCode(await call(`/auth/me/slots/${encodeURIComponent(c.dataset.slcode)}/code`, {})); say("#m-slots", "New code made."); }
+      else {
+        if (!confirm(`Remove ${rm.dataset.slrm}? Its key stops working at once. Uninstall it on the machine too.`)) return;
+        await call(`/auth/me/slots/${encodeURIComponent(rm.dataset.slrm)}/remove`, {}); say("#m-slots", "Removed.");
+      }
+      await loadSlots();
+    } catch (err) { say("#m-slots", err.message, true); }
+    return;
+  }
+  const b = e.target.closest("[data-smove]"); if (!b) return;
+  const to = document.querySelector(`[data-sto="${CSS.escape(b.dataset.smove)}"]`).value;
+  if (!confirm(`Move ${b.dataset.smove} to ${to}? Its current project lets it go first.`)) return;
+  try { const r = await call(`/auth/me/slots/${encodeURIComponent(b.dataset.smove)}/assign`, {project: to});
+        say("#m-slots", r.detail || r.state); await loadSlots(); }
+  catch (err) { say("#m-slots", err.message, true); }
+});
+$("#f-secret").addEventListener("submit", async e => {
+  e.preventDefault();
+  const proj = $("#se-proj").value, name = $("#se-name").value.trim();
+  try { await call(`/auth/me/secrets/${encodeURIComponent(proj)}/${encodeURIComponent(name)}`, {value: $("#se-value").value}, "PUT");
+        $("#se-value").value = ""; say("#m-secrets", `Saved ${name} for ${proj}.`); await loadSecrets(); }
+  catch (err) { say("#m-secrets", err.message, true); }
+});
+$("#secrets").addEventListener("click", async e => {
+  const b = e.target.closest("[data-seclear]"); if (!b) return;
+  const [proj, name] = b.dataset.seclear.split("/");
+  if (!confirm(`Clear the value of ${name} in ${proj}? Slots and machines that pull it lose it at their next pull.`)) return;
+  try { await call(`/auth/me/secrets/${encodeURIComponent(proj)}/${encodeURIComponent(name)}/clear`, {}); say("#m-secrets", "Cleared."); await loadSecrets(); }
+  catch (err) { say("#m-secrets", err.message, true); }
+});
+$("#f-share").addEventListener("submit", async e => {
+  e.preventDefault();
+  const v = $("#sh-count").value.trim();
+  try { await call("/auth/me/agents", {project: $("#sh-proj").value, group: $("#sh-group").value, count: v === "" ? null : Number(v)});
+        say("#m-agents", "Saved."); await loadSlots(); }
+  catch (err) { say("#m-agents", err.message, true); }
+});
+$("#out").addEventListener("click", async () => {
+  try { await call("/auth/logout", {}); } catch (e) {}
+  location.href = "/ui/login";
+});
+load().catch(err => { $("#prof").textContent = "Could not load your account: " + err.message; });
+</script>
+</body>
+</html>

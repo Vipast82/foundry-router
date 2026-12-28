@@ -27,6 +27,7 @@ DROP_KEYS = {"authorization", "proxy-authorization", "cookie", "set-cookie", "x-
              "x-foundry-key", "x-foundry-internal", "api-key", "x-goog-api-key"}
 
 PATTERNS: list[tuple[str, re.Pattern]] = [
+    # the private key stays first: the only one that goes over many lines (_pieces)
     ("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE "
                                r"KEY-----|\Z)", re.S)),
     ("roblox-cookie", re.compile(r"_\|WARNING:-DO-NOT-SHARE-THIS[^\s\"']*")),
@@ -56,6 +57,34 @@ _CAPTURE_NAME = re.compile(r"[A-Za-z0-9_.\-]+@\d{2,5}x\d{2,5}\.(?:png|jpe?g|webp
 _SAFE_VALUES = re.compile(r"^(\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]+>|\[REDACTED[^\]]*\]|x+|\*+|"
                           r"null|none|true|false|changeme|example|your[-_].*|\{env:[^}]+\})$",
                           re.I)
+
+
+PIECE = 65536
+
+
+def _pieces(s: str) -> list[str]:
+    """A long text in pieces, cut after a line break that no pattern but the private key's can
+    match across (v0.181.372). One search over 1 MB holds Python for 80 ms, and with it every
+    stream of the router; between two pieces other threads get their turn."""
+    if len(s) <= PIECE * 2:
+        return [s]
+    out, a = [], 0
+    while len(s) - a > PIECE * 2:
+        i = s.find("\n", a + PIECE)
+        while i >= 0:
+            before = s[max(a, i - 200):i].rstrip()
+            after = s[i:i + 200].lstrip()
+            # a match goes over a line break only next to its ":" or "=", or after "bearer"
+            if before and after and before[-1] not in ":=\"'" and after[0] not in ":=\"'" \
+                    and before[-6:].lower() != "bearer":
+                break
+            i = s.find("\n", i + 1)
+        if i < 0:
+            break
+        out.append(s[a:i + 1])
+        a = i + 1
+    out.append(s[a:])
+    return out
 
 
 @dataclass
@@ -94,7 +123,16 @@ class Redactor:
             if k in s:
                 s = s.replace(k, TOKEN.format(kind="known-secret"))
                 f.add("known-secret", path)
-        for kind, rx in PATTERNS:
+        parts = _pieces(PATTERNS[0][1].sub(lambda m: self._key(f, path), s))
+        return "".join([self._patterns(x, path, f) for x in parts])
+
+    @staticmethod
+    def _key(f: Findings, path: str) -> str:
+        f.add(PATTERNS[0][0], path)
+        return TOKEN.format(kind=PATTERNS[0][0])
+
+    def _patterns(self, s: str, path: str, f: Findings) -> str:
+        for kind, rx in PATTERNS[1:]:
             def sub(m, kind=kind):
                 if kind == "assignment":
                     if _SAFE_VALUES.match(m.group(2)):

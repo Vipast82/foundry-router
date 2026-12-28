@@ -125,13 +125,16 @@ def test_local_fallback_prefers_allowlisted_local():
     assert _local_fallback(svc, PLAN) == "qwen"
 
 
-def test_local_fallback_degrades_to_any_local_when_none_allowlisted():
+def test_local_fallback_stays_on_the_personas_own_list():
     tmap = {"other-local": "ollama", "claude-opus-4-8": "anthropic-compatible"}
     svc = _svc(tmap, ["other-local", "claude-opus-4-8"],
                ranking={"coding": ["other-local"]})
-    # allowlist names no reachable local -> degrade to any local
+    # v0.181.387: the allow-list names no reachable local model -> none (it used to
+    # degrade to any local model)
     persona = {**PLAN, "model_allowlist": '["claude-opus-4-8"]'}
-    assert _local_fallback(svc, persona) == "other-local"
+    assert _local_fallback(svc, persona) is None
+    # a persona with no list at all lands on any local model, as before
+    assert _local_fallback(svc, {**PLAN, "model_allowlist": "[]", "pinned_models": "[]"}) == "other-local"
 
 
 def test_local_fallback_none_when_no_local_reachable():

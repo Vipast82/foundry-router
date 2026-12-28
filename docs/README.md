@@ -1,7 +1,8 @@
 # docs/
 
-Place `foundry-router-build-design.md` (the authoritative design document this
-implementation was built from) in this directory — the top-level README links
-to it here. It is not auto-generated into the repo to avoid drifting from your
-canonical copy; every section reference in the code comments (`§4.2`, `§4.3`,
-`§7`…) points at that document.
+- New here? Start with the [README](../README.md) and [OVERVIEW.md](OVERVIEW.md).
+- Setting up: [INSTALL_ROUTER.md](INSTALL_ROUTER.md), [INSTALL_WORKSTATION.md](INSTALL_WORKSTATION.md), [INSTALL_SLOTS.md](INSTALL_SLOTS.md).
+- Every release: [RELEASE_NOTES.md](RELEASE_NOTES.md).
+
+References in code comments such as `§4.2` or `§7` point at the design document the first version was
+built from. It is not part of this repository.

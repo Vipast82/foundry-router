@@ -46,8 +46,10 @@ import uuid
 from typing import Optional
 
 from . import states as S
+from .adapters.git import z_names
+from .procjob import run_tree
 
-KINDS = ("patch", "branch", "script")
+KINDS = ("patch", "branch", "script", "merge")   # merge: v0.181.327 (Studio hand edits)
 STATUSES = ("pending", "landed", "already_applied", "failed", "removed")
 DONE = ("landed", "already_applied")
 OWNER = "prep_queue"
@@ -92,7 +94,61 @@ def ensure(store) -> None:
         return
     with store._lock:
         store.conn.executescript(SCHEMA)
+        # v0.181.368: 1 = queued by someone who is not an admin (see limited_problem)
+        if not any(r[1] == "limited" for r in store.conn.execute("PRAGMA table_info(prep_queue)")):
+            store.conn.execute("ALTER TABLE prep_queue ADD COLUMN limited INTEGER DEFAULT 0")
     store._prep_queue_ready = True
+
+
+# v0.181.368: an entry of a user who is not an admin changes the game's own files and nothing
+# else. The coordinator runs the rest of a checkout on its own machine with its own rights (the
+# hooks at the entry's own commit, the tools, the Lune tests), or takes its settings from it.
+LIMITED_ROOTS = ("src/", "assets/", "art/", "docs/", "tests/")
+LIMITED_NOT = ("tests/lune/*", "tests/lib/*", "*.ps1", "*.psm1", "*.bat", "*.cmd", "*.sh", "*.py",
+               "*.pyc", "*.pth", "*.exe", "*.dll", "*/.gitattributes",
+               "*.project.json", "*.project.jsonc")       # Rojo mounts what one names, also from outside the game
+# the Lune tests load the game's own code on the coordinator's machine: these leave the sandbox
+LIMITED_CODE = re.compile(r"\b(getfenv|setfenv|loadstring)\b|@lune/")
+
+
+def limited_problem(kind: str, *, command: str = "", patch_text: str = "",
+                    after_actions=()) -> str:
+    """Why an entry of a user who is not an admin is refused ("" = it is not). The router checks
+    the same (control_center.user_action_problem); this is the machine it would run on."""
+    if kind not in ("patch", "branch") or command:
+        return "an entry that runs a command is for admins"
+    if kind == "patch" and not patch_text:
+        return "a patch file on the coordinator's machine is for admins: paste the patch"
+    bad = [a for a in after_actions or () if a != "kilo_config_apply"
+           and not str(a).startswith(("resume:", "release_hold:"))]
+    return f"the after-action {str(bad[0]).partition(':')[0]!r} is for admins" if bad else ""
+
+
+def _limited_files(ws: str) -> str:
+    """Why what is staged may not land for a user who is not an admin ("" = it may)."""
+    import fnmatch
+    from .scope import never_grant
+    r = _git(ws, "diff", "--cached", "--raw", "-z", "--no-renames")
+    if r.returncode != 0:
+        return "what it changes could not be read"
+    parts = (r.stdout or "").split("\0")
+    for meta, name in zip(parts[0::2], parts[1::2]):
+        modes = meta.lstrip(":").split()[:2]
+        low = name.lower()
+        if "120000" in modes or "160000" in modes:
+            return f"{name}: a link or a submodule"
+        if not name.startswith(LIMITED_ROOTS) or never_grant(name) or any(
+                fnmatch.fnmatchcase(low, p) for p in LIMITED_NOT):
+            return (f"{name}: outside the game's own files, or run on the coordinator's machine "
+                    f"(a user changes {', '.join(LIMITED_ROOTS)} only)")
+        if low.endswith((".lua", ".luau")) and modes[1:] != ["000000"]:
+            blob = _git(ws, "show", f":{name}")
+            if blob.returncode != 0:
+                return f"{name}: could not be read"
+            word = LIMITED_CODE.search(blob.stdout or "")
+            if word:
+                return f"{name}: uses {word.group(0)}, which only an admin's change may"
+    return ""
 
 
 def _uj(v, default):
@@ -212,10 +268,51 @@ def parse_condition(after_task: str = "", state: str = "") -> dict:
 
 # --------------------------------------------------------------------------- editing
 
+KIT_BRANCH_PREFIX = "kit/upgrade-"
+
+
+def _kit_requeue(c, P, e: dict, note: str) -> str:
+    """v0.181.336 (gap audit): a kit upgrade branch (kit/upgrade-*) that failed to land is
+    made again by `kit upgrade` from the checkout's HEAD now and queued in its place. Once
+    per failed entry, and never for a branch made by a requeue that failed too (the owner
+    gets the alert then). Returns the new entry's id, '' when not requeued. Never raises."""
+    src = str(e.get("source") or "")
+    if e.get("kind") != "branch" or not src.startswith(KIT_BRANCH_PREFIX):
+        return ""
+    mkey = f"kit_requeue:{P.id}:{e['id']}"
+    try:
+        if c.store.meta(mkey) or c.store.meta(f"kit_requeued_branch:{P.id}:{src}"):
+            return ""
+        c.store.set_meta(mkey, "1")
+        import types
+        from . import kit_upgrade
+        lines: list = []
+        got: dict = {}
+
+        def queue(branch, msg, body):
+            x = add(c, P.id, "branch", msg, source=branch, body=body + f" (made again after "
+                    f"{e['id']} could not land: {note[:200]})", actor="coordinator")
+            got["id"] = x["id"]
+            c.store.set_meta(f"kit_requeued_branch:{P.id}:{branch}", e["id"])
+            return x["id"]
+        a = types.SimpleNamespace(repo=P.profile.workspace, kitcmd="upgrade", kit_dir="")
+        kit_upgrade.run(a, out=lines.append, queue=queue)
+        c.store.event(P.id, "", "kit_requeue", detail={
+            "failed": e["id"], "branch": src, "new": got.get("id") or "",
+            "lines": [str(x)[:300] for x in lines[-12:]]})
+        return str(got.get("id") or "")
+    except Exception as ex:                                      # noqa: BLE001
+        try:
+            c.log(f"{P.id}: kit requeue after {e.get('id')}: {type(ex).__name__}: {ex}")
+        except Exception:                                        # noqa: BLE001
+            pass
+        return ""
+
+
 def add(c, project_id: str, kind: str, message: str, *, source: str = "", body: str = "",
         condition: Optional[dict] = None, after_actions=None, hold_tasks=None,
         hold_minutes: int = 0, paths=None, command: str = "", patch_text: str = "",
-        position: int = 0, actor: str = "operator") -> dict:
+        position: int = 0, actor: str = "operator", limited: bool = False) -> dict:
     """Queue one change. A pasted patch (`patch_text`) is saved under the state dir and
     becomes the entry's source. Returns the entry."""
     store = c.store
@@ -226,6 +323,11 @@ def add(c, project_id: str, kind: str, message: str, *, source: str = "", body: 
     kind = str(kind or "").strip().lower()
     if kind not in KINDS:
         raise PrepError(f"kind must be one of {', '.join(KINDS)}")
+    if limited:
+        why = limited_problem(kind, command=str(command or "").strip(), patch_text=patch_text,
+                              after_actions=after_actions)
+        if why:
+            raise PrepError(why)
     message = " ".join(str(message or "").split())
     if not message:
         raise PrepError("a commit message is required")
@@ -242,7 +344,7 @@ def add(c, project_id: str, kind: str, message: str, *, source: str = "", body: 
         source = os.path.join(d, f"{eid}.patch")
         with open(source, "w", encoding="utf-8", newline="") as f:
             f.write(patch_text if patch_text.endswith("\n") else patch_text + "\n")
-    if kind in ("patch", "branch") and not source:
+    if kind in ("patch", "branch", "merge") and not source:
         raise PrepError(f"a {kind} entry needs a source ({'patch file path or pasted patch' if kind == 'patch' else 'branch or ref'})")
     if kind == "patch" and not os.path.isfile(source):
         raise PrepError(f"patch file not found: {source}")
@@ -272,12 +374,12 @@ def add(c, project_id: str, kind: str, message: str, *, source: str = "", body: 
     active = [e["id"] for e in entries(store, project_id)]
     store.x("INSERT INTO prep_queue (id, project_id, ord, kind, source, message, body, condition, "
             "after_actions, hold_tasks, hold_minutes, paths, command, status, sha, log, batch_id, "
-            "created_by, created_ts, updated_ts, landed_ts) VALUES "
-            "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "created_by, created_ts, updated_ts, landed_ts, limited) VALUES "
+            "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (eid, project_id, len(active) + 1, kind, source, message, body, json.dumps(cond),
              json.dumps(after), json.dumps(holds), minutes, json.dumps(paths), command,
              "pending", "", json.dumps([{"ts": now, "msg": f"added by {actor}"}]), "",
-             str(actor)[:120], now, now, None))
+             str(actor)[:120], now, now, None, int(bool(limited))))
     if position and 1 <= int(position) <= len(active):
         active.insert(int(position) - 1, eid)
         _renumber(store, project_id, active)
@@ -378,7 +480,7 @@ def _git(ws: str, *args, env: Optional[dict] = None, timeout: int = 300,
          stdin: Optional[str] = None) -> subprocess.CompletedProcess:
     e = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", **(env or {}))
     try:
-        return subprocess.run(["git", "-C", ws, *args], capture_output=True, text=True,
+        return run_tree(["git", "-C", ws, *args], text=True,
                               encoding="utf-8", errors="replace", timeout=timeout, env=e,
                               input=stdin)
     except subprocess.TimeoutExpired:
@@ -414,12 +516,13 @@ def _main_tasks(c, P) -> list[dict]:
 
 
 def _session_busy(c, P, t: dict, sid: str) -> bool:
-    """Kilo says this session is running a turn (False when Kilo cannot say)."""
+    """Kilo says this session is running a turn (True when Kilo cannot say: a repo change can
+    wait for the answer, v0.181.372)."""
     try:
         st = P.client.state(sid, directory=c.tracks.project_for(P, t).profile.workspace,
                             since_ts=0)
     except Exception:                                            # noqa: BLE001
-        return False
+        return True
     return getattr(st, "status", "") == "busy"
 
 
@@ -428,28 +531,62 @@ def _paused_idle(c, P, t: dict) -> bool:
     return idle(c, P, t)
 
 
-def _branch_own_diff(ws: str, ref: str):
-    """The diff of the branch's OWN commits: those `git cherry HEAD ref` reports as not on
+def _branch_own_diff(ws: str, ref: str, out: str):
+    """Write to `out` the diff of the branch's OWN commits: those `git cherry HEAD ref` reports as not on
     HEAD (matched by patch content). 2026-10-29: a merge-base diff (HEAD...ref) of a branch
     whose base the coordinator's commit rewording had rewritten replayed hours of other
-    work and failed. Falls back to HEAD...ref when cherry cannot say."""
-    import types
+    work and failed. Falls back to HEAD...ref when cherry cannot say. Git writes the file
+    itself: read as text here, a CRLF line and a byte outside UTF-8 landed changed
+    (v0.181.372)."""
+    write = ("diff", "--binary", f"--output={os.path.abspath(out)}")
     ch = _git(ws, "cherry", "HEAD", ref)
     if ch.returncode != 0:
-        return _git(ws, "diff", "--binary", f"HEAD...{ref}", "--")
+        return _git(ws, *write, f"HEAD...{ref}", "--")
     own = [l.split()[1] for l in (ch.stdout or "").splitlines() if l.startswith("+ ")]
     if not own:
-        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        open(out, "wb").close()
+        return subprocess.CompletedProcess(("diff",), 0, "", "")
     first, last = own[0], own[-1]
     parent = _git(ws, "rev-parse", "--verify", "--quiet", first + "^")
     if parent.returncode != 0:
-        return _git(ws, "diff", "--binary", f"HEAD...{ref}", "--")
+        return _git(ws, *write, f"HEAD...{ref}", "--")
     # the own commits are consecutive at the branch's tip in the usual case (a branch cut
     # from master plus its commits); then their combined diff is parent(first)..last
     between = _git(ws, "rev-list", f"{first}^..{last}", "--")
     if between.returncode == 0 and len(between.stdout.split()) == len(own):
-        return _git(ws, "diff", "--binary", f"{first}^", last, "--")
-    return _git(ws, "diff", "--binary", f"HEAD...{ref}", "--")
+        return _git(ws, *write, f"{first}^", last, "--")
+    return _git(ws, *write, f"HEAD...{ref}", "--")
+
+
+def open_session(c, P, tasks: Optional[list] = None, cfg: Optional[dict] = None) -> str:
+    """The session that may still write to the main checkout, as a reason to wait ("" = none)."""
+    tasks = _main_tasks(c, P) if tasks is None else tasks
+    cfg = cfg or settings(P)
+    pid, block = P.id, set(cfg["block_states"])
+    main_ids = {t["task_id"] for t in tasks}
+    horizon = c.clock() - cfg["live_session_max_age_minutes"] * 60
+    for s in c.store.q("SELECT session_id, task_id, role, status, created_ts FROM sessions "
+                       "WHERE project_id=? AND ended_ts IS NULL AND created_ts>=?",
+                       (pid, horizon)):
+        if s["task_id"] in main_ids:
+            t = next(x for x in tasks if x["task_id"] == s["task_id"])
+            # 2026-10-29: a COMPLETE / CANCELLED sprint's leftover session (GF-FX5's helper,
+            # never marked ended after its track merged) held every landing for 45 minutes
+            if t.get("state") in ("COMPLETE", "CANCELLED"):
+                continue
+            # ... and a sprint that is not mid-sprint (READY / BLOCKED / CHANGES_REQUIRED /
+            # QUEUED) only blocks while Kilo reports that session busy (MV2-0's helper from
+            # its earlier track run held the landing the same way)
+            if (t.get("state") not in block and t.get("state") != "PAUSED"
+                    and not _session_busy(c, P, t, s["session_id"])):
+                continue
+            # a paused task whose session finished its turn is not working in the
+            # checkout (2026-10-28: paused GF-GATE1 stalled the queue this way)
+            if _paused_idle(c, P, t):
+                continue
+            return f"session {s['session_id']} ({s['role'] or 'session'}) of " \
+                   f"{s['task_id']} is open"
+    return ""
 
 
 def safe_point(c, P, cfg: Optional[dict] = None) -> tuple[bool, str]:
@@ -480,29 +617,9 @@ def safe_point(c, P, cfg: Optional[dict] = None) -> tuple[bool, str]:
             if t["state"] == "CLOSING" and not (t.get("data") or {}).get("closeout_session")                     and t["task_id"] not in held_ws:
                 continue
             return False, f"{t['task_id']} is {t['state']} (mid-sprint)"
-    main_ids = {t["task_id"] for t in tasks}
-    horizon = c.clock() - cfg["live_session_max_age_minutes"] * 60
-    for s in c.store.q("SELECT session_id, task_id, role, status, created_ts FROM sessions "
-                       "WHERE project_id=? AND ended_ts IS NULL AND created_ts>=?",
-                       (pid, horizon)):
-        if s["task_id"] in main_ids:
-            t = next(x for x in tasks if x["task_id"] == s["task_id"])
-            # 2026-10-29: a COMPLETE / CANCELLED sprint's leftover session (GF-FX5's helper,
-            # never marked ended after its track merged) held every landing for 45 minutes
-            if t.get("state") in ("COMPLETE", "CANCELLED"):
-                continue
-            # ... and a sprint that is not mid-sprint (READY / BLOCKED / CHANGES_REQUIRED /
-            # QUEUED) only blocks while Kilo reports that session busy (MV2-0's helper from
-            # its earlier track run held the landing the same way)
-            if (t.get("state") not in block and t.get("state") != "PAUSED"
-                    and not _session_busy(c, P, t, s["session_id"])):
-                continue
-            # a paused task whose session finished its turn is not working in the
-            # checkout (2026-10-28: paused GF-GATE1 stalled the queue this way)
-            if _paused_idle(c, P, t):
-                continue
-            return False, f"session {s['session_id']} ({s['role'] or 'session'}) of " \
-                          f"{s['task_id']} is open"
+    why = open_session(c, P, tasks, cfg)
+    if why:
+        return False, why
     try:
         for j in c.bg_checks.running():
             k = j.get("key") or ()
@@ -551,6 +668,8 @@ def next_batch(c, P) -> tuple[list[dict], str]:
     for e in entries(c.store, P.id):
         if e["status"] in DONE:
             continue
+        if e["status"] == "failed" and e.get("limited"):
+            continue                 # v0.181.368: a user's failed entry holds up nobody else's
         if e["status"] == "failed":
             why = f"{e['id']} failed: fix it, then retry (run now) or remove it"
             break
@@ -568,10 +687,12 @@ def _commit(c, P, e: dict, cfg: dict) -> tuple[str, str]:
     """Commit what is staged. ('sha', out) | ('', 'empty') | (None, refusal output)."""
     from . import bookkeeping as BK
     ws = P.profile.workspace
-    staged = [p for p in _git(ws, "diff", "--cached", "--name-only", "--no-renames")
-              .stdout.splitlines() if p.strip()]
+    staged = z_names(_git(ws, "diff", "--cached", "--name-only", "-z", "--no-renames").stdout)
     if not staged:
         return "", "empty"
+    why = _limited_files(ws) if e.get("limited") else ""
+    if why:                                      # before the commit: its hooks are in the tree
+        return None, f"for admins: {why}"
     msg = e["message"] + ("\n\n" + e["body"] if e["body"] else "") + "\n"
     fd, mf = tempfile.mkstemp(prefix="foundry-prep-msg-", suffix=".txt")
     try:
@@ -626,23 +747,36 @@ def _apply_one(c, P, e: dict, cfg: dict, tmpdir: str) -> tuple[Optional[str], st
         if not os.path.isfile(e["source"]):
             return None, f"patch file not found: {e['source']}"
         return _apply_patch(c, P, e, e["source"], cfg)
+    if e["kind"] == "merge":
+        # v0.181.327: a real three-way merge (the Studio hand edits' "merge"), committed by
+        # _commit (MERGE_HEAD makes it a merge commit); a conflict aborts and refuses, and a
+        # merge that changes nothing aborts too (never a half-open merge left behind)
+        ref = e["source"]
+        if _git(ws, "rev-parse", "--verify", "--quiet", ref + "^{commit}").returncode != 0:
+            return None, f"branch or ref {ref!r} not found in the main checkout"
+        m = _git(ws, "merge", "--no-commit", "--no-ff", ref)
+        if m.returncode != 0:
+            _git(ws, "merge", "--abort")
+            return None, f"git merge of {ref} stopped (overlapping edits?): {_out(m)[-1500:]}"
+        if _git(ws, "diff", "--cached", "--quiet").returncode == 0:
+            _git(ws, "merge", "--abort")
+            return "", f"{ref} changes nothing beyond HEAD"
+        return _commit(c, P, e, cfg)
     if e["kind"] == "branch":
         ref = e["source"]
         if _git(ws, "rev-parse", "--verify", "--quiet", ref + "^{commit}").returncode != 0:
             return None, f"branch or ref {ref!r} not found in the main checkout"
-        d = _branch_own_diff(ws, ref)
-        if d.returncode != 0:
-            return None, f"git diff of {ref}'s own commits failed: {_out(d)[-1000:]}"
-        if not d.stdout.strip():
-            return "", f"{ref} has no changes beyond HEAD"
         p = os.path.join(tmpdir, f"{e['id']}.patch")
-        with open(p, "w", encoding="utf-8", newline="") as f:
-            f.write(d.stdout)
+        d = _branch_own_diff(ws, ref, p)
+        if d.returncode != 0 or not os.path.isfile(p):
+            return None, f"git diff of {ref}'s own commits failed: {_out(d)[-1000:]}"
+        if not os.path.getsize(p):
+            return "", f"{ref} has no changes beyond HEAD"
         return _apply_patch(c, P, e, p, cfg)
     # script: run the command in the workspace, then commit the named paths
     cmd = e["command"].replace("{python}", sys.executable).replace("{workspace}", ws)
     try:
-        r = subprocess.run(cmd, shell=True, cwd=ws, capture_output=True, text=True,
+        r = run_tree(cmd, shell=True, cwd=ws, text=True,
                            encoding="utf-8", errors="replace",
                            timeout=cfg["script_timeout_seconds"],
                            env=_cmd_env())
@@ -774,7 +908,7 @@ def _after_action(c, P, a: str, cfg: dict, batch_id: str) -> str:
     if pre == "run":
         cmd = arg.replace("{python}", sys.executable).replace("{workspace}", ws)
         try:
-            r = subprocess.run(cmd, shell=True, cwd=ws, capture_output=True, text=True,
+            r = run_tree(cmd, shell=True, cwd=ws, text=True,
                                encoding="utf-8", errors="replace",
                                timeout=cfg["script_timeout_seconds"],
                                env=_cmd_env())
@@ -784,6 +918,20 @@ def _after_action(c, P, a: str, cfg: dict, batch_id: str) -> str:
             raise PrepError(f"run: exit {r.returncode}: {_out(r)[-500:]}")
         return f"ran: {_out(r)[-300:]}"
     raise PrepError(f"unknown after-action {a!r}")
+
+
+def _not_ours(ws: str, start: str, shas: set, entries: list) -> str:
+    """The newest commit since `start` that no entry of the batch made ('' = none). Ours: one
+    the batch recorded, or one with an entry's whole message (it stopped before recording it)."""
+    msgs = {" ".join((e["message"] + " " + (e["body"] or "")).split()) for e in entries}
+    r = _git(ws, "log", "--first-parent", "--format=%H%x1f%B%x1e", f"{start}..HEAD")
+    if r.returncode != 0:
+        return "?"
+    for rec in r.stdout.split("\x1e"):
+        sha, _, body = rec.strip().partition("\x1f")
+        if sha and sha not in shas and " ".join(body.split()) not in msgs:
+            return sha
+    return ""
 
 
 def _recover(c, P) -> None:
@@ -809,7 +957,19 @@ def _recover(c, P) -> None:
                  f"{_head(ws)[:12]} is on the upstream)" if on_upstream else
                  "; kept: every entry had already landed")
     elif start and _git(ws, "merge-base", "--is-ancestor", start, "HEAD").returncode == 0:
-        note += "; " + _rollback(ws, start)
+        other = _not_ours(ws, start, set(inf.get("shas") or []), [e for e in entries if e])
+        if other:
+            # v0.181.372: a commit made there since the stop was thrown away with the batch
+            note += (f"; kept: {other[:12]} on it is not of this batch. The entries that did not "
+                     "land are tried again on top")
+            c.store.event(P.id, "", "prep_recover_kept", state="failed", detail={
+                "batch": inf.get("batch"), "commit": other, "start": start,
+                "alert_class": "prep_failed", "entries": inf.get("ids"),
+                "error": f"the coordinator stopped while a repo change landed, and main got "
+                         f"commit {other[:12]} since: nothing was reset. Look at main after "
+                         f"{start[:12]}, and at its uncommitted files"})
+        else:
+            note += "; " + _rollback(ws, start)
     for eid in inf.get("ids") or []:
         e = get(c.store, eid)
         if e and e["status"] == "pending":
@@ -847,7 +1007,11 @@ def land(c, P, batch: list[dict], cfg: Optional[dict] = None) -> dict:
                 if sha is None:
                     rb = _rollback(ws, start)
                     for d, _, _ in done:
-                        _set(store, d["id"], status="failed", batch_id=bid)
+                        # a user's failed entry is set aside (next_batch); the others land then.
+                        # a user's good one waits for the admin's failed one to be dealt with
+                        _set(store, d["id"], batch_id=bid,
+                             status="pending" if e.get("limited") or d.get("limited")
+                             else "failed")
                         _log(store, d["id"], f"batch {bid} rolled back ({rb}) because "
                                              f"{e['id']} was refused", c.clock)
                     _set(store, e["id"], status="failed", batch_id=bid)
@@ -859,11 +1023,25 @@ def land(c, P, batch: list[dict], cfg: Optional[dict] = None) -> dict:
                               "error": note[-3000:], "rolled_back": rb, "start": start,
                               "alert_class": "prep_failed",
                               "entries": [x["id"] for x in batch]}
+                    again = _kit_requeue(c, P, e, note)
+                    if again:
+                        detail["kit_requeued"] = again
+                    if again and len(batch) == 1:
+                        # v0.181.336: a kit upgrade branch that could not land is made again
+                        # from the new HEAD and queued; no alert unless that fails too
+                        detail.pop("alert_class", None)
+                        store.event(pid, "", "prep_kit_requeued", state="failed", detail=detail)
+                        return {"batch": bid, "result": "failed", "detail": note[-500:],
+                                "failed": e["id"], "kit_requeued": again}
                     store.event(pid, "", "prep_failed", state="failed", detail=detail)
                     c.log(f"{pid}: prep batch {bid} failed at {e['id']}: {note[:200]}")
                     return {"batch": bid, "result": "failed", "detail": note[-500:],
                             "failed": e["id"]}
                 done.append((e, sha, note))
+                if sha:
+                    _set_meta(store, _k("inflight", pid), {
+                        "batch": bid, "start": start, "ids": [x["id"] for x in batch],
+                        "shas": [s for _, s, _ in done if s], "ts": c.clock()})
         now = c.clock()
         for e, sha, note in done:
             _set(store, e["id"], status="landed" if sha else "already_applied", sha=sha or "",
@@ -924,6 +1102,15 @@ def tick(c) -> None:
             tick_project(c, c.projects[pid])
         except Exception as e:                                    # noqa: BLE001
             c.log(f"{pid}: prep queue tick failed: {type(e).__name__}: {e}")
+
+
+def landed(store, pid: str) -> set:
+    """The commits of the landed entries; empty for a store without a prep queue."""
+    try:
+        return {r["sha"] for r in store.q("SELECT sha FROM prep_queue WHERE project_id=? AND "
+                                          "status='landed' AND sha<>''", (pid,))}
+    except Exception:                                             # noqa: BLE001
+        return set()
 
 
 def credit_landed(c, P) -> int:

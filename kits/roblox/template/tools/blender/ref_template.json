@@ -1,0 +1,20 @@
+{
+  "_what": "Template for <ID>_ref_v<n>.json, the scale companion of an approved bible §2.6 sheet (bible §2.5). Copy next to the PNG, fill every <...>, set scale.status to 'calibrated' ONLY when the target dimension is an approved number with a written source. ref_setup.py refuses this file as-is (status unscaled => UNSCALED CONCEPT, exit 2). Rects are [x, y, w, h] pixels from the top-left; baseline_y is the ground row; side.facing is where the nose points in the panel.",
+  "id": "<ID>",
+  "sheet": "<ID>_ref_v<n>.png",
+  "image_size": [1536, 1024],
+  "asymmetry": [
+    {"part": "<Studio MeshPart or builder part name>", "side": "+X", "seen_in": ["front"], "note": "<what it is; the asset faces +Y, so in the FRONT panel the model's +X is on screen-left>"}
+  ],
+  "views": {
+    "front": {"rect": [0, 0, 0, 0], "baseline_y": 0, "silhouette_px": 0},
+    "side": {"rect": [0, 0, 0, 0], "baseline_y": 0, "facing": "left"},
+    "back": {"rect": [0, 0, 0, 0], "baseline_y": 0}
+  },
+  "scale": {
+    "status": "unscaled",
+    "pixels_per_stud": 0,
+    "marker": {"view": "front", "p0": [0, 0], "p1": [0, 0], "studs": 1.0},
+    "target": {"axis": "height", "studs": 0, "view": "front", "source": ""}
+  }
+}

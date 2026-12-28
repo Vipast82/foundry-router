@@ -67,6 +67,31 @@ def error_chunk(message: str) -> bytes:
     return _line({"error": message})
 
 
+_FENCE_RE = re.compile(r"\s*(`{3,}|~{3,})(.*)")
+
+
+def fence_end(text: str) -> str:
+    """What closes a code block the text leaves open ("" when none is). A reply cut at its
+    output limit ends inside one, and what Foundry adds below it then showed as code."""
+    mark = ""
+    for line in (text or "").split("\n"):
+        m = _FENCE_RE.match(line)
+        if not m:
+            continue
+        run, rest = m.groups()
+        if mark:
+            if run[0] == mark[0] and len(run) >= len(mark) and not rest.strip():
+                mark = ""
+        elif run[0] == "~" or "`" not in rest:         # ```x``` on one line is no block
+            mark = run
+    return (("" if text.endswith("\n") else "\n") + mark) if mark else ""
+
+
+def add_below(text: str, extra: str) -> str:
+    """The text with Foundry's own `extra` under it, outside any code block."""
+    return (text or "") + fence_end(text) + extra if extra else (text or "")
+
+
 def generate_chunk(model: str, response: str = "", done: bool = False,
                    stats: Optional[dict] = None,
                    thinking: Optional[str] = None) -> bytes:
@@ -84,14 +109,17 @@ def result_stats(res, total_duration_ns: int, model: str = "",
     token counts, the backend's own load / prefill / decode durations and why
     generation stopped — so an Ollama client computes the same tok/s the
     backend measured and sees a truncated ("length") reply as truncated."""
-    return {"prompt_tokens": res.prompt_tokens,
+    # (a client works out from this whether its conversation still fits: the size of the
+    # conversation, not a sum over several calls inside the server)
+    size = getattr(res, "context_tokens", 0) or res.prompt_tokens
+    return {"prompt_tokens": size,
             "completion_tokens": res.completion_tokens,
             "total_duration_ns": total_duration_ns,
             "load_duration_ns": res.load_duration_ns,
             "prompt_eval_duration_ns": res.prompt_eval_duration_ns,
             "eval_duration_ns": res.eval_duration_ns,
             "done_reason": res.finish_reason,
-            "cached_tokens": getattr(res, "cached_tokens", 0) or 0,
+            "cached_tokens": min(getattr(res, "cached_tokens", 0) or 0, size),
             "reasoning_tokens": getattr(res, "reasoning_tokens", 0) or 0,
             "timing_source": getattr(res, "timing_source", "") or "",
             "served_by": model, "backend": backend}
@@ -174,8 +202,25 @@ def persona_tag_entry(persona: dict) -> dict:
     }
 
 
+def thinking_block(levels: list, default=None) -> Optional[dict]:
+    """Ollama /api/show's `thinking` object ({values, default}) from a level menu
+    (thinking.supported_levels: "off", "on", "low" ... "max"): AnythingLLM builds its
+    reasoning-level menu from it (v0.181.278). None = no thinking."""
+    vals: list = []
+    for lv in levels or []:
+        v = {"off": False, "on": True}.get(str(lv).lower(), str(lv).lower())
+        if v not in vals:
+            vals.append(v)
+    if not vals:
+        return None
+    if default is None:
+        default = "medium" if "medium" in vals else (True if True in vals else vals[-1])
+    return {"values": vals, "default": default}
+
+
 def show_response(persona: dict, context_length: Optional[int] = None,
-                  capabilities: Optional[list] = None) -> dict:
+                  capabilities: Optional[list] = None,
+                  thinking: Optional[dict] = None) -> dict:
     """Minimal /api/show shape — some clients (Open WebUI, AnythingLLM) call it
     per model and read model_info.*.context_length to size their own token
     budget. A persona is virtual, so we surface a value derived from its real
@@ -199,4 +244,5 @@ def show_response(persona: dict, context_length: Optional[int] = None,
         # added when a routable worker declares them — AnythingLLM / Open WebUI
         # gate their image / reasoning / fill-in-middle features on these.
         "capabilities": capabilities or ["completion", "chat", "tools"],
+        **({"thinking": thinking} if thinking else {}),
     }
