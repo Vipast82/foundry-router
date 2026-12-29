@@ -383,15 +383,23 @@ async def usage(request: Request, project: str = "", task: str = "", run: str = 
 
 
 @router.get("/v1/foundry/usage-hold")
-async def usage_hold(request: Request, persona: str = ""):
-    """May a session of this persona start or go on now (v0.181.403)? {hold, reason, since}:
-    hold = Claude or ChatGPT is stopped (usage_stop.py) and the persona's first route is one of its
-    models; without a persona, whether anything is stopped. A
+async def usage_hold(request: Request, persona: str = "", project: str = "", task: str = "",
+                     session: str = ""):
+    """May a session of this persona start or go on now (v0.181.403)? {hold, reason, since, next}:
+    hold = Claude or ChatGPT is stopped (usage_stop.py), the persona's first route is one of its
+    models and no later one of its list can take the work now. When one can, hold is false and
+    `next` names it: {backend, model, local} (usage_next.py). With `project` and `task` the place that
+    sprint has itself is not counted, and with `session` `on` says which model that session was
+    passed on to (v0.181.419). Without a persona: is anything stopped? It only reads: a call can
+    still be told to wait. A
     coordinator asks before a sprint, a review, a close-out and the Lead, and before it goes on
     with a stopped session. The reason names no figure: it reaches a sprint's row, which a user
     may see."""
     g = request.app.state.services.usage_guard
-    return g.hold_for(persona) if persona else g.hold_any()
+    if not persona:
+        return g.hold_any()
+    from ..usage_next import work_of
+    return await g.hold_or_next(persona, work_of(project, task, ""), session)
 
 
 @router.get("/v1/foundry/helpers/admission")
@@ -480,11 +488,14 @@ async def helper_admission(request: Request, persona: str = "", backend: str = "
            "streams_free": free, "routes": out, "pinned": False,
            "route": {"backend": first["backend"], "model": first["model"]}}
     if pol.optional_enabled:
-        # v0.181.403: its provider is stopped; no later route is taken instead
+        # v0.181.403: its provider is stopped. v0.181.419: a later route may be admitted, below
         held = svc.usage_guard._route_hold((first["backend"], first["model"]))
         if held["hold"]:
-            return {**res, "admit": False, "state": DEFER, "usage_hold": True,
-                    "next_eligible": None, "reason": held["reason"]}
+            res = {**res, "admit": False, "state": DEFER, "usage_hold": True,
+                   "next_eligible": None, "reason": held["reason"]}
+            if not svc.usage_guard.passes_on():
+                return res
+            admit, first = False, {**first, "state": DEFER, "reason": held["reason"]}
     if admit or not pol.optional_enabled or first["state"] not in (UNKNOWN, DEFER):
         return res
     from .ollama_api import is_strict
@@ -495,7 +506,8 @@ async def helper_admission(request: Request, persona: str = "", backend: str = "
     skipped = []
     for d in out[1:]:
         name = f"{d['backend']}/{d['model']}"
-        why = ("not admitted (" + str(d["state"]).upper() + ")" if d["state"] != ADMIT else
+        why = ("its provider is stopped" if svc.usage_guard._route_hold((d["backend"], d["model"]))["hold"]
+               else "not admitted (" + str(d["state"]).upper() + ")" if d["state"] != ADMIT else
                "local backend (held by the primary)" if d.get("source") == "local" else
                "no image input" if needs_vision and d.get("vision") is not True else
                "not in the approved models" if approved and d["model"] not in approved else
@@ -504,7 +516,7 @@ async def helper_admission(request: Request, persona: str = "", backend: str = "
             skipped.append(f"{name}: {why}")
             continue
         res.update(admit=True, state=ADMIT, backend=d["backend"], model=d["model"],
-                   next_eligible=None, streams_free=_free(d["backend"]), pinned=True,
+                   next_eligible=None, streams_free=_free(d["backend"]), pinned=True, usage_hold=False,
                    route={"backend": d["backend"], "model": d["model"]},
                    first_route={"backend": first["backend"], "model": first["model"],
                                 "state": first["state"], "reason": first["reason"]},

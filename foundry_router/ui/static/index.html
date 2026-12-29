@@ -1078,7 +1078,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 
 <script src="/ui/kit.js?v=126"></script>
 <script src="/ui/update.js?v=404"></script>
-<script src="/ui/stopbox.js?v=415"></script>
+<script src="/ui/stopbox.js?v=419"></script>
 <script src="/ui/owner_watch.js?v=418"></script>
 <script src="/ui/dash.js?v=410"></script>
 <script src="/ui/dash_looks.js?v=402"></script>
@@ -7621,7 +7621,7 @@ function usageStopHtml(u, st) {
   const steps = [["stopped", "1. Stopped"], ["cause", "2. Cause written down"], ["checked", "3. Checked"]];
   const at = steps.findIndex(x => x[0] === st.state);
   return `<section class="ug-stop" data-ugstop="${p}"><div class="errbox" role="alert"><b>${who} is stopped since ${esc(ugDay(st.since))}: ${esc(st.title)}</b>
-    <p>${esc(st.detail)}</p><p>Sprints, reviews, helpers and the Lead get no ${who} and keep their work. Your own chats go on. This never ends by itself.</p>
+    <p>${esc(st.detail)}</p><p>Sprints, reviews, helpers and the Lead get no ${who}${u.settings.when_stopped === "wait" ? " and wait, with their work kept" : ": they go on with the next model on their persona's list, and wait only when none of them can take the work"}. Your own chats go on. This never ends by itself.</p>
     ${(st.also || []).length ? `<p>Since then also: ${st.also.map(x => esc(x.title)).join("; ")}</p>` : ""}</div>
     <p>${steps.map((x, i) => `<span class="pill ${i <= at ? "ok" : ""}">${x[1]}</span>`).join(" ")}</p>
     <details open><summary><b>What the router found</b></summary>${usageFoundHtml(st, u.names[st.provider])}</details>
@@ -7653,7 +7653,9 @@ function usageGuardCard(u) {
   const log = (u.log || []).map(l => `<tr><td class="nw">${esc(ugDay(l.ts))}</td><td>${esc(l.actor)}</td><td>${esc(l.what)}</td><td class="hint">${esc(String(l.detail || "").slice(0, 300))}</td></tr>`).join("");
   return `<div class="card" id="usage-guard"><div class="card-h">Usage safeguards</div>
     ${(u.stops || []).map(st => usageStopHtml(u, st)).join("")}${loose}
-    <p class="hint">An alarm about Claude or ChatGPT stops that one for everything that runs by itself, until you let it go on here. The other one goes on, and no stopped call is sent to it.</p>
+    <p class="hint">An alarm about Claude or ChatGPT stops that one for everything that runs by itself, until you let it go on here. The other one goes on.</p>
+    <p><label>When a subscription is stopped, its work <select data-ug="when_stopped" ${off}><option value="next" ${s.when_stopped === "wait" ? "" : "selected"}>goes on with the next model on the persona's list</option><option value="wait" ${s.when_stopped === "wait" ? "selected" : ""}>waits until you let it go on</option></select></label></p>
+    <p class="hint">The order is the one you set for each persona. A session that has moved stays with its new model to its end. Work waits when no model is left on the list, or when none of them can hold the conversation.</p>
     ${went}
     ${alarms ? `<ul>${alarms}</ul>` : (u.stops || []).length ? "" : `<p>No alarm is on.</p>`}
     ${trials ? `<p>On trial: ${trials}.</p>` : ""}
@@ -7681,7 +7683,7 @@ function usageGuardWire() {
     const body = {};
     const bad = [...document.querySelectorAll("[data-ug]")].find(i => i.validity.badInput);
     if (bad) { toast("That is not a number. Nothing was saved.", true); bad.focus(); return; }
-    document.querySelectorAll("[data-ug]").forEach(i => { body[i.dataset.ug] = i.type === "checkbox" ? i.checked : i.value === "" && "ugEmpty" in i.dataset ? null : +i.value; });
+    document.querySelectorAll("[data-ug]").forEach(i => { body[i.dataset.ug] = i.type === "checkbox" ? i.checked : i.tagName === "SELECT" ? i.value : i.value === "" && "ugEmpty" in i.dataset ? null : +i.value; });
     run(api("usage-guard", {method: "PUT", body}));
   });
   on("#ug-read", b => { b.disabled = true; run(api("usage-guard/read", {method: "POST", body: {}}), "Read"); });

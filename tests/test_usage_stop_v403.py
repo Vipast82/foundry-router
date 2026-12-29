@@ -35,6 +35,11 @@ def stopped(e, kind="cache"):
     assert e.g.stop()["state"] == "stopped"
 
 
+def waits(svc, monkeypatch):
+    """The owner's choice that nothing goes on with another model (v0.181.419)."""
+    monkeypatch.setattr(svc.config_store.config.usage_guard, "when_stopped", "wait")
+
+
 def sprint(svc, client, sid):
     svc.config_store.config.clients.append(
         ClientConfig(name="coordinator", key="coord-key", scopes=["orchestration"]))
@@ -397,8 +402,12 @@ def _b(name="m", **kw):
 
 
 def test_every_setting_of_the_guard_has_a_loose_side():
-    assert us._GUARD_UP | us._GUARD_DOWN | set(us.GPT_LIMITS) == set(UsageGuardConfig.model_fields)
-    for k, f in UsageGuardConfig.model_fields.items():
+    fields = {k: f for k, f in UsageGuardConfig.model_fields.items() if k != "when_stopped"}
+    assert us._GUARD_UP | us._GUARD_DOWN | set(us.GPT_LIMITS) == set(fields)
+    wait, on = _conf({"when_stopped": "wait"}), _conf()      # (its loose side is the default)
+    assert us.loosens(wait, on) == "usage_guard.when_stopped" and us.loosens(on, wait) == ""
+    assert us.stricter({"when_stopped": "wait"}, {"when_stopped": "next"})["when_stopped"] == "wait"
+    for k, f in fields.items():
         v = f.default
         loose = 99 if k in us.GPT_LIMITS else False if v is True else v * 2 if k in us._GUARD_UP and k != "cache_share_pct" \
             else 90 if k == "cache_share_pct" else 10
@@ -468,14 +477,15 @@ def test_the_page_saves_every_setting_for_an_admin_and_has_its_control(app, clie
     new = {"enabled": True, "local_fresh_tokens": 700000, "cache_window_minutes": 45, "cache_min_calls": 8,
            "cache_share_pct": 60, "cache_fresh_tokens": 900000, "pace_alarm": True,
            "daily_share_pct": 25, "runout_from_pct": 40, "gpt_daily_share_pct": 50, "gpt_runout_from_pct": 80, "again_after_pct": 2.5, "trial_calls": 5,
-           "watch_minutes": 90, "watch_pct": 1.5, "watch_tokens": 50000, "reading_gap_minutes": 30}
+           "watch_minutes": 90, "watch_pct": 1.5, "watch_tokens": 50000, "reading_gap_minutes": 30,
+           "when_stopped": "wait"}
     assert set(new) == set(UsageGuardConfig.model_fields)     # every setting can be saved
     r = client.put("/admin/api/usage-guard", json=new)
     assert r.status_code == 200 and r.json()["settings"] == new
     assert svc.config_store.config.usage_guard.model_dump() == new
     page = (Path(ug.__file__).parent / "ui/static/index.html").read_text(encoding="utf-8")
     for k in new:                                             # and has its control
-        assert f'["{k}"' in page or f'box("{k}"' in page, k
+        assert f'["{k}"' in page or f'box("{k}"' in page or f'data-ug="{k}"' in page, k
     for bad in ({"action": "alert"}, {"daily_share_pct": 0}, {"nope": 1}, []):
         assert client.put("/admin/api/usage-guard", json=bad).status_code == 400
     client.put("/admin/api/usage-guard", json=UsageGuardConfig().model_dump())
@@ -622,8 +632,9 @@ def test_the_evidence_names_the_cause(env):  # noqa: F811
     assert "My-Chat (100%)" in e.g.stop()["detail"]          # his own chat is named in the alert
 
 
-def test_a_stopped_call_reaches_no_other_model_and_no_backend_is_blamed(ledgered, client):  # noqa: F811
+def test_a_stopped_call_reaches_no_other_model_and_no_backend_is_blamed(ledgered, client, monkeypatch):  # noqa: F811
     svc = ledgered
+    waits(svc, monkeypatch)
     svc.pool.backends["cliproxy"].models.append(CLAUDE)
     other = next(m for m in svc.pool.backends["cliproxy"].models if m != CLAUDE)
     svc.personas.upsert("Claude-First", execution_mode="direct", routing="strict",
@@ -694,8 +705,9 @@ def test_a_backend_that_serves_both_is_judged_by_provider(env):  # noqa: F811
     assert e.g.stop("gpt")["evidence"]["cache"]["calls"] == 8
 
 
-def test_a_chatgpt_sprint_is_stopped_and_its_call_goes_to_no_other_model(ledgered, client):  # noqa: F811
+def test_a_chatgpt_sprint_is_stopped_and_its_call_goes_to_no_other_model(ledgered, client, monkeypatch):  # noqa: F811
     svc = ledgered
+    waits(svc, monkeypatch)
     st = svc.pool.backends["cliproxy"]
     other = next(m for m in st.models if us.provider(m) == "gpt")
     st.models.append(CLAUDE)
@@ -986,6 +998,7 @@ def test_no_helper_and_no_second_model_answers_for_a_stopped_one(app, monkeypatc
     from foundry_router import frontier_assist
     from foundry_router.guardrails import Verdict
     svc, asked = app.state.services, []
+    waits(svc, monkeypatch)
 
     async def check(m, *a, **kw):
         asked.append(m)
@@ -1248,6 +1261,7 @@ def test_the_list_after_a_failure_ends_at_a_stopped_model(app, monkeypatch):
     from foundry_router.facade import ollama_api as oa
     from foundry_router.guardrails import Verdict
     svc = app.state.services
+    waits(svc, monkeypatch)
 
     async def check(m, *a, **kw):
         return Verdict(True)

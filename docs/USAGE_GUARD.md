@@ -1,8 +1,8 @@
 # Usage safeguards
 
-Two watches over the subscriptions (Claude and ChatGPT), and a stop for each of the two that only the owner ends. Code: `foundry_router/usage_guard.py` (measures), `foundry_router/usage_stop.py` (stops), `foundry_coordinator/usage_hold.py` (waits). Settings: Admin → **Alerts & digest** → Usage safeguards (`usage_guard` in config.yaml). Since v0.181.403.
+Two watches over the subscriptions (Claude and ChatGPT), and a stop for each of the two that only the owner ends. Code: `foundry_router/usage_guard.py` (measures), `foundry_router/usage_stop.py` (stops), `foundry_router/usage_next.py` (who goes on), `foundry_coordinator/usage_hold.py` (the sprints' side). Settings: Admin → **Alerts & digest** → Usage safeguards (`usage_guard` in config.yaml). Since v0.181.403.
 
-In short: when the usage of Claude or ChatGPT goes wrong, everything that runs by itself gets no more of it, at once. It stays that way until the owner has written down the cause, a short check has passed, and the owner lets it go on. There is one stop per provider: a Claude stop leaves ChatGPT open, and the other way round.
+In short: when the usage of Claude or ChatGPT goes wrong, everything that runs by itself gets no more of it, at once, and goes on with the next model on its persona's list. It stays that way until the owner has written down the cause, a short check has passed, and the owner lets it go on. There is one stop per provider: a Claude stop leaves ChatGPT open, and the other way round.
 
 ## History read again
 
@@ -58,11 +58,28 @@ An alarm about Claude stops Claude, an alarm about ChatGPT stops ChatGPT. An ala
 
 **What is stopped:** every call to a model of that provider, on every backend (the ones paid by the token too), that runs by itself: a session bound to a project's work (also a sub-agent of one), every call with the coordinator's key, evaluation runs, and the router's own timed work. The router answers `Claude is stopped: <reason>` or `ChatGPT is stopped: <reason>` (HTTP 429, code `usage_hold`) before anything is sent.
 
-- It is no fault of the backend, and no other model is tried instead: a persona never answers from another model because of the stop.
+- It is no fault of the backend. The work goes on with the next model of the persona's own list, see below.
 - No attempt of a sprint is used, and no minute.
 - **Your own chats go on**, so that you can look into it. They are named in the alert when they are among the largest users. A question to the launch assistant is yours too. A program that uses a person's key without being bound to a project (a Kilo or OpenCode you started yourself) counts as yours.
 
 The stop is a row in the router's database. No better numbers, no new week and no restart end it, and a restored backup does not either. An update of the router does not, nor going back from one: the stops and the stricter of the limits before and after are kept (ROUTER_UPDATE.md). A version before v0.181.412 knows one pace limit for both: going back to one with the copy the update made, it gets the stricter of the two, and after the next update ChatGPT's own limits may have to be set again.
+
+### Who goes on
+
+You set an order of models for each persona. While a provider is stopped its models are passed over, and the call goes to the **next model of that list, in your order**: Claude stopped, then ChatGPT; both stopped, then the local model. It never goes to a model that is not on the list. This holds for sprints, reviews, close-outs, helpers, the Lead and the router's own work, and also when a provider gets nothing because its usage cannot be read.
+
+- **A session moves once and stays.** Its next call goes to the new model, and so does every later one to its end, also after a restart and when Claude is let go on meanwhile: changing back would send its whole history again. When its new model is stopped, down or too small for the conversation by now, the list decides anew, and the provider it came from is asked last. A new session starts at the top of the list again.
+- **It waits only when nobody is left:** every model of the list is stopped or at its cutoff, or the list has only that one provider. A persona without a list of its own waits too.
+- **Nothing is cut.** A conversation goes on only with a model that can hold it: that model's own window (page Models) less the answer the persona may write (*max output tokens*, at most a quarter of the window). With 32,768 for the answer, a window of 272,000 takes conversations up to 239,232 tokens and one of 262,144 up to 229,376. A model that is too small, or that cannot see the pictures in it, is passed over like a stopped one. This is looked at before every call, so also when a session that moved grows. When none can take it, it waits, and the reason names the model, its room and the size of the conversation. The alert of the stop counts such sessions. A coordinator is told so for that session, and sends it on again only when the list, a window or a stop changed, or its conversation became shorter.
+- **A session is asked to finish in time.** A strict persona reports the smallest window of its whole list, and a coordinator goes by that from the start of a session. For any other persona the coordinator goes by the new model's room once a session has moved.
+- **A failure moves nobody.** Only a stop of the model a session works with does. When that model gives an error, the next one on the list answers this one call, and the session's next call goes to its own model again. Such a call takes no place in the line for the local model; it waits for a free stream there, as after any error. A helper's or a judge's call moves no session either.
+- **The local model has a line.** It takes as many sprints as it serves at once (its *helpers allowed* plus one). The others wait, with their work kept and no attempt used, and each gets its turn. A sprint, its reviews and its sub-agents share one place. The place is free again some minutes after its last call, and the sprint that had it goes on all the same.
+- **A route that was fixed** when a helper was admitted stays fixed. A new helper is admitted on a later route when the first is stopped.
+- **A paid connection** (by the token) takes nothing over unless you allowed that, as always.
+
+The alert of the stop says which model takes over for which persona and whose work waits. The event log has one line for each session that moved, and the box at the top counts them. A sprint's own record says which model went on with it. A review by the model that wrote the code is allowed when your list says so, and its record says so.
+
+**When a subscription is stopped** (`when_stopped`, on the page): *goes on with the next model on the persona's list* (as delivered) or *waits until you let it go on*. Only the owner can change *waits* back.
 
 ### On trial
 
@@ -130,8 +147,8 @@ One whose weekly usage cannot be read is **unguarded**. The last figure counts f
 
 | what | does |
 | --- | --- |
-| a sprint, review, close-out, helper or Lead session that would start | waits. The queue shows why; a review and a close-out show as paused |
-| a sprint's session that runs | finishes its call, and the next one is refused. The sprint is paused with its session, its context and its files, and goes on in the same session |
+| a sprint, review, close-out, helper or Lead session that would start | starts on the next model of its list. When none can take it, it waits: the queue shows why, and a review and a close-out show as paused |
+| a sprint's session that runs | finishes its call and goes on with the next model, in the same session. When none can take it, the next call is refused, and the sprint is paused with its session, its context and its files |
 | a helper or Lead session that runs | finishes its call and stays as it is; its program asks again every two minutes |
 | a single check (pictures, an asset, advice for a retry) | is asked again later |
 
@@ -139,9 +156,13 @@ One whose weekly usage cannot be read is **unguarded**. The last figure counts f
 
 The time spent waiting does not count: not in a sprint's minutes, not in a helper's or Lead session's limit, not in a Lead case's deadline, and a waiting Lead case is not taken for a stuck one. When a sprint has a subagent that is stopped, its session is stopped with it, also when the sprint's own model is of the other provider, and the subagent's part may be done again.
 
-Everything goes on by itself, within a minute or two, once you let it go on.
+Everything goes on by itself, within a minute or two, once a model of its list can take it or you let the stopped one go on.
 
-The coordinator asks the router (`GET /v1/foundry/usage-hold?persona=`, answers kept for 30 seconds). When the router does not answer, its last yes stands for a day. A persona whose first model is another one, and which came to Claude because that one was busy, is asked again after five minutes. An older router stops nothing; it is asked again after an hour.
+**Seats.** A sprint that the local model took over holds a seat of the local model, and one that ChatGPT took over none of Claude's. **The Lead** goes to the local model only with `[lead_manager] allow_local_route`; without it, it waits before it starts. The watch over served models (`served_model_alert`) writes a line in the log for such a session instead of an alert.
+
+The coordinator asks the router (`GET /v1/foundry/usage-hold?persona=`, answers kept for 30 seconds). `hold` is false when a later model of the list can take the work, and `next` names it. When the router does not answer, its last yes stands for a day. A persona whose first model is another one, and which came to Claude because that one was busy, is asked again after five minutes. An older router stops nothing; it is asked again after an hour.
+
+**A coordinator from v0.181.403 on** goes on with the next model without an update. Before v0.181.419 it knows nothing of the seats above: a sprint that ChatGPT took over still counts as one of Claude's, its Lead does not wait when only the local model is left (its work is then thrown away afterwards when `allow_local_route` is off), and each session gives one alert about a lower model.
 
 **A coordinator older than v0.181.403** is stopped too, because the router refuses the calls. It takes the answer for a limit: the sprint is paused, no attempt is used, the session is kept, and it is prompted again every half hour. If something else has taken the sprint's checkout by then, it starts in a fresh session. Update the coordinator together with the router.
 

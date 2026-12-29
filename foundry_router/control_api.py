@@ -497,7 +497,8 @@ async def queue(request: Request, project: str):
     s = _op(request)
     out = _cc(request).queue_view(s["projects"], project)
     if s.get("role") != "user" and isinstance(out, dict):
-        out["usage_hold"] = request.app.state.services.usage_guard.hold()   # v0.181.403
+        g = request.app.state.services.usage_guard                          # v0.181.403
+        out["usage_hold"] = {**g.hold(), "goes_on": g.passes_on()}
     return out
 
 

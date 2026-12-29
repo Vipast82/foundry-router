@@ -1998,6 +1998,9 @@ class UsageGuardConfig(BaseModel):
     watch_tokens: int = Field(default=100_000, ge=0, le=1_000_000_000)
     # how long the last usage figure of a Claude backend counts while none can be read
     reading_gap_minutes: int = Field(default=60, ge=10, le=1440)
+    # v0.181.419: what runs by itself while a subscription is stopped goes on with the next model of
+    # its persona's own list (usage_next.py), or waits for the owner
+    when_stopped: Literal["next", "wait"] = "next"
 
     def pace_limits(self, provider: str) -> tuple[float, float]:
         """(the limit for a day, "used up too early" counts from) for an account of this provider."""

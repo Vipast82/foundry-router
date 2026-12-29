@@ -212,6 +212,7 @@ class Services:
         from .usage_guard import UsageGuard                      # v0.181.403
         self.usage_guard = UsageGuard(self)
         self.ledger.usage_hold = self.usage_guard.holds_call
+        self.ledger.usage_take = self.usage_guard.take           # v0.181.419
         from .automation_store import AutomationStore
         self.automation = AutomationStore(db)
         # the central secret store: its own file beside the DB, locked until the

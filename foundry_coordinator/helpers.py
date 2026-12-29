@@ -104,7 +104,7 @@ REASON_CODES = {
     "admission_unavailable": "the admission check failed",
     "binding_failed": "Foundry binding failed",
     "provider_retry": "Kilo is retrying the provider (no Foundry denial)",
-    "usage_hold": "a usage alarm has stopped its provider; it goes on when the owner lets it",
+    "usage_hold": "a usage alarm has stopped its provider and no other model of its list can take it now",
     "capacity_full": "helper capacity is full",
     "model_config": "the Kilo model preflight failed",
     "local_route": "the persona routes to the local backend",

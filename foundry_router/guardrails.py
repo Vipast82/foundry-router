@@ -141,17 +141,21 @@ class GuardrailEngine:
 
     async def check_paid_call(self, model_id: str, backend_info: Optional[dict],
                               model_meta: Optional[dict], state: RequestGuardState,
-                              effective: dict, reserve: bool = True) -> Verdict:
+                              effective: dict, reserve: bool = True, asks_as=None) -> Verdict:
         """Called before dispatching to any backend. 'Paid' covers two distinct
         things (§4.7, don't conflate): subscription-window models (Meridian —
         counts against max_paid_calls and the usage window, never dollar caps)
         and metered models (counts against max_paid_calls and spend caps).
         `reserve=False` is for a probe (a failover candidate that may never be
-        called): an allowed probe isn't counted as an in-flight call."""
+        called): an allowed probe isn't counted as an in-flight call. `asks_as` (a CallCtx): only a
+        question about that caller's next call. It is judged by its rules, and nothing is written."""
         ledger = getattr(self, "ledger", None)
         if ledger is not None and backend_info:
             from .budget import context_from_info
-            denial = ledger.check(context_from_info(model_id, backend_info), slots=False)
+            denial = ledger.check(asks_as, slots=False, asks=True) if asks_as is not None else \
+                ledger.check(context_from_info(model_id, backend_info), slots=False)
+            if denial is not None and asks_as is not None:
+                return Verdict(False, denial.message, denial.reset_s, code=denial.code)
             if denial is not None:
                 ledger.record(context_from_info(model_id, backend_info), "denied",
                               denial.rule, denial.message)
@@ -231,8 +235,9 @@ class GuardrailEngine:
                        f"use Opus/Sonnet instead" if fable_exhausted else
                        f"{which} exhausted ({snap['note']}) — route locally instead")
                 state.events.append(f"denied {model_id}: {msg}")
-                self.db.log_event("info", "guardrails",
-                                  f"window-exhausted denial for {model_id}", snap["note"])
+                if asks_as is None:
+                    self.db.log_event("info", "guardrails",
+                                      f"window-exhausted denial for {model_id}", snap["note"])
                 return Verdict(False, msg)
 
             # Adaptive tier conservation: as real windows fill, deny

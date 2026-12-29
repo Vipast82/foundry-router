@@ -157,12 +157,14 @@ async def call_frontier(svc, cfg: dict, persona: dict, conversation_key: str,
                                                  RequestGuardState(), eff)
         if not v.allowed:
             reasons.append(f"{m}: {v.reason}")
-            if getattr(v, "code", "") == "usage_hold":   # v0.181.403: a stopped call goes to no other model
-                break
+            on = getattr(getattr(svc, "usage_guard", None), "passes_on", None)
+            if getattr(v, "code", "") == "usage_hold" and not (callable(on) and on()):
+                break                    # v0.181.403: a stopped call goes to no other model
             continue
         try:
             from . import capture as _capture
-            with _capture.purpose("frontier_assist"):    # not one of the agent's own turns
+            from .usage_next import aside
+            with _capture.purpose("frontier_assist"), aside():    # not one of the agent's own turns
                 res, backend = await svc.pool.chat(
                     m, [{"role": "system", "content": system}, {"role": "user", "content": user}],
                     max_tokens=max_tokens)

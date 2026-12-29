@@ -140,15 +140,20 @@ def follow_router(P, persona: str, clock=time.time) -> Optional[dict]:
     return was
 
 
-def usable(P, persona: str) -> Optional[int]:
+def usable(P, persona: str, moved: Optional[dict] = None) -> Optional[int]:
+    """`moved`: the model a session was passed on to while its own provider is stopped
+    (usage_hold.moved); `holds` = how long a conversation that one can go on with. The smaller of
+    the two counts: a session that went on with a smaller model is asked to finish in time."""
     lim = model_limits(P, persona)
+    holds = int((moved or {}).get("holds") or 0)
     if not lim:
-        return None
+        return holds or None
     ctx, out = lim
-    return max(0, ctx - out) or None
+    own = max(0, ctx - out)
+    return (min(own, holds) if holds and own else own or holds) or None
 
 
-def ceiling(P, persona: str) -> int:
+def ceiling(P, persona: str, moved: Optional[dict] = None) -> int:
     """The handoff ceiling for a session of `persona`: context_ceiling_pct of its usable
     window, else the fixed context_ceiling_tokens (0 = off)."""
     from .automation import get as auto_get
@@ -159,7 +164,7 @@ def ceiling(P, persona: str) -> int:
         ratio = int(auto_get(P, "context_ceiling_pct") or 0) / 100.0
     except (KeyError, TypeError, ValueError):
         ratio = 0.0
-    u = usable(P, persona) if ratio > 0 else None
+    u = usable(P, persona, moved) if ratio > 0 else None
     return int(u * ratio) if u else fixed
 
 
@@ -238,12 +243,12 @@ def sudden(transcript: list, whole=None) -> bool:
     return (guard_size(transcript) or 0) <= SUDDEN * seen[1]
 
 
-def wrapup(P, persona: str) -> int:
+def wrapup(P, persona: str, moved: Optional[dict] = None) -> int:
     """Where a RUNNING session is stopped and asked to commit and report (0 = unknown
     window): the Red zone, but never closer than WRAPUP_MARGIN to the usable window.
     The idle-only ceiling alone let GF-GATE1 (2026-10-27) go 207k -> 230k in one Studio
     call and die in Kilo's compaction with two hours of uncommitted work."""
-    u = usable(P, persona)
+    u = usable(P, persona, moved)
     if not u:
         return 0
     try:
@@ -253,8 +258,8 @@ def wrapup(P, persona: str) -> int:
     return max(1, min(int(u * RED), u - margin))
 
 
-def hard_stop(P, persona: str) -> int:
-    u = usable(P, persona)
+def hard_stop(P, persona: str, moved: Optional[dict] = None) -> int:
+    u = usable(P, persona, moved)
     return max(1, u - HARD_MARGIN) if u else 0
 
 

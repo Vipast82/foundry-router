@@ -37,7 +37,7 @@ def _clean(monkeypatch):
 class Router(FakeFoundry):
     held = True
 
-    def usage_hold(self, persona):
+    def usage_hold(self, persona, **kw):
         self.holds_asked = getattr(self, "holds_asked", []) + [persona]
         return {"hold": self.held, "reason": WHY if self.held else ""}
 
@@ -153,7 +153,8 @@ def test_a_running_session_waits_between_two_calls_and_goes_on(tmp_path, monkeyp
         assert t["resume_state"] == S.IMPLEMENTING and t["attempt"] == 1 and t["sessions"] == 1
         assert t["data"]["resume_session"] == prompts[0][0]
         assert (Path(root) / "src/a.txt").read_text() == f"half {n}"     # its work is kept
-        assert situation.situation(t)["label"] == "Waiting: a usage alarm has stopped Claude or ChatGPT"
+        assert situation.situation(t)["label"].startswith(
+            "Waiting: a usage alarm has stopped Claude or ChatGPT")
         # it keeps the checkout with its files and its place in the line, and nothing else
         assert [r.split(":")[0] for r in c.store.holds("game", "T1")] == ["workspace"]
         p = c.projects["game"]

@@ -2,7 +2,8 @@
 
 usage_guard.py measures. When one of its alarms about Claude or ChatGPT starts, that provider is
 stopped here for everything that runs by itself, and stays stopped. The two are apart: a stop of
-one leaves the other open, and a refused call never goes to the other. Each is
+one leaves the other open, and the work goes on with the next model of its persona's own list
+(usage_next.py; `when_stopped`). A stop is
 
   stopped   the router has written down what it can find out by itself (`collect`)
   cause     somebody wrote down what the cause was
@@ -335,6 +336,8 @@ def loosens(old, new, kept: Optional[dict] = None) -> str:
         x, y = getattr(a, k), getattr(b, k)
         if (k in _GUARD_UP and y > x) or (k in _GUARD_DOWN and y < x):
             return f"usage_guard.{k}"
+    if a.when_stopped == "wait" and b.when_stopped != "wait":        # other models are used up then
+        return "usage_guard.when_stopped"
     a, b = a.model_dump(), b.model_dump()
     for k in GPT_LIMITS:
         if gpt_limit(b, k) > gpt_limit(a, k):
@@ -522,13 +525,15 @@ class StopRules:
         return held(NO_READING, p) if self.unguarded(name, p) else ""
 
     def refusal(self, persona: dict) -> str:
-        """The same before a route is chosen, so the call is not sent to the next model on the
-        persona's list instead. A session pinned to a route is judged by that route."""
+        """The same before a route is chosen: "" also when a later model of the persona's list may
+        take the call (usage_next.way decides which). A session pinned to a route is judged by it."""
         from .orchestration import current_pinned_route
         if not self.cfg.enabled or not automated():
             return ""
         pin = current_pinned_route()
         h = self._route_hold((pin["backend"], pin["model"])) if pin else self.hold_for(persona)
+        if h["hold"] and not pin and self._others(persona):
+            return ""
         return held(h["reason"].split(": ", 1)[-1], h["provider"]) if h["hold"] else ""
 
     def _route_hold(self, route: tuple) -> dict:
@@ -546,11 +551,18 @@ class StopRules:
 
     def hold_for(self, persona) -> dict:
         """hold() for a session of this persona (its name or row): only one whose first route is
-        a model of a stopped provider waits. It is not sent to another model by itself."""
-        from .quota_gate import persona_routes
+        a model of a stopped provider is held. Whether another one goes on: usage_next.py."""
         p = persona if isinstance(persona, dict) else self.svc.personas.get(persona)
-        routes = persona_routes(self.svc, p) if p and self.cfg.enabled else []
+        routes = self._routes(p) if p and self.cfg.enabled else []
         return self._route_hold(routes[0]) if routes else {"hold": False, "reason": ""}
+
+    def _others(self, persona: dict) -> bool:
+        """Has this call somebody else to go to: a model on the list that is not held, or the one
+        its session was passed on to?"""
+        from .usage_next import _who
+        row = self._row(_who()[0], persona.get("virtual_name") or "")
+        return any(not self._route_hold(r)["hold"] and (self._goes_on(persona) or (
+            row is not None and r[1] == row["model"])) for r in self._routes(persona))
 
     def hold_any(self) -> dict:
         """Is anything stopped, a backend without figures included?"""
@@ -592,7 +604,8 @@ class StopRules:
             log.warning("whether %s can go on in one step is not known", who, exc_info=True)
         self.svc.control.raise_alert(key, "usage", "critical", f"{who} is stopped: {title}",
                                      detail + self.figures_age(p) + STOPPED.replace(
-                                         "{who}", who).replace("{how}", how),
+                                         "{who}", who).replace("{how}", how) + (
+                                         self.takes_over(p) or WAITS.replace("{who}", who)),
                                      {"facts": self.facts(p, aid)})
 
     def _used(self, p: str) -> dict:
@@ -1159,6 +1172,7 @@ class StopRules:
             out.append({"provider": s["provider"], "name": PROVIDERS[s["provider"]], "id": s["id"],
                         "since": s["since"], "why": s["why"], "title": s["title"],
                         "long_way": self.long_way(s, week), "waiting": self._waiting(s["provider"]),
+                        "moved": self.moved_since(s),
                         **week})
         return out
 
@@ -1236,8 +1250,8 @@ class StopRules:
 
 
 STOPPED = (" Everything that runs by itself (sprints, reviews, helpers, the Lead) gets no {who} "
-           "until you let it go on, {how}. A sprint keeps its work and its session. Your own chats go on. It does not end "
-           "by itself.")
+           "until you let it go on, {how}. Your own chats go on. It does not end by itself.")
+WAITS = " The work waits until then: a sprint keeps its files and its session."
 HOW = "under Alerts & digest: write down the cause and run the check there"
 HOW_QUICK = "with your password in the box at the top of the router's page"
 
@@ -1303,6 +1317,8 @@ def stricter(a: dict, b: dict) -> dict:
                 out[k] = min(x, out[k])
             elif k in _GUARD_DOWN:
                 out[k] = max(x, out[k])
+            elif k == "when_stopped" and x == "wait":
+                out[k] = x
     for k, claude in GPT_LIMITS.items():
         x, y = gpt_limit(a, k), gpt_limit(b, k)
         if x is None or y is None:

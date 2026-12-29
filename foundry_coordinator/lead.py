@@ -2295,7 +2295,8 @@ class LeadManager:
         marker = (a or {}).get("detail", {}).get("marker") or f"[{key}.{uuid.uuid4().hex[:4]}]"
         if a is None:
             from . import usage_hold                              # v0.181.403
-            why = usage_hold.why(P, persona)
+            why = usage_hold.why(P, persona, t) or usage_hold.no_local(
+                P, persona, bool(self.settings(P).get("allow_local_route")), t)
             if why:
                 self._usage_waits(case)
                 return {"status": "pending", "waiting": why}

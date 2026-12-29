@@ -4046,7 +4046,7 @@ function qLaneHtml(L, i) {
 }
 // v0.181.403: Claude is stopped for what runs by itself; only the owner, on the dashboard, lets it go on
 function usageHoldHtml(h) {
-  return h && h.hold ? `<div class="errbox" role="status"><b>${esc(h.reason)}.</b> The sprints keep their work and their sessions and wait. It does not end by itself. <a href="/ui#Alerts%20%26%20digest" target="_blank" rel="noopener">See why, and let it go on</a></div>` : "";
+  return h && h.hold ? `<div class="errbox" role="status"><b>${esc(h.reason)}.</b> ${h.goes_on ? "The sprints go on with the next model on their persona's list. One that has none left waits, with its work and its session kept." : "The sprints keep their work and their sessions and wait."} It does not end by itself. <a href="/ui#Alerts%20%26%20digest" target="_blank" rel="noopener">See why, and let it go on</a></div>` : "";
 }
 function renderQueueBoard() {
   if (QD) return;                                     // never redraw under a drag

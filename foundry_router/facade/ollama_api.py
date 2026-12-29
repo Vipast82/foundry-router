@@ -986,6 +986,8 @@ async def _agent_backend_chat(svc, persona, agent_name, model_name, messages, st
 
 def _build_ctx(svc, persona: dict, model_name: str, messages: list[dict],
                user_text: str, mode: str = "agent") -> RequestContext:
+    from ..usage_next import begin
+    begin(persona)
     pending = prompts.find_pending_question(svc.db, messages)
     ctx = RequestContext(
         persona=persona,
@@ -1285,7 +1287,7 @@ def _list_refusal(svc, persona, logger, messages=None, denials=None, why: str = 
 
 
 async def _failover_list(svc, persona, first: str, user_text: str, eff,
-                         limit: int = 3) -> list[str]:
+                         limit: int = 3, need=None) -> list[str]:
     """`first` plus the next models this persona's policy allows, for
     model-level failover in direct / passthrough dispatch. Local alternatives
     are free; a paid alternative is included only if the usage/cost guardrail
@@ -1303,11 +1305,15 @@ async def _failover_list(svc, persona, first: str, user_text: str, eff,
             cands = []
         from .. import persona_list
         cands = persona_list.keep(persona, cands)     # a fixed list: its own models only
-    for mid in cands:
+    from ..usage_next import way_of
+    way = way_of(svc, persona, cands, need)           # v0.181.419: without the stopped ones
+    for mid in way.ids:
         if mid in out:
             continue
         info = svc.pool.backend_info(mid) or {}
         if info and guard is not None and guard.holds_call(context_from_info(mid, info)):
+            if way.on:
+                continue
             break                        # v0.181.403: a stopped provider is not stepped over
         if _is_paid_backend(info):
             v = await svc.guardrails.check_paid_call(mid, info, svc.registry.get(mid),
@@ -1340,7 +1346,7 @@ def _known_blind(svc, model_id: str) -> bool:
     return bool(_jl_list(meta.get("capabilities"))) and not _sees_images(svc, model_id)
 
 
-async def _vision_route(svc, persona, current: str, user_text: str, eff) -> tuple:
+async def _vision_route(svc, persona, current: str, user_text: str, eff, need=None) -> tuple:
     """(first vision-capable model on this persona's own route that the
     guardrail allows now, or None; the vision models checked). Strict: its
     chain only. Flexible: the persona's ranked candidates."""
@@ -1354,8 +1360,10 @@ async def _vision_route(svc, persona, current: str, user_text: str, eff) -> tupl
             cands = []
         from .. import persona_list
         cands = persona_list.keep(persona, cands)     # its allow-list, or its pinned route
-    checked = []
-    for mid in cands:
+    from ..budget import USAGE_HOLD_S, BudgetDenied
+    from ..usage_next import way_of
+    checked, way = [], way_of(svc, persona, cands, need)
+    for mid in way.ids:
         meta = svc.registry.get(mid) or {}
         if mid == current or not _sees_images(svc, mid) or (
                 meta.get("enabled") is not None and not meta.get("enabled")):
@@ -1364,10 +1372,11 @@ async def _vision_route(svc, persona, current: str, user_text: str, eff) -> tupl
                                                  svc.registry.get(mid), RequestGuardState(), eff)
         if v.allowed:
             return mid, checked
-        if v.code == "usage_hold":       # v0.181.403: it waits, and goes to no other model
-            from ..budget import USAGE_HOLD_S, BudgetDenied
+        if v.code == "usage_hold" and not way.on:     # it waits, and goes to no other model
             raise BudgetDenied(v.reason, "usage_hold", "usage_hold", USAGE_HOLD_S)
         checked.append(f"{mid} (denied: {v.reason})")
+    if way.held:                         # one that sees pictures may be among the stopped ones
+        raise BudgetDenied(way.refusal(), "usage_hold", "usage_hold", USAGE_HOLD_S)
     return None, checked
 
 
@@ -1692,13 +1701,18 @@ async def _fallback_chunks(svc, ctx: RequestContext, model_name: str):
     brain_cfg = svc.config_store.config.agent_brain
     options = sampling.resolve_options(brain_cfg.sampling_defaults, ctx.persona, None)
     errors: list[str] = []
+    from ..usage_next import Need, way_of
+    way = way_of(svc, ctx.persona, cands, Need(ctx.messages))
+    every = cands
+    if way.on:
+        cands = list(way.ids)
     for i, fb_model in enumerate(cands):
         if persona_list.has_list(ctx.persona) and _is_paid_backend(svc.pool.backend_info(fb_model) or {}):
             # a persona's own paid model on this path is asked for at the guardrail first
             v = await svc.guardrails.check_paid_call(
                 fb_model, svc.pool.backend_info(fb_model), svc.registry.get(fb_model),
                 RequestGuardState(), svc.guardrails.effective(ctx.persona))
-            if not v.allowed and getattr(v, "code", "") == "usage_hold":
+            if not v.allowed and getattr(v, "code", "") == "usage_hold" and not way.on:
                 yield tr.chat_chunk(model_name, "[foundry-router] " + v.reason)
                 return                           # it waits; no other model is taken instead
             if not v.allowed:
@@ -1749,6 +1763,12 @@ async def _fallback_chunks(svc, ctx: RequestContext, model_name: str):
             if produced:
                 yield tr.chat_chunk(model_name, f"\n[foundry-router] fallback stream broke: {e}")
                 return
+            if way.left:                 # after a failure nobody stands in the line (usage_next.py)
+                cands += [m for m in way_of(svc, ctx.persona, every, Need(ctx.messages)).ids
+                          if m not in cands]
+    if way.held and not errors:
+        yield tr.chat_chunk(model_name, "[foundry-router] " + way.refusal())
+        return
     if persona_list.has_list(ctx.persona):
         msg = persona_list.message(ctx.persona, "none of them answered (" + " | ".join(errors)[:400] + ")")
         persona_list.record(svc.db, ctx.persona, msg)
@@ -2347,6 +2367,12 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
         bool(client_tools) or (bool(persona.get("mcp_tools_in_direct", 1))
                                and _persona_has_mcp_tools(persona)))
     pins = [] if strict else _paid_pin_order(svc, persona)
+    # v0.181.419: while a subscription is stopped, what runs by itself goes on with the next model
+    # of the persona's own list (usage_next.py)
+    from .. import usage_next as _un
+    _un.begin(persona)
+    _need = _un.Need(messages, lambda: list(client_tools or []) + [
+        td.spec() for td in _direct_mcp_split(svc, persona, client_tools)[0].values()])
     # v0.181.160: a main-model persona keeps its route when the chat program brings
     # its own tools (AnythingLLM @agent, Open WebUI tools) or asks for a format.
     # Before, such a request left main-model mode entirely: the model was picked by
@@ -2372,6 +2398,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
         for n in _notes:
             route_notes.append(n[0].upper() + n[1:])
             logger.record_guardrail("main: " + n)
+        _route, _way = main_ladder, _un.way_of(svc, persona, main_ladder, _need)
+        main_ladder = _way.ids
         for cand in main_ladder:
             info = svc.pool.backend_info(cand)
             if info is None:
@@ -2382,15 +2410,20 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                 model_id = cand
                 _main_route.home_set(_main_route.conv_key(persona, messages), cand)
                 break
-            if v.code == "usage_hold":           # it waits; no later model is taken instead
+            if v.code == "usage_hold" and not _way.on:       # it waits; no later model is taken
                 return _usage_held(v.reason, logger)
             logger.record_guardrail(f"main: {cand} denied ({v.reason})")
             denials.append(f"{cand}: {v.reason}")
+        if model_id is None and _way.held:
+            _way.left += denials
+            return _usage_held(_way.refusal(), logger)
         if model_id is None and _plist.has_list(persona):
             # its own models or none: nothing of the direct pick below is tried
             return _list_refusal(svc, persona, logger, messages, denials)
         if model_id is None:
             main_mode, main_ladder = False, []        # nothing on the route: the direct pick decides
+    if not strict and model_id is None:
+        model_id = await _un.stays(svc, persona, eff, _need)
     if strict:
         # From here on the pool may only use this persona's backend (or the
         # single best one when none is set): no cross-backend failover.
@@ -2427,6 +2460,11 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                                    + why_held(svc.pool, *allow)))
         cands, _lane_notes = _lanes.order_chain(svc, persona, cands, _facts)
         route_notes.extend(_lane_notes)
+        _way = _un.way_of(svc, persona, cands, _need)
+        cands = _way.ids
+        if not cands and not _way.held:          # its model is gone and nobody else can go on: it waits
+            return _usage_held(_way.refusal("the model this session was passed on to cannot be asked now"),
+                               logger)
         resets, paused = [], []
         # 2026-11-03: the paid API hit its daily spend cap and every strict persona dropped
         # to its next MODEL (ChatGPT at its weekly cap, then the one local stream), although
@@ -2449,7 +2487,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                         route_notes.append(f"{cand} via {info.get('name')} "
                                            f"({infos[0].get('name')}: {first_why})")
                     break
-                if v.code == "usage_hold":
+                if v.code == "usage_hold" and not _way.on:
                     return _usage_held(v.reason, logger)
                 first_why = first_why or str(v.reason)
                 logger.record_guardrail(f"denied {cand}"
@@ -2458,9 +2496,15 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                 if getattr(v, "retry_after", None):
                     resets.append(v.retry_after)
                 paused.append(getattr(v, "code", "") == "paused")
+                if v.code == "usage_hold":           # (stopped a moment ago: the next model)
+                    _way.held = _way.held or {"reason": first_why, "provider": _un.provider_of(cand)}
+                    break
             if model_id is not None:
                 break
             denials.append(f"{cand}: {first_why}")
+        if model_id is None and _way.held:
+            _way.left += denials
+            return _usage_held(_way.refusal(), logger)
         if model_id is None:
             # Every candidate stopped by a pause switch: say so, so an automated
             # client waits for a human rather than for a budget reset.
@@ -2474,6 +2518,9 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                                   + why_held(svc.pool, *_jl_list(persona.get("model_allowlist"))),
                                   denials, status=429,
                                   retry_after=min(resets) if resets else None)
+        if _way.held:
+            route_notes.append(f"{_way.held['reason'].split(': ', 1)[0]} → {model_id}, the next model "
+                               "on this persona's list")
         if denials:
             route_notes.append("strict route: " + " → ".join(
                 [d.split(":")[0] + " denied" for d in denials] + [model_id]))
@@ -2493,8 +2540,11 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             if v.allowed:
                 model_id = cand
                 break
-            if v.code == "usage_hold":           # it waits; no other model is taken instead
-                return _usage_held(v.reason, logger)
+            if v.code == "usage_hold":           # the next one of its own list, or it waits
+                model_id, _way = await _un.next_own(svc, persona, _need, eff, cand)
+                if model_id is None:
+                    return _usage_held(_way.refusal() or v.reason, logger)
+                break
             logger.record_guardrail(f"denied pinned {cand}: {v.reason}")
             denials.append(f"{cand}: {v.reason}")
         if model_id is None and refuse_local:
@@ -2550,8 +2600,15 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             # Denied (window exhausted / conserved / spend cap): fall back to a
             # LOCAL model, preferring the persona's allowlisted locals. Only error
             # if literally nothing local is reachable.
-            if verdict.code == "usage_hold":     # it waits; no other model is taken instead
-                return _usage_held(verdict.reason, logger)
+            _held = verdict.code == "usage_hold"
+            if _held and model_id != _picked and not _un.provider_of(_picked):
+                model_id, _by_setting = _picked, False       # its own local model, busy or not
+                route_notes.append(f"the one it was to be sent to is stopped → {_picked} after all")
+            elif _held:                          # the next one of its own list, or it waits
+                model_id, _way = await _un.next_own(svc, persona, _need, eff, model_id)
+                if model_id is None:
+                    return _usage_held(_way.refusal() or verdict.reason, logger)
+        if not verdict.allowed and not _held:
             logger.record_guardrail(f"denied {model_id}: {verdict.reason}")
             if refuse_local:
                 return _refuse_fallback(svc, persona, logger, messages,
@@ -2586,7 +2643,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
     if need_vision and _known_blind(svc, model_id):
         from ..budget import BudgetDenied
         try:
-            swap, checked = await _vision_route(svc, persona, model_id, user_text, eff)
+            swap, checked = await _vision_route(svc, persona, model_id, user_text, eff, _need)
         except BudgetDenied as e:
             return _usage_held(str(e), logger)
         if swap is None:
@@ -2605,6 +2662,9 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
         model_id = swap
     if not route_notes:
         route_notes.extend(_local_down_notes(svc, model_id))
+    why = _un.take_of(svc, model_id)     # its place, and which model its session stays with
+    if why:
+        return _usage_held(why, logger)
     for n in route_notes:
         logger.record_guardrail(n)
     _lanes.remember(svc, persona, _facts, model_id)
@@ -2665,7 +2725,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             # the next models on the persona's route, in the order chosen above
             lst = [model_id]
             cap = int(getattr(brain_cfg, "main_max_tries", 3) or 3)
-            for m in main_ladder:
+            # (asked again when one was left out: after a failure nobody stands in the line)
+            for m in _un.way_of(svc, persona, _route, _need).ids if _way.left else main_ladder:
                 if m in lst or len(lst) >= cap:
                     continue
                 info = svc.pool.backend_info(m)
@@ -2673,12 +2734,12 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                     continue
                 v = await svc.guardrails.check_paid_call(m, info, svc.registry.get(m),
                                                          RequestGuardState(), eff, reserve=False)
-                if getattr(v, "code", "") == "usage_hold":
+                if getattr(v, "code", "") == "usage_hold" and not _way.on:
                     break
                 if v.allowed:
                     lst.append(m)
             return lst
-        lst = await _failover_list(svc, persona, model_id, user_text, eff)
+        lst = await _failover_list(svc, persona, model_id, user_text, eff, need=_need)
         if need_vision:          # an image request fails over to vision models only
             lst = lst[:1] + [m for m in lst[1:] if not _known_blind(svc, m)]
         # v0.181.118: failover never puts a request on a lane it doesn't fit

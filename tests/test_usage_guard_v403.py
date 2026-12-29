@@ -499,7 +499,8 @@ def test_a_coordinator_is_told_to_wait_only_for_a_claude_persona(held, client, m
     monkeypatch.setattr("foundry_router.quota_gate.persona_routes",
                         lambda svc, p: routes[p["name"]])
     monkeypatch.setattr(held.personas, "get",
-                        lambda n: {"name": n, "enabled": 1} if n in routes else None)
+                        lambda n: {"name": n, "enabled": 1, "routing": "strict",
+                                   "model_allowlist": [m for _, m in routes[n]]} if n in routes else None)
 
     def ask(p):
         return client.get("/v1/foundry/usage-hold", params={"persona": p}, headers=COORD).json()
@@ -519,7 +520,7 @@ def test_a_running_session_is_refused_between_two_calls_and_nobody_else(ledgered
     svc, claude = ledgered, "claude-opus-5-6"
     svc.config_store.config.clients.append(
         ClientConfig(name="coordinator", key="coord-key", scopes=["orchestration"]))
-    svc.config_store.config.usage_guard = UsageGuardConfig()
+    svc.config_store.config.usage_guard = UsageGuardConfig(when_stopped="wait")
     svc.pool.backends["cliproxy"].models.append(claude)
     other = next(m for m in svc.pool.backends["cliproxy"].models if m != claude)
     for name, models in (("Claude-First", [claude, other]), ("Other-First", [other, claude])):

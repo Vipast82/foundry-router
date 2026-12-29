@@ -11,7 +11,8 @@ local model, and nothing stopped them from doing so.
               is not the first of the session's persona raises one alert (class `watch`)
               per session and route: which route of how many, which one was expected, and
               what the router says about the routes above it. A persona whose first route
-              is local is, of course, expected to run locally.
+              is local is, of course, expected to run locally. While a usage alarm has
+              stopped the first route's provider it is a line in the log, not an alert.
               [automation] served_model_alert (default on).
   the pause   before a session starts: when the persona's first route is a paid one and
               EVERY paid route of it is out - each account either marked unavailable or
@@ -231,7 +232,7 @@ def check_served(c, P, t: dict) -> Optional[dict]:
         if now - float(seen.get(key) or -1e18) < ALERT_AGAIN_S:
             continue
         seen[key] = now
-        lower.append({"route": n, "rank": rank})
+        lower.append({"route": n, "rank": rank, "model": r["model"]})
     if not lower:
         return None
     worst = max(lower, key=lambda x: (x["rank"] == 0, x["rank"]))
@@ -260,6 +261,14 @@ def check_served(c, P, t: dict) -> Optional[dict]:
         asked = ""
     if asked:
         text += f' This is what budget mode "{asked}" asks for.'
+    else:
+        # nor one that the router passed on because a usage alarm stopped the first one's
+        # provider: the stop has its own alert, which names who takes over (v0.181.419)
+        from . import usage_hold
+        to = usage_hold.moved(t, sid) or usage_hold.goes_to(P, persona, t)
+        if to and all(x["rank"] and x["model"] in (to.get("models") or [to.get("model")]) for x in lower):
+            asked = "a usage alarm"
+            text += " A usage alarm has stopped its provider, and the persona's list goes on."
     c.store.merge_data(pid, tid, served_alerts={k: v for k, v in seen.items()
                                                 if now - float(v) < 7 * 86400})
     detail = {"text": text[:900], "kind": "lower_model",

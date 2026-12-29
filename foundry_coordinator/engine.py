@@ -1053,7 +1053,7 @@ class Coordinator:
                 self.store.release(P.id, t["task_id"], give)
             return self._note(P, t, why)
         from . import usage_hold                   # v0.181.403: a usage alarm, before any lock
-        why = usage_hold.why(P, P.profile.persona("implementer", tid))
+        why = usage_hold.why(P, P.profile.persona("implementer", tid), t)
         if why:
             self._give_back(P, t)
             return self._note(P, t, why)
@@ -1761,8 +1761,8 @@ class Coordinator:
         from . import infra
         infra.session_ok(self, P, tid)
         srow = self.store.session(t["session_id"]) if t.get("session_id") else None
-        ceil_handoff = infra.over_ceiling(P, s, rep,
-                                          persona=str((srow or {}).get("persona") or ""))
+        ceil_handoff = infra.over_ceiling(P, s, rep, persona=str((srow or {}).get("persona") or ""),
+                                          **self._moved(t, t.get("session_id") or ""))
         # 2026-11-03 S55: [automation] context_ceiling_pct 63 put the Claude ceiling (120.8k)
         # below a fresh session's own startup context; each session was handed off within
         # ~30 s and the next one started over it again (6 of 8 sessions spent). A session
@@ -2219,7 +2219,8 @@ class Coordinator:
             recent = getattr(P.client, "recent", None)
             msgs = recent(sid, directory=directory, n=6) if callable(recent) \
                 else P.client.transcript(sid, directory=directory)
-            hard = CW.hard_stop(P, str((self.store.session(sid) or {}).get("persona") or ""))
+            hard = CW.hard_stop(P, str((self.store.session(sid) or {}).get("persona") or ""),
+                                **self._moved(t, sid))
             full = bool(hard) and (CW.context_of(msgs, guard_notes=False) or 0) >= hard
         except Exception:                                         # noqa: BLE001
             pass                         # no answer this time; the time below still counts
@@ -2252,7 +2253,8 @@ class Coordinator:
             return False
         last[sid] = self.clock()
         persona = str((self.store.session(sid) or {}).get("persona") or "")
-        wrap = CW.wrapup(P, persona)
+        on = self._moved(t, sid)             # v0.181.419: another model may have it, with less room
+        wrap = CW.wrapup(P, persona, **on)
         if not wrap:
             return False
         try:
@@ -2274,7 +2276,7 @@ class Coordinator:
             return False                 # it has not read the message yet (_finish_asked)
         if w.get("session_id") == sid:
             # asked to wrap up and still running: stop it outright before Kilo overflows
-            if reported is not None and reported >= CW.hard_stop(P, persona):
+            if reported is not None and reported >= CW.hard_stop(P, persona, **on):
                 P.client.abort(sid, directory=P.profile.workspace)
                 self._end_session(P, sid, "context_handoff")
                 self.store.merge_data(P.id, t["task_id"], context_wrapup=None)
@@ -2291,7 +2293,7 @@ class Coordinator:
             return False                 # one odd figure: the next turn's decides
         how = self._finish_or_stop(P, t, sid, {
             "session_id": sid, "context": ctx, "threshold": wrap,
-            "usable": CW.usable(P, persona), "ts": self.clock()})
+            "usable": CW.usable(P, persona, **on), "ts": self.clock()})
         self.store.event(P.id, t["task_id"], "context_wrapup", session_id=sid,
                          detail={"context": ctx, "threshold": wrap, "asked": how == "asked"})
         self._note(P, t, f"context at {ctx:,} tokens (stop line {wrap:,}): the session "
@@ -2406,6 +2408,7 @@ class Coordinator:
             except Exception as e:                                # noqa: BLE001
                 self.log(f"{pid}/{tid}: build journal failed: {type(e).__name__}: {e}")
             from . import usage_hold
+            usage_hold.reseat(self, P, t, sid)
             s.denial = s.denial or usage_hold.child_refused(self, P, sid, directory)
             if s.denial:
                 P.client.abort(sid, directory=directory)
@@ -2777,7 +2780,7 @@ class Coordinator:
             persona = denial.get("persona") or (self.store.session(session) or {}).get(
                 "persona") or P.profile.persona("implementer", tid)
             self.store.transition(pid, tid, S.PAUSED, {
-                "reason": usage_hold.STOPPED, "resume_state": resume, "category": cat,
+                "reason": usage_hold.waits(text), "resume_state": resume, "category": cat,
                 "session_id": session}, pause_until=self.clock() + usage_hold.again(P, persona),
                 data={**self.store.task(pid, tid)["data"], "resume_action": "continue",
                       "resume_session": session, "usage_hold": persona})
@@ -3588,7 +3591,7 @@ class Coordinator:
         if (self.store.op(key) or {}).get("status") == "done":
             return None
         from . import usage_hold                     # v0.181.403, before anything is charged
-        why = usage_hold.why(P, persona)
+        why = usage_hold.why(P, persona, t)
         if why:
             if not early:
                 usage_hold.pause(self, P, t, persona)
@@ -3884,6 +3887,10 @@ class Coordinator:
             if prep.get("rule"):
                 res = review_rule.settle(self, P, t, res, text)
             res.pop("said", None)
+            from . import usage_hold
+            served = str((meta or {}).get("served_model") or "")
+            same = usage_hold.same_model(self, P, t, served)
+            res.update(served_model=served, **({"same_model": True} if same else {}))
             rid = self.store.save_review(pid, tid, head, prep["role"], prep["persona"],
                                          res["verdict"], True, "", res, text)
         except R.ReviewInvalid as e:
@@ -3901,6 +3908,9 @@ class Coordinator:
                                                      "persona": prep["persona"],
                                                      "served_model": (meta or {}).get(
                                                          "served_model"),
+                                                     **({"same_model": True, "note":
+                                                         f"reviewed by {served}, the model that "
+                                                         "wrote the code"} if same else {}),
                                                      "reviewed_commit_sha": head,
                                                      "early": bool(early)})
         return self.store.review(rid, pid, tid)
@@ -4498,7 +4508,7 @@ class Coordinator:
                 close_persona = self._closeout_frontier(P, t, locks)
                 from . import usage_hold
                 who = close_persona or P.profile.persona("implementer", tid)
-                if usage_hold.why(P, who):
+                if usage_hold.why(P, who, t):
                     return usage_hold.pause(self, P, t, who)
                 if close_persona:
                     locks = [r for r in locks if r.split("#", 1)[0] != "gpu"]
@@ -5008,7 +5018,7 @@ class Coordinator:
             d = t["data"]
             who = str(d.get("usage_hold") or (P.profile.persona("implementer", t["task_id"])
                                               if d.get("resume_action") == "continue" else ""))
-            why = usage_hold.why(P, who)
+            why = usage_hold.why(P, who, t, str(d.get("resume_session") or "") if d.get("usage_hold") else "")
             if why:
                 if d.get("usage_hold"):  # taken to go on, and stopped again before it could
                     self._release_session(P, t)
@@ -9126,8 +9136,11 @@ class Coordinator:
             from .tracks.resources import pick_unit
             # 2026-11-01: `gpu` has resources.local_streams units (gpu, gpu#2, ...): one per
             # local-model session the router lets run at once (Victor: audio on Strata in parallel)
-            if is_local_primary(P, t["task_id"]):
+            to = {} if is_local_primary(P, t["task_id"]) else self._stands_in(P, t)
+            if to.get("local") or is_local_primary(P, t["task_id"]):
                 out.append(pick_unit(self.store, P, t["task_id"], "gpu"))
+            elif to:
+                pass                     # v0.181.419: ChatGPT does it while Claude is stopped
             else:
                 # infra.session_failure: the frontier persona fell back to the local model
                 # (quota) and found it busy: wait for `gpu` instead of failing sessions
@@ -9163,6 +9176,22 @@ class Coordinator:
                 elif self._claude_session(P, t):
                     out.append(pick_unit(self.store, P, t["task_id"], "claude"))
         return out
+
+    def _moved(self, t: dict, sid: str) -> dict:
+        """{moved: the model this session was passed on to because of a usage stop}, {} = none."""
+        from . import usage_hold
+        on = usage_hold.moved(self.store.task(t["project_id"], t["task_id"]) or t, sid)
+        return {"moved": on} if on else {}
+
+    def _stands_in(self, P: Project, t: dict) -> dict:
+        """The model that does this sprint's work while its persona's first one is stopped by a
+        usage alarm, {model, local} ({} = none is stopped)."""
+        from . import usage_hold
+        try:
+            return usage_hold.goes_to(P, P.profile.persona("implementer", t["task_id"]),
+                                      self.store.task(P.id, t["task_id"]) or t)
+        except Exception:                                         # noqa: BLE001
+            return {}
 
     def _claude_session(self, P: Project, t: dict) -> bool:
         """A sprint session served by Claude: resources.claude_agents is set and the task's
@@ -9491,7 +9520,7 @@ class Coordinator:
             return False
         from .fast_lane import is_local_primary
         try:
-            if is_local_primary(P, hid):
+            if is_local_primary(P, hid) or self._stands_in(P, holder).get("local"):
                 return False
         except Exception:                                         # noqa: BLE001
             return False

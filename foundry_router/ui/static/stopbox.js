@@ -30,6 +30,7 @@
 
   S.head = st => `${st.name} is stopped${st.used == null ? "" : `: ${pct(st.used)} of the week used`}`;
   S.facts = st => [`${upper(st.why)}.`, `Stopped since ${day(st.since)}.`,
+    st.moved ? `${st.moved} session${st.moved === 1 ? "" : "s"} went on with another model.` : "",
     st.waiting ? `${st.waiting} sprint${st.waiting === 1 ? " waits" : "s wait"}.` : "",
     st.resets_at ? `The week starts over ${day(st.resets_at)}.` : ""].filter(Boolean).join(" ");
   // [amount, what its button says]; the cutoff always holds, and is named before it is pressed

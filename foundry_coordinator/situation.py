@@ -124,7 +124,8 @@ def situation(t: dict, raw: Optional[dict] = None, decisions: Optional[list] = N
         hold = d.get("hold") if isinstance(d.get("hold"), dict) else {}
         owner = str(hold.get("owner") or "")
         if d.get("usage_hold"):
-            return _sit("PAUSED", "Waiting: a usage alarm has stopped Claude or ChatGPT", COORD,
+            return _sit("PAUSED", "Waiting: a usage alarm has stopped Claude or ChatGPT, and no other model "
+                        "of its list can take it now", COORD,
                         t.get("pause_reason"))
         if t.get("pause_until"):
             return _sit("PAUSED", f"Paused until {_clock(t.get('pause_until'))} (budget reset)",

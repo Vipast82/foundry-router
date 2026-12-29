@@ -231,6 +231,8 @@ class Ledger:
         self.gate = None
         # usage_guard.UsageGuard.holds_call: why a usage alarm stops this call ("" = it does not)
         self.usage_hold = None
+        # ... and its line for a local server a stopped provider's work goes on with (usage_next.take)
+        self.usage_take = None
         # finish anything a previous process left reserved
         db.execute("UPDATE usage_events SET status='error', detail='Foundry restarted during "
                    "the call', settled_ts=? WHERE status='reserved'", (time.time(),))
@@ -299,11 +301,12 @@ class Ledger:
             "SELECT * FROM usage_events WHERE ts >= ? AND status IN ('reserved','settled','error')",
             (since,))
 
-    def check(self, ctx: CallCtx, slots: bool = True) -> Optional[BudgetDenied]:
+    def check(self, ctx: CallCtx, slots: bool = True, asks: bool = False) -> Optional[BudgetDenied]:
         """The denial this call would get right now, or None. Observe-mode
         rules never deny (they're recorded as 'observed'). slots=False skips
-        the backend session slots (waited for at reservation)."""
-        why = self.usage_hold(ctx) if self.usage_hold else ""
+        the backend session slots (waited for at reservation). asks=True: a question, no call: it
+        writes nothing, and a usage stop is the asker's own matter."""
+        why = self.usage_hold(ctx) if self.usage_hold and not asks else ""
         if why:                          # a safeguard of its own: also with the budgets off
             return BudgetDenied(why, rule="usage_hold", code="usage_hold", reset_s=USAGE_HOLD_S)
         cfg = self.cfg
@@ -332,7 +335,8 @@ class Ledger:
             if denial is None:
                 continue
             if rule.mode == "observe":
-                self.record(ctx, "observed", rule.name, denial.message)
+                if not asks:
+                    self.record(ctx, "observed", rule.name, denial.message)
                 continue
             return denial
         return None
@@ -402,10 +406,12 @@ class Ledger:
         v = getattr(c, "session_hold_seconds", None) if c is not None else None
         return STREAM_IDLE_SECONDS if v is None else max(0.0, float(v))
 
-    def sessions(self, backend: str, now: Optional[float] = None) -> dict:
+    def sessions(self, backend: str, now: Optional[float] = None,
+                 hold: Optional[float] = None) -> dict:
         """Sessions holding a stream on a backend: {session key: {last, client,
-        persona}}. A session whose latest call ended in a final answer (and has
+        persona, work}}. `hold`: for this long after a call (else the backend's own time). A session whose latest call ended in a final answer (and has
         none in flight) holds nothing: its turn is over."""
+        from .usage_next import work_of
         now = now or time.time()
         out: dict = {}
 
@@ -414,6 +420,7 @@ class Ledger:
                 return
             k = c.key("session")
             o = out.setdefault(k, {"last": t, "client": c.client_id, "persona": c.persona,
+                                   "work": work_of(c.project_id, c.work_task_id, k),
                                    "final": final, "live": False})
             if t >= o["last"]:          # the latest call decides whether the turn ended
                 o.update(last=t, client=c.client_id, persona=c.persona, final=final)
@@ -421,14 +428,15 @@ class Ledger:
         for r in self.db.query(
                 "SELECT * FROM usage_events WHERE backend=? AND status IN ('reserved','settled','error') "
                 "AND COALESCE(settled_ts, ts) >= ? ORDER BY id",
-                (backend, now - self._hold_seconds(backend))):
+                (backend, now - (self._hold_seconds(backend) if hold is None else hold))):
             note(_row_ctx(r), r.get("settled_ts") or r["ts"],
                  final=r.get("status") == "settled" and bool(r.get("final")),
                  live=r.get("status") == "reserved")
         for c in self._active.values():
             if c.backend == backend:
                 note(c, now, live=True)
-        return {k: {"last": v["last"], "client": v["client"], "persona": v["persona"]}
+        return {k: {"last": v["last"], "client": v["client"], "persona": v["persona"],
+                    "work": v["work"]}
                 for k, v in out.items() if v["live"] or not v["final"]}
 
     def _stream_denial(self, ctx: CallCtx, now: float) -> Optional[BudgetDenied]:
@@ -489,6 +497,10 @@ class Ledger:
         re-admitted on every pass, so one that waited for a slot is checked
         against the quota as it is when it actually starts."""
         import asyncio
+        why = self.usage_take(ctx) if self.usage_take else ""
+        if why:                          # its place in the line for the local model is taken
+            self.record(ctx, "denied", "usage_hold", why)
+            raise BudgetDenied(why, rule="usage_hold", code="usage_hold", reset_s=USAGE_HOLD_S)
         cfg = self.cfg
         rule_wait = max([r.wait_seconds for r in (self.rules(cfg) if cfg and cfg.enabled else [])
                          if r.enabled and matches(r.match, ctx)] or [0])

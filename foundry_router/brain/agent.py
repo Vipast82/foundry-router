@@ -41,6 +41,7 @@ from ..guardrails import GuardrailEngine, RequestGuardState
 from ..pool.base import AllBackendsFailed, ContextTooLarge
 from ..usage import (MeridianUsage, RequestLogger, account_call, claude_premium_level,
                      is_metered_call, spend_since)
+from ..usage_next import aside
 from . import prompts
 from .client import BrainClient, BrainUnreachable
 from .user_intent import detect_model_request
@@ -1151,7 +1152,7 @@ class AgentRunner:
 
             verdict = await self.guardrails.check_paid_call(
                 model_id, backend_info, meta, ctx.guard, effective)
-            if getattr(verdict, "code", "") == "usage_hold":     # v0.181.403: it goes to no other model
+            if getattr(verdict, "code", "") == "usage_hold" and not self._passes_on(ctx.persona):
                 emit("error", verdict.reason)
                 flags["finalized"] = True
                 return "", True
@@ -1757,7 +1758,7 @@ class AgentRunner:
 
         emit("think", f"Review pass: {model} checking the answer...")
         try:
-            with plain_replies():
+            with plain_replies(), aside():
                 result, backend = await self._with_heartbeat(
                     self._dispatch_worker(model, prompts.REVIEW_PASS_PROMPT.format(
                         request=request, answer=answer), persona=ctx.persona),
@@ -1816,7 +1817,7 @@ class AgentRunner:
         db = self.model_registry.db
         try:
             if judge_model:
-                with plain_replies():
+                with plain_replies(), aside():
                     result, backend = await self._with_heartbeat(
                         self._dispatch_worker(judge_model, prompt, max_tokens=1024,
                                               persona=ctx.persona),
@@ -1913,8 +1914,8 @@ class AgentRunner:
             ranked = _prefer_loaded(ranked, await self.pool.loaded_models())
         if persona.get("escalate_when_local_busy"):
             ranked = self._busy_local_last(ranked, ctx)
-        for r in ranked:
-            mid = r["id"]
+        way = self._way(ctx, [r["id"] for r in ranked])
+        for mid in way.ids:
             info = self.pool.backend_info(mid)
             if info is None:
                 continue
@@ -1923,10 +1924,27 @@ class AgentRunner:
                 mid, info, meta, ctx.guard, effective)
             if verdict.allowed:
                 return mid, meta, info
-            if getattr(verdict, "code", "") == "usage_hold":     # it waits; no other model is taken instead
+            if getattr(verdict, "code", "") == "usage_hold" and not way.on:     # it waits
                 return None, {"held": verdict.reason}, None
             ctx.logger.record_guardrail(f"worker-tools: {mid} denied ({verdict.reason})")
+        if way.held:
+            return None, {"held": way.refusal()}, None
         return None, None, None
+
+    def _way(self, ctx: RequestContext, ids: list):
+        """These models without the stopped ones, for a call that may go on with the next one of its
+        persona's list (usage_next.py); otherwise as they are."""
+        from ..usage_next import Need, way_of
+        return way_of(getattr(self, "svc", None), ctx.persona, ids, Need(ctx.messages))
+
+    def _list_goes_on(self) -> bool:
+        """Is the next one of a helper's own models asked when one is stopped?"""
+        fn = getattr(getattr(getattr(self, "svc", None), "usage_guard", None), "passes_on", None)
+        return bool(callable(fn) and fn())
+
+    def _passes_on(self, persona: Optional[dict]) -> bool:
+        fn = getattr(getattr(getattr(self, "svc", None), "usage_guard", None), "_goes_on", None)
+        return bool(callable(fn) and fn(persona))
 
     def _busy_local_last(self, ranked: list, ctx) -> list:
         """v0.181.119 (escalate when local busy, on the brain-routed tool path): a
@@ -2071,14 +2089,17 @@ class AgentRunner:
             mcp_tools = list(mcp_tools) + [ask]      # v0.181.143: ask_helper
         key = main_route.conv_key(persona, ctx.messages)
         limit = int(getattr(self.brain.cfg, "main_max_tries", 3) or 3)
-        tried, last_why = 0, ""
-        for mid in ladder:
+        tried, last_why, way = 0, "", self._way(ctx, ladder)
+        todo, seen = list(way.ids), set()
+        while todo:
+            mid = todo.pop(0)
+            seen.add(mid)
             info = self.pool.backend_info(mid)
             if info is None:
                 continue
             verdict = await self.guardrails.check_paid_call(
                 mid, info, self.model_registry.get(mid), ctx.guard, effective)
-            if not verdict.allowed and getattr(verdict, "code", "") == "usage_hold":
+            if not verdict.allowed and getattr(verdict, "code", "") == "usage_hold" and not way.on:
                 yield AgentEvent("error", verdict.reason)
                 return                           # it waits; no other model is taken instead
             if not verdict.allowed:
@@ -2099,8 +2120,15 @@ class AgentRunner:
             ctx.logger.record_guardrail(f"main: {last_why} → next model on the route")
             if tried >= limit:
                 break
+            if way.left:                 # after a failure nobody stands in the line (usage_next.py)
+                todo = [m for m in self._way(ctx, ladder).ids if m not in seen]
             yield AgentEvent("think", f"{last_why} — the next model on this persona's "
                                       f"route takes over.")
+        if way.held and not tried:
+            if last_why:
+                way.left.append(last_why)
+            yield AgentEvent("error", way.refusal())
+            return
         if persona_list.has_list(persona):
             # its own models or none (persona_list.py): say which persona, and why
             why = (f"none of them is allowed or working right now ({last_why})" if last_why else
@@ -2140,7 +2168,7 @@ class AgentRunner:
                 m, info, self.model_registry.get(m), ctx.guard, effective)
             if not verdict.allowed:
                 skipped.append(f"{m} is not allowed right now ({verdict.reason})")
-                if getattr(verdict, "code", "") == "usage_hold":
+                if getattr(verdict, "code", "") == "usage_hold" and not self._list_goes_on():
                     break                # nobody else helps instead
                 continue
             return m, skipped
@@ -2156,12 +2184,13 @@ class AgentRunner:
                            label: str, hold: dict):
         """One plain call to a helper model: heartbeat events while it runs, the
         answer in hold["text"] (or hold["error"])."""
-        task = asyncio.create_task(self.pool.chat(
-            model, [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            tools=None, options=dict(self._req_sampling or {}) or None,
-            max_tokens=self._fit_cap(model, [{"role": "system", "content": system},
-                                             {"role": "user", "content": user}]),
-            think=self._think_for(model)))
+        with aside():                    # it moves the session to no other model (usage_next.py)
+            task = asyncio.create_task(self.pool.chat(
+                model, [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                tools=None, options=dict(self._req_sampling or {}) or None,
+                max_tokens=self._fit_cap(model, [{"role": "system", "content": system},
+                                                 {"role": "user", "content": user}]),
+                think=self._think_for(model)))
         async for hb in self._heartbeat_events(task, label):
             yield hb
         try:

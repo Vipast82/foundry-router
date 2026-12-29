@@ -240,8 +240,8 @@ OWNERS = [
     Owner("usage_guard", ("PUT", "/admin/api/usage-guard"), [
         Region(I, "const UG_FIELDS = [", "function usageFoundHtml("),
         Region(I, "function usageGuardCard(", "// The places alerts go to (alert_ways.py)")],
-        # the controls are written by box("key", ...) and from the UG_FIELDS table
-        page_rx=(r'(?:box\(|^ *\[)"([a-z_]+)"',)),
+        # the controls are written by box("key", ...), from the UG_FIELDS table and as data-ug="key"
+        page_rx=(r'(?:box\(|^ *\[)"([a-z_]+)"',), attr_keys=("data-ug",)),
     Owner("helper_policy", ("PUT", "/control/api/helpers/policy"), [
         Region("control.html", '$("#hp-save").onclick', 'api("helpers/policy", {method: "PUT"')],
         static=_helper_policy_src),

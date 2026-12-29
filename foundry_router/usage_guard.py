@@ -30,6 +30,8 @@ from .usage_stop import (PROVIDERS, SCHEMA as STOP_SCHEMA, StopRules, account_pr
                          alarm_backend, cache_alarm_id, plan_cutoffs, provider, takes_plan,
                          usage_root)
 
+from .usage_next import SCHEMA as NEXT_SCHEMA, NextRules
+
 log = logging.getLogger(__name__)
 
 SCHEMA = [
@@ -227,7 +229,7 @@ def judge_pace(readings: list[dict], now: float, cfg, provider: str = "") -> dic
 
 # --------------------------------------------------------------------------- the service
 
-class UsageGuard(StopRules):
+class UsageGuard(StopRules, NextRules):
     def __init__(self, svc, clock=time.time):
         self.svc = svc
         self.db = svc.db
@@ -241,7 +243,7 @@ class UsageGuard(StopRules):
         self._outside: Optional[tuple] = None
         self._judged: dict = {}          # (backend, provider) -> what its trial was judged by
         self._failed: dict = {}          # step of check() -> how often in a row it failed
-        for sql in SCHEMA + STOP_SCHEMA:
+        for sql in SCHEMA + STOP_SCHEMA + NEXT_SCHEMA:
             self.db.execute(sql)
         try:                             # its calls are looked up before each call while on trial
             self.db.execute("CREATE INDEX IF NOT EXISTS ix_perf_backend_ts ON perf_samples "

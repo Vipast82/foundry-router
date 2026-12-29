@@ -157,10 +157,11 @@ class FoundryClient:
             q["purpose"] = purpose
         return self._req("GET", "/v1/foundry/helpers/admission", query=q, timeout=20)[0]
 
-    def usage_hold(self, persona: str) -> dict:
-        """May a session of this persona start now? {hold, reason} (router usage_guard.py,
-        v0.181.403)."""
-        return self._req("GET", "/v1/foundry/usage-hold", query={"persona": persona},
+    def usage_hold(self, persona: str, project: str = "", task: str = "", session: str = "") -> dict:
+        """May a session of this persona start now? {hold, reason} and, while a provider is
+        stopped and another model of its list goes on, `next` (router usage_next.py, v0.181.419)."""
+        q = {"persona": persona, "project": project, "task": task, "session": session}
+        return self._req("GET", "/v1/foundry/usage-hold", query={k: v for k, v in q.items() if v},
                          timeout=10)[0]
 
     # -- agent leases (router agent_leases.py; plan 8.3, v0.181.310) ------------------
