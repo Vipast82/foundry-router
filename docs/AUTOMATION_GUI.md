@@ -106,3 +106,7 @@ the local Qwen, each on the first enabled backend serving it.
 **Owner…** (v0.181.382, off by default): the same tools as a tool server for an Owner
 agent in Kilo's chat panel or OpenCode, the changes that wait there for your OK, and the
 owner's memory. See [OWNER.md](OWNER.md).
+
+**Watching Owner** (v0.181.418, on the Status tab, off by default): it looks at one project when
+something happens there and says what it would do. It changes nothing. See
+[OWNER_WATCH.md](OWNER_WATCH.md).

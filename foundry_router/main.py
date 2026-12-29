@@ -585,6 +585,14 @@ class Services:
                         await asyncio.to_thread(owner_goals.tick, self)
                     except Exception:
                         log.exception("the goals check failed")
+                if n % 4 == 2:
+                    # v0.181.418: the Owner that watches. The look is code; a wake runs as a
+                    # task of its own, so a model that thinks for long holds nothing here
+                    try:
+                        from . import owner_watch
+                        await owner_watch.step(self)
+                    except Exception:
+                        log.exception("the watching Owner's look failed")
                 try:
                     await asyncio.to_thread(self.spend_alerts.tick)
                 except Exception:
@@ -1059,6 +1067,8 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(automation_router)
     from .chat_api import router as chat_router
     app.include_router(chat_router)
+    from .owner_watch_api import router as owner_watch_router
+    app.include_router(owner_watch_router)
     services.chat.app = app
     from .ui.alerts_routes import router as alerts_router
     app.include_router(alerts_router)

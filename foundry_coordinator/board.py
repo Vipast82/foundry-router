@@ -67,7 +67,10 @@ def _workstation_only(P, tid: str) -> bool:
 
 def _slot_candidates(c, P, tasks: dict, queue: list) -> tuple:
     """(sprints that could start on a free slot now, why none) from the queue: never
-    started, on no lane, every dependency complete, not workstation-only."""
+    started, on no lane, every dependency complete, not workstation-only, and not named by a
+    lane plan that waits (its plan starts it, as in slotfill.pick)."""
+    from . import lane_plans
+    planned = lane_plans.planned_sprints(c, P) if lane_plans._on(P) else set()
     ready, first_wait = [], ""
     for q in queue:
         tid = q["task_id"]
@@ -76,6 +79,9 @@ def _slot_candidates(c, P, tasks: dict, queue: list) -> tuple:
             continue
         if _workstation_only(P, tid):
             first_wait = first_wait or f"{tid} is workstation-only"
+            continue
+        if tid in planned:
+            first_wait = first_wait or f"{tid} waits for its lane plan"
             continue
         unmet = [d for d in q.get("deps") or []
                  if (tasks.get(d) or {}).get("state") != S.COMPLETE]

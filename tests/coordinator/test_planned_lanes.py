@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import types
 
-from foundry_coordinator import automation, cli, lane_plans, slotfill
+from foundry_coordinator import automation, board, cli, lane_plans, slotfill
 from foundry_coordinator import states as S
 from tests.coordinator.helpers import git
 from tests.coordinator.test_slotfill import env, working
@@ -137,6 +137,21 @@ def test_the_queue_pick_leaves_a_planned_sprint_to_its_plan(tmp_path):
     lane_plans.add(c, P, "t2l", ["T2"], after=["X1"], by="Victor")
     got = slotfill.pick(c, P)
     assert got.get("sprint") != "T2" and "T2 waits for its lane plan" in got.get("why", "")
+
+
+def test_the_board_shows_no_sprint_as_ready_that_waits_for_its_lane_plan(tmp_path):
+    c, P, clk = env(tmp_path, approve=("T1", "T2"))
+    working(c, "T1")
+
+    def slot():
+        return next(s for s in board.seats(c, P) if s["seat"] == "slot-1")
+    lane_plans.add(c, P, "t2l", ["T2"], after=["X1"], by="Victor")
+    assert slot()["could_run"] == ["T2"]                         # switched off: as before
+    automation.set_live(P, "planned_lanes", True)
+    assert slot()["could_run"] == []
+    assert "nothing is ready: T2 waits for its lane plan" in slot()["why"]
+    lane_plans.drop(c, P, "t2l", by="Victor")
+    assert slot()["could_run"] == ["T2"] and "ready to start on a slot: T2" in slot()["why"]
 
 
 def test_bad_plans_are_refused(tmp_path):

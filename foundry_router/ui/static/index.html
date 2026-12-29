@@ -1079,6 +1079,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 <script src="/ui/kit.js?v=126"></script>
 <script src="/ui/update.js?v=404"></script>
 <script src="/ui/stopbox.js?v=415"></script>
+<script src="/ui/owner_watch.js?v=418"></script>
 <script src="/ui/dash.js?v=410"></script>
 <script src="/ui/dash_looks.js?v=402"></script>
 <script src="/ui/dash_deep.js?v=408"></script>
@@ -3382,6 +3383,7 @@ async function tabOverview() {
       <div id="ov-queues" class="ov-queues"></div>
     </section>
     <div id="ov-attn"></div>
+    <div id="ov-owner"></div>
     <div class="ov-kpis" id="ov-kpis"></div>
     <div class="ov-grid">
       <div class="card"><div class="card-h">Backends<span class="grow"></span>${go("Pool", "Backend pool")}</div><div id="ov-backends" class="hint">…</div></div>
@@ -3391,6 +3393,9 @@ async function tabOverview() {
     </div>`;
   const load = async () => {
     const get = p => api(p).catch(e => { if (e && e.stale) throw e; return null; });
+    // the watching Owner's small cards, by themselves: they need none of the slower figures
+    fetch("/control/api/owner-watch/overview").then(r => r.ok ? r.json() : r.status === 401 ? get("owner-watch") : null)
+      .then(v => OwnerWatch.overview($("#ov-owner"), v)).catch(() => {});
     const [st, ph, bu, adv, act] = await Promise.all([get("status"), get("perf-history?hours=24"),
       get("budgets"), get("perf/advisor?hours=24"), get("activity")]);
     if (!$("#ov-verdict")) return;                           // left the tab meanwhile

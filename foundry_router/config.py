@@ -1790,6 +1790,36 @@ class OwnerToolsConfig(BaseModel):
     goals: bool = False
 
 
+class OwnerWatchProject(BaseModel):
+    """v0.181.418, the Owner that watches one project and says what it would do (owner_watch.py). It
+    changes nothing. Off by default, and without a model it only writes down what happens."""
+    enabled: bool = False
+    # who answers: a persona with a fixed list of models, or a list picked here; never both, never a
+    # model outside it, never a Fable model
+    persona: str = Field(default="", max_length=120)
+    routes: list[OperatorChatRoute] = Field(default_factory=list, max_length=6)
+    # {event: false} = this one does not wake it. Not named = it does
+    events: dict[Literal["stopped", "checks", "seat", "merge", "usage"], bool] = Field(default_factory=dict)
+    stopped_minutes: int = Field(default=5, ge=0, le=240)     # a stop shorter than this wakes nobody
+    idle_minutes: int = Field(default=5, ge=0, le=240)        # the same for a free seat
+    usage_points: float = Field(default=3, ge=0.5, le=50)     # percent of a week since the last wake
+    wakes_per_hour: int = Field(default=4, ge=1, le=30)
+    tokens_per_day: int = Field(default=200_000, ge=5_000, le=5_000_000)      # in 24 hours
+    # the same for paid models that wake by themselves. 0 = they never do
+    paid_tokens_per_day: int = Field(default=0, ge=0, le=5_000_000)
+    # a local model may also wake while a sprint has a session open on a local model, at most every
+    # so many hours. 0 = never: the sprint then has to read its whole conversation again
+    beside_local_hours: int = Field(default=0, ge=0, le=168)
+    keep_days: int = Field(default=90, ge=7, le=730)          # how long its log is kept
+
+    def wakes_for(self, event: str) -> bool:
+        return self.events.get(event, True)
+
+
+class OwnerWatchConfig(BaseModel):
+    projects: dict[str, OwnerWatchProject] = Field(default_factory=dict)
+
+
 # the classes that may be sent (alerts.py); everything else is digest-only
 ALERT_CLASSES = ("product_decision", "user_action", "image_ask", "stack_down",
                  "self_repair_exhausted", "prep_failed", "pause_forgotten", "watch",
@@ -2055,6 +2085,7 @@ class AppConfig(BaseModel):
     health: HealthConfig = Field(default_factory=HealthConfig)
     operator_chat: OperatorChatConfig = Field(default_factory=OperatorChatConfig)
     owner_tools: OwnerToolsConfig = Field(default_factory=OwnerToolsConfig)
+    owner_watch: OwnerWatchConfig = Field(default_factory=OwnerWatchConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
     alerts: AlertsConfig = Field(default_factory=AlertsConfig)
     usage_guard: UsageGuardConfig = Field(default_factory=UsageGuardConfig)

@@ -190,6 +190,7 @@ Give each program its own key under **Access → Clients & Keys**. The page then
 |---|---|
 | Every part and every tab | [OVERVIEW.md](docs/OVERVIEW.md) |
 | Running it day to day | [OPERATIONS.md](docs/OPERATIONS.md) |
+| The Owner: tools for an agent, and the one that watches | [OWNER.md](docs/OWNER.md), [OWNER_WATCH.md](docs/OWNER_WATCH.md) |
 | Program keys and rights | [CLIENTS.md](docs/CLIENTS.md) |
 | Usage safeguards and prompt caching | [USAGE_GUARD.md](docs/USAGE_GUARD.md), [PROMPT_CACHE.md](docs/PROMPT_CACHE.md) |
 | Budgets, queue and lanes | [BUDGETS.md](docs/BUDGETS.md), [QUEUE_AND_LANES.md](docs/QUEUE_AND_LANES.md) |

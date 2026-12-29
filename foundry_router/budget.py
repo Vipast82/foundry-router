@@ -61,7 +61,9 @@ def ended_final(tool_calls) -> bool:
              for t in (tool_calls or []) if isinstance(t, dict)}
     return names <= ENDING_TOOLS
 USAGE_HOLD_S = 120               # a session stopped by a usage alarm may ask again after this
-SLOT_EXEMPT_CLIENTS = ("foundry:health",)     # health probes never take a stream
+# health probes never take a stream, nor does the watching Owner (owner_watch.py): it asks a local
+# model only while nobody else does, and ends its call as soon as somebody wants to
+SLOT_EXEMPT_CLIENTS = ("foundry:health", "foundry:owner-watch")
 
 
 class BudgetDenied(AllBackendsFailed):
@@ -579,6 +581,12 @@ class Ledger:
         # a newcomer goes behind everyone already waiting in its class or a better one
         return sum(1 for w in order
                    if queue_class.rank(w["cls"], time.monotonic() - w["since"]) <= mine)
+
+    def others_on(self, backend: str, client: str) -> bool:
+        """Has any caller but `client` a call under way on this backend, or waits for its stream?"""
+        return any(c.backend == backend and c.client_id not in (client, "foundry:health")
+                   for c in list(self._active.values())) or \
+            any(w["client"] != client for w in self._stream_live(backend))
 
     def stream_waiters(self) -> dict:
         """{backend: [{position, client, persona, class, counts_as, waited_s, ...}]}"""

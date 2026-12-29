@@ -1,0 +1,214 @@
+/* The Owner that watches one project (v0.181.418, owner_watch.py, docs/OWNER_WATCH.md): its card on
+   Automation -> Status, and its drawer with the log and the settings. It only shows what the server
+   says; the Owner itself changes nothing, and there is no button here that carries out what it says. */
+(function () {
+  "use strict";
+  const W = window.OwnerWatch = {};
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
+    c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  const css = `
+  .ow { margin:12px 0; padding:10px 14px; border:1px solid var(--line); border-radius:6px; background:var(--panel); overflow-wrap:anywhere; }
+  .ow h2 { margin:0; } .ow p { margin:6px 0; } .ow .ow-say { font-size:15px; }
+  .ow-small { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap:12px; margin:0 0 18px; }
+  .ow-small .ow { margin:0; min-width:0; } .ow-small .ov-more { margin-left:auto; } .ow-one { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .ow-line .act { margin-left:8px; }
+  .ow-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .ow-list { margin:6px 0; padding:0; list-style:none; } .ow-list > li { padding:8px 0; border-top:1px solid var(--line); }
+  .ow-list ul { margin:4px 0; padding-left:18px; } #drawer .ow-list { overflow-wrap:anywhere; }
+  #drawer label.ow-f { display:grid; gap:3px; margin:8px 0; } #drawer label.ow-f input, #drawer label.ow-f select { width:100%; box-sizing:border-box; min-height:32px; }
+  #ow-form label.sw { display:flex; margin:7px 0; } #drawer .ow-pick { display:flex; gap:6px; align-items:center; margin:4px 0; } #drawer .ow-pick span { flex:1; overflow-wrap:anywhere; }
+  @media (max-width:600px) { .ow .row .act { min-height:44px; } #drawer label.ow-f input, #drawer label.ow-f select { min-height:44px; font-size:16px; } }`;
+  if (typeof document !== "undefined" && document.head) { const s = document.createElement("style"); s.textContent = css; document.head.append(s); }
+
+  const num = n => Number(n || 0).toLocaleString("en-US");
+  const upper = s => String(s || "").replace(/^./, c => c.toUpperCase());
+  const many = (n, one, more) => `${num(n)} ${n === 1 ? one : more}`;
+  let when = t => new Date(t * 1000).toLocaleString();
+
+  // ---- one line about how it stands
+  W.standing = c => {
+    if (!c.on) return "Off. Nothing is watched and nothing is asked.";
+    if (c.running) return "It is looking now.";
+    const n = c.now || {};
+    if (n.code === "away") return `The coordinator does not answer${n.since ? ` since ${when(n.since)}` : ""}. It looks again when it is back.`;
+    const wait = c.waiting ? ` ${many(c.waiting, "event waits", "events wait")}.` : "";
+    if (n.code) return `${upper(n.text)}.${wait}`;
+    return c.waiting ? `${many(c.waiting, "event waits", "events wait")} for its next look.` : "It watches. Nothing new has happened.";
+  };
+  const STATE = {done: "", running: "looking now", failed: "no answer", gave_way: "gave way", cut_off: "cut off"};
+  const VERDICT = {
+    same: h => h.who ? `<span class="pill ok">the same was done</span> ${h.before ? "already before it looked, " : ""}by ${esc(h.who)}, ${esc(when(h.ts))}` : `<span class="pill ok">nobody did anything either</span>`,
+    other: h => `<span class="pill warn">something else was done</span> ${esc(h.text)}, by ${esc(h.who)}, ${esc(when(h.ts))}`,
+    by_itself: h => `<span class="pill info">it went on by itself</span> ${esc(h.text)}, ${esc(when(h.ts))}`,
+    nothing: () => `<span class="pill">nothing was done</span>`};
+  W.happened = (h, final) => !h ? "" : !final && (h.verdict === "nothing" || (h.verdict === "same" && !h.who)) ? `<span class="hint" style="margin:0">nothing has happened so far; it is compared for an hour</span>`
+    : (VERDICT[h.verdict] || VERDICT.nothing)(h);
+  W.would = r => (r.would || []).length ? `<ul>${r.would.map(w => `<li><b>${esc(upper(w.says))}</b>${w.target ? `: <span class="mono">${esc(w.target)}</span>` : ""}${w.detail ? `. ${esc(w.detail)}` : ""}${w.why ? ` <span class="hint" style="margin:0">Why: ${esc(w.why)}</span>` : ""}<br>What really happened: ${W.happened(w.happened, r.final)}</li>`).join("")}</ul>` : "";
+
+  // ---- the log
+  W.rowHtml = r => {
+    const at = `<span class="mono hint" style="margin:0">${esc(when(r.ts))}</span>`;
+    if (r.kind === "act") return `<li>${at} <b>Done by ${esc(r.by)}</b>: ${esc(r.says)}${r.target ? ` <span class="mono">${esc(r.target)}</span>` : ""}. ${esc(r.note)}
+      <br>${r.suggested ? `<span class="pill ok">the watching Owner said the same${r.looked_later ? ", later" : ""}</span>` : `<span class="pill warn">not suggested by the watching Owner</span>`}</li>`;
+    if (r.kind === "limit") return `<li>${at} <span class="pill warn">waits</span> ${esc(upper(r.note))}.</li>`;
+    return `<li>${at} <b>${r.by ? `Looked for ${esc(r.by)}` : "Woke"}</b>${STATE[r.state] ? ` <span class="pill ${r.state === "failed" ? "bad" : "info"}">${esc(STATE[r.state])}</span>` : ""}
+      <span class="hint" style="margin:0">${[r.model, r.tokens ? num(r.tokens) + " tokens" : "", r.paid ? "paid" : ""].filter(Boolean).map(esc).join(" · ")}</span>
+      <ul>${(r.events || []).map(e => `<li>${esc(e.text)}</li>`).join("")}</ul>${r.note ? `<p class="hint">${esc(r.note)}</p>` : ""}
+      ${r.say ? `<p>${esc(r.say)}</p>` : ""}${W.would(r)}${(r.read || []).length ? `<p class="hint">Read before it answered: ${esc(r.read.join(", "))}</p>` : ""}</li>`;
+  };
+
+  // ---- the card
+  W.cardHtml = v => {
+    const c = v.card, last = (v.log || []).find(r => r.kind === "wake" && r.state === "done"), s = c.spent, l = c.limits;
+    const facts = c.on && s ? [`${num(s.wakes)} of ${num(l.wakes)} wakes in the last hour`, `${num(s.tokens)} of ${num(l.tokens)} tokens in 24 hours`,
+      l.paid ? `paid models by themselves: ${num(s.paid)} of ${num(l.paid)} tokens` : "paid models never wake by themselves"] : [];
+    const off = c.running || !c.on ? "disabled" : "";
+    return `<section class="ow" aria-labelledby="ow-h"><div class="row"><h2 id="ow-h">Watching Owner</h2> <span class="pill ${c.on ? "ok" : ""}">${c.on ? "on" : "off"}</span><span class="grow"></span>
+        ${v.admin ? `<button class="act" type="button" data-ow="look" ${off} title="One look now, with the picked model">Look now</button>` : ""}
+        <button class="act" type="button" data-ow="open">${v.admin ? "Log and settings" : "Log"}</button></div>
+      <p role="status">${esc(W.standing(c))}</p>${facts.length ? `<p class="hint">${esc(facts.join(" · "))}</p>` : ""}
+      ${(c.missing || []).length && c.on ? `<p class="hint">Not reported by this coordinator: ${esc(c.missing.map(k => ({seat: "free seats", merge: "merges"})[k]).join(", "))}.</p>` : ""}
+      ${c.on && !c.running && c.last && c.last.state === "failed" ? `<p><span class="pill bad">no answer</span> Its look at ${esc(when(c.last.ts))} got no answer; the log says why.</p>` : ""}
+      ${last ? `<p class="ow-say"><b>${esc(when(last.ts))}</b>${last.say ? ` ${esc(last.say)}` : ""}</p>${W.would(last)}` : ""}
+      <p class="hint">It only says what it would do. It changes nothing.</p></section>`;
+  };
+
+  // ---- the Overview's small cards; `hidden`: the one line for "nothing is watched" was hidden here
+  W.smallHtml = (v, hidden) => {
+    const to = p => `/ui/automation${p ? "?project=" + encodeURIComponent(p) : ""}#status`;
+    if (!v) return "";
+    if (!v.projects.length) return hidden ? "" : v.signed_in
+      ? `<p class="hint ow-line">Watching Owner: off for every project. <a href="${to()}">Switch it on under Automation, Status</a> <button class="act" type="button" data-ow-hide>Hide</button></p>`
+      : `<p class="hint ow-line">Watching Owner: <a href="${to()}">sign in on Automation</a> to see it here. <button class="act" type="button" data-ow-hide>Hide</button></p>`;
+    return `<div class="ow-small">${v.projects.map(c => { const n = c.newest, a = c.asks || [];
+      return `<section class="ow" aria-label="Watching Owner: ${esc(c.project)}"><div class="row"><h2>${esc(c.project)}</h2> <span class="hint" style="margin:0">Watching Owner</span><a class="ov-more" href="${esc(to(c.project))}">Open<span class="ow-sr"> the watching Owner of ${esc(c.project)}</span></a></div>
+        <p>${esc(W.standing(c))}</p>
+        <p class="ow-one" title="${esc(n ? n.text : "")}">${n ? `<b>${esc(when(n.ts))}</b> It would: ${esc(n.text || "do nothing")}` : "It has said nothing yet."}</p>
+        ${c.asks === null ? `<p class="hint">What waits for you could not be read.</p>` : a.length ? `<p class="ow-one" title="${esc(a[0].text)}"><span class="pill warn">${a.length >= 20 ? "20 or more" : a.length} for you</span> ${esc([a[0].task, a[0].text].filter(Boolean).join(": "))}</p>` : `<p class="hint">Nothing waits for you.</p>`}</section>`; }).join("")}</div>`;
+  };
+  W.overview = (el, v) => {
+    if (!el || !v) return;                   // not read this time: what is shown stays
+    let hidden = false; try { hidden = localStorage.getItem("fr.ovOwner") === "0"; } catch (e) { /* private mode */ }
+    const html = W.smallHtml(v, hidden);
+    if (el.dataset.html === html) return;
+    el.innerHTML = el.dataset.html = html;
+    const b = el.querySelector("[data-ow-hide]");
+    if (b) b.onclick = () => { try { localStorage.setItem("fr.ovOwner", "0"); } catch (e) { /* private mode */ } el.innerHTML = el.dataset.html = ""; };
+  };
+
+  // ---- the drawer
+  const field = (id, label, value, min, max, hint, step) => `<label class="ow-f"><span>${esc(label)}</span><input type="number" id="ow-${id}" min="${min}" max="${max}" step="${step || 1}" value="${esc(value)}" required></label><p class="hint">${esc(hint)}</p>`;
+  W.pickHtml = routes => routes.map((r, i) => `<div class="ow-pick"><span>${i + 1}. ${esc(r.model)} <span class="hint" style="margin:0">at ${esc(r.backend)}</span></span><button class="ic" type="button" data-ow-up="${i}" aria-label="Move ${esc(r.model)} up" ${i ? "" : "disabled"}>↑</button><button class="ic" type="button" data-ow-rm="${i}" aria-label="Remove ${esc(r.model)}">✕</button></div>`).join("") || `<p class="hint">No model picked. It then only writes down what happens.</p>`;
+  W.settingsHtml = v => {
+    const s = v.settings, ch = v.choices;
+    return `<form id="ow-form"><fieldset><legend>Switch</legend><label class="sw"><input type="checkbox" id="ow-enabled" ${s.enabled ? "checked" : ""}><span>Watch this project</span></label>
+        <p class="hint">Watching costs no tokens. A model is asked only when something happened.</p></fieldset>
+      <fieldset><legend>Who answers</legend>
+        <label class="ow-f"><span>A persona with a fixed list of models</span><select id="ow-persona"><option value="">(none: use the list below)</option>${(ch.personas || []).map(p => `<option value="${esc(p.name)}" ${p.name === s.persona ? "selected" : ""}>${esc(p.name)} (${esc(p.models.join(", "))})</option>`).join("")}${s.persona && !(ch.personas || []).some(p => p.name === s.persona) ? `<option value="${esc(s.persona)}" selected>${esc(s.persona)} (cannot be used now)</option>` : ""}</select></label>
+        <div id="ow-list-box"><p>Or models, asked in this order:</p><div id="ow-picks">${W.pickHtml(s.routes)}</div>
+        <div class="row"><select id="ow-add" aria-label="Model to add" class="grow">${(ch.backends || []).filter(b => b.models.length).map(b => `<optgroup label="${esc(b.name)}${b.paid ? " (paid)" : " (local)"}${b.enabled ? "" : ", off"}">${b.models.map(m => `<option value="${esc(JSON.stringify([b.name, m]))}">${esc(m)}</option>`).join("")}</optgroup>`).join("")}</select><button class="act" type="button" data-ow-add>Add</button></div></div>
+        <p class="hint">It never answers from a model that is not picked here. When none of them can answer, it waits.</p></fieldset>
+      <fieldset><legend>What wakes it</legend>${Object.entries(v.events).map(([k, t]) => `<label class="sw"><input type="checkbox" data-ow-event="${esc(k)}" ${s.events[k] === false ? "" : "checked"}><span>${esc(upper(t))}</span></label>`).join("")}
+        ${field("stopped_minutes", "Minutes a sprint must be stopped first", s.stopped_minutes, 0, 240, "A stop that ends by itself before that wakes nobody.")}
+        ${field("idle_minutes", "Minutes a seat must be free first", s.idle_minutes, 0, 240, "Only while something could run on it.")}
+        ${field("usage_points", "Percent of a week that counts as a jump", s.usage_points, 0.5, 50, "Counted from its last wake.", 0.5)}</fieldset>
+      <fieldset><legend>Limits</legend>
+        ${field("wakes_per_hour", "Wakes an hour", s.wakes_per_hour, 1, 30, "\"Look now\" does not count here.")}
+        ${field("tokens_per_day", "Tokens in 24 hours", s.tokens_per_day, 5000, 5000000, "All its wakes together, \"Look now\" too.")}
+        ${field("paid_tokens_per_day", "Tokens in 24 hours for paid models that wake by themselves", s.paid_tokens_per_day, 0, 5000000, "0 = a paid model never wakes by itself. Claude and ChatGPT count as paid. \"Look now\" may use them.")}
+        ${field("beside_local_hours", "Hours between looks of a local model during a local sprint", s.beside_local_hours, 0, 168, "0 = never: a local model looks only while no sprint has a session open on a local model. One such look costs that sprint 4 to 6 minutes, because the server has to read its whole conversation again.")}
+        <p class="hint">When a limit is reached it says so once and waits; the events are kept. A usage stop stands above all of this.</p></fieldset>
+      <fieldset><legend>Log</legend>${field("keep_days", "Days the log is kept", s.keep_days, 7, 730, "Older rows are deleted.")}</fieldset>
+      <div class="row"><span class="grow"></span><button class="act primary" type="submit">Save</button></div></form>`;
+  };
+  W.drawerHtml = (v, project) => `<button class="ic x" type="button" data-ow="close" aria-label="Close">✕</button><h3 id="drawer-h">Watching Owner: ${esc(project)}</h3>
+    <p class="hint">It looks at this project and says what it would do. It changes nothing: no start, no pause, no note, no approval.</p>
+    ${v.settings ? `<details ${v.card.on ? "" : "open"}><summary><b>Settings</b></summary>${W.settingsHtml(v)}</details>` : ""}
+    <h4 style="margin:14px 0 4px">Log</h4>
+    <p class="hint">What it said, and what was really done within an hour before and after. "Done by" is a person or a session that acted from the page, the chat or the command line. What somebody did on the command line without moving a sprint is not visible to the router.</p>
+    <ul class="ow-list" id="ow-log">${(v.log || []).map(W.rowHtml).join("") || `<li class="hint">Nothing yet.</li>`}</ul>
+    ${(v.log || []).length >= 40 ? `<button class="act" type="button" data-ow="older">Older</button>` : ""}`;
+  // what the form says, as the server takes it
+  W.body = (form, routes) => {
+    const g = id => form.querySelector("#ow-" + id), out = {enabled: g("enabled").checked, persona: g("persona").value};
+    out.routes = out.persona ? [] : routes;
+    out.events = Object.fromEntries([...form.querySelectorAll("[data-ow-event]")].map(b => [b.getAttribute("data-ow-event"), b.checked]));
+    for (const k of ["stopped_minutes", "idle_minutes", "usage_points", "wakes_per_hour", "tokens_per_day", "paid_tokens_per_day", "beside_local_hours", "keep_days"]) out[k] = Number(g(k).value);
+    return out;
+  };
+
+  let seq = 0, timer = 0;
+  const last_ = {};                          // project -> what was shown last: the board draws itself anew all the time
+  const URL_ = "owner-watch";
+  W.mount = async (el, project, ctx) => {
+    clearTimeout(timer);
+    if (!el || !project) return;
+    const mine = ++seq, live = () => mine === seq && document.contains(el);
+    if (ctx.when) when = ctx.when;
+    const fail = e => ctx.toast(e.message, true);
+    const q = "?project=" + encodeURIComponent(project);
+    let v, drawn = "";
+    const draw = next => {
+      v = last_[project] = next; if (!live()) return;
+      const html = W.cardHtml(v);
+      if (html !== drawn) {
+        const at = document.activeElement && el.contains(document.activeElement) ? document.activeElement.getAttribute("data-ow") : "";
+        el.innerHTML = drawn = html;
+        for (const b of el.querySelectorAll("[data-ow]")) b.onclick = b.getAttribute("data-ow") === "look" ? look : open;
+        if (ctx.back && ctx.drawer && !ctx.drawer.hidden && ctx.drawer.querySelector("#ow-log")) ctx.back(el.querySelector('[data-ow="open"]'));
+        const back = at && el.querySelector(`[data-ow="${at}"]`); if (back) back.focus();
+      }
+      clearTimeout(timer); timer = setTimeout(again, v.card.running ? 5000 : 60000);
+    };
+    const again = async () => {
+      if (!live()) return;
+      if (document.hidden) { timer = setTimeout(again, 60000); return; }
+      try { draw(await ctx.api(URL_ + q)); } catch (e) { timer = setTimeout(again, 60000); }
+    };
+    const look = async ev => {
+      ev.target.disabled = true;
+      try { draw(await ctx.api(URL_ + "/look", {method: "POST", body: {project}})); ctx.toast("It is looking now."); }
+      catch (e) { fail(e); ev.target.disabled = false; }
+    };
+    const open = async () => {
+      try { draw(await ctx.api(URL_ + q)); } catch (e) { return fail(e); }
+      const d = ctx.drawer; ctx.opened();
+      d.innerHTML = W.drawerHtml(v, project); d.hidden = false;
+      d.querySelector('[data-ow="close"]').onclick = ctx.close; d.querySelector('[data-ow="close"]').focus();
+      let last = (v.log || []).length ? v.log[v.log.length - 1].ts : 0;
+      const older = d.querySelector('[data-ow="older"]');
+      if (older) older.onclick = async () => {
+        try {
+          const more = (await ctx.api(URL_ + "/log" + q + "&before=" + last)).log;
+          d.querySelector("#ow-log").insertAdjacentHTML("beforeend", more.map(W.rowHtml).join(""));
+          if (more.length) last = more[more.length - 1].ts;
+          older.hidden = more.length < 40;
+        } catch (e) { fail(e); }
+      };
+      const form = d.querySelector("#ow-form"); if (!form) return;
+      const routes = v.settings.routes.map(r => ({backend: r.backend, model: r.model}));
+      const picks = () => {
+        const box = form.querySelector("#ow-picks"); box.innerHTML = W.pickHtml(routes);
+        for (const b of box.querySelectorAll("[data-ow-rm]")) b.onclick = () => { routes.splice(+b.getAttribute("data-ow-rm"), 1); picks(); };
+        for (const b of box.querySelectorAll("[data-ow-up]")) b.onclick = () => { const i = +b.getAttribute("data-ow-up"); routes.splice(i - 1, 0, routes.splice(i, 1)[0]); picks(); };
+        form.querySelector("#ow-list-box").hidden = !!form.querySelector("#ow-persona").value;
+      };
+      form.querySelector("#ow-persona").onchange = picks; picks();
+      form.querySelector("[data-ow-add]").onclick = () => {
+        const x = form.querySelector("#ow-add").value; if (!x) return;
+        const [backend, model] = JSON.parse(x);
+        if (routes.some(r => r.backend === backend && r.model === model)) return ctx.toast("That model is on the list already.");
+        if (routes.length >= 6) return ctx.toast("At most six models.", true);
+        routes.push({backend, model}); picks();
+      };
+      form.onsubmit = async ev => {
+        ev.preventDefault();
+        const b = form.querySelector('button[type="submit"]'); b.disabled = true;
+        try { draw(await ctx.api(URL_ + "/settings", {method: "PUT", body: {project, ...W.body(form, routes)}})); ctx.toast("Watching Owner saved"); if (!d.hidden) open(); }
+        catch (e) { fail(e); b.disabled = false; }
+      };
+    };
+    if (last_[project]) draw(last_[project]);
+    try { draw(await ctx.api(URL_ + q)); }
+    catch (e) { delete last_[project]; clearTimeout(timer); if (live()) el.innerHTML = e.status === 404 ? "" : `<p class="hint">The watching Owner cannot be read: ${esc(e.message)}</p>`; }
+  };
+})();

@@ -264,6 +264,12 @@ async def ui_stopbox_js():
                         headers={"cache-control": "no-cache"})
 
 
+@router.get("/ui/owner_watch.js")
+async def ui_owner_watch_js():
+    return FileResponse(STATIC_DIR / "owner_watch.js", media_type="text/javascript",
+                        headers={"cache-control": "no-cache"})
+
+
 @router.get("/ui/kit.js")
 async def ui_kit_js():
     return FileResponse(STATIC_DIR / "kit.js", media_type="text/javascript",

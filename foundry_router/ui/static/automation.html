@@ -431,6 +431,7 @@
 <!-- data-no-sort: rows on this page are in a deliberate order (drag to reorder) -->
 <script src="/ui/kit.js?v=126" data-no-sort="1" data-no-tools="1"></script>
 <script src="/ui/update.js?v=404"></script>
+<script src="/ui/owner_watch.js?v=418"></script>
 <script>
 "use strict";
 // v0.181.319: a signed-in user (users on) gets a My account link
@@ -2319,7 +2320,7 @@ $("#main").addEventListener("change", e => { const b = e.target.closest("[data-a
    the open decisions, what was done in the last day, the standing orders, the machine)
    plus the models the router served in its last 100 requests. Read-only: this is the
    answer to "status". */
-S.bd = {data: null, project: "", seen: 0};
+S.bd = {data: null, project: new URLSearchParams(location.search).get("project") || "", seen: 0};   // the Overview's cards link to one
 const BD_SEEN = "foundry.board.seen";
 async function loadBoard() {
   const r = await api("board" + (S.bd.project ? "?project=" + encodeURIComponent(S.bd.project) : ""));
@@ -2359,8 +2360,12 @@ async function renderBoard() {
       ${b && b.paused ? `<span class="pill bad" title="${esc(b.pause_note || "")}">project paused</span>` : ""}
       <span class="grow"></span>
       <button class="act" type="button" data-act="bd-seen" title="Remember this moment: 'done since' counts from here next time">Mark as seen</button>
-      <button class="act" type="button" data-act="bd-refresh">Refresh</button></div>`;
-  if (!b) { el.innerHTML = head + `<div class="banner">No coordinator has reported a status board yet. It needs to run with <code>--control</code> on a release with the board.</div>`; return; }
+      <button class="act" type="button" data-act="bd-refresh">Refresh</button></div><div id="ow-card"></div>`;
+  // the Owner that watches this project (v0.181.418, owner_watch.js)
+  const watching = () => OwnerWatch.mount($("#ow-card"), S.bd.project, {api, toast, when, drawer: $("#drawer"), close: closeDrawer,
+    opened: () => { if ($("#drawer").hidden) _drawerReturn = document.activeElement; },
+    back: x => { if (!document.contains(_drawerReturn)) _drawerReturn = x; }});       // the card was drawn anew behind it
+  if (!b) { el.innerHTML = head + `<div class="banner">No coordinator has reported a status board yet. It needs to run with <code>--control</code> on a release with the board.</div>`; watching(); return; }
   const seats = b.seats || [], stopped = b.blockers || [], decs = b.decisions || [], done = b.done || [], orders = b.orders || [];
   const fresh = seen ? done.filter(r => r.ts > seen) : [];
   const m = b.machine || {}, models = d.models || {};
@@ -2381,6 +2386,7 @@ async function renderBoard() {
     <h2>Machine and models</h2>
     <p>${mline || "<span class='hint' style='margin:0'>no machine reading (psutil is not installed beside the coordinator)</span>"}</p>
     <p>Served in the router's last ${models.requests || 0} requests: ${modl || "<span class='hint' style='margin:0'>nothing recorded</span>"}${models.fallbacks ? ` <span class="pill warn" title="Requests that did not get the first model of their route">${models.fallbacks} fell to a later route</span>` : ""}</p>`;
+  watching();
 }
 function boardClick(a, b) {
   if (a === "bd-project") S.bd.project = b.value;

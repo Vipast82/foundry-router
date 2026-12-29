@@ -84,6 +84,7 @@ const when = ts => ts ? "T" + ts : "";
 function fmtAge(s) { return s === null || s === undefined ? "never" : s + "s"; }
 function sprintPill(st) { return `<span class="pill">${esc(st || "?")}</span>`; }
 const S = {ovProjects: ["proj"]};
+const location = {search: ""};
 const el = {innerHTML: ""};
 const main = {addEventListener: () => {}};
 const $ = sel => sel === "#main" ? main : el;
@@ -117,10 +118,12 @@ const marked = JSON.parse(store["foundry.board.seen"]).proj > 1000;
 reply = {board: {}, models: {}, source: null, age_s: null};
 S.bd.data = null;
 await renderBoard();
-console.log(JSON.stringify({first, second, marked, none: el.innerHTML}));
+console.log(JSON.stringify({first, second, marked, none: el.innerHTML, mounted}));
 """)
     f = tmp_path / "t.js"
-    f.write_text(PRELUDE + _board_js() + "\n(async () => {\n" + body + "\n})().catch(e => { "
+    card = ("const mounted = [], OwnerWatch = {mount: (at, project) => mounted.push(project)};\n"    # own tests
+            "const toast = () => {}, closeDrawer = () => {};\n")
+    f.write_text(PRELUDE + card + _board_js() + "\n(async () => {\n" + body + "\n})().catch(e => { "
                  "console.error(e); process.exit(1); });\n", encoding="utf-8")
     r = subprocess.run(["node", str(f)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[:3000]
@@ -143,6 +146,18 @@ console.log(JSON.stringify({first, second, marked, none: el.innerHTML}));
     assert "FIN-2c" in seen_part and "BAL-2e1" not in seen_part
     assert out["marked"] is True
     assert "No coordinator has reported a status board yet" in out["none"]
+    assert out["mounted"] == ["proj"] * 4        # the watching Owner: at each draw, also without a board
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+@pytest.mark.parametrize("search,project", [("", ""), ("?project=blog", "blog"), ("?a=1&project=my%20game", "my game")])
+def test_a_link_from_the_overview_opens_its_project(tmp_path, search, project):
+    f = tmp_path / "t.js"
+    f.write_text(PRELUDE.replace('{search: ""}', json.dumps({"search": search})) + _board_js()
+                 + "\nconsole.log(JSON.stringify(S.bd.project));\n", encoding="utf-8")
+    r = subprocess.run(["node", str(f)], capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr[:3000]
+    assert json.loads(r.stdout.strip().splitlines()[-1]) == project
 
 
 def test_the_automation_page_has_the_status_tab_wired():

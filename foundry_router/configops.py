@@ -354,7 +354,9 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
                    if (there.get(k) or None) != (here.get(k) or None)]
     # v0.181.382: nor the Owner door's switch and its goals. They are changed in
     # the drawer, by an admin who is asked; an older version must not open the door again.
-    door_kept = (new_raw.get("owner_tools") or None) != (before.get("owner_tools") or None)
+    # v0.181.418: nor what the watching Owner may use
+    own_kept = [k for k in ("owner_tools", "owner_watch")
+                if (new_raw.get(k) or None) != (before.get(k) or None)]
     try:
         def mutate(raw):
             raw.clear()
@@ -367,10 +369,11 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
                 raw["releases"] = copy.deepcopy(before["releases"])
             else:
                 raw.pop("releases", None)
-            if before.get("owner_tools") is not None:
-                raw["owner_tools"] = copy.deepcopy(before["owner_tools"])
-            else:
-                raw.pop("owner_tools", None)
+            for k in ("owner_tools", "owner_watch"):
+                if before.get(k) is not None:
+                    raw[k] = copy.deepcopy(before[k])
+                else:
+                    raw.pop(k, None)
         store.save(mutate)
     finally:
         if hist:
@@ -387,10 +390,13 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
     out = {"sections": secs, "applied": applied, "restart_needed": restart}
     if kept:
         out["releases_kept"] = kept
-    if door_kept:
+    if "owner_tools" in own_kept:
         out["owner_tools_kept"] = ("owner_tools: kept as it is (a restore or an import never "
                                    "changes the Owner door; change it on Automation → Chat → "
                                    "Owner)")
+    if "owner_watch" in own_kept:
+        out["owner_watch_kept"] = ("owner_watch: kept as it is (a restore or an import never changes "
+                                   "the watching Owner; change it on Automation → Status)")
     if access_kept:
         out["access_kept"] = access_kept
     return out
@@ -402,7 +408,8 @@ _LIVE = {"budgets", "media", "health", "subscription_usage", "clients", "client_
          "training_capture", "perf", "operator_chat", "helper_policy",
          "releases",               # v0.181.357 (R1): release_source.py reads it per call
          "updates",                # v0.181.404: self_update.py reads it every 15 seconds
-         "owner_tools"}            # v0.181.382: owner_door.py reads it at every request
+         "owner_tools",            # v0.181.382: owner_door.py reads it at every request
+         "owner_watch"}            # v0.181.418: owner_watch.py reads it at every look
 _RESTART = {"server", "mcp_servers", "agents", "mcp_aggregator", "logging", "registry",
             "tool_sync", "semantic_cache"}
 

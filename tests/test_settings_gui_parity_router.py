@@ -187,6 +187,16 @@ def _owner_tools_src():
     return inspect.getsource(chat_api.owner_settings)
 
 
+def _owner_watch_src():
+    # the handler takes exactly the model's fields (owner_watch.save); that each one lands is
+    # test_owner_watch_v418.test_the_page_saves_every_setting_and_shows_it_again
+    from foundry_router import owner_watch
+    from foundry_router.config import OwnerWatchProject
+    assert "OwnerWatchProject.model_fields" in inspect.getsource(owner_watch.save)
+    routes = typing.get_args(OwnerWatchProject.model_fields["routes"].annotation)[0]
+    return " ".join(repr(k) for m in (OwnerWatchProject, routes) for k in m.model_fields)
+
+
 def _client_auth_src():
     from foundry_router.ui import setup_routes
     return inspect.getsource(setup_routes.set_client_auth)
@@ -331,6 +341,11 @@ OWNERS = [
     Owner("owner_tools", ("PUT", "/control/api/chat/owner/settings"), [
         Region("automation.html", "$(\"[data-save-owner]\", d).onclick", window=400)],
         static=_owner_tools_src),
+    # v0.181.418 the Owner that watches (owner_watch.py): Automation -> Status -> Log and settings
+    Owner("owner_watch.projects{}", ("PUT", "/control/api/owner-watch/settings"), [
+        Region("owner_watch.js", "W.body = (form, routes) =>", "let seq = 0"),
+        Region("owner_watch.js", "routes.push({backend, model})", window=60)],
+        page_rx=(r'"([a-z_]+)"',), static=_owner_watch_src),
     Owner("alerts", ("PUT", "/admin/api/alerts/settings"), [
         Region(I, '$("#al-save").onclick', '$("#al-test").onclick')]),
     # v0.181.407: the places; the token is typed as `secret` and lands in provider-keys.env

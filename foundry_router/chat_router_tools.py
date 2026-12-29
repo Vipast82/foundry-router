@@ -342,14 +342,15 @@ _MODEL_FROM = re.compile(r"^\s*FROM\s+(\S+)", re.I | re.M)
 # address; chat attachments and all model traffic go to the other two addresses; how long Full
 # admin lasts is an admin's. a2a and mcp_aggregator offer personas and tools to the network:
 # their routes need Full admin too. owner_tools (v0.181.382) opens the chat's tools to an agent:
-# an admin's, on the page's own Owner drawer
+# an admin's, on the page's own Owner drawer. owner_watch says which models may wake by
+# themselves and what they may use: an admin's too, on the Status tab
 _ADMIN_SETTINGS = ("meridian.quota_path", "media.model_viewer_url", "media.attachments_upload_url",
                    "media.public_base_url", "media.tool_fetch_hosts",
                    "media.attachments_fetch_hosts", "audio.fetch_hosts",
                    "training_capture.archive_dir",
                    "registry.research.search", "registry.research.fetch",
                    "backend_pool.olla.url", "a2a", "mcp_aggregator",
-                   "operator_chat.full_admin_minutes", "owner_tools",
+                   "operator_chat.full_admin_minutes", "owner_tools", "owner_watch",
                    # who gets the alerts, and the link that stands in each of them
                    "alerts.ways", "alerts.page_url")
 # routes that keep text in the database, where ${name} is never a reference (a prompt, a template)
