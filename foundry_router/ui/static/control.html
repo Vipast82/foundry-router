@@ -1772,6 +1772,15 @@ function notReported(v, field, what) {
   if (!(v.reported || []).includes(field)) return `<p class="dim">${esc(what)} not reported by this coordinator (sprint management off, or a pre-0.122 bridge).</p>`;
   return "";
 }
+// a finished sprint's own files, code first; the summary in the game's repository stays as written
+function sprintFiles(v) {
+  const f = v && v.files, all = (f && f.files) || [];
+  if (!all.length) return "";
+  const more = (f.files_total || all.length) - all.length;
+  return `<details class="sfiles"><summary>${esc(f.files_total || all.length)} file(s) this sprint's own commits changed</summary>
+    <ul class="list">${all.map(x => `<li><code>${esc(x)}</code></li>`).join("")}</ul>${more > 0 ? `<div class="dim">and ${esc(more)} more</div>` : ""}
+    <div class="src">From the sprint's own commits. The summary in the game's repository is left as it was written.</div></details>`;
+}
 // checks first (coordinator checks_first.py): only what the coordinator recorded
 const CHECKS_STAGE = {writing: ["being written", "info"], revising: ["being changed after a remark", "info"],
   agreed: ["agreed", "ok"], not_agreed: ["not agreed", "warn"], skipped: ["not for this sprint", ""],
@@ -2318,12 +2327,12 @@ const SECTION_RENDER = {
   },
   evidence(s) {
     const {v} = sprintView(s);
-    const nr = notReported(v, "evidence", "Evidence"); if (nr) return nr;
+    const nr = notReported(v, "evidence", "Evidence"); if (nr) return sprintFiles(v) + nr;
     const e = v.evidence || {}; const n = e.counts || {};
     const checks = (e.checks || []).slice().sort((a, b) => (EV_ORDER[a.state] ?? 9) - (EV_ORDER[b.state] ?? 9));
     const head = `<div class="row" style="flex-wrap:wrap;gap:4px">${["reusable", "stale", "missing", "disputed", "excluded"].map(k => sprintPill(`${n[k] || 0} ${k}`, (n[k] || 0) ? EV_CLS[k] : "")).join("")}</div>`;
-    if (!checks.length) return head + `<p class="dim">No evidence recorded for this task.</p>`;
-    return head + `<ul class="list">${checks.map(c => `<li>${sprintPill(c.state, EV_CLS[c.state])} <code>${esc(c.check_id)}</code>${c.result ? ` ${sprintPill(c.result, c.result === "PASS" ? "ok" : c.result === "FAIL" ? "bad" : "warn")}` : ""}${c.tier ? ` <span class="dim">${esc(c.tier)}</span>` : ""}
+    if (!checks.length) return sprintFiles(v) + head + `<p class="dim">No evidence recorded for this task.</p>`;
+    return sprintFiles(v) + head + `<ul class="list">${checks.map(c => `<li>${sprintPill(c.state, EV_CLS[c.state])} <code>${esc(c.check_id)}</code>${c.result ? ` ${sprintPill(c.result, c.result === "PASS" ? "ok" : c.result === "FAIL" ? "bad" : "warn")}` : ""}${c.tier ? ` <span class="dim">${esc(c.tier)}</span>` : ""}
         <div class="${c.state === "reusable" ? "dim" : ""}">${c.state === "reusable" ? "" : "<b>must rerun:</b> "}${esc(c.reason || "")}</div>
         ${c.excluded ? `<div class="dim">${esc(c.excluded)} excluded result(s): ${esc((c.excluded_reasons || []).join(", "))}</div>` : ""}
         ${c.truncated ? '<div class="dim">output truncated (never credited above observed)</div>' : ""}

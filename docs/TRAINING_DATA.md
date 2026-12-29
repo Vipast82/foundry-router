@@ -609,7 +609,7 @@ live: the next model call follows a saved change, no restart.
   Chat, Research or Cline calls can be switched on by name.
 - The card shows calls captured per backend and persona today, and downloads the
   captured calls as JSONL: one `{messages, tools, meta}` line per successful
-  call (`GET /admin/api/training/capture/download`, with `quality=ok|verified`).
+  call (`GET /admin/api/training/capture/download`, with `quality=ok|accepted|verified`).
 
 **Quality signal.** Capture rows are joined, when read, to what the router knows
 about the same request id (`GET /v1/foundry/capture/records` and the download add
@@ -629,6 +629,30 @@ The router's own nightly dataset joins the same signal (v0.181.416): `meta.tier`
 `failed` (a negative label, a thumbs-down, or it did not end ok) or `unknown`, and
 `meta.rated_down` says whether anyone gave the conversation a thumbs-down. The rating is
 read again for every build, so one given after the call was prepared counts too.
+
+**What became of a whole session** (v0.181.421). The labels above say what a check or a review
+said of one step. A finished sprint was approved as a whole, and the coordinator works out from
+its records and the game's git what became of each implementer session in it
+(docs/COORDINATOR.md, "What became of each session"). `meta.grade` holds the answer, and
+`meta.tier` reads both:
+
+| the step's own label | the session's grade | `meta.tier` |
+|---|---|---|
+| positive, none negative | any | `verified`, as before |
+| none | `accepted` | `accepted`: its work is in an approved sprint, this step was not checked by itself |
+| none | `repaired` | `repaired`: sent back, and in the result after a later session put it right |
+| negative | `accepted` or `repaired` | `repaired` (without a grade: `failed`, as before) |
+| none | `dropped` | `failed` |
+| negative | `dropped` | `failed`, as before |
+| any | `no_commit`, `not_known`, none | as before |
+
+A thumbs-down is `failed` whatever else is known. `verified` keeps its meaning and stays the
+default everywhere. `accepted` is a choice: Recall's *index* field and the download on Logs,
+Training; the cases for *Real work replay* in Labs; `[training.export] calls_quality =
+"accepted"` for the workstation's calls (Automation, Settings). The grades arrive over
+`POST /v1/foundry/training/grades` and are kept for good; the newest answer about a session
+replaces the one before. A grade belongs to the session, so it is there also when single calls
+are gone from the request log.
 
 Two curate policy tokens read that signal (`episode.outcome.router`):
 

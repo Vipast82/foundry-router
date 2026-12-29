@@ -334,6 +334,11 @@ def _said(ex: dict, inside: list, store) -> list:
     return [(q, a) for whole in (False, True) for _, q, a in _turns(both, whole)]
 
 
+# turned down, or sent back and put right by later work (v0.181.421): what of it is in already
+# takes that grade too, so it is shown only where `recall.tiers` names it
+SENT_BACK = ("failed", "repaired")
+
+
 def _candidates(svc, tiers: tuple, cap: int, have: dict, log=print, unowned=(),
                 found_owners: Optional[list] = None, changes: Optional[_Changes] = None) -> tuple:
     """Entries worth indexing, newest work first, skipping what is already in (`have`: its
@@ -369,14 +374,14 @@ def _candidates(svc, tiers: tuple, cap: int, have: dict, log=print, unowned=(),
                     continue
                 meta = ex["meta"]
                 task, down = meta.get("task_id") or "", meta["rated_down"]
-                if down or meta["tier"] == "failed":
+                if down or meta["tier"] in SENT_BACK:
                     # its earlier turns may be in from before this happened
                     for q, a in _said(ex, inside, store):
                         ids = {_case_id(meta, q, a), old.get((task, _digest(q, a)))} - {None}
                         if down:
                             changes.gone |= ids
                         else:
-                            changes.grade.update((i, "failed") for i in ids if i in have)
+                            changes.grade.update((i, meta["tier"]) for i in ids if i in have)
                 if down:
                     continue
                 kept_tier = not want or meta["tier"] in want
@@ -959,6 +964,8 @@ MIXED = ("Work done here before, for requests like this one. Each says whether a
          "unproven, and say so if this request needs something different.")
 WAS = {"verified": "checked: passed a gate or a review",
        "ok": "not checked: it ended without an error, nobody reviewed it",
+       "accepted": "its sprint was approved with this work in it; this step was not checked by itself",
+       "repaired": "sent back, and put right later",
        "failed": "turned down, or it ended in an error"}
 WAS_UNKNOWN = "not checked: how it ended is not known"
 

@@ -368,6 +368,8 @@ function doing(r) {
     return [1, r.to_read ? `reading ${fmtN(r.read || 0)} of ${fmtN(r.to_read)}` : "reading", r.to_read ? 100 * (r.read || 0) / r.to_read : null];
   return [0, num(r.ahead) && r.ahead > 0 ? `${r.ahead} ahead, ${fmtDur(r.s)}` : `waiting, ${fmtDur(r.s)}`];
 }
+/* What the speed beside a request is (a title, where one is shown). */
+const speedTip = r => num(r.written) && num(r.tps) ? ' title="Its average since its first word."' : "";
 /* Waiting, reading, writing: where a request is. */
 const stepsHtml = (step, part) => `<div class="d-steps" role="img" aria-label="${["Waiting", "Reading", "Writing"][step]}">` + [0, 1, 2].map(i =>
   `<i class="${i < step ? "done" : i === step ? "now" : ""} s${i}"${i === step && num(part) ? ` style="--part:${pct(part).toFixed(0)}%"` : ""}></i>`).join("") + "</div>";
@@ -377,7 +379,7 @@ const BODY = {
     if (!rows.length) return none(d.requests.length ? `${many(d.requests.length, "request")} running. ${hidden}` : "Nothing is running.");
     return rows.map(r => { const [step, text, part] = doing(r);
       return `<div class="d-req d-to"><div class="d-two"><span class="cut">${r.id ? go("open:journey:" + r.id, r.persona || r.who || "?") : `<b>${esc(r.persona || r.who || "?")}</b>`} ` +
-        `<span class="dim">${esc(r.model)}</span></span><span class="num">${esc(text)}</span></div>` +
+        `<span class="dim">${esc(r.model)}</span></span><span class="num"${speedTip(r)}>${esc(text)}</span></div>` +
         stepsHtml(step, part) + "</div>"; }).join("");
   },
   tps(d, S) {
@@ -402,7 +404,7 @@ const BODY = {
         `<text x="30" y="36" text-anchor="middle">${fmtN(m.now)}</text></svg><div><div class="cut">${go(`open:engines:${m.model}|${m.backend}`, m.model)}</div>` +
         `<div class="cut dim">${esc(m.backend)}</div>` +
         (m.seats ? `<div class="d-kv"><span class="dim">seats</span>${bar(100 * (m.busy || 0) / m.seats, "m")}<span class="num">${m.busy || 0} of ${m.seats}</span></div>` : "") +
-        `<div class="d-two"><span class="dim">${m.usual ? `usually ${fmtN(m.usual)}/s${m.measured ? "" : ", worked out"}` : "no usual speed yet"}</span>` +
+        `<div class="d-two"><span class="dim">${m.usual ? `usually ${fmtN(m.usual)}/s per answer${m.measured ? "" : ", worked out"}` : "no usual speed yet"}</span>` +
         `<span class="num">${m.live ? `${m.live} running` : m.n == null ? "" : `${fmtN(m.n)} calls${rows.some(o => o !== m && o.model === m.model) ? " in all" : ""}`}</span></div></div></div>`; }).join("") +
       (d.models_more ? `<p class="dim">and ${d.models_more} more</p>` : "");
   },
@@ -1035,7 +1037,7 @@ function unmount() {
   delete G.el.dataset.look; delete G.el.dataset.mode;
 }
 
-const Dash = {VIEWS, DEEP, BODY, turnTo, placeOf, go, doing, stepsHtml, btn, none, bar, cells, cols, num, pct, clock, many, modelOff, adding, dict, LOOKS, MODES, seen, mode, onPages, stylesHtml, tickHtml, columns, curve, sprite, each, trace, KEEP, MAX_DOTS, mount, unmount, PANELS, PARTS, READY, FULL, SECTIONS, LAYERS, state, act, known, visible, barHtml, trayHtml, customHtml,
+const Dash = {VIEWS, DEEP, BODY, turnTo, placeOf, go, doing, speedTip, stepsHtml, btn, none, bar, cells, cols, num, pct, clock, many, modelOff, adding, dict, LOOKS, MODES, seen, mode, onPages, stylesHtml, tickHtml, columns, curve, sprite, each, trace, KEEP, MAX_DOTS, mount, unmount, PANELS, PARTS, READY, FULL, SECTIONS, LAYERS, state, act, known, visible, barHtml, trayHtml, customHtml,
   headHtml, bodyHtml, emptyText, headline, alarm, trouble, news, graph, fold, places, route, nodesHtml, pickedHtml, fmtN, fmtMs, fmtDur, fmtB, esc, poly, along};
 if (typeof module !== "undefined" && module.exports) module.exports = Dash; else root.Dash = Dash;
 })(typeof window === "undefined" ? globalThis : window);

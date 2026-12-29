@@ -5081,6 +5081,55 @@ async function tabWork() {
 // capture, and what a training-data pipeline pushed (counts, gaps, datasets,
 // redacted episode cards). No raw payloads or credentials are served here.
 window._trainOpts = window._trainOpts || {project: "", status: ""};
+// what became of each session of the finished sprints (the coordinators' session_grades.py)
+const GRADE_WORDS = {accepted: ["in the approved result", "ok"], repaired: ["sent back, put right by a later session", "warn"],
+  dropped: ["thrown away", "bad"], no_commit: ["made no commit", ""], not_known: ["cannot be told", ""]};
+const GRADE_WHY = {check: "a check failed on what it handed over",
+  gate: "the game's gate failed on what it handed over",
+  review: "the review asked for changes",
+  picture: "the picture review asked for changes",
+  owner: "the owner asked for changes",
+  closing: "the closing check failed",
+  merged: "the checks after its merge failed, and the sprint was opened again",
+  not_in_result: "its commits are not in the approved work",
+  taken_back: "its commits were taken back before the sprint was approved",
+  track_given_up: "its track was given up",
+  no_start_or_end: "where the session started or ended was not recorded",
+  commit_gone: "its last commit is no longer in the repository",
+  head_gone: "the approved commit is no longer in the repository",
+  squashed: "its lines are in the result under another commit",
+  rewritten: "a commit of the same moment is in the result, with another subject and content",
+  by_hand: "its track was put on main by hand",
+  unclear: "it cannot be told whether its lines are in the result",
+  rewrote: "it rewrote commits from before it",
+  names_other: "its commits name another sprint, and no session of that one ran then",
+  no_name: "its commits on the main checkout name no sprint",
+  only_merges: "it only made merges",
+  same_session: "sent back once, and put right in the same session"};
+function gradesHtml(g, when) {
+  const names = Object.keys(g).sort();
+  const n = x => (+x || 0).toLocaleString();
+  const list = (c, cls) => Object.keys(GRADE_WORDS).filter(k => c[k]).map(k => `<span class="pill ${GRADE_WORDS[k][1]}" title="${esc(GRADE_WORDS[k][0])}">${esc(k.replace("_", " "))} ${n(c[k])}</span>`).join(" ");
+  const why = k => { const [a, b] = String(k).split(": "); return `${a.replace("_", " ")}: ${GRADE_WHY[b] || b || ""}`; };
+  const one = pid => {
+    const p = g[pid] || {}, r = p.run, here = p.here || {}, runs = r && r.state === "running";
+    const btn = (op, text, tip) => `<button class="act" data-grade="${op}" data-project="${esc(pid)}" title="${esc(tip)}" ${p.online ? "" : "disabled"}>${text}</button>`;
+    const st = !r ? "" : runs ? `<span class="pill warn">${r.op === "write" ? "grading" : "counting"} ${n(r.done)} of ${n(r.total)} sprints${r.waiting ? `, waits: ${esc(r.waiting)}` : ""}</span>`
+      : r.state === "failed" ? `<span class="pill bad" title="${esc(r.error)}">failed</span>`
+      : `<span class="pill">${r.op === "write" ? "graded" : "counted"} ${n(r.sprints)} sprints${r.state === "stopped" ? ", stopped" : ""}${r.ended ? ` · ${when(r.ended)}` : ""}</span>`;
+    const rep = r && r.sessions ? `<details><summary>${r.op === "write" ? "Graded in the last pass" : "Counted report (nothing was written)"}: ${n(r.sessions)} sessions of ${n(r.sprints)} sprints</summary>
+      <div class="row" style="flex-wrap:wrap;gap:6px">${list(r.grades || {})}</div>
+      <p class="hint">${Object.entries(r.why || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(why(k))} <b>${n(v)}</b>`).join(" · ")}</p>
+      <div class="tscroll"><table><tr><th>month</th><th>sessions</th><th>without recorded calls</th></tr>${Object.entries(r.months || {}).map(([m, x]) => `<tr><td class="nw">${esc(m)}</td><td>${n(x.sessions)}</td><td>${x.asked ? `${n(x.without_calls)} of ${n(x.asked)}` : "not asked"}</td></tr>`).join("")}</table></div>
+      ${(r.dropped || []).length ? `<h4>Thrown away</h4><div class="tscroll"><table><tr><th>sprint</th><th>session</th><th>why</th><th>commits</th></tr>${r.dropped.map(x => `<tr><td class="nw">${esc(x.task_id)}</td><td class="nw"><code>${esc(x.session_id)}</code></td><td>${esc(GRADE_WHY[x.why] || x.why)}</td><td><code>${esc((x.commits || []).join(" "))}</code></td></tr>`).join("")}</table></div>` : ""}
+      ${(r.problems || []).length ? `<p class="hint">could not be graded: ${esc(r.problems.join("; "))}</p>` : ""}</details>` : "";
+    return `<div style="flex-basis:100%"><div class="row" style="flex-wrap:wrap;gap:6px 12px"><b>${esc(pid)}</b> ${list(here) || '<span class="hint">no grades here yet</span>'} ${st}
+      ${runs ? btn("stop", "Stop", "It stops after the sprint it is at; what is graded stays.") : btn("count", "Count", "Only counts: nothing is written.") + " " + btn("write", "Grade finished sprints", "Works out what became of every session of the finished sprints that have no grades yet, and keeps it.")}
+      ${p.online ? "" : '<span class="hint">its coordinator does not run, or is older than v0.181.421</span>'}</div>${rep}</div>`;
+  };
+  return `<div class="row" id="grades" style="flex-wrap:wrap;gap:6px 12px"><b title="A finished sprint was approved as a whole. This says what became of each session in it: is its work in the approved result, was it sent back and put right later, or thrown away. A new sprint is graded when it finishes; the ones from before need the button once. 'verified' keeps its meaning: a step that passed a check or a review itself.">Finished work</b>
+    ${names.length ? names.map(one).join("") : '<span class="hint">no project with a coordinator is known here</span>'}</div>`;
+}
 async function tabTraining() {
   const o = window._trainOpts;
   const d = await api(`training?project=${encodeURIComponent(o.project)}&status=${encodeURIComponent(o.status)}${ownerQ("&")}`);
@@ -5255,6 +5304,7 @@ async function tabTraining() {
             ${files.length ? " · " + files.map(f => `<a href="#" onclick="_downloadAdmin('training/prep/file/${esc(f.name)}','all-sessions-${esc(f.name)}');return false" title="${esc(mb(f.bytes))}">${esc(f.name)}</a>`).join(" ") : ""}
             ${files.length ? ` · on the router at <span class="mono">${esc(p.where || "")}</span>; the archive copies it with "datasets" ticked` : ""}</span></div>`;
       })()}
+      ${gradesHtml(d.grades || {}, when)}
       ${(() => {
         const rc = d.recall || {}, rr = rc.run || {}, tiers = rc.by_tier || {};
         const state = rr.state === "running" ? `<span class="pill warn">indexing${rr.total ? ` · ${(+rr.indexed || 0).toLocaleString()} of ${(+rr.total).toLocaleString()}` : ""}</span>`
@@ -5263,7 +5313,7 @@ async function tabTraining() {
           : '<span class="pill">not built yet</span>';
         return `<div class="row" style="flex-wrap:wrap;gap:6px 12px"><b title="Requests this router answered before, indexed by what was asked: by default only those whose work passed a gate or a review. When a new request looks like one of them, the old request and what was done about it go into the prompt as precedent, with whether anyone checked it - no fine-tuning involved. A chat with a thumbs-down is never used; one rated down later goes out at the next build. A persona opts in with 'use past work' on its own page; the model is always told where it came from, and the user sees a line saying it was used.">Recall</b> ${state}
           <label title="Off here turns it off everywhere, whatever the personas say."><input type="checkbox" id="rc-on" ${rc.enabled ? "checked" : ""}> on</label>
-          <label title="Which labels the work must have earned to be indexed. 'verified' passed a gate or a review. 'ok' ended without an error and nobody checked it: those go into the prompt marked as not checked. Comma-separated.">index <input type="text" id="rc-tiers" style="width:130px" value="${esc((rc.tiers || []).join(", "))}"></label>
+          <label title="Which labels the work must have earned to be indexed. 'verified' passed a gate or a review. 'accepted' is work of a finished sprint that is in its approved result, where this step was not checked by itself (it needs the grades: Finished work, above). 'ok' ended without an error and nobody checked it: those go into the prompt marked as not checked. Comma-separated.">index <input type="text" id="rc-tiers" style="width:130px" value="${esc((rc.tiers || []).join(", "))}"></label>
           <label title="How many past pieces of work go into a prompt at most.">top <input type="number" id="rc-topk" min="1" max="20" style="width:55px" value="${rc.top_k ?? 3}"></label>
           <label title="A sanity floor only. What counts as 'similar' depends on the embedding model and on how long the requests are, so this is deliberately low - the next setting does the real work.">floor <input type="number" id="rc-sim" min="0" max="1" step="0.05" style="width:65px" value="${rc.min_similarity ?? 0.45}"></label>
           <label title="A match is kept only if it is at least this fraction as similar as the best match found. This is what separates a real match from noise, and it works whatever scale the embedding model uses. 0 turns it off.">within <input type="number" id="rc-rel" min="0" max="1" step="0.05" style="width:65px" value="${rc.relative_floor ?? 0.9}"> of the best</label>
@@ -5314,7 +5364,7 @@ async function tabTraining() {
           <span class="hint">${l.finished ? `last ${when(l.finished)}: ${(+l.removed || 0).toLocaleString()} unused pieces removed, ${(+l.kept || 0).toLocaleString()} kept${l.archived ? `, ${(+l.archived).toLocaleString()} copied to the archive first` : ""}${l.held ? `, ${(+l.held).toLocaleString()} kept for want of a verified copy` : ""}` : "not run yet"}</span></div>`;
       })()}
       <div class="row" style="flex-wrap:wrap;gap:6px 12px"><b>Download captured calls</b>
-        <select id="cap-dl-q" title="ok = the router saw the call succeed with no thumbs-down and no failed gate/review; verified = ok plus a gate PASS, review APPROVED or vision approval from the coordinator"><option value="">all calls</option><option value="ok">router ok</option><option value="verified">verified by the coordinator</option></select>
+        <select id="cap-dl-q" title="ok = the router saw the call succeed with no thumbs-down and no failed gate/review; verified = ok plus a gate PASS, review APPROVED or vision approval from the coordinator; accepted = verified, or a call of a session whose work is in an approved sprint"><option value="">all calls</option><option value="ok">router ok</option><option value="accepted">verified, or in an approved sprint</option><option value="verified">verified by the coordinator</option></select>
         <select id="cap-dl-h"><option value="0">everything kept</option><option value="24">last 24 h</option><option value="168">last 7 days</option></select>
         ${(d.owners || []).length ? `<label title="Users not ticked for training exports on the Users page are left out. Tick to download their calls too."><input type="checkbox" id="cap-dl-users"> also users left out of exports</label>` : ""}
         <button class="act" id="cap-dl">Download JSONL${_ownerF ? " of " + esc(_ownerF) : ""}</button>
@@ -5465,6 +5515,16 @@ async function tabTraining() {
     prep_unbound_project: $("#prep-unbound").value.trim(),
     prep_keep_versions: Math.max(1, parseInt($("#prep-keep").value, 10) || 3),
     alert_spool_hours: Math.max(0, parseInt($("#prep-spool").value, 10) || 0)}, "Dataset settings saved");
+  document.querySelectorAll("[data-grade]").forEach(b => b.onclick = async () => {
+    const op = b.dataset.grade, pid = b.dataset.project;
+    if (op === "write" && !confirm(`Grade the sessions of every finished sprint of ${pid}? Its coordinator does it one sprint at a time and waits while checks or a merge run. Nothing is deleted; you can stop it and go on later.`)) return;
+    b.disabled = true;
+    try {
+      await api("training/grades", {method: "POST", body: {project: pid, op}});
+      toast(op === "stop" ? "Stopping after this sprint" : op === "count" ? "Counting: the report shows here in a minute or two" : "Grading the finished sprints");
+      render();
+    } catch (e) { b.disabled = false; toast(e.message, true); }
+  });
   if ($("#prep-run")) $("#prep-run").onclick = async () => {
     try { await api("training/prep", {method: "POST", body: {}}); toast("Preparing the dataset"); render(); }
     catch (e) { toast(e.message, true); }
@@ -13777,7 +13837,7 @@ async function tabBench() {
         <label title="How many cases. Each one costs a model call when the suite runs.">cases</label>
         <input id="bs-limit" type="number" min="1" max="500" value="60" style="width:70px">
         <label title="Which conversations to cut cases from. verified = a gate pass, a review approval or a vision approval.">quality</label>
-        <select id="bs-tier"><option value="verified">verified only</option><option value="verified,ok">verified and ok</option></select>
+        <select id="bs-tier"><option value="verified">verified only</option><option value="verified,accepted">verified and accepted</option><option value="verified,ok">verified and ok</option><option value="verified,accepted,ok">verified, accepted and ok</option></select>
         <label title="Only conversations with one of these tags. Empty = all of them.">tags</label>
         <input id="bs-tags" data-multi="comma" data-options="benchTags" size="22"
                placeholder="luau, blender…">

@@ -133,7 +133,12 @@ class Pipeline:
             o = self.ing.run(okey, self._filter(foundry.outcome_records(orows), "foundry"),
                              foundry.normalize_outcome,
                              cursor_of=lambda rid, payload: payload.get("id") or 0)
-            out = dict(out, outcomes=o.get("new_events", 0))
+            gkey = f"foundry-grades:{url}"
+            g = self.ing.run(gkey, self._filter(foundry.grade_records(foundry.grades_from_api(
+                url, key, int(self.store.checkpoint(gkey) or 0))), "foundry"),
+                             foundry.normalize_grade,
+                             cursor_of=lambda rid, payload: payload.get("id") or 0)
+            out = dict(out, outcomes=o.get("new_events", 0), grades=g.get("new_events", 0))
         return out
 
     def ingest_coordinator(self, db: str) -> dict:

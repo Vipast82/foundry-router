@@ -20,7 +20,8 @@ and calls: one example per captured model call (the effective prompt, the reply
 as the only target turn, earlier turns weight 0), selected by the router's own
 signal on that call (`[training.export] calls_quality` = "verified" (default:
 succeeded, not rated down, no negative label, plus a positive coordinator label)
-or "ok" (the weaker router_ok)) and purpose (`calls_purposes`, default
+or "ok" (the weaker router_ok); between them "accepted" (v0.181.421): verified, or a
+call of a session whose work is in an approved sprint) and purpose (`calls_purposes`, default
 ["agent_turn"]). Its final turn may be a tool call: the target is the action.
 Every line and the manifest say which label strength they carry.
 
@@ -427,12 +428,13 @@ def canonical(ep: dict, row: dict, allow_frontier: bool = False) -> dict:
     return base
 
 
-CALL_QUALITY = ("verified", "ok")
+CALL_QUALITY = ("verified", "accepted", "ok")
 
 
 def call_lines(store, pid: str, cfg, target: str, purpose: str, tok, guard: set,
                skipped) -> list[dict]:
     """The calls kind for one project (see the module docstring)."""
+    from .adapters.foundry import grades_of
     from .curate import split_of
     from .episodes import _author
     from .labels import quality_state
@@ -449,6 +451,7 @@ def call_lines(store, pid: str, cfg, target: str, purpose: str, tok, guard: set,
     for e in store.events(pid, "event_type='router_outcome'"):
         if e.get("request_id"):
             labels[e["request_id"]].append({"label": e["facts"].get("label")})
+    grades = grades_of(store, pid)
     seen, out = set(), []
     # cheap filters in SQL first: a store holds thousands of ~400 KB calls
     where = ("event_type='model_call' AND capture_status='complete' AND "
@@ -486,7 +489,8 @@ def call_lines(store, pid: str, cfg, target: str, purpose: str, tok, guard: set,
         q = f.get("quality") or {}
         st = quality_state(q, (q.get("labels") or []) + labels.get(e.get("request_id"), []))
         if getattr(cfg, "exclude", False) and (
-                not st["ok"] or (quality == "verified" and not st["positive"])):
+                not st["ok"] or (quality != "ok" and not st["positive"] and not (
+                    quality == "accepted" and grades.get(e["session_id"]) == "accepted"))):
             skipped["call_quality"] += 1
             continue
         author = _author(e["actual_model"], e["requested_persona"], cfg)
@@ -515,13 +519,14 @@ def call_lines(store, pid: str, cfg, target: str, purpose: str, tok, guard: set,
         seen.add(key)
         tools = neutral_tools(f.get("tools"))
         strength = label_strength(st)
+        grade = grades.get(e["session_id"]) or ""
         if target == "canonical":
             rec = {"schema_version": SCHEMA_VERSION, "call_id": e["event_id"],
                    "project_id": pid, "task_id": e["task_id"], "session_id": e["session_id"],
                    "request_id": e.get("request_id"), "kind": "call", "split": split,
                    "group_id": group, "messages": msgs, "tools": tools,
                    "target": len(msgs) - 1, "label_strength": strength,
-                   "quality": st, "purpose": f.get("purpose") or "agent_turn",
+                   "quality": st, "grade": grade, "purpose": f.get("purpose") or "agent_turn",
                    "provenance": {"sources": ["foundry"], "event_ids": [e["event_id"]]}}
             out.append({"_episode": "call:" + e["event_id"], "meta": {"label_strength": strength},
                         **(rec if rsn else strip_reasoning(rec))})
@@ -535,7 +540,7 @@ def call_lines(store, pid: str, cfg, target: str, purpose: str, tok, guard: set,
             continue
         ex["meta"] = {"call_id": e["event_id"], "project_id": pid, "task_id": e["task_id"],
                       "kind": "call", "request_id": e.get("request_id"),
-                      "label_strength": strength, "labels": st["labels"],
+                      "label_strength": strength, "labels": st["labels"], "grade": grade,
                       "purpose": f.get("purpose") or "agent_turn", "tokens": n,
                       "token_count": how, "authors": [[author["kind"], author.get("model")
                                                        or ""]],

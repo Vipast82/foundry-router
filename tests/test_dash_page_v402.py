@@ -220,7 +220,7 @@ def test_every_panel_shows_its_data_and_every_panel_says_when_there_is_none(tmp_
              "map": {"nodes": [], "edges": [], "edges_more": 0, "more": {}}}
     out = run(tmp_path, "const S = D.state();\nout(Object.fromEntries(Object.keys(D.PANELS).filter(k => k !== 'flow')"
               ".map(k => [k, D.bodyHtml(k, d, S, [])])));")
-    for k, want in {"reqs": "1.2k written, 62/s", "tps": "peak 62", "models": "usually 70/s", "tools": "850 ms",
+    for k, want in {"reqs": "1.2k written, 62/s", "tps": "peak 62", "models": "usually 70/s per answer", "tools": "850 ms",
                     "data": "in 2 conversations, last 10 s ago", "usage": "38%", "health": "not used", "latency": "8.4 s",
                     "spend": "94k", "memory": "5.6 GB free", "queue": "awaiting human", "log": "cloud was away",
                     "slots": "No Studio slot"}.items():

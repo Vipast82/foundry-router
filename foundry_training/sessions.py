@@ -13,7 +13,7 @@ whole body of work needs:
   turn in it is a training target.
 * **Nothing is dropped for who wrote it or how it was judged.** Each example
   carries its labels in `meta`: the models that wrote it, the persona and role,
-  the task, a quality `tier` (verified / ok / unknown / failed) with the labels
+  the task, a quality `tier` (`TIERS`) with the labels
   behind it, and skill `tags` (luau, roblox_ui, roblox_studio, blender, tool_use).
   A trainer filters on those; the dataset does not.
   Not written: a call that never completed (there is no reply to learn from).
@@ -65,7 +65,16 @@ from .messages import neutral, neutral_tools
 
 OMITTED = "(The conversation continues from earlier turns that are not shown here.)"
 ELIDED = "\n… [{n:,} characters left out of this message to fit the example] …\n"
-TIERS = ("verified", "ok", "unknown", "failed")
+TIERS = ("verified", "accepted", "repaired", "ok", "unknown", "failed")
+TIER_WORDS = {
+    "verified": "one of its calls passed a gate or a review, and none was turned down",
+    "accepted": "its sprint was approved and its commits are in the result; no step of it was "
+                "checked by itself",
+    "repaired": "it was sent back, and the work is in the result after a repair: a first try, "
+                "not an example of how to do it",
+    "ok": "it ended without an error, and nobody checked it",
+    "unknown": "how it ended is not known",
+    "failed": "it was turned down or thrown away, or ended in an error"}
 _TAGS = (
     ("blender", re.compile(r"blender|\bbpy\b|\.blend\b|\.fbx\b|\.glb\b", re.I)),
     ("roblox_studio", re.compile(r"execute_luau|playtest|roblox[_ ]?studio|rojo|\.rbxl|\.rbxm", re.I)),
@@ -79,16 +88,26 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def tier_of(outcomes: list, labels: list, rated_down: bool = False) -> str:
+def tier_of(outcomes: list, labels: list, rated_down: bool = False, grade: str = "") -> str:
     """verified: a positive label and no negative one; failed: a negative label,
     a thumbs-down (v0.181.416), or the conversation's last call did not end ok;
     ok: the router saw it end ok, and nobody checked it; unknown: the router has
-    no record of how it ended."""
+    no record of how it ended.
+
+    `grade` (v0.181.421): what became of the whole session once its sprint was finished. It never
+    changes what is `verified`. accepted: its work is in an approved sprint. repaired: it was sent
+    back, and the work is in the result. dropped work is `failed`."""
     names = {l for l in labels if l}
-    if rated_down or any(n in NEGATIVE_LABELS for n in names):
+    if rated_down:
         return "failed"
+    if any(n in NEGATIVE_LABELS for n in names):
+        return "repaired" if grade in ("accepted", "repaired") else "failed"
     if any(n in POSITIVE_LABELS for n in names):
         return "verified"
+    if grade in ("accepted", "repaired"):
+        return grade
+    if grade == "dropped":
+        return "failed"
     last = outcomes[-1] if outcomes else None
     if last == "ok":
         return "ok"
@@ -168,10 +187,11 @@ def _quality(call: dict, known) -> dict:
 
 
 def build_example(store, last: dict, inside: list, outcome_labels: dict,
-                  known=None) -> Optional[dict]:
+                  known=None, grades: Optional[dict] = None) -> Optional[dict]:
     """One conversation as neutral messages with authors, reasoning and labels.
     `known` (v0.181.416): the router's own records, asked per request id
-    (foundry_router.training_quality.Known)."""
+    (foundry_router.training_quality.Known). `grades` ({session: grade}): what became of the
+    sessions, where there is no `known` to ask."""
     f = store.unpack(last["facts"])
     raw = [m for m in (f.get("messages") or []) if isinstance(m, dict)]
     if len(raw) != len(f.get("messages") or []):
@@ -208,6 +228,8 @@ def build_example(store, last: dict, inside: list, outcome_labels: dict,
         labels += [l.get("label") for l in (q.get("labels") or [])]
         labels += outcome_labels.get(c.get("request_id") or "", [])
     tools = neutral_tools(f.get("tools"))
+    sid = last["session_id"] or ""
+    grade = known.grade(sid) if known is not None else (grades or {}).get(sid) or ""
     return {"messages": msgs, "tools": tools,
             "meta": {"project_id": None, "task_id": last["task_id"],
                      "session_id": last["session_id"], "conversation_id": last["event_id"],
@@ -215,7 +237,7 @@ def build_example(store, last: dict, inside: list, outcome_labels: dict,
                      "models": dict(models), "backend": last["actual_backend"],
                      "calls": len(every), "first_ts": every[0]["timestamp"],
                      "last_ts": last["timestamp"],
-                     "tier": tier_of(outcomes, labels, rated_down),
+                     "tier": tier_of(outcomes, labels, rated_down, grade), "grade": grade,
                      "rated_down": rated_down,
                      "labels": sorted({l for l in labels if l}),
                      "open_tool_calls": bool(final.get("tool_calls")),
@@ -426,6 +448,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
              "tiers": Counter(), "tags": Counter(), "models": Counter(), "skipped": Counter(),
              "pieces_of_long": 0, "redacted_again": 0, "shortened": 0}
     seen: set = set()
+    from .adapters.foundry import grades_of
     from .export import _eval_groups
     held = _eval_groups(store)
     b_conv = {str(x) for x in (bench or {}).get("conversations") or []}
@@ -446,6 +469,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
             for e in store.events(pid, "event_type='router_outcome'"):
                 if e.get("request_id"):
                     outcome_labels[e["request_id"]].append(e["facts"].get("label"))
+            grades = grades_of(store, pid) if known is None else None
             for sid, calls in _calls(store, pid):
                 if leave_out_clients or leave_out_call is not None:
                     kept, why = [], None
@@ -474,7 +498,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                     calls = kept
                 stats["sessions"] += 1
                 for last, inside in conversations(store, calls):
-                    ex = build_example(store, last, inside, outcome_labels, known)
+                    ex = build_example(store, last, inside, outcome_labels, known, grades)
                     if ex is None:
                         stats["skipped"]["no_user_turn"] += 1
                         continue
@@ -632,6 +656,8 @@ Validation is split by task, so a task is never on both sides.
 | tier | examples |
 |---|---|
 {table(m['tiers'])}
+
+{chr(10).join(f"* `{t}`: {w}." for t, w in TIER_WORDS.items())}
 
 `tags`: what the conversation did.
 

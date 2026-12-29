@@ -44,6 +44,8 @@ EVENT_TYPES = (
                             # vision verdict, operator / playtest critique
     "router_outcome",       # Foundry: a coordinator-verified outcome label (gate_pass,
                             # review_approved, vision_approved, ...) for a request id
+    "session_grade",        # Foundry: what became of a session of a finished sprint (accepted,
+                            # repaired, dropped, ...); the newest one counts
     "capture_gap",          # something the source could not provide
     "agent_run",            # Foundry: an external agent's whole task (input, final text, progress)
     "media_job",            # Foundry: an image / media job (prompt, settings, artifact hashes)

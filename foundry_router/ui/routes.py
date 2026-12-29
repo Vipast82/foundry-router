@@ -1793,6 +1793,8 @@ async def training_view(request: Request, project: str = "", status: str = "",
             "project_owners": {str(k): whose({"project_id": k}) for p in pipes
                                for k in list(p.get("projects") or {})} if names else {},
             "prep": await asyncio.to_thread(training_prep.page, svc),
+            "grades": {k: v for k, v in (await asyncio.to_thread(svc.control.grades_view)).items()
+                       if mine(k)},
             "archive": await asyncio.to_thread(training_archive.status, svc),
             # v0.181.295: hybrid and max_chars too, which recall.status leaves out (the
             # page showed 2000 for max_chars and a save wrote it back over the real 4000)
@@ -1988,6 +1990,31 @@ async def training_events_admin(request: Request):
     return {"ok": True, **out}
 
 
+@router.post("/admin/api/training/grades")
+async def training_grades_run(request: Request):
+    """Grade the sessions of a project's finished sprints: {project, op: count | write | stop}.
+    The project's coordinator does the work (session_grades.py); GET /admin/api/training shows how
+    far it is under `grades`."""
+    import uuid
+
+    from ..control_center import ControlError
+    svc = _svc(request)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError
+    except ValueError:
+        return JSONResponse({"error": "give project and op"}, status_code=400)
+    try:
+        act = await asyncio.to_thread(
+            svc.control.create_action, "admin", [],
+            {"kind": "grade_work", "project_id": str(body.get("project") or ""),
+             "op": str(body.get("op") or ""), "idempotency_key": f"grades-{uuid.uuid4().hex}"}, None)
+    except ControlError as e:
+        return JSONResponse({"error": str(e), "code": e.code}, status_code=e.status)
+    return {"ok": True, "action": act}
+
+
 @router.post("/admin/api/training/prep")
 async def training_prep_run(request: Request):
     """Prepare the dataset on the router now (training_prep.py), or `{"stop": true}`.
@@ -2085,8 +2112,8 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
     from .. import training_quality as tq
     svc = _svc(request)
     cap = svc.capture
-    if quality not in ("", "ok", "verified"):
-        return JSONResponse({"error": "quality must be ok or verified"}, status_code=400)
+    if quality not in ("", "ok", "verified", "accepted"):
+        return JSONResponse({"error": "quality must be ok, verified or accepted"}, status_code=400)
     if format not in ("chatml", "raw"):
         return JSONResponse({"error": "format must be chatml or raw"}, status_code=400)
     since = _time.time() - hours * 3600 if hours else 0.0

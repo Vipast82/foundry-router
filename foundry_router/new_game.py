@@ -128,6 +128,7 @@ DATA_TABLES = ("cc_actions", "cc_alerts", "cc_artifacts", "cc_build_runs", "cc_c
                "cc_pending", "cc_project_status", "cc_sessions", "cc_snapshots", "cc_tasks",
                "cc_transitions", "helper_admissions", "work_sessions", "work_tasks",
                "work_events", "chat_threads", "agent_leases", "training_outcomes",
+               "session_grades", "sprint_files",
                "training_episodes", "automation_audit", "automation_applied",
                "automation_revisions", "walk_rows", "walk_log", "picture_asks",
                "picture_labels", "owner_watch_log", "owner_watch_state")

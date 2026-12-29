@@ -189,6 +189,7 @@ body.dash-bare.nav-side { display: block; }
 .dash .d-rm { display: flex; gap: 12px; align-items: center; } .dash .d-rm > div { flex: 1; min-width: 0; display: grid; gap: 4px; }
 .dash .d-kw { grid-template-columns: minmax(0, 1.1fr) minmax(24px, 1fr) auto; }
 .dash .d-dial { flex: none; } .dash .d-dial path { stroke: var(--d-tk); stroke-width: 8; } .dash .d-dial path.on { stroke: var(--d-m); } .dash .d-dial path.us { stroke: var(--d-fg); stroke-width: 2.5; }
+.dash .d-dial .un { font: 500 10.5px var(--d-fn); fill: var(--d-dim); }
 .dash .d-chart { flex: 1; min-height: 70px; position: relative; display: flex; gap: 2px; align-items: stretch; padding-top: 18px; background: linear-gradient(var(--d-tk) 0 0) 0 100% / 100% 1px no-repeat; }
 .dash .d-chart > i { flex: 1; display: flex; align-items: flex-end; font-style: normal; } .dash .d-chart > i:hover { background: var(--d-tk); }
 .dash .d-chart u { display: block; width: 100%; background: var(--d-m); border-radius: min(4px, var(--d-rs)) min(4px, var(--d-rs)) 0 0; }

@@ -1252,6 +1252,53 @@ longest rule files. With the switch on, the sessions are told to read those. The
 stay the reference. Compare both with the replay set before you turn it on: fewer words are only
 better when the faults do not rise.
 
+### What became of each session (`session_grades.py`)
+
+A finished sprint was approved as a whole. When it is COMPLETE the coordinator works out what
+became of each implementer session in it, and sends that to the router (docs/TRAINING_DATA.md).
+No model is asked, git is only read, and nothing is written in the game's repository.
+
+| Grade | Meaning |
+|---|---|
+| `accepted` | its commits are in the approved work and on the main branch; `at_once` is false where the same session was sent back first |
+| `repaired` | a check, the gate, the review, the picture review, the owner, the closing step or the checks after its merge sent it back, and it was put right later (`repaired_by` names the session; empty when the Lead or a person did it) |
+| `dropped` | it made commits and none is in the approved work, they were taken back before the approval, or its track was given up |
+| `no_commit` | it made none of its own |
+| `not_known` | it cannot be told; the row says why |
+
+- **A session's commits** are those between the head at its start and at its end, along its own
+  line: of what a merge brought in only what names the sprint and was made in that time. The coordinator's own commits are taken out (by
+  its record of each, and after a rebase by that record's words and moment), and so is what landed
+  from tracks and repo changes. A commit whose subject names another sprint is that sprint's when
+  a session of it ran at the time. When none did, or a commit on the main checkout names no
+  sprint, the session is `not_known`. A commit in the ranges of several sessions (one whose record
+  stayed open, or a rebase) is of the one that started last before it was made.
+- **On the main branch** a commit is found as itself, by the coordinator's own list of reworded
+  commits, by its author time and subject, or by its patch. Author time and subject alone are not
+  enough when the content differs. Squashed work, work put on main by hand (looked for in
+  everything main got since the sprint began) and a commit that git no longer has are `not_known`,
+  never `dropped`; so is a change too small to recognise.
+- **Sent back** counts only for what the work itself did. A broken Studio, a time-out, a check
+  that passed on the same work later and a planned next part do not count. It is said of the last
+  session that made commits, not of one that only closed or read.
+- A sprint on a track that is still on its way is graded from its branch. When the track lands or
+  is given up, its rows are corrected and sent again. One that was given up is looked at again
+  once a day for two months.
+- The rows stay in the coordinator's own database and are sent until the router has them.
+
+**The sprints from before:** `python -m foundry_coordinator grade-work <project>` counts them and
+writes nothing: the database is opened read-only, so it can run from any checkout. `--sprint ID`
+looks at one, `--rows FILE` writes every row down, `--calls-from DIR` counts the sessions whose
+model calls are not in a prepared training store. With `--write` it keeps the grades, one sprint at a
+time; it waits while a merge runs, and up to two minutes for each run of checks. Stopped in the middle, the next run goes on with the
+rest; `--again` does all of them anew. The same two are buttons on the router's page: Logs,
+Training, *Finished work*.
+
+**A sprint's own files.** The closing summary lists the files of the sprint's own commits, code
+first, then tests, then documents, with "and N more" when the list is cut. For a sprint that
+finished earlier the corrected list is on its page in the control center (Evidence); the summary
+in the game's repository stays as it was written.
+
 ### Testing the testers (`broken_lines.py`, `picture_labels.py`)
 
 A checker that lets everything pass looks like a clean game. Three things keep watch:

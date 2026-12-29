@@ -8,7 +8,7 @@
 (function (root) {
 "use strict";
 const Dash = typeof module !== "undefined" && module.exports ? require("./dash.js") : root.Dash;
-const {VIEWS, DEEP, BODY, go, doing, stepsHtml, btn, none, bar, cols, num, pct, clock, many, adding, esc, fmtN, fmtMs, fmtDur} = Dash;
+const {VIEWS, DEEP, BODY, go, doing, speedTip, stepsHtml, btn, none, bar, cols, num, pct, clock, many, adding, esc, fmtN, fmtMs, fmtDur} = Dash;
 const last = s => String(s || "").split("/").pop();
 const enc = encodeURIComponent;
 const ago = (d, at) => at ? `${fmtDur(Math.max(0, d.ts - at))} ago` : "";
@@ -31,16 +31,17 @@ function rooms(d, x) {
   return out;
 }
 const kv = (k, p, text, c) => `<div class="d-kv d-kw"><span class="dim">${esc(k)}</span>${p == null ? "<span></span>" : bar(p, c || "m")}<span class="num">${esc(text)}</span></div>`;
+const DIAL_TIP = "All requests of this model together, over the last 5 seconds. The mark is the usual speed of one answer in the last 24 hours.";
 function dialHtml(m) {                                   // half a circle; the mark is the usual speed
   const top = Math.max(m.usual || 0, m.now || 0) * 1.25 || 1, a = Math.PI * (1 - Math.min(1, (m.usual || 0) / top));
   const at = r => `${(50 + r * Math.cos(a)).toFixed(1)} ${(50 - r * Math.sin(a)).toFixed(1)}`;
-  return `<svg class="d-dial" width="100" height="58" viewBox="0 0 100 58" role="img" aria-label="${m.now == null ? "no speed known" : fmtN(m.now) + " tokens a second"}${m.usual ? `, usually ${fmtN(m.usual)}` : ""}">` +
+  return `<svg class="d-dial" width="116" height="67" viewBox="0 0 100 58" role="img" aria-label="${m.now == null ? "no speed known" : fmtN(m.now) + " tokens a second"}${m.usual ? `, usually ${fmtN(m.usual)} per answer` : ""}"><title>${esc(DIAL_TIP)}</title>` +
     `<path d="M10 50a40 40 0 0 1 80 0"/><path class="on" pathLength="100" stroke-dasharray="${pct(100 * (m.now || 0) / top).toFixed(1)} 200" d="M10 50a40 40 0 0 1 80 0"/>` +
-    (m.usual ? `<path class="us" d="M${at(33)}L${at(47)}"/>` : "") + `<text x="50" y="50" text-anchor="middle">${fmtN(m.now)}</text></svg>`;
+    (m.usual ? `<path class="us" d="M${at(33)}L${at(47)}"/>` : "") + `<text x="50" y="43" text-anchor="middle">${fmtN(m.now)}</text><text class="un" x="50" y="56" text-anchor="middle">tokens/s</text></svg>`;
 }
 function roomHtml(m, d, S) {
   const on = S.at.eng && S.at.eng.join("|") === engKey(m), runs = d.requests.filter(r => r.model === m.model && r.backend === m.backend);
-  const eng = (d.engines || []).find(e => e.backend === m.backend) || {}, usual = m.usual ? `usually ${fmtN(m.usual)}/s${m.measured ? "" : ", worked out"}` : "no usual speed yet";
+  const eng = (d.engines || []).find(e => e.backend === m.backend) || {}, usual = m.usual ? `usually ${fmtN(m.usual)}/s per answer${m.measured ? "" : ", worked out"}` : "no usual speed yet";
   return `<article class="d-room${on ? " on" : ""}"><div class="d-two d-to"><h4 class="cut">${go("open:engines:" + engKey(m), last(m.model))}</h4><span class="num dim">${m.calls ? many(m.calls, "answer") : ""}</span></div>` +
     `<p class="cut dim">${esc([WHERE[m.where], m.backend].filter(Boolean).join(", "))}</p><div class="d-rm">${dialHtml(m)}<div>` +
     (m.seats ? kv("Seats", 100 * (m.busy || 0) / m.seats, `${m.busy || 0} of ${m.seats}`) : "") +
@@ -48,7 +49,7 @@ function roomHtml(m, d, S) {
     (m.asked ? kv("Read from memory", m.kept ? 100 * m.kept / m.asked : null, m.kept ? Math.round(100 * m.kept / m.asked) + "%" : "none told", "t") : "") +
     (num(eng.kv) ? kv("Memory for text", eng.kv, Math.round(eng.kv) + "%", "t") : "") + `</div></div><p class="cut dim">${esc(usual)}</p>` +
     (runs.length ? runs.slice(0, 4).map(r => { const [step, text, part] = doing(r);
-      return `<div class="d-req d-to"><div class="d-two"><span class="cut">${r.id ? go("open:journey:" + r.id, r.persona || r.who || "?") : `<b>${esc(r.persona || r.who || "?")}</b>`}</span><span class="num">${esc(text)}</span></div>${stepsHtml(step, part)}</div>`; }).join("") +
+      return `<div class="d-req d-to"><div class="d-two"><span class="cut">${r.id ? go("open:journey:" + r.id, r.persona || r.who || "?") : `<b>${esc(r.persona || r.who || "?")}</b>`}</span><span class="num"${speedTip(r)}>${esc(text)}</span></div>${stepsHtml(step, part)}</div>`; }).join("") +
       (runs.length > 4 ? `<p class="dim">and ${runs.length - 4} more</p>` : "") : `<p class="dim">Nothing is running on it.</p>`) + "</article>";
 }
 DEEP["e-rooms"] = "Models and the services they run on";

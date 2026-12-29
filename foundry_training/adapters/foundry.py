@@ -74,6 +74,49 @@ def outcomes_from_api(url: str, key: str, after_id: int = 0, page: int = 500) ->
         after_id = rows[-1]["id"]
 
 
+def grades_from_api(url: str, key: str, after_id: int = 0, page: int = 500) -> Iterator[dict]:
+    """What became of the sessions of finished sprints (POST /v1/foundry/training/grades),
+    oldest first. An older Foundry without the endpoint yields nothing."""
+    while True:
+        q = urllib.parse.urlencode({"after_id": after_id, "limit": page})
+        req = urllib.request.Request(url.rstrip("/") + "/v1/foundry/training/grades?" + q)
+        if key:
+            req.add_header("authorization", f"Bearer {key}")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                rows = json.loads(r.read()).get("grades") or []
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 405):
+                return
+            raise
+        if not rows:
+            return
+        yield from rows
+        after_id = rows[-1]["id"]
+
+
+def grade_records(rows) -> Iterator[tuple[str, str, dict, dict]]:
+    for r in rows:
+        yield (f"grade:{r['id']}", r.get("project_id") or "", r,
+               {"adapter": ADAPTER, "record_id": r["id"], "sanitization": "foundry-redacted"})
+
+
+def normalize_grade(r: dict, project_id: str, raw_ref: str, redaction: dict) -> list[Event]:
+    # the session is named in the facts only: the event is about it, and not a part of it
+    return [Event(ADAPTER, f"grade:{r['id']}", "session_grade", project_id=project_id,
+                  timestamp=r["ts"], task_id=r.get("task_id") or None, actor_role="coordinator",
+                  raw_ref=raw_ref,
+                  facts={"id": r["id"], "session_id": r.get("session_id"), "grade": r.get("grade"),
+                         "why": r.get("why"), "detail": r.get("detail")})]
+
+
+def grades_of(store, project_id: str) -> dict:
+    """{session: its newest grade} from the prepared store."""
+    ev = sorted(store.events(project_id, "event_type='session_grade'"),
+                key=lambda e: int(e["facts"].get("id") or 0))
+    return {e["facts"].get("session_id"): e["facts"].get("grade") or "" for e in ev}
+
+
 def outcome_records(rows) -> Iterator[tuple[str, str, dict, dict]]:
     for r in rows:
         yield (f"outcome:{r['id']}", r.get("project_id") or "", r,

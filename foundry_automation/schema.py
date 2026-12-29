@@ -2523,8 +2523,9 @@ FIELDS: list[Field] = [
         ("export.include_reasoning", "bool", False, "Keep each turn's reasoning "
          "(reasoning_content) in exports.", {}),
         ("export.calls_quality", "enum", "verified", "Call-level dataset: verified = a positive "
-         "coordinator label; ok = succeeded and not rated down.",
-         {"enum": ["verified", "ok"]}),
+         "coordinator label; accepted = also the calls of sessions whose work is in an approved "
+         "sprint; ok = succeeded and not rated down.",
+         {"enum": ["verified", "accepted", "ok"]}),
         ("export.calls_purposes", "list", ["agent_turn"], "Call-level dataset: which capture "
          "purposes (agent_turn, brain_route, frontier_assist, research, ...).",
          {"item_type": "str"}),

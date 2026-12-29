@@ -226,7 +226,7 @@ ACTION_KINDS = ("answer_question", "reply_permission", "approve_review", "reject
                 "prep_add", "prep_remove", "prep_reorder", "prep_run_now",
                 "build_rerun",
                 "order_add", "order_cancel", "extend_time",
-                "studio_edits_answer", "kit_status", "kit_upgrade", "replay")
+                "studio_edits_answer", "kit_status", "kit_upgrade", "replay", "grade_work")
 # v0.181.368: what a caller who is not an admin may send for their own project: {kind: fields},
 # None = every field the kind has. Being the project's owner says which project, not what an
 # action may hold: what runs a command, reads a path of the coordinator's machine, or changes
@@ -250,7 +250,7 @@ USER_ACTIONS: dict = {
                             "per_day")),
 }
 ADMIN_ACTIONS = ("client_restart", "client_reload_kilo_config", "client_service_enable",
-                 "playbook_add", "playbook_edit", "set_max_agents", "replay")
+                 "playbook_add", "playbook_edit", "set_max_agents", "replay", "grade_work")
 USER_PREP_KINDS = ("patch", "branch")
 USER_AFTER_ACTIONS = ("kilo_config_apply",)
 USER_AFTER_PREFIX = ("resume:", "release_hold:")
@@ -318,6 +318,12 @@ KIT_FEATURE = "kit"
 REPLAY_ACTIONS = ("replay",)
 REPLAY_FEATURE = "replay_set"
 REPLAY_OPS = ("collect", "start", "stop", "case", "label")
+# v0.181.421: what became of each session of the finished sprints (foundry_coordinator/
+# session_grades.py): grade_work {op}, the Training page's button. An admin's: it changes what the
+# exports and the past work may use
+GRADE_ACTIONS = ("grade_work",)
+GRADE_FEATURE = "grade_work"
+GRADE_OPS = ("count", "write", "stop")
 PREP_LIMITED_FEATURE = "prep_limited"
 ORDER_KINDS = ("keep_going", "pause_all", "claude_agents")
 ORDER_ID_RE = re.compile(r"^so-[0-9a-f]{10}$")
@@ -481,6 +487,7 @@ FEATURE_GATED_ACTIONS = {"decision_answer": "decision_answer", "project_pause": 
                          **{k: EDITS_FEATURE for k in EDITS_ACTIONS},
                          **{k: KIT_FEATURE for k in KIT_ACTIONS},
                          **{k: REPLAY_FEATURE for k in REPLAY_ACTIONS},
+                         **{k: GRADE_FEATURE for k in GRADE_ACTIONS},
                          # build replay R4: re-run a journal entry on a slot
                          "build_rerun": "build_rerun"}
 # observation types that only make sense inside a project: an empty project_id
@@ -923,7 +930,7 @@ class ControlCenter:
             "backoff_s", "errors", "capture_boundary", "event_stream", "monotonic_s",
             "contract", "coordinator_version", "foundry_version", "boot_id", "store_schema",
             "features", "overall", "client_version", "manager_version", "tracks", "prep_queue",
-            "orders", "watch_log", "board", "slot_pool", "studio_edits", "games", "quality",
+            "orders", "watch_log", "board", "slot_pool", "studio_edits", "games", "quality", "grades",
             # v0.181.337: slots a gate holds or a track is bound to (Access → Machines)
             "slot_use")
             if payload.get(k) is not None})
@@ -2226,7 +2233,7 @@ class ControlCenter:
 
     # per-project blocks of a coordinator heartbeat, cut to the session's projects
     _PER_PROJECT = ("board", "tracks", "orders", "prep_queue", "event_stream", "studio_edits",
-                    "games", "quality")
+                    "games", "quality", "grades")
     # what a session limited to projects sees of a source besides those (v0.181.317)
     _SAFE_DETAIL = ("contract", "coordinator_version", "foundry_version", "client_version",
                     "manager_version", "features", "overall", "tick", "uptime_s",
@@ -2568,6 +2575,7 @@ class ControlCenter:
         for the page: readiness, the required-work checklist, evidence per
         check, recovered results, repeated findings, budgets and decisions.
         Absent fields are reported as such (`reported`), never invented."""
+        from . import training_quality
         d = task.get("data") or {}
         pid, tid = task.get("project_id"), task.get("task_id")
         lst = lambda v: [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []  # noqa: E731
@@ -2631,7 +2639,9 @@ class ControlCenter:
                 # lead recovery (v0.123): None = no case for this task;
                 # lead_reported false = the coordinator has no lead tables
                 "lead": self._lead_view(pid, tid, d.get("lead")) if "lead" in d else None,
-                "lead_reported": "lead" in d}
+                "lead_reported": "lead" in d,
+                # a finished sprint's own files (the coordinator's list, session_grades.py)
+                "files": training_quality.sprint_files(self.db, pid, tid) if state == "COMPLETE" else None}
 
     def _lead_view(self, pid, tid, raw) -> Optional[dict]:
         """The bridge's `lead` field, bounded and typed for the page, with the
@@ -3450,7 +3460,10 @@ class ControlCenter:
         if kind in REPLAY_ACTIONS and pid and not self.coordinator_online(pid, REPLAY_FEATURE):
             raise ControlError(f"{pid}'s coordinator does not run, or is older than v0.181.374 and has "
                                "no replay set", "no_replay_feature", 409)
-        if kind in PREP_ACTIONS or kind in KIT_ACTIONS or kind in REPLAY_ACTIONS:
+        if kind in GRADE_ACTIONS and pid and not self.coordinator_online(pid, GRADE_FEATURE):
+            raise ControlError(f"{pid}'s coordinator does not run, or is older than v0.181.421 and "
+                               "cannot grade its finished sprints", "no_grade_feature", 409)
+        if kind in PREP_ACTIONS or kind in KIT_ACTIONS or kind in REPLAY_ACTIONS or kind in GRADE_ACTIONS:
             return self._create_prep_action(actor, projects, body, scopes, kind, idem, pid,
                                             limited)
         if kind in ORDER_ACTIONS:
@@ -3959,6 +3972,11 @@ class ControlCenter:
         files, task ids, after-action syntax); ControlError otherwise."""
         if kind == "prep_run_now" or kind in KIT_ACTIONS:
             return {}
+        if kind in GRADE_ACTIONS:
+            op = _s(body.get("op"), 10)
+            if op not in GRADE_OPS:
+                raise ControlError(f"op must be one of {', '.join(GRADE_OPS)}")
+            return {"op": op}
         if kind in REPLAY_ACTIONS:
             op = _s(body.get("op"), 10)
             if op not in REPLAY_OPS:
@@ -4416,6 +4434,41 @@ class ControlCenter:
                         "labels": self._labels_view(v.get("labels"))}
         return {"quality": clean, "source": (best or {}).get("source_id"),
                 "age_s": (round(self.clock() - (best.get("last_seen") or 0)) if best else None)}
+
+    def grades_view(self) -> dict:
+        """Per project: how many sessions have which grade here, and the last pass over the
+        finished sprints its coordinator reported (session_grades.status), typed and cut."""
+        from . import training_quality
+        obj = lambda x: x if isinstance(x, dict) else {}           # noqa: E731
+        rows = lambda x: x if isinstance(x, list) else []          # noqa: E731
+        num = lambda v: (round(float(v), 1) if isinstance(v, (int, float))   # noqa: E731
+                         and not isinstance(v, bool) and abs(v) < 1e15 else 0)
+        nums = lambda x, n: {_s(k, 80): num(v) for k, v in list(obj(x).items())[:n]}   # noqa: E731
+        here = training_quality.grade_counts(self.db)
+        out = {k: {"here": v, "online": False, "run": None} for k, v in here.items()}
+        blocks, _best, by = self._coord_blocks([], "grades")
+        online = {k for s in self.sources([]) if s.get("kind") == "coordinator" and s.get("fresh")
+                  and GRADE_FEATURE in rows(obj(s.get("detail")).get("features"))
+                  for k in rows(obj(s.get("detail")).get("projects")) if isinstance(k, str)}
+        for k in {*blocks, *online}:
+            r = obj(blocks.get(k))
+            c = obj(r.get("counts"))
+            out.setdefault(k, {"here": {}, "online": False, "run": None})
+            out[k]["online"] = k in online
+            if not r:
+                continue
+            out[k]["run"] = {
+                **{n: _s(r.get(n), 300) for n in ("op", "state", "by", "waiting", "error")},
+                **{n: num(r.get(n)) for n in ("done", "total", "started", "ended", "ts")},
+                "age_s": (by.get(k) or {}).get("age_s"),
+                "sprints": num(c.get("sprints")), "sessions": num(c.get("sessions")),
+                "grades": nums(c.get("grades"), 8), "why": nums(c.get("why"), 30),
+                "months": {_s(m, 7): nums(x, 4) for m, x in sorted(obj(c.get("months")).items())[-36:]},
+                "dropped": [{**{n: _s(d.get(n), 160) for n in ("task_id", "session_id", "why")},
+                             "commits": [_s(x, 12) for x in rows(d.get("commits"))[:6]]}
+                            for d in rows(c.get("dropped"))[:60] if isinstance(d, dict)],
+                "problems": [_s(p, 300) for p in rows(c.get("problems"))[:20]]}
+        return out
 
     @staticmethod
     def _labels_view(r) -> dict:
@@ -5100,6 +5153,10 @@ class ControlCenter:
             return f"move repo change {p.get('id')} to position {p.get('position')} ({tid})"
         if kind == "prep_run_now":
             return f"land repo changes in {tid} at the next safe point (retry failed)"
+        if kind == "grade_work":
+            return {"count": "count what became of the sessions of the finished sprints",
+                    "write": "grade the sessions of the finished sprints",
+                    "stop": "stop grading the finished sprints"}.get(p.get("op"), "grades") + f" ({tid})"
         if kind == "replay":
             return f"replay set: {p.get('op')}" + (
                 f" (checks agreed before the build, built by {p['now']['persona'] or 'its own builder'})"

@@ -33,7 +33,7 @@ normalized_days = 180
 targets = ["canonical", "chatml-tools"]
 allow_frontier_targets = true             # keep everything (owner, 2026-11-15); provider terms: docs/TRAINING_DATA.md; read only with exclude = true
 include_reasoning = false                 # true: target turns carry reasoning_content
-calls_quality = "verified"                # calls kind: "verified" | "ok" (router_ok)
+calls_quality = "verified"                # calls kind: "verified" | "accepted" | "ok" (router_ok)
 calls_purposes = ["agent_turn"]           # calls kind: which capture purposes
 [training.capture]
 on_failure = "warn"                       # coordinator: ignore | warn | hold

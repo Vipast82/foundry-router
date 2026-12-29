@@ -735,6 +735,65 @@ async def training_outcomes(request: Request):
     return {"ok": True, **out}
 
 
+@router.get("/v1/foundry/training/grades")
+async def training_grades_list(request: Request, after_id: int = 0, limit: int = 500):
+    """What became of the sessions of finished sprints, in the order it was taken in, after
+    `after_id`: the training pipeline ingests them next to the outcome labels."""
+    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    if refused is not None:
+        return refused
+    from .. import training_quality as tq
+    rows = tq.grades_after(request.app.state.services.db, after_id, max(1, min(2000, limit)))
+    return {"grades": rows, "next_after_id": rows[-1]["id"] if rows else after_id}
+
+
+@router.post("/v1/foundry/training/grades")
+async def training_grades(request: Request):
+    """The coordinator's grades of one finished sprint (v0.181.421): {project_id, task_id, rows:
+    [{session_id, grade, why, at_once, repaired_by, commits, ...}], files, files_total,
+    approved_head}. The newest answer about a session replaces the one before."""
+    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    if refused is not None:
+        return refused
+    import asyncio
+
+    from .. import training_quality as tq
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("body must be a JSON object")
+        out = await asyncio.to_thread(tq.add_grades, request.app.state.services.db, body,
+                                      client_auth.current().get("client_id") or "")
+    except (ValueError, tq.OutcomeError) as e:
+        return _bad(e)
+    return {"ok": True, **out}
+
+
+@router.post("/v1/foundry/training/grades/calls")
+async def training_grades_calls(request: Request):
+    """{project_id, session_ids} -> the sessions whose model calls are in the prepared store."""
+    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    if refused is not None:
+        return refused
+    import asyncio
+
+    from .. import training_prep
+    from .. import training_quality as tq
+    svc = request.app.state.services
+    try:
+        body = await request.json()
+        if not isinstance(body, dict) or not isinstance(body.get("session_ids"), list):
+            raise ValueError("body needs project_id and session_ids")
+    except ValueError as e:
+        return _bad(e)
+    got = await asyncio.to_thread(tq.with_calls, training_prep._dirs(svc)["store"],
+                                  str(body.get("project_id") or ""), body["session_ids"])
+    if got is None:
+        return JSONResponse({"error": "no training store is prepared here yet", "code": "no_store"},
+                            status_code=409)
+    return {"sessions": got}
+
+
 _DATASET_ID = __import__("re").compile(r"^[A-Za-z0-9._-]{8,120}$")
 MAX_DATASET_BYTES = 200 * 1024 * 1024
 

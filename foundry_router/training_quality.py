@@ -7,6 +7,8 @@ each request, joined by `request_id`.
   training_outcomes     labels the coordinator posted after it verified the
                         work: gate_pass, review_approved, vision_approved (or the
                         negative gate_fail, review_changes, vision_changes)
+  session_grades        what became of a whole session of a finished sprint (v0.181.421):
+                        accepted, repaired, dropped, no_commit or not_known
 
 The join is made when records are read (GET /v1/foundry/capture/records, the
 download in the Training tab, the nightly preparation), never written into the
@@ -30,6 +32,8 @@ from foundry_training.labels import POSITIVE_LABELS as POSITIVE
 from foundry_training.labels import quality_state
 
 LABELS = POSITIVE + NEGATIVE
+GRADES = ("accepted", "repaired", "dropped", "no_commit", "not_known")
+MAX_GRADES = 2000                 # sessions in one post (one sprint)
 MAX_REQUESTS = 2000
 _CHUNK = 400
 
@@ -106,6 +110,108 @@ def add_outcomes(db, body: dict, source: str = "") -> dict:
     return {"label": label, "requests": len(ids), "recorded": n, "resolved_from_work": resolved}
 
 
+def _text(v, n: int) -> str:
+    return str(v if v is not None else "")[:n]
+
+
+def _grade_row(r, project: str, task: str) -> tuple:
+    """(session, task, grade, why, detail) of one posted row, checked."""
+    if not isinstance(r, dict) or not r.get("session_id"):
+        raise OutcomeError("every row needs a session_id")
+    if r.get("grade") not in GRADES:
+        raise OutcomeError(f"grade must be one of {', '.join(GRADES)}")
+    commits = [[_text(x, 64) for x in c[:2]] for c in (r.get("commits") or [])[:40]
+               if isinstance(c, (list, tuple))]
+    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None  # noqa: E731
+    detail = {"run_id": _text(r.get("run_id"), 120), "phase": _text(r.get("phase"), 40),
+              "reason": _text(r.get("reason"), 300),
+              "at_once": r["at_once"] if isinstance(r.get("at_once"), bool) else None,
+              "repaired_by": _text(r.get("repaired_by"), 160), "commits": commits,
+              "made": num(r.get("made")), "in_result": num(r.get("in_result")),
+              "started_ts": num(r.get("started_ts")),
+              "approved_head": _text(r.get("approved_head"), 64),
+              "approved_main": _text(r.get("approved_main"), 64)}
+    return (_text(r["session_id"], 160), _text(task, 160), r["grade"], _text(r.get("why"), 60),
+            json.dumps(detail, sort_keys=True))
+
+
+def add_grades(db, body: dict, source: str = "") -> dict:
+    """Take in what became of the sessions of one finished sprint: {project_id, task_id, rows,
+    files, files_total, approved_head}. All of it or nothing. A row that says what is known
+    already changes nothing; another answer replaces the one before."""
+    project, task = _text(body.get("project_id"), 160), _text(body.get("task_id"), 160)
+    rows = body.get("rows")
+    if not (project and task) or not isinstance(rows, list):
+        raise OutcomeError("give project_id, task_id and rows")
+    if len(rows) > MAX_GRADES:
+        raise OutcomeError(f"at most {MAX_GRADES} sessions per post")
+    want = {x[0]: x for x in (_grade_row(r, project, task) for r in rows)}
+    have: dict = {}
+    for part in _chunks(sorted(want)):
+        for r in db.query("SELECT session_id, task_id, grade, why, detail FROM session_grades "
+                          "WHERE project_id=? AND session_id IN (%s)" % ",".join("?" * len(part)),
+                          (project, *part)):
+            have[r["session_id"]] = (r["session_id"], r["task_id"], r["grade"], r["why"], r["detail"])
+    new = [x for sid, x in want.items() if have.get(sid) != x]
+    now = time.time()
+    if new:
+        db.executemany("INSERT OR REPLACE INTO session_grades (ts, project_id, session_id, task_id, "
+                       "grade, why, detail, source) VALUES (?,?,?,?,?,?,?,?)",
+                       [(now, project, *x, source[:80]) for x in new])
+    files = body.get("files")
+    if isinstance(files, list):
+        kept = [_text(f, 400) for f in files[:400]]
+        total = body.get("files_total")
+        db.execute("INSERT OR REPLACE INTO sprint_files (project_id, task_id, ts, approved_head, "
+                   "files, files_total) VALUES (?,?,?,?,?,?)",
+                   (project, task, now, _text(body.get("approved_head"), 64), json.dumps(kept),
+                    total if isinstance(total, int) else len(files)))
+    return {"sessions": len(want), "recorded": len(new)}
+
+
+def grades_after(db, after_id: int, limit: int) -> list[dict]:
+    """Grades in the order they were taken in, for a training pipeline on another machine."""
+    out = db.query("SELECT id, ts, project_id, session_id, task_id, grade, why, detail FROM "
+                   "session_grades WHERE id > ? ORDER BY id LIMIT ?", (after_id, limit))
+    for r in out:
+        r["detail"] = json.loads(r["detail"] or "{}")
+    return out
+
+
+def grade_counts(db) -> dict:
+    """{project: {grade: sessions}} for the Training page."""
+    out: dict = {}
+    for r in db.query("SELECT project_id, grade, COUNT(*) AS n FROM session_grades "
+                      "GROUP BY project_id, grade"):
+        out.setdefault(r["project_id"], {})[r["grade"]] = r["n"]
+    return out
+
+
+def sprint_files(db, project: str, task: str) -> Optional[dict]:
+    r = db.query_one("SELECT files, files_total, approved_head, ts FROM sprint_files WHERE "
+                     "project_id=? AND task_id=?", (project, task))
+    return {**r, "files": json.loads(r["files"] or "[]")} if r else None
+
+
+def with_calls(store_dir, project: str, sessions: list) -> Optional[list]:
+    """Those of `sessions` whose model calls are in the prepared store; None when there is none."""
+    import sqlite3
+    import urllib.parse
+    from pathlib import Path
+    path = Path(store_dir) / "normalized.sqlite"
+    if not path.exists():
+        return None
+    ids = [str(s) for s in sessions if s][:MAX_GRADES]
+    c = sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro", uri=True, timeout=10)
+    try:
+        return [r[0] for part in _chunks(ids) for r in c.execute(
+            "SELECT DISTINCT session_id FROM events WHERE project_id=? AND deleted=0 AND "
+            "event_type='model_call' AND session_id IN (%s)" % ",".join("?" * len(part)),
+            (project, *part))]
+    finally:
+        c.close()
+
+
 def attach(db, rows: list[dict]) -> list[dict]:
     """Add row["quality"] to capture rows that carry a request id."""
     rids = sorted({r.get("request_id") for r in rows if r.get("request_id")})
@@ -115,7 +221,12 @@ def attach(db, rows: list[dict]) -> list[dict]:
     perf: dict = {}
     labels: dict = {}
     fb: dict = {}
+    grades: dict = {}
     try:
+        for part in _chunks(sorted({r["session_id"] for r in rows if r.get("session_id")})):
+            for r in db.query("SELECT project_id, session_id, grade FROM session_grades WHERE "
+                              "session_id IN (%s)" % ",".join("?" * len(part)), tuple(part)):
+                grades[(r["project_id"], r["session_id"])] = r["grade"]
         for part in _chunks(rids):
             ph = ",".join("?" * len(part))
             for r in db.query(f"SELECT id, request_id, outcome, status, error, duration_ms, "
@@ -156,7 +267,10 @@ def attach(db, rows: list[dict]) -> list[dict]:
         if p:
             q["perf"] = {k: p[k] for k in ("ttft_ms", "decode_tps", "eff_tps", "timing_src",
                                            "cache_hit_pct", "wall_ms")}
-        if rl or p or q["labels"]:
+        grade = grades.get((row.get("project_id") or "", row.get("session_id")))
+        if grade:
+            q["grade"] = grade
+        if rl or p or q["labels"] or grade:
             row["quality"] = q
     return rows
 
@@ -173,6 +287,12 @@ class Known:
             "SELECT l.request_id, SUM(f.rating) AS score FROM response_feedback f "
             "JOIN request_log l ON l.id = f.request_log_id "
             "WHERE COALESCE(l.request_id, '') != '' GROUP BY l.request_id")}
+        self._grades = {r["session_id"]: r["grade"] for r in db.query(
+            "SELECT session_id, grade FROM session_grades ORDER BY id")}
+
+    def grade(self, session_id: str) -> str:
+        """What became of a session of a finished sprint; "" when it is not one or not graded."""
+        return self._grades.get(session_id) or ""
 
     def rating(self, request_id: str) -> Optional[int]:
         """The sum of its thumbs, None when nobody rated it."""
@@ -210,9 +330,13 @@ def chatml_example(call: dict) -> Optional[dict]:
 
 def passes(call: dict, need: str) -> bool:
     """Does a captured row satisfy a download filter: "" (everything), "ok"
-    (router_ok: the call succeeded, no thumbs-down, no negative label) or
-    "verified" (router_ok plus a positive coordinator label)."""
+    (router_ok: the call succeeded, no thumbs-down, no negative label), "verified"
+    (router_ok plus a positive coordinator label) or "accepted" (router_ok, and verified or of
+    a session whose work is in an approved sprint)."""
     if not need:
         return True
     st = quality_state(call.get("quality"))
-    return bool(st["ok"] and (need != "verified" or st["positive"]))
+    if not st["ok"] or need == "ok":
+        return bool(st["ok"])
+    return bool(st["positive"] or (need == "accepted" and
+                                   (call.get("quality") or {}).get("grade") == "accepted"))

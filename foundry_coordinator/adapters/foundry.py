@@ -354,6 +354,15 @@ class FoundryClient:
         implementer's model calls: the router attaches it to the captured calls."""
         return self._req("POST", "/v1/foundry/training/outcomes", post, timeout=20)[0]
 
+    def session_grades(self, post: dict) -> dict:
+        """What became of each session of a finished sprint (session_grades.py)."""
+        return self._req("POST", "/v1/foundry/training/grades", post, timeout=30)[0]
+
+    def sessions_with_calls(self, project: str, sessions: list) -> list:
+        """Those of `sessions` whose model calls the router keeps."""
+        return self._req("POST", "/v1/foundry/training/grades/calls",
+                         {"project_id": project, "session_ids": sessions}, timeout=30)[0]["sessions"]
+
     def heartbeat(self, payload: dict) -> dict:
         return self._req("POST", "/v1/foundry/telemetry/heartbeat", payload, timeout=15)[0]
 

@@ -529,6 +529,11 @@ class Coordinator:
                 __import__(f"{__package__}.picture_labels", fromlist=["tick"]).tick(self, P)
             except Exception as e:                                # noqa: BLE001
                 self.log(f"{pid}: quality records failed: {type(e).__name__}: {e}")
+            try:
+                # what became of each session of a finished sprint (works in a thread)
+                __import__(f"{__package__}.session_grades", fromlist=["tick"]).tick(self, P)
+            except Exception as e:                                # noqa: BLE001
+                self.log(f"{pid}: session grades failed: {type(e).__name__}: {e}")
             # Foundry-shipped Kilo skills into the game's local skill folder (gap 7; off
             # while [skills] install is empty; never raises)
             skills_install.tick(self, P)
@@ -4791,11 +4796,13 @@ class Coordinator:
         """What the coordinator knows about the finished task, for templated documents."""
         pid, tid = P.id, t["task_id"]
         base = t["data"].get("task_base") or t["base_sha"]
+        # v0.181.421: the sprint's own files, code first (other work lands in the same range)
+        from .session_grades import summary_files
+        changed, changed_note = summary_files(self.store, P, t, base, head)
         try:
-            changed = P.ws.changed_files(base, head)
             commits = P.ws.commits(base, head)
         except Exception:                                         # noqa: BLE001
-            changed, commits = [], []
+            commits = []
         rev = self.store.review(t.get("review_id") or "", pid, tid) if t.get("review_id") else None
         from . import review_rule
         apr = self.store.approvals(pid, tid, "visual")
@@ -4813,6 +4820,7 @@ class Coordinator:
         return {"task_id": tid, "title": spec.title, "head": head, "base": base,
                 "reviewed_sha": t.get("reviewed_sha") or "", "attempt": t.get("attempt"),
                 "sessions": t.get("sessions"), "changed": changed[:200],
+                "changed_total": len(changed), "changed_note": changed_note,
                 "commits": [list(c) for c in commits[:60]],
                 "review": {"review_id": rev["review_id"], "verdict": rev["verdict"],
                            "persona": rev.get("persona")} if rev else None,

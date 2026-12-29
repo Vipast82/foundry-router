@@ -790,6 +790,35 @@ CREATE TABLE IF NOT EXISTS training_outcomes (
 );
 CREATE INDEX IF NOT EXISTS idx_training_outcomes_req ON training_outcomes(request_id);
 
+-- What became of each implementer session of a finished sprint (v0.181.421, the coordinator's
+-- session_grades.py): accepted | repaired | dropped | no_commit | not_known. The newest answer
+-- replaces the one before (and gets a new id). Training data: kept for good.
+CREATE TABLE IF NOT EXISTS session_grades (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts REAL,
+  project_id TEXT,
+  session_id TEXT,
+  task_id TEXT,
+  grade TEXT,
+  why TEXT,                          -- the reason in one word (session_grades.WHY)
+  detail TEXT,                       -- JSON: run, phase, at_once, repaired_by, commits, heads
+  source TEXT,
+  UNIQUE(project_id, session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_session_grades_task ON session_grades(project_id, task_id);
+
+-- A finished sprint's own files, code first (the coordinator's list; the game's repository keeps
+-- the summary that was written at the time)
+CREATE TABLE IF NOT EXISTS sprint_files (
+  project_id TEXT,
+  task_id TEXT,
+  ts REAL,
+  approved_head TEXT,
+  files TEXT,                        -- JSON list
+  files_total INTEGER,
+  PRIMARY KEY (project_id, task_id)
+);
+
 -- Engine /metrics history (server_history.py): one row per backend, model and
 -- metric every sample interval (perf.server_sample_seconds). Retention:
 -- perf.retention_days.

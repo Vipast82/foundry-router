@@ -41,6 +41,21 @@ def _eol(text: str) -> str:
     return "\r\n" if "\r\n" in (text or "") else "\n"
 
 
+SHIPPED_MOST = 60
+
+
+def shipped(ctx: dict) -> list:
+    """The sprint's files (code first, then tests, then documents) and what is not shown."""
+    files, note = list(ctx.get("changed") or []), str(ctx.get("changed_note") or "")
+    out = [f"- {p}" for p in files[:SHIPPED_MOST]]
+    more = max(int(ctx.get("changed_total") or 0), len(files)) - len(out)
+    if more > 0:
+        out.append(f"- and {more} more")
+    if note:
+        out.append(f"- ({note})")
+    return out or ["- (no files)"]
+
+
 def summary(spec, ctx: dict, template) -> str:
     t, status = spec.task_id, status_word(spec)
     gate = ctx.get("gate") or {}
@@ -48,7 +63,7 @@ def summary(spec, ctx: dict, template) -> str:
     vis = ctx.get("visual") or {}
     facts = {
         "status": [f"**Status:** {status}"],
-        "shipped": [f"- {p}" for p in (ctx.get("changed") or [])[:60]] or ["- (no files)"],
+        "shipped": shipped(ctx),
         "evidence": [
             f"- Studio gate: {gate.get('summary') or 'n/a'} at {str(gate.get('head') or '')[:12]}"
             + (f" ({gate.get('verdict')}, {gate.get('checks')} checks, "

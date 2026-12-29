@@ -165,6 +165,7 @@ def _run(tmp_path, monkeypatch, *, token="router_verified", allow=True, outcome=
         [r for r in recs if r["id"] > after]))
     monkeypatch.setattr(FA, "outcomes_from_api", lambda url, key, after=0, **kw: iter(
         [o for o in outs if o["id"] > after]))
+    monkeypatch.setattr(FA, "grades_from_api", lambda url, key, after=0, **kw: iter(()))
     p = pipeline(tmp_path, [prof])
     from tests.training.helpers import KILO_EXPORT
     p.ingest_kilo(exports=[str(KILO_EXPORT)])
