@@ -4072,6 +4072,8 @@ async def gui_feedback(request: Request):
     out = record_feedback(svc.db, rating,
                           request_log_id=body.get("request_log_id"),
                           comment=str(body.get("comment") or ""), source="gui")
+    from ..recall import after_rating
+    await after_rating(svc, rating, out["request_log_id"])
     return {"ok": True, **out}
 
 

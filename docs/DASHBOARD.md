@@ -126,7 +126,8 @@ screens cost what one costs. Nothing of it runs while nobody asks.
 | `sources` | how old each slow figure is (`at`), what went wrong (`error`), and whether one takes long (`late`) | |
 
 **Reference data** goes by the names of the tool servers and tools: web pages, reference books, and media that was made;
-learned rules and past work come from the note in each request's record. A server with an unusual name is left out.
+learned rules and past work come from the note in each request's record. For these two it also says in how many conversations
+they were: one conversation of a sprint has many calls. A server with an unusual name is left out.
 
 A list that was cut says by how much: `models_more`, `series_more` (speed lines that are not in "the others" either), and,
 only when it happened, `services_more` and `slots_more`.

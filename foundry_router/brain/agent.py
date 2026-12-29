@@ -2258,6 +2258,7 @@ class AgentRunner:
                           {"role": "user", "content": user}],
                 guard=ctx.guard, logger=ctx.logger, media=ctx.media)
             sub.helper_calls = counts
+            sub.helper_part = f"helper:{row['role']}"        # its prompt is not the main model's
             failed: list = []
             parts: list = []
             async for ev in self._worker_tool_loop(
@@ -2481,8 +2482,8 @@ class AgentRunner:
         # prompt additions existed and never reached a real request.
         from .. import precedent
         svc = getattr(self, "svc", None)
-        for _note in await precedent.inject(svc, ctx.persona, messages,
-                                            self._app_cfg, ctx.logger):
+        for _note in await precedent.inject(svc, ctx.persona, messages, self._app_cfg, ctx.logger,
+                                            part=getattr(ctx, "helper_part", "")):
             yield AgentEvent("think", f"{_note} (to {worker})")
         from .. import tool_finder
         step, free_finds = 0, 0

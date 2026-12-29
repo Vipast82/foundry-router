@@ -60,16 +60,20 @@ def _fn(tc: dict) -> tuple[str, object]:
     return tc.get("name") or "", tc.get("arguments")
 
 
+def session() -> str:
+    """The client's own name for this conversation, "" when it sends none."""
+    from .client_auth import current
+    cur = current()
+    # a user's unbound session carries the user's name; caller_key has it already, and a
+    # session that is bound or let go in the middle of a round stays the same conversation
+    return re.sub(r"^user:[^:]*:", "", str(cur.get("session_id") or cur.get("session_key") or ""))
+
+
 def scope_for(messages: list[dict]) -> str:
     """The caller and the conversation of this request: the client's own session id when it
     sends one, else the first user turn (the same for every turn of one conversation)."""
     from . import request_context
-    from .client_auth import current
-    cur = current()
-    sess = str(cur.get("session_id") or cur.get("session_key") or "")
-    # a user's unbound session carries the user's name; caller_key has it already, and a
-    # session that is bound or let go in the middle of a round stays the same conversation
-    sess = re.sub(r"^user:[^:]*:", "", sess)
+    sess = session()
     if not sess:
         first = next((m.get("content") for m in messages or [] if m.get("role") == "user"), "")
         sess = "first:" + (first if isinstance(first, str)

@@ -2798,9 +2798,11 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
     # can push the prompt past the window; after client_convo, because what the
     # client holds is not changed by what we add to the prompt.
     from .. import precedent
-    for _pnote in await precedent.inject(
+    # a client's own request for a summary gets neither: it is no work of its own
+    for _pnote in [] if summary_req else await precedent.inject(
             svc, persona, base_convo,
-            lambda name: getattr(svc.config_store.config, name, None), logger):
+            lambda name: getattr(svc.config_store.config, name, None), logger,
+            own_tools=bool(client_tools)):
         route_notes.append(_pnote)
     full_convo = list(base_convo)        # with those blocks, untrimmed: what a fallback is fitted from
     out_cap = _output_cap(svc, persona)

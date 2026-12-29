@@ -278,7 +278,7 @@ def _notes(req: Optional[dict]) -> dict:
         if m:
             rules = max(rules, int(m.group(1)))
         elif isinstance(n, str) and n.startswith("recall: "):
-            past = max(past, n.count("%)"))
+            past = max(past, n.count("%"))            # one for each piece
     return {"rules": rules, "past": past}
 
 
@@ -422,7 +422,8 @@ async def dash_tools(request: Request):
     day = dash_of(svc).sources["day"].data
     out["kinds"] = [[k, v, None if day is None else day["refs"].get(k, 0),
                      [] if day is None else day["ref_hours"][k],
-                     None if day is None else round(day["seen"].get(("ref", k), 0)) or None]
+                     None if day is None else round(day["seen"].get(("ref", k), 0)) or None,
+                     None if day is None else day["talks"].get(k)]
                     for k, v in REFS.items()]
     return _answer(out)
 

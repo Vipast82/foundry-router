@@ -349,7 +349,7 @@ def test_the_addresses_answer_and_refuse(client):
     assert get("journey").status_code == 404 and get("journey?id=" + "x" * 300).status_code == 404
     t = get("tools").json()
     assert [k[0] for k in t["kinds"]] == list(D.REFS) and t["servers"] == []
-    assert all(len(k) == 5 and k[4] is None for k in t["kinds"])
+    assert all(len(k) == 6 and k[4] is None for k in t["kinds"])    # .420: conversations last
     assert get("calls?server=x").json()["calls"] == []
     assert get("calls?server=x&hour=-1").status_code == 400
     assert get("calls?server=x&hour=99999999999999").status_code == 400
@@ -410,6 +410,7 @@ GOT = {"dash/engines": {"engines": [
                                                   "failed": [0] * 24}],
                       "more": 0, "quiet": ["idle"], "refs": {"web": {"at": 990, "who": "Implementer", "how": "find on search"}},
                       "kinds": [["web", "Web pages", 12, [0] * 23 + [12], 990], ["past", "Past work", 0, [0] * 24, None],
+                                ["rules", "Learned rules", 9, [0] * 23 + [9], 990, 2],
                                 ["books", "Reference books", 4, [4] + [0] * 23, 940]]},
        "dash/calls": {"from": HOURS, "n": 2, "bad": 1, "tools": [["find", 2, 1, 850]], "calls": [
            {"at": 990, "tool": "find", "ok": True, "who": "Implementer", "ms": 100, "late": False, "why": "",
@@ -541,6 +542,7 @@ out([h["t-hours"], h["t-who"], h["t-refs"], one["t-hours"], one["t-who"], does(h
     assert "Not called: idle" in out[0]
     assert 'data-do="open:journey:e1"' in out[1] and "<b>kilo</b>" in out[1] and "too late" in out[1]
     assert out[2].count("Not used in the last 24 hours") == 1 and "last 1 min ago" in out[2] and "find on search" in out[2]
+    assert "9 calls in 2 conversations" in out[2] and out[2].count("conversation") == 1
     assert out[3].count('aria-pressed="true"') == 1 and "hourall" in out[4]
 
 

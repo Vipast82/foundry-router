@@ -52,6 +52,7 @@ import time
 from collections import Counter
 from typing import Optional
 
+from . import prompt_kept, turns
 from .db import utcnow
 from .semcache import _pack, _unpack
 
@@ -226,17 +227,22 @@ def boilerplate(db) -> set:
 
 # -- what a past piece of work looks like in the index ------------------------------------
 
-def _turns(msgs: list) -> list:
+def _turns(msgs: list, whole: bool = False) -> list:
     """Every written answer of a conversation with the request it answers, as they are
-    kept: [(position of the answer, request, answer)]."""
+    kept: [(position of the answer, request, answer)]. `whole`: the request with what programs
+    added to it, as entries from before v0.181.420 have it."""
     out, asked = [], ""
     for i, m in enumerate(msgs):
         if m.get("role") not in ("user", "assistant"):
             continue
+        if m["role"] == "user":
+            words = turns.asked(m)
+            if words:                             # a turn the client made itself asks nothing
+                asked = (turns.text(turns.as_written(m.get("content"))).strip() if whole
+                         else words)[:REQUEST_CHARS]
+            continue
         text = (m.get("content") or "").strip()
-        if text and m["role"] == "user":
-            asked = text[:REQUEST_CHARS]
-        elif text and asked:
+        if text and asked:
             out.append((i, asked, text[:SOLUTION_CHARS]))
     return out
 
@@ -274,6 +280,20 @@ def _entry(example: dict) -> Optional[dict]:
             "request": asked, "solution": solution}
 
 
+def _unasked(db) -> set:
+    """The entries whose "request" is a turn the client made itself, such as the header of a
+    picture a tool opened (v0.181.420: such a turn is no longer taken for a request)."""
+    out, after = set(), 0
+    while True:
+        rows = db.query("SELECT id, case_id, request FROM recall_entries WHERE id > ? "
+                        "ORDER BY id LIMIT 200", (after,))
+        if not rows:
+            return out
+        out |= {r["case_id"] for r in rows
+                if not turns.asked({"role": "user", "content": r["request"] or ""})}
+        after = rows[-1]["id"]
+
+
 _OLD_ID = re.compile(r"--\d+$")        # an id from before v0.181.416
 
 
@@ -297,7 +317,7 @@ class _Changes:
 
     def __init__(self):
         self.renamed: dict = {}          # old id -> its id now
-        self.gone: set = set()           # rated down: taken out, and never put in
+        self.gone: set = set()           # rated down, or no request: out, and never put in
         self.grade: dict = {}            # id -> the grade its work has now
 
 
@@ -311,7 +331,7 @@ def _said(ex: dict, inside: list, store) -> list:
             both.append({"role": "assistant", "content": store.unpack(
                 replies[i]["facts"].get("content"))})
         both.append(m)
-    return [(q, a) for _, q, a in _turns(both)]
+    return [(q, a) for whole in (False, True) for _, q, a in _turns(both, whole)]
 
 
 def _candidates(svc, tiers: tuple, cap: int, have: dict, log=print, unowned=(),
@@ -334,6 +354,7 @@ def _candidates(svc, tiers: tuple, cap: int, have: dict, log=print, unowned=(),
     whose = training_prep.user_test(svc)
     unowned = set(unowned)
     changes = changes if changes is not None else _Changes()
+    changes.gone |= _unasked(svc.db)
     known = training_quality.Known(svc.db)
     old, have = _old_entries(svc.db), dict(have)
     for pid in store.projects():
@@ -362,7 +383,17 @@ def _candidates(svc, tiers: tuple, cap: int, have: dict, log=print, unowned=(),
                 en = _entry(ex)
                 if not en or en["case_id"] in seen:
                     continue
-                was = old.pop((task, _digest(en["request"], en["solution"])), None)
+                full = _turns(ex["messages"], whole=True)[-1][1]
+                was = old.pop((task, _digest(full, en["solution"])), None)
+                if full != en["request"]:
+                    named = _case_id(meta, full, en["solution"])
+                    was = was or (named if named in have else None)
+                    # it was cut before the question ended: taken in again, as it is now
+                    if was and turns.asked({"role": "user", "content": full}) != en["request"]:
+                        changes.gone.add(was)
+                        was = None
+                if was in changes.gone:
+                    was = None
                 if was and en["case_id"] not in have:
                     changes.renamed[was] = en["case_id"]
                     have[en["case_id"]] = have.get(was, "")
@@ -479,13 +510,21 @@ def _put_right(svc, ch: _Changes) -> None:
                            [(new, was) for was, new in part])
         forget_words(svc.db, [was for was, _ in part])
     if ch.renamed:
+        prompt_kept.renamed(svc.db, ch.renamed)
         catch_up_words(svc.db)
     for part in slices(ch.grade.items()):
         svc.db.executemany("UPDATE recall_entries SET tier=? WHERE case_id=?",
                            [(tier, ch.renamed.get(c, c)) for c, tier in part])
     if out or ch.grade:
-        svc.db.log_event("info", "recall", f"{out} entry(s) taken out (rated down), "
+        svc.db.log_event("info", "recall", f"{out} entry(s) taken out (rated down, or "
+                         "nobody asked for it), "
                          f"{len(ch.grade)} given the grade their work has now")
+
+
+def _gone(ids) -> _Changes:
+    ch = _Changes()
+    ch.gone = set(ids)
+    return ch
 
 
 async def build(svc, log_fn=None) -> dict:
@@ -495,6 +534,8 @@ async def build(svc, log_fn=None) -> dict:
     cfg = _cfg(svc)
     cap = max(1, min(int(getattr(cfg, "max_entries", 20000) or 20000), MAX_ENTRIES))
     tiers = tuple(getattr(cfg, "tiers", None) or ("verified",))
+    _down["sessions"].clear()
+    _down["said"].clear()
     _state.update({"state": "running", "started": time.time(), "indexed": 0,
                    "skipped": 0, "total": 0, "error": ""})
     try:
@@ -540,6 +581,9 @@ async def build(svc, log_fn=None) -> dict:
                  en.get("gist") or "", en["solution"], _pack(vec), len(vec),
                  en["project"], en["owner"]))
             index_words(svc.db, en["case_id"], en.get("gist") or en["request"])
+            if _rated_meanwhile(en):
+                _put_right(svc, _gone([en["case_id"]]))
+                continue
             _state["indexed"] += 1
             if _state["indexed"] % 25 == 0:
                 await asyncio.sleep(0)
@@ -666,6 +710,12 @@ async def search(svc, query: str, top_k: int = 0, min_similarity: Optional[float
     the other on this store, so both run and their rankings are fused (`rrf`).
 
     Only the caller's own work (`_mine`), unless `whose` is EVERYONE."""
+    return await find(svc, query, top_k, min_similarity, tiers, tags, whose) or []
+
+
+async def find(svc, query: str, top_k: int = 0, min_similarity: Optional[float] = None,
+               tiers=(), tags=(), whose=None) -> Optional[list]:
+    """`search`, and None when it could not be made (nothing found is [])."""
     cfg = _cfg(svc)
     k = max(1, min(int(top_k or getattr(cfg, "top_k", 3) or 3), 20))
     floor = (float(getattr(cfg, "min_similarity", 0.45) or 0)
@@ -681,7 +731,7 @@ async def search(svc, query: str, top_k: int = 0, min_similarity: Optional[float
         asked = gist(query, boilerplate(svc.db))[:REQUEST_CHARS]
         vec = await svc.semcache.embed(asked)
         if vec is None:
-            return []
+            return None
         blob, where, args = _pack(vec), ["dim=?"], [len(vec)]
         want_tiers = [t for t in (tiers or getattr(cfg, "tiers", ()) or ()) if t]
         if want_tiers:
@@ -778,7 +828,107 @@ async def search(svc, query: str, top_k: int = 0, min_similarity: Optional[float
         return out
     except Exception as e:                                        # noqa: BLE001
         log.info("recall search unavailable (%s)", e)
+        return None
+
+
+def still(svc, ids: list) -> list:
+    """These entries of the index, in this order, as `find` gives them: those that are still in,
+    still the caller's and of a grade the setting allows. An error is the caller's to see."""
+    mine = _mine(svc)
+    if mine is None or not ids:
         return []
+    tiers = [t for t in (getattr(_cfg(svc), "tiers", ()) or ()) if t]
+    cond, args = "case_id IN (%s)" % ",".join("?" * len(ids)), list(ids)
+    if tiers:
+        cond += " AND tier IN (%s)" % ",".join("?" * len(tiers))
+        args += tiers
+    if mine[0]:
+        cond += " AND " + mine[0]
+        args += mine[1]
+    found = {}
+    for r in svc.db.query("SELECT case_id, tier, tools, request, gist, solution FROM "
+                          f"recall_entries WHERE {cond}", args):
+        try:
+            r["tools"] = json.loads(r.get("tools") or "[]")
+        except (json.JSONDecodeError, TypeError):
+            r["tools"] = []
+        found[r["case_id"]] = r
+    return [found[i] for i in ids if i in found]
+
+
+async def after_rating(svc, rating: int, request_log_id) -> None:
+    """Called where a thumb was stored. The thumb is kept, whatever happens here."""
+    if rating < 0 and request_log_id:
+        try:
+            await asyncio.to_thread(rated_down, svc, request_log_id)
+        except Exception as e:                                    # noqa: BLE001
+            log.warning("recall: a rated-down chat stays in until the next build (%s)", e)
+
+
+_down: dict = {"sessions": set(), "said": set()}     # rated down while a build is running
+
+
+def _rated_meanwhile(en: dict) -> bool:
+    """A build collects the work first and then embeds it for minutes: was this chat rated down
+    in between?"""
+    cid = en["case_id"]
+    return cid[-16:] in _down["said"] or any(
+        cid[:-17] == f"{en['task_id'] or 'work'}-{s}" for s in list(_down["sessions"]))
+
+
+CALLS_NEAR = 600.0          # seconds around an answer in which its calls are looked for
+CALLS_SQL = ("SELECT body FROM capture_records WHERE ts BETWEEN ? AND ? AND request_id=? AND "
+             "kind='backend_call'")
+
+
+def _span(row: dict) -> Optional[tuple]:
+    """(from, to) in seconds: when the calls of this request were stored. The archive is far too
+    big to read through, and it has an index by time. A call is stored when it ends; the request
+    log's row is written when the whole answer has ended, with how long that took."""
+    from .usage_guard import _ts
+    end = _ts(row["ts"])
+    if end is None:
+        return None
+    took = 86400.0 if row["duration_ms"] is None else max(0.0, row["duration_ms"] / 1000)
+    return end - took - CALLS_NEAR, end + CALLS_NEAR
+
+
+def rated_down(svc, request_log_id) -> int:
+    """A chat was rated down just now: its entries go out of the index at once. The next build
+    finds what this cannot (a chat whose request names no session, that went on afterwards)."""
+    row = svc.db.query_one("SELECT request_id, session_id, ts, duration_ms FROM "
+                           "request_log WHERE id=?", (request_log_id,)) if request_log_id else None
+    if not row:
+        return 0
+    gone, base = set(), "substr(case_id, 1, length(case_id) - 17)"
+    building = _state.get("state") == "running"
+    if building and row["session_id"]:
+        _down["sessions"].add(row["session_id"])
+    if row["session_id"]:                 # it reads the whole index: not under the main lock
+        gone |= {r["case_id"] for r in svc.db.ro_query(
+            f"SELECT case_id FROM recall_entries WHERE {base} = "
+            "COALESCE(NULLIF(task_id, ''), 'work') || '-' || ?", (row["session_id"],))}
+    store = getattr(getattr(svc, "capture", None), "store", None)
+    said = set()
+    span = _span(row)
+    for r in store.ro_query(CALLS_SQL, (*span, row["request_id"])) \
+            if store is not None and row["request_id"] and span else []:
+        body = store.unpack_body(r["body"])
+        msgs = [m for m in ((body.get("request") or {}).get("messages") or []) if isinstance(m, dict)]
+        reply = {"role": "assistant", "content": (body.get("response") or {}).get("content") or ""}
+        said |= {_digest(q, a) for whole in (False, True)
+                 for _, q, a in _turns([*msgs, reply], whole)}
+    if building:
+        _down["said"] |= said
+    said = sorted(said)
+    for i in range(0, len(said), OWNER_SLICE):
+        part = said[i:i + OWNER_SLICE]
+        gone |= {r["case_id"] for r in svc.db.ro_query(
+            "SELECT case_id FROM recall_entries WHERE substr(case_id, -16) IN (%s)"
+            % ",".join("?" * len(part)), part)}
+    if gone:
+        _put_right(svc, _gone(gone))
+    return len(gone)
 
 
 def on_for(cfg, persona: Optional[dict]) -> bool:
@@ -831,24 +981,35 @@ def note(hits: list, max_chars: int = 4000) -> str:
     Running total, strongest hit first, and a hit with no room left is dropped
     rather than shrunk to nothing - a weak precedent costs more than a missing
     one, which is the whole lesson of v0.181.180.
+
+    v0.181.420: no number that moves. How similar a match is stands in the route note.
     """
-    if not hits:
-        return ""
-    checked = all(h.get("tier") == "verified" for h in hits)
-    head = CHECKED if checked else MIXED
-    parts, used = [head], len(head)
-    for i, h in enumerate(hits, 1):
-        tools = f" (tools used: {', '.join(h['tools'][:6])})" if h.get("tools") else ""
-        was = "" if checked else f"; {WAS.get(h.get('tier'), WAS_UNKNOWN)}"
-        label = f"\n--- {i}. asked ({h['similarity']:.0%} similar{was}){tools}:\n"
-        middle = "\n--- what was done:\n"
-        room = max_chars - used - 1 - len(label) - len(middle)   # 1 for the join
-        if room < MIN_HIT:
+    return fit(hits, max_chars)[0]
+
+
+def fit(hits: list, max_chars: int = 4000) -> tuple:
+    """(the block of `note`, the matches that are really in it)."""
+    while hits:
+        checked = all(h.get("tier") == "verified" for h in hits)
+        parts, used, inside = [CHECKED if checked else MIXED], 0, []
+        used = len(parts[0])
+        for i, h in enumerate(hits, 1):
+            tools = f" (tools used: {', '.join(h['tools'][:6])})" if h.get("tools") else ""
+            was = "" if checked else f" ({WAS.get(h.get('tier'), WAS_UNKNOWN)})"
+            label = f"\n--- {i}. asked{was}{tools}:\n"
+            middle = "\n--- what was done:\n"
+            room = max_chars - used - 1 - len(label) - len(middle)   # 1 for the join
+            if room < MIN_HIT:
+                break
+            # the gist, not the raw request: the envelope would be most of the room
+            asked = _clip(h.get("gist") or h["request"], min(600, room // ASKED_SHARE))
+            chunk = label + asked + middle + _clip(h["solution"], room - len(asked))
+            parts.append(chunk)
+            used += len(chunk) + 1
+            inside.append(h)
+        if not inside:
             break
-        # the gist, not the raw request: the envelope would be most of the room
-        asked = _clip(h.get("gist") or h["request"], min(600, room // ASKED_SHARE))
-        chunk = label + asked + middle + _clip(h["solution"], room - len(asked))
-        parts.append(chunk)
-        used += len(chunk) + 1
-    out = "\n".join(parts)
-    return out[:max_chars]                 # the cap holds even if the arithmetic drifts
+        if len(inside) == len(hits):
+            return "\n".join(parts)[:max_chars], inside   # the cap holds even if the sums drift
+        hits = inside                 # the wording goes by what is in, not by what was left out
+    return "", []

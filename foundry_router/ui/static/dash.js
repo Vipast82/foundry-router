@@ -416,8 +416,8 @@ const BODY = {
   },
   data(d) {
     if (!d.day) return none(adding);
-    return d.day.refs.map(([, name, n, h, at]) => `<div class="d-ref"><div><b class="cut">${esc(name)}</b><div class="cut dim">` +
-      `${at ? "last " + fmtDur(d.ts - at) + " ago" : "not used"}</div></div>${cols(h, "r", "Uses by the hour, last 24 hours")}` +
+    return d.day.refs.map(([, name, n, h, at, talks]) => `<div class="d-ref"><div><b class="cut">${esc(name)}</b><div class="cut dim">` +
+      `${talks ? `in ${fmtN(talks)} conversation${talks === 1 ? "" : "s"}, ` : ""}${at ? "last " + fmtDur(d.ts - at) + " ago" : "not used"}</div></div>${cols(h, "r", "Uses by the hour, last 24 hours")}` +
       `<b class="num big">${fmtN(n)}</b></div>`).join("");
   },
   usage(d) {

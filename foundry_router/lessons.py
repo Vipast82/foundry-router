@@ -620,6 +620,10 @@ def request_text(messages: list) -> str:
     return "\n".join(out)[:SCOPE_CAP]
 
 
+HEAD = ("Rules this project learned the hard way. Each one is a mistake that was made "
+        "here more than once and was approved as a rule by the operator - follow them.")
+
+
 def rulebook(db, max_chars: int = 1500, text: Optional[str] = None) -> tuple:
     """The approved rulebook, most-seen first, as it goes into the prompt, and the
     ids of any rules there was no room for.
@@ -632,30 +636,47 @@ def rulebook(db, max_chars: int = 1500, text: Optional[str] = None) -> tuple:
     anywhere said otherwise. The operator is told now, by the note that goes
     with the block and by the count in status() (v0.181.187).
     """
+    ids, dropped, held = choose(db, max_chars, text)
+    return wording(db, ids, max_chars), dropped, held
+
+
+def wording(db, ids: list, max_chars: int = 1500) -> str:
+    """The rules of `choose`, in that order, as they are worded now. One that was withdrawn or
+    deleted since is left out (v0.181.420)."""
+    found = {int(r["id"]): r["rule"] for r in db.query(
+        "SELECT id, rule FROM lessons WHERE state='active' AND rule<>'' AND id IN (%s)"
+        % ",".join("?" * len(ids)), ids)} if ids else {}
+    parts, used = [HEAD], len(HEAD)
+    for i in ids:
+        line = f"{len(parts)}. {found.get(i, '')}"      # the numbering stays contiguous
+        if i in found and used + len(line) + 1 <= max_chars:
+            parts.append(line)
+            used += len(line) + 1
+    return "\n".join(parts) if len(parts) > 1 else ""
+
+
+def choose(db, max_chars: int = 1500, text: Optional[str] = None) -> tuple:
+    """(ids of the rules that go into the prompt, those there was no room for, those that are
+    for other work)."""
     rows = db.query("SELECT id, rule, seen, scope FROM lessons WHERE state='active' "
                     "AND rule<>'' ORDER BY seen DESC, id ASC")
     if not rows:
-        return "", [], []
+        return [], [], []
     held = []
     if text is not None:                      # None means "every rule", for the GUI
         keep = []
         for r in rows:
             (keep if in_scope(r["scope"] or "", text) else held).append(r)
         rows = keep
-    if not rows:
-        return "", [], [int(r["id"]) for r in held]
-    head = ("Rules this project learned the hard way. Each one is a mistake that was made "
-            "here more than once and was approved as a rule by the operator - follow them.")
-    parts, used, dropped, n = [head], len(head), [], 0
+    ids, used, dropped = [], len(HEAD), []
     for r in rows:
-        line = f"{n + 1}. {r['rule']}"            # the numbering stays contiguous
+        line = f"{len(ids) + 1}. {r['rule']}"
         if used + len(line) + 1 > max_chars:
             dropped.append(int(r["id"]))
             continue
-        n += 1
-        parts.append(line)
+        ids.append(int(r["id"]))
         used += len(line) + 1
-    return "\n".join(parts), dropped, [int(r["id"]) for r in held]
+    return ids, dropped, [int(r["id"]) for r in held]
 
 
 def block(db, max_chars: int = 1500, text: Optional[str] = None) -> str:

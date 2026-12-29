@@ -300,11 +300,9 @@ def media_stub(m: dict) -> bool:
     replay case could open on one: system prompt, then "Attached media from
     tool result:" and nothing else. Sonnet 5.5 answered three of those "no task
     came through", correctly, and scored 37.5 each (v0.181.225)."""
-    if m.get("role") != "user":
-        return False
+    from .turns import media_header
     text = m.get("content") if isinstance(m.get("content"), str) else ""
-    t = text.strip().lower()
-    return t.startswith("attached media from tool result") and len(t) < 80
+    return m.get("role") == "user" and media_header(text) and len(text.strip()) < 80
 
 
 def _fit(msgs: list, upto: int) -> Optional[list]:
@@ -3036,10 +3034,12 @@ async def with_recall(svc, case: dict) -> tuple:
     """
     from . import recall
     msgs = list(case.get("messages") or [])
-    asked = next((m.get("content") or "" for m in reversed(msgs)
-                  if m.get("role") == "user" and (m.get("content") or "").strip()), "")
-    if not asked:
+    # the question the router searches for (precedent.py): the task of a client with tools
+    from . import precedent, turns
+    people = [t for t in map(turns.asked, msgs) if t]
+    if not people:
         return case, []
+    asked = people[0 if case.get("tools") else -1]
     mine = str(case.get("task_id") or "")
     hits = [h for h in await recall.search(svc, asked, top_k=6)
             if not (mine and h.get("task_id") == mine)]
@@ -3049,11 +3049,7 @@ async def with_recall(svc, case: dict) -> tuple:
     if not hits:
         return case, []
     note = recall.note(hits, int(getattr(cfg, "max_chars", 2000) or 2000))
-    at = 0
-    for i, m in enumerate(msgs):
-        if m.get("role") == "system":
-            at = i + 1
-    msgs.insert(at, {"role": "system", "content": note})
+    precedent.insert_system(msgs, note)
     return {**case, "messages": msgs}, hits
 
 

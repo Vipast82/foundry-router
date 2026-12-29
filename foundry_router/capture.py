@@ -68,6 +68,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
+from . import turns
+
 log = logging.getLogger(__name__)
 
 BOUNDARY = ("foundry: request as received from the client, and the request Foundry handed "
@@ -1123,6 +1125,9 @@ class Capture:
                    "usage": {"prompt_tokens": stream_acc.get("pt", 0),
                              "completion_tokens": stream_acc.get("ct", 0),
                              "cached_tokens": stream_acc.get("cached", 0)}}
+        # each turn as it was written: past work that the router put in front of a question
+        # (precedent.py) was for the model, and would come back as "what was asked"
+        messages = turns.all_as_written(messages)
         body = {"request": {"model": model, "messages": messages, "tools": tools,
                             "settings": {k: v for k, v in settings.items() if v is not None}},
                 "response": out, "error": error[:2000] if error else "",

@@ -26,6 +26,8 @@ from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Request, Response
 
+from . import prompt_kept
+
 log = logging.getLogger("foundry.dash")
 
 DAY = 86400
@@ -190,6 +192,10 @@ class Day:
         for k in [k for k, t in self.seen.items() if t < now - DAY]:
             del self.seen[k]
         self.view, self.fresh = self._sum(now), False
+        try:
+            self.view["talks"] = prompt_kept.conversations(db, now - DAY)
+        except Exception:                                         # noqa: BLE001
+            pass                          # the calls are counted all the same
         return self.view
 
     def _node(self, piece: _Piece, n: tuple, t: float, bad: bool = False) -> tuple:
@@ -324,7 +330,7 @@ class Day:
             "servers": sorted(([k, v[0], v[1], round(v[2] / v[0]), v[3]]
                                for k, v in servers.items()), key=lambda x: -x[1]),
             "refs": {k: refs.get(k, 0) for k in REFS},
-            "ref_hours": {k: ref_hours[k] for k in REFS},
+            "ref_hours": {k: ref_hours[k] for k in REFS}, "talks": {},
             "wait": {"n": len(waits), "p50": _ms(_median(waits)), "p95": _ms(_median(waits, .95)),
                      **_spread(waits),
                      "hours": [_ms(_median(v)) for v in hours],
@@ -573,7 +579,7 @@ class Dash:
                 "servers": [[_s(a, 40), n, f, ms, h] for a, n, f, ms, h in day["servers"][:12]],
                 "servers_more": max(0, len(day["servers"]) - 12),
                 "refs": [[k, REFS[k], n, day["ref_hours"][k],
-                          round(day["seen"].get(("ref", k), 0)) or None]
+                          round(day["seen"].get(("ref", k), 0)) or None, day["talks"].get(k)]
                          for k, n in day["refs"].items()],
                 "wait": day["wait"]},
             **{k: got[k] for k in ("usage", "slots", "queue", "engines", "disk", "events")},

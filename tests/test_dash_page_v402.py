@@ -21,7 +21,7 @@ node = pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
 DAY = {"requests": 60, "failed": 2, "hours": [[1, 0]] * 24, "tokens": [["Implementer", 90000, 4000], ["", 100, 5]],
        "tokens_more": [0, 0], "tools": [], "tools_more": 0,
        "servers": [["search", 12, 1, 850, [0] * 23 + [12]]], "servers_more": 0,
-       "refs": [["rules", "Learned rules", 7, [0] * 23 + [7], 990], ["past", "Past work", 0, [0] * 24, None]],
+       "refs": [["rules", "Learned rules", 7, [0] * 23 + [7], 990, 2], ["past", "Past work", 0, [0] * 24, None]],
        "wait": {"n": 60, "p50": 1500, "p95": 8400, "step_ms": 1000, "bars": [10, 30, 20] + [0] * 11}}
 DATA = {"ts": 1000.0, "tps": 61.5, "tools_now": [], "models_more": 0, "series_rest": None,
         "requests": [{"id": "r1", "who": "kilo", "persona": "Implementer", "model": "opus", "backend": "cloud",
@@ -221,7 +221,7 @@ def test_every_panel_shows_its_data_and_every_panel_says_when_there_is_none(tmp_
     out = run(tmp_path, "const S = D.state();\nout(Object.fromEntries(Object.keys(D.PANELS).filter(k => k !== 'flow')"
               ".map(k => [k, D.bodyHtml(k, d, S, [])])));")
     for k, want in {"reqs": "1.2k written, 62/s", "tps": "peak 62", "models": "usually 70/s", "tools": "850 ms",
-                    "data": "last 10 s ago", "usage": "38%", "health": "not used", "latency": "8.4 s",
+                    "data": "in 2 conversations, last 10 s ago", "usage": "38%", "health": "not used", "latency": "8.4 s",
                     "spend": "94k", "memory": "5.6 GB free", "queue": "awaiting human", "log": "cloud was away",
                     "slots": "No Studio slot"}.items():
         assert want in out[k], (k, out[k][:400])

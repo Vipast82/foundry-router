@@ -286,7 +286,9 @@ def test_the_walks_calls_are_archived_and_come_back_nowhere(ledgered, client, mo
     async def search(*a, **k):
         return [{"case_id": "c", "similarity": 1.0, "gist": "g", "solution": "s", "request": "r",
                  "tags": [], "tier": "ok", "tools": []}]
-    monkeypatch.setattr(recall, "search", search)
+    monkeypatch.setattr(recall, "find", search)
+    ledgered.db.execute("INSERT INTO recall_entries (case_id, tier, tools, request, gist, solution) "
+                        "VALUES ('c', 'verified', '[]', 'r', 'g', 's')")     # it is in the index
 
     def notes(task):
         tok = client_auth._client.set({"client_id": "x", "work_task_id": task, "role": "visual_reviewer",

@@ -173,7 +173,8 @@ def test_the_prompt_block_says_where_it_came_from():
     assert "passed a gate or a review" not in second              # said of the one that did
     assert "not checked" not in recall.note(hits[:1])
     assert "Precedent, not instruction" in note                   # never read as an order
-    assert "91%" in note and "clamped the angle" in note and "read_file" in note
+    assert "clamped the angle" in note and "read_file" in note
+    assert "%" not in note               # how similar is for the route note (v0.181.420)
     assert recall.note([]) == ""
 
 

@@ -26,6 +26,21 @@ A kind of server without a line in that table does not work at all, so none is a
 
 **`semantic_cache` is something else** (it answers a similar question with an old answer) and stays off until you switch it on.
 
+## Learned rules and past work
+
+Both stand at the beginning of the prompt, behind the persona's own instructions, so the whole conversation comes after them. Since v0.181.420 the choice is made once for a conversation and stays: the same words in the same place on every call, also after a restart of the router and after the index was built again (`foundry_router/precedent.py`, `prompt_kept.py`).
+
+- **What is searched for** is the question that a person or a brief wrote. Turns that a program adds under the user's name are none: the header of a picture that a tool opened, a reminder, "continue" after a compaction, the summary a compaction leaves, the request for a title, the router's own list of trimmed tool calls. Lines about attachments are no part of a question either.
+- **Past work is chosen before the first answer.** It never goes in front of a conversation that is under way, because the server would read all of it again. So *past work* that you turn on, or a search that failed, counts from the next conversation.
+- **A program that brings its own tools** (Kilo, OpenCode, Cline) works on one task: its first question counts, and later ones are not searched for.
+- **In a chat** a later question is searched for too. What is found and not yet there goes in front of that question, inside its own turn, for the model only, at most three times in a conversation. What is stored, exported, indexed or compared is the turn as the person wrote it.
+- **Checked on every call:** what was deleted, rated down, or is not for this caller is left out at once, and so is everything when the switch is turned off, for the router or for the persona. When the check cannot be made, the block stays out and the request goes on. Work that was checked when it was chosen and is not any more says so; work that is checked later keeps its words until the next conversation.
+- **A new rule** begins with the next conversation; a withdrawn one goes at once.
+- **After a compaction** the choice goes on when the client names its conversation (a session header, or `prompt_cache_key` or Claude Code's `metadata.user_id` in the body). Without a name a compacted conversation is a new one, and it goes on without past work.
+- **What is kept** (table `prompt_kept`): the names of the rules and of the pieces of past work, their similarity and grade, and hashes of the conversation and the question. No text. A row goes 14 days after its last use, and there are at most 5,000. Nothing is kept for a key that cannot be read, or for the calls of the player walk.
+
+How similar a match is stands in the note of the request (Requests, the opened request), not in the prompt. The note names only what is in the prompt.
+
 ## One-time calls
 
 A review, a judged picture and every other single question of the coordinator is asked once. Nobody goes on with it, so its prompt is kept for five minutes (for a repeat) and not for an hour, which costs more to write: `x-meridian-cache-ttl: 5m` to Meridian, the `ttl` of the mark to Anthropic. The coordinator says so with the header `x-foundry-one-time: 1`. A session that goes on never sends it.

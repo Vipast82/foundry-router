@@ -439,6 +439,25 @@ CREATE TABLE IF NOT EXISTS recall_boilerplate (
 
 CREATE VIRTUAL TABLE IF NOT EXISTS recall_fts USING fts5(entry_id UNINDEXED, body);
 
+-- Which rules and which past work a conversation has in its prompt (prompt_kept.py): names
+-- only, so that every later call gets the same words in the same place.
+
+CREATE TABLE IF NOT EXISTS prompt_kept (
+  conv TEXT NOT NULL,               -- hash of the caller, the persona and the conversation
+  kind TEXT NOT NULL,               -- rules | past | turn (past work in front of a later question)
+                                    -- | open (the search for the first question failed)
+  turn TEXT NOT NULL,               -- hash of the question it was chosen for
+  items TEXT,                       -- JSON [[lesson id]] or [[case_id, similarity, grade]]
+  room INTEGER,                     -- characters the block may have
+  task INTEGER DEFAULT 0,           -- 1: a client with its own tools; it is not searched again
+  base TEXT DEFAULT '',             -- the row was taken over from this conv (one without an answer yet)
+  ts TEXT,
+  used REAL,
+  PRIMARY KEY (conv, kind, turn)
+);
+
+CREATE INDEX IF NOT EXISTS idx_prompt_kept_used ON prompt_kept(used);
+
 -- Lessons: the mistakes that recur, as rules the operator approved (lessons.py) -
 -- lesson_findings is the embedding cache, so mining again only embeds what is new.
 -- `anchor` is the newest finding of the cluster the lesson was mined from, which is

@@ -57,6 +57,8 @@ async def feedback(request: Request) -> JSONResponse:
         comment=str(body.get("comment") or ""),
         message=body.get("message"), source="api",
         request_id=body.get("request_id"), caller=current())
+    from ..recall import after_rating
+    await after_rating(_svc(request), rating, out["request_log_id"])
     return JSONResponse({"ok": True, **out})
 
 

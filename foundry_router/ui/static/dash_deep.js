@@ -221,8 +221,8 @@ BODY["t-who"] = (d, S, feed, got) => { const x = got.calls, at = S.at;
       `<span class="num ${c.ok ? "dim" : "d-bad"}">${c.ok ? fmtMs(c.ms) : c.late ? "too late" : "failed"}</span>${c.ok || !c.why ? "" : `<span class="d-why dim cut" title="${esc(c.why)}">${esc(c.why)}</span>`}</div>`).join("") +
     `<p class="dim">A name that can be clicked leads to its request. For a program's own calls the router does not know the request.</p>`; };
 BODY["t-refs"] = (d, S, feed, got) => { const x = got.tools, no = missing(x); if (no) return no;
-  return old(x) + `<div class="d-kinds">` + x.d.kinds.map(([k, name, n, h, at]) => { const u = x.d.refs[k];
-    return `<article class="d-room"><div class="d-two"><h4 class="cut">${esc(name)}</h4><b class="num big">${fmtN(n)}</b></div><p class="dim cut">${esc(REFSAY[k] || "")}</p>${h.length ? cols(h, "r", "Uses by the hour, last 24 hours") : ""}` +
+  return old(x) + `<div class="d-kinds">` + x.d.kinds.map(([k, name, n, h, at, talks]) => { const u = x.d.refs[k];
+    return `<article class="d-room"><div class="d-two"><h4 class="cut">${esc(name)}</h4><b class="num big">${fmtN(n)}</b></div><p class="dim cut">${esc(REFSAY[k] || "")}${talks ? `, ${many(n, "call")} in ${many(talks, "conversation")}` : ""}</p>${h.length ? cols(h, "r", "Uses by the hour, last 24 hours") : ""}` +
       `<p class="cut" title="${esc(u ? `${u.who}: ${u.how}` : "")}">${u ? `<b>${esc(u.who)}</b>, ${ago(d, u.at)}` : `<span class="dim">${n ? at ? "last " + ago(d, at) : "" : n === 0 ? "Not used in the last 24 hours" : adding}</span>`}</p><p class="cut dim">${esc(u ? u.how : "")}</p></article>`; }).join("") + "</div>"; };
 VIEWS.tools = {name: "Tools", say: "Each tool server: who called it, how long it took, what failed", panels: [["t-hours", 8, 5], ["t-who", 4, 5], ["t-refs", 12, 3]],
   open: (at, arg) => ({...at, server: arg, hour: null}),

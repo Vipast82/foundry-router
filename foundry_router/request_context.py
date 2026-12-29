@@ -209,6 +209,16 @@ def session_fallback(value) -> None:
         _client_headers.set(picked)
 
 
+def session_name() -> str:
+    """The client's name for this conversation, also when it came in the body
+    (`session_fallback`), without the user's name in front; "" when it sent none."""
+    picked = _client_headers.get() or {}
+    for k in ("x-session-affinity", "x-opencode-session", "x-session-id", "x-litellm-session-id"):
+        if picked.get(k):
+            return re.sub(r"^user:[^:]*:", "", str(picked[k]))
+    return ""
+
+
 # The origin this request reached Foundry on (proxy-aware), for links the
 # client's browser must load — signed media links (tool_media.py).
 _origin: contextvars.ContextVar[str] = contextvars.ContextVar("foundry_origin", default="")
