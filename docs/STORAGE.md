@@ -53,7 +53,7 @@ The card **Clean-ups** on the same page lists what could go: name, size, age, an
 
 **Folders of finished sprints.** A merged sprint loses its folder at once, as before. This is for one that was stopped after its work was on the main branch, or whose folder could not be removed then. It goes only when all of this holds, and all of it is asked again right before:
 
-- its track was merged or stopped. A failed one stays, because its merge can be asked for again;
+- its track was merged or stopped. A failed one stays, because its merge can be asked for again. One whose merge landed and whose Studio batch was red ends by itself when its sprints were put right on main ([COORDINATOR.md](COORDINATOR.md), "tracks"); the list says which sprint it waits for, or what releases a track that failed for another reason;
 - its sprints are complete, and the main branch holds its last commit;
 - it is on its own branch, and git finds no changed and no untracked file in it. An ignored file keeps it too, except what Foundry writes there itself: `__pycache__`, `tmp/`, `.plan/tmp/`, `kilo.jsonc` or `opencode.json` and their dated copies, `.kilo/.gitignore`. The list names what goes along. A repository that somebody made in one of these keeps the folder;
 - no link in it leads outside, everything in it can be read, and no program uses it;

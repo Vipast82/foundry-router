@@ -1130,3 +1130,18 @@ def test_the_card_is_on_the_status_tab():
     page = (ROOT / "foundry_router/ui/static/automation.html").read_text(encoding="utf-8")
     assert '<div id="ow-card"></div>' in page and page.count("watching();") == 2
     assert "/ui/owner_watch.js?v=" in page
+
+
+def test_a_track_that_was_repaired_on_main_is_no_new_merge(w):
+    w.tracks["tracks"] = [{"name": n, "state": "failed"} for n in ("a", "b", "c")]
+    w.on(LOCAL)
+    w.later(10)
+    for t in w.tracks["tracks"][:2]:
+        t.update(state="merged", merged_sha="x", merge={"settled": {"ts": 5.0, "sprints": ["B1"]}, "failed": {"why": "red"}})
+    w.later(1)
+    assert w.pending() == []
+    w.tracks["tracks"][2].update(state="merged", merged_sha="y")
+    w.later(1)
+    assert w.pending() == ["merge"]
+    w.step(4)
+    assert [e["text"] for e in w.rows()[0]["events"]] == ["track c was merged"]

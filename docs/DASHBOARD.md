@@ -58,9 +58,16 @@ program called a tool by itself; and the memory of a graphics card. A request wh
 | Spacing | roomy or compact | in the layout |
 | Data to show | models, tools, reference data, and each model | in the layout |
 | Top of the page and buttons | the router's menu, the title, the speed number, the motion button, the filters of the map, the minimize buttons, the Style button, the light and dark button, the page buttons, the Terminal style's moving line | in the layout |
-| Panels | each on or off, and its width (S, M, L, XL). Move one by dragging it, or with its two arrows | in the layout |
+| Panels | each on or off, and its width (S, M, L, XL). Move one by dragging it (any place of it), or with its two arrows | in the layout |
 | This browser | whether the H key hides and shows the controls | in this browser |
 | For every browser | the page that opens first: Overview or Dashboard; the style where nobody chose one; light or dark where nobody chose | on the router |
+
+**Moving a panel** (since v0.181.423) needs no Customize: drag it by its title bar. With a finger, press the title bar for a
+moment first; a finger that moves at once scrolls the page. The panel under the pointer has a line on the side where the moved
+one goes, and near the edge of the window the page scrolls along. Esc, or a drop outside the panels, leaves everything as it was. After a
+drop, *Undo* at the bottom of the page puts back the whole layout as it was before, for eight seconds. The place is kept in this browser like
+any other change of the layout. With the keyboard the arrows in Customize do the same. The panels of the detail pages, and all of them while
+the controls are hidden, keep their place.
 
 **Hiding.** *Hide controls*, or the H key, clears the top, Customize and every button, and the router's own menu; one button,
 *Show controls*, stays in the corner. The minimize button of a panel puts it in a strip above the panels; a click there brings

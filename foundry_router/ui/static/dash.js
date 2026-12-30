@@ -205,6 +205,8 @@ function act(S, cmd, saved) {
   }
   return S;
 }
+const movable = S => !S.bare && !S.view;                   // by hand: not without controls, not on a detail page
+const HOLD = 400, SLIP = 6, UNDO = 8000;                  // a long press (ms), a drag and no click (px), how long Undo stays (ms)
 const visible = S => panelsOf(S).filter(p => !minis(S).includes(p[0]));
 
 // ---- the parts around the panels -----------------------------------------------------------
@@ -337,7 +339,7 @@ function headHtml(S, id) {
   return `<h3 class="cut" id="dash-h-${id}">${esc(name)}</h3>` +
     (id === "flow" && !S.bare && has(S, "chips") ? `<span class="d-chips">` + Object.keys(LAYERS).map(k =>
       btn("off:" + k, LAYERS[k], {on: !S.lay.off.includes(k), cls: "sm tg", icon: `<i class="dot k-${k}"></i>`})).join("") + "</span>" : "") +
-    (S.edit && !S.bare && !S.view ? btn("back:" + id, "", {cls: "sm", icon: ICON.back, aria: `Move ${name} back`}) +
+    (S.edit && movable(S) ? btn("back:" + id, "", {cls: "sm", icon: ICON.back, aria: `Move ${name} back`}) +
       btn("fwd:" + id, "", {cls: "sm", icon: ICON.fwd, aria: `Move ${name} forward`}) +
       btn("panel:" + id, "Hide", {cls: "sm", aria: `Hide ${name}`}) : "") +
     (!S.bare && has(S, "min") ? btn("mini:" + id, "", {cls: "sm mn", icon: ICON.mini, aria: "Minimize " + name}) : "");
@@ -715,7 +717,7 @@ async function mount(el, o) {
   el.innerHTML = `<div class="dash"><div class="d-top"></div><div class="d-in"><p class="d-alarm" hidden></p><div class="d-say sr-only" role="status"></div><div class="d-lost" role="alert" hidden></div>` +
     `<div class="d-tick" aria-hidden="true" hidden><div><span></span><span></span></div></div><section class="d-styles" aria-label="Style" hidden></section>` +
     `<section class="d-custom" aria-label="Customize" hidden></section><div class="d-tray" role="group" aria-label="Minimized panels" hidden></div>` +
-    `<div class="d-grid"></div><p class="d-empty" hidden></p></div></div>`;
+    `<div class="d-grid"></div><p class="d-empty" hidden></p></div><div class="d-ghost" aria-hidden="true" hidden></div><div class="d-undo" hidden></div></div>`;
   const q = s => el.querySelector(s);
   G.root = q(".dash");
   // the page that is open stands in the browser's address: Back works, and a link leads to it
@@ -748,20 +750,84 @@ async function mount(el, o) {
   on(G.root, "input", e => { const V = VIEWS[G.S.view]; if (V && V.input) V.input(G, e); });
   on(G.root, "keydown", e => { const V = VIEWS[G.S.view]; if (V && V.keydown) V.keydown(G, e); });
   on(document, "visibilitychange", () => { if (!document.hidden) ask(); });
-  on(G.root, "dragstart", e => { const s = e.target.closest && e.target.closest(".d-pn"); if (!s || !G.S.edit) return;
-    G.drag = s.dataset.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", PANELS[G.drag] || ""); });
-  on(G.root, "dragover", e => { if (G.drag && e.target.closest(".d-pn")) e.preventDefault(); });
-  on(G.root, "drop", e => { const s = e.target.closest(".d-pn"); if (!G.drag || !s) return; e.preventDefault(); run(`drop:${G.drag}:${s.dataset.id}`); G.drag = ""; });
-  on(G.root, "dragend", () => { G.drag = ""; });
+  // a panel is moved by its title bar; in Customize by any place of it
+  on(G.root, "pointerdown", e => {
+    if (G.press || G.move || e.isPrimary === false || e.button || e.ctrlKey || e.metaKey || e.shiftKey || !movable(G.S)) return;
+    const s = e.target.closest(".d-pn");
+    if (!s || !G.secs[s.dataset.id] || e.target.closest("button, a, input, select, textarea, label, summary, [data-do]") || !(G.S.edit || e.target.closest(".d-ph"))) return;
+    if (e.offsetX > e.target.clientWidth && e.target.scrollHeight > e.target.clientHeight) return;          // its scroll bar
+    const p = G.press = {id: s.dataset.id, by: e.pointerId, x: e.clientX, y: e.clientY, mouse: e.pointerType === "mouse"};
+    if (!p.mouse) p.t = setTimeout(() => { if (navigator.vibrate) navigator.vibrate(12); lift(); }, HOLD);
+  });
+  on(window, "pointermove", e => { const p = G.press, m = G.move;
+    if (p && p.by === e.pointerId && Math.hypot(e.clientX - p.x, e.clientY - p.y) > SLIP) { if (p.mouse && e.buttons !== 0) lift(); else settle(false); }     // a finger that moves on scrolls
+    if (!G.move || G.move.by !== e.pointerId) return;
+    if (m && m.mouse && e.buttons === 0) return settle(false);                  // let go outside of the window
+    aim(e.clientX, e.clientY); });
+  on(window, "pointerup", e => { if ((G.move || G.press || {}).by === e.pointerId) settle(true); });
+  on(window, "pointercancel", e => { if ((G.move || G.press || {}).by === e.pointerId) settle(false); });
+  on(window, "blur", () => settle(false));
+  on(window, "keydown", e => { if (e.key === "Escape" && G.move) { e.preventDefault(); settle(false); say(`${nameOf(G.last)} stays where it was`); } }, true);
+  // a long press asks for a menu too, and a picture or a link has a drag of its own
+  on(G.root, "contextmenu", e => { if (G.move || G.press && !G.press.mouse) e.preventDefault(); });
+  on(G.root, "dragstart", e => { if (G.move || G.press) e.preventDefault(); });
+  on(q(".d-undo"), "pointerenter", () => { if (G.undo) G.undo.over = true; });
+  on(q(".d-undo"), "pointerleave", () => { if (G.undo) G.undo.over = false; });
   const theme = new MutationObserver(() => { around(); G.C = null; G.dirty = true; show(""); });
   theme.observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
   const size = new ResizeObserver(() => { if (page === G && G.box) { mapShow(); } });
-  G.off.push(() => theme.disconnect(), () => size.disconnect(), () => { clearTimeout(G.timer); cancelAnimationFrame(G.raf); });
+  G.off.push(() => theme.disconnect(), () => size.disconnect(), () => { clearTimeout(G.timer); cancelAnimationFrame(G.raf);
+    clearTimeout((G.press || {}).t); clearTimeout((G.undo || {}).t); cancelAnimationFrame((G.move || {}).raf); });
   G.size = size;
 
   function keep() {
     try { localStorage.setItem(STORE, JSON.stringify({name: G.S.name, lay: G.S.lay, dirty: G.S.dirty, bare: G.S.bare, tuck: G.S.tuck, shut: G.S.shut, nokey: G.S.nokey, run: G.run, look: G.S.look, std: G.S.std, modes: G.S.modes, stdMode: G.S.stdMode, wide: G.S.wide, stdWide: G.S.stdWide})); } catch (e) { /* private window */ }
   }
+  /* The panel is in the hand. The page is not built anew meanwhile (show); the numbers in the panels go on. */
+  function lift() {
+    const p = G.press;
+    clearTimeout(p.t); G.press = null; G.last = p.id;
+    if (!movable(G.S) || !G.secs[p.id]) return;
+    G.move = {...p, to: "", x0: p.x, y0: p.y}; G.root.classList.add("moving"); G.secs[p.id].classList.add("held");
+    const g = q(".d-ghost"); g.textContent = nameOf(p.id); g.hidden = false;
+    aim(p.x, p.y);
+    const roll = () => { const m = G.move; if (!m) return;                      // near the edge of the window the page goes along
+      const by = Math.hypot(m.x - m.x0, m.y - m.y0) <= SLIP ? 0 : m.y < 70 ? m.y - 70 : m.y > innerHeight - 70 ? m.y - innerHeight + 70 : 0;
+      if (by) { scrollBy(0, by / 4); aim(m.x, m.y); }
+      m.raf = requestAnimationFrame(roll); };
+    G.move.raf = requestAnimationFrame(roll);
+  }
+  /* Where it would go: the panel under the pointer. Between two panels the last one stays the aim. */
+  function aim(x, y) {
+    const m = G.move, t = document.elementFromPoint(x, y), s = t && t.closest(".d-pn");
+    m.x = x; m.y = y; q(".d-ghost").style.transform = `translate(${x + 14}px, ${y + 14}px)`;
+    if (t && t === q(".d-grid")) return;
+    const to = s && G.secs[s.dataset.id] === s && s.dataset.id !== m.id ? s.dataset.id : "";
+    if (to === m.to) return;
+    if (m.to) G.secs[m.to].classList.remove("before", "after");
+    m.to = to;
+    if (to) { const ids = G.S.lay.panels.map(p => p[0]); s.classList.add(ids.indexOf(m.id) < ids.indexOf(to) ? "after" : "before"); }
+  }
+  /* The end of it: dropped, or put back where it was. */
+  function settle(drop) {
+    const m = G.move, late = G.late;
+    if (G.press) { clearTimeout(G.press.t); G.press = null; }
+    if (!m) return;
+    G.move = null; G.late = undefined; cancelAnimationFrame(m.raf); q(".d-ghost").hidden = true;
+    G.root.classList.remove("moving"); G.secs[m.id].classList.remove("held");
+    if (m.to) G.secs[m.to].classList.remove("before", "after");
+    if (late !== undefined) show(late);
+    if (!drop || !m.to || !movable(G.S)) return;
+    const {lay, name, dirty} = G.S;
+    run(`drop:${m.id}:${m.to}`);
+    if (G.S.lay === lay) return;
+    G.undo = {id: m.id, was: {lay, name, dirty}, lay: G.S.lay, name: G.S.name, over: false};
+    const u = q(".d-undo"); put(u, `<span>Moved: ${esc(nameOf(m.id))}</span>` + btn("unmove", "Undo")); u.hidden = false;
+    say(`Moved: ${nameOf(m.id)}. Undo is at the bottom for some seconds.`);
+    const wait = () => { G.undo.t = setTimeout(() => G.undo.over || u.contains(document.activeElement) ? wait() : gone(), UNDO); };
+    wait();
+  }
+  function gone() { clearTimeout(G.undo.t); G.undo = null; const u = q(".d-undo"); put(u, ""); u.hidden = true; }
   const say = t => { q(".d-say").textContent = t; };
   function put(e, html) { if (e.__html === html) return false; e.innerHTML = html; e.__html = html; return true; }
   /* The same, and the button that had the focus has it again. */
@@ -774,6 +840,13 @@ async function mount(el, o) {
 
   /* One click. The ones that need the router come first; the rest is act(). */
   async function run(cmd) {
+    if (G.move) settle(false);                             // a key, or another finger on a button
+    if (cmd === "unmove") {                                // the whole layout as it was, not a second move
+      const u = G.undo;
+      if (!u) return;
+      G.S = {...G.S, ...u.was}; keep(); show(cmd);
+      return say(`${nameOf(u.id)} is back where it was`);
+    }
     const name = cmd.slice(cmd.indexOf(":") + 1);
     try {
       if (cmd === "save") {
@@ -786,7 +859,7 @@ async function mount(el, o) {
         if (same && (same.name !== G.S.name || new2 || !knew) && !confirm(new2 ? `${same.name} was changed by another browser since. Replace it?` : `Replace the layout ${same.name}?`)) return;
         G.saved = (await o.api("dash/layouts", {method: "POST", body: {name: want, layout: G.S.lay, replace: !!same}})).layouts;
         if (page !== G) return;
-        G.S = {...G.S, name: want, dirty: false}; keep(); show(cmd);
+        G.S = {...G.S, name: want, dirty: false}; if (G.undo) gone(); keep(); show(cmd);
         return o.toast(`Saved as ${G.S.name}`);
       }
       if (cmd.startsWith("delete:")) {
@@ -840,12 +913,15 @@ async function mount(el, o) {
     else if (cmd === "bare") say(G.S.bare ? "Controls are hidden. The button Show controls brings them back." : "Controls are shown");
   }
 
+  const stay = e => { if (G.move && e.cancelable) e.preventDefault(); };
   /* Everything but the numbers. The focus goes to the same button, or to the one that undoes it. */
   function show(cmd) {
+    if (G.move) { G.late = cmd; return; }                  // never under a drag: afterwards
     const S = G.S, had = document.activeElement && G.root.contains(document.activeElement) ? document.activeElement : null;
     const typed = q("#dash-name") ? q("#dash-name").value : null;
+    if (G.undo && (S.lay !== G.undo.lay || S.name !== G.undo.name || !movable(S))) gone();       // something else was changed since
     G.root.classList.toggle("bare", S.bare); G.root.classList.toggle("wall", S.lay.wall);
-    G.root.classList.toggle("cp", S.lay.compact); G.root.classList.toggle("editing", S.edit && !S.bare && !S.view);
+    G.root.classList.toggle("cp", S.lay.compact); G.root.classList.toggle("editing", S.edit && movable(S)); G.root.classList.toggle("movable", movable(S));
     document.body.classList.toggle("dash-bare", S.bare || !has(S, "menu"));
     if (G.root.dataset.look !== seen(S) || G.root.dataset.mode !== mode(S)) {
       G.root.dataset.look = el.dataset.look = seen(S); G.root.dataset.mode = el.dataset.mode = mode(S); G.C = null; G.dirty = true; }
@@ -875,7 +951,9 @@ async function mount(el, o) {
       }
       if (grid.children[i] !== s) grid.insertBefore(s, grid.children[i] || null);
       s.style.setProperty("--w", w); s.style.setProperty("--h", h);
-      s.dataset.w = w >= 6 ? "wide" : "small"; s.dataset.half = w <= 6 ? "yes" : "no"; s.draggable = S.edit && !S.bare && !S.view;
+      s.dataset.w = w >= 6 ? "wide" : "small"; s.dataset.half = w <= 6 ? "yes" : "no";
+      // once a panel is in the hand the finger moves it and not the page; a browser wants to know before the touch who may say so
+      s.firstChild.ontouchmove = movable(S) && !S.edit ? stay : null; s.ontouchmove = movable(S) && S.edit ? stay : null;
       put(s.firstChild, headHtml(S, id));
     });
     const e = q(".d-empty"); e.hidden = vis.length > 0; e.textContent = vis.length ? "" : emptyText(S);
@@ -899,6 +977,7 @@ async function mount(el, o) {
     G.held = held ? G.held || Date.now() : 0;
     for (const id of Object.keys(G.secs)) {
       if (id === "flow") { mapShow(); continue; }
+      if (id === (G.move || G.press || {}).id) continue;     // a finger on it would lose its hold with the text it lies on
       const b = G.secs[id].lastChild;
       // text somebody is selecting is left alone, for half a minute
       if (held && b.contains(sel.anchorNode) && Date.now() - G.held < 30000) continue;

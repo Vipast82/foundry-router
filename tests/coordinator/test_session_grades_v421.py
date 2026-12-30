@@ -446,6 +446,24 @@ def test_done_again_counts_by_its_last_end(lab):
     assert (r[b]["grade"], r[b]["at_once"]) == ("accepted", True)
 
 
+def test_repaired_after_a_red_merge_stays_so_when_its_track_ends(lab):
+    """tracks/settle.py turns the failed track into a merged one: what was sent back is told by the sprint."""
+    lab.sprint("T1", track="side")
+    a = lab.session("T1", lambda: lab.commit("T1: one", {"src/a.lua": code("a")}))
+    lab.passed("T1")
+    lab.track("side", ["T1"], "failed")
+    lab.move("T1", S.COMPLETE, S.QUEUED, repair_of="track side merge Studio batch", reason="red after the merge")
+    lab.store.x("UPDATE queue SET track='' WHERE task_id='T1'")              # as the coordinator does: on main
+    b = lab.session("T1", lambda: lab.commit("T1: two", {"src/a.lua": code("b")}))
+    lab.passed("T1")
+    before = lab.rows("T1")
+    lab.track("side", ["T1"], "merged", settled={"by": "coordinator", "sprints": ["T1"]})
+    after = lab.rows("T1")
+    for r in (before, after):
+        assert (r[a]["grade"], r[a]["why"], r[a]["repaired_by"], r[a]["at_once"]) == ("repaired", "merged", b, False)
+    assert after[b]["grade"] == "accepted"
+
+
 def test_opened_again_the_coordinators_commits_are_still_known(lab):
     """engine.repair_reopen keeps only two things of a sprint's data: its list of them is gone."""
     lab.sprint("T1")

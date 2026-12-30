@@ -8,7 +8,7 @@ entry of `.tracks` and says why it may go or why it stays; the router's Storage 
 A folder goes only when all of this holds, and it is asked again right before it goes:
 
   - it is this project's track, on this machine, merged or stopped (or failed, and the owner said that its work was
-    delivered); its sprints are COMPLETE and their work is on main;
+    delivered; one whose red merge was repaired on main becomes merged by itself, settle.py); its sprints are COMPLETE and their work is on main;
   - it is on the track's branch, at the branch's end, and main holds that commit;
   - git sees no changed and no untracked file in it, no merge or rebase is under way, and no file is marked so that git
     would not see a change. An ignored file counts as "git does not hold it" too, except what Foundry writes itself
@@ -321,6 +321,7 @@ def record(store, pid: str) -> dict:
 
 def job_for(c, P, may, one: dict | None = None) -> dict:
     """What the worker needs, read here: it never opens the coordinator's database."""
+    from . import settle
     tm, tracks = c.tracks, {}
     for t in c.store.tracks(P.id):
         d = t.get("data") or {}
@@ -329,7 +330,8 @@ def job_for(c, P, may, one: dict | None = None) -> dict:
         open_ = [s for s, x in tasks.items() if (x or {}).get("state") != S.COMPLETE]
         if t["state"] not in LIVE:
             if t["state"] not in ENDED and not d.get("delivered"):
-                why = f"its track {t['state']}, and its merge can still be asked for again"
+                why = settle.waits(c, P, t) if t["state"] == "failed" else f"its track is {t['state']}"
+                why = why or "its work is on main; its track ends by itself within minutes"
             elif not tasks or open_:
                 why = f"sprint {open_[0]} is not complete" if open_ else "it has no sprint"
             elif d.get("candidate"):
@@ -337,7 +339,7 @@ def job_for(c, P, may, one: dict | None = None) -> dict:
             elif not all(tm.delivered(P, x) for x in tasks.values()):
                 why = "its work is not on main"
         tracks[t["name"]] = {"state": t["state"], "worktree": t["worktree"] or "", "branch": t["branch"] or "",
-                             "away": bool(d.get("host")), "why": why[:200]}
+                             "away": bool(d.get("host")), "why": why[:240]}
     return {"root": tm.root(P), "workspace": str(P.profile.workspace), "main": P.profile.branch, "tracks": tracks,
             "may": may, "one": one, "partly": record(c.store, P.id).get("partly") or []}
 

@@ -31,7 +31,7 @@ class El extends Target {
   constructor(tag) { super(); this.tagName = tag.toUpperCase(); this.attrs = {}; this.children = []; this.parentNode = null; this.dataset = {}; this.value = ""; this.text = "";
     this.style = {setProperty: (k, v) => { this.style[k] = v; }};
     const c = this.classes = new Set();
-    this.classList = {toggle: (k, on) => { on = on === undefined ? !c.has(k) : on; if (on) c.add(k); else c.delete(k); return on; }, add: k => c.add(k), remove: k => c.delete(k), contains: k => c.has(k)}; }
+    this.classList = {toggle: (k, on) => { on = on === undefined ? !c.has(k) : on; if (on) c.add(k); else c.delete(k); return on; }, add: k => c.add(k), remove: (...k) => k.forEach(x => c.delete(x)), contains: k => c.has(k)}; }
   set className(v) { this.classes.clear(); v.split(/\s+/).filter(Boolean).forEach(k => this.classes.add(k)); }
   setAttribute(k, v) { this.attrs[k] = v; if (k === "class") this.className = v; if (k === "id") this.id = v; if (k === "value") this.value = v;
     if (k.startsWith("data-")) this.dataset[k.slice(5)] = v; if (k === "hidden") this.hidden = true; }
@@ -79,7 +79,7 @@ const box = {};
 const put = o => { for (const k of Object.keys(o)) Object.defineProperty(G, k, {value: o[k], configurable: true, writable: true}); };
 put({window: G, addEventListener: (...a) => win.addEventListener(...a), removeEventListener: (...a) => win.removeEventListener(...a), matchMedia: q => /color-scheme/.test(q) ? sun : mq,
   localStorage: {getItem: k => k in box ? box[k] : null, setItem: (k, v) => { box[k] = v; }}, getComputedStyle: e => { const day = e && e.dataset && e.dataset.mode === "light"; return {getPropertyValue: () => day ? "#ddeeff" : "#112233", colorScheme: day ? "light" : "dark"}; },
-  getSelection: () => null, confirm: () => { page.asked = (page.asked || 0) + 1; return page.yes; }});
+  getSelection: () => null, navigator: {}, innerHeight: 800, scrollBy: (x, y) => { page.rolled = (page.rolled || 0) + y; }, confirm: () => { page.asked = (page.asked || 0) + 1; return page.yes; }});
 const seen = {live: 0};
 for (const n of ["MutationObserver", "ResizeObserver"]) G[n] = class { observe() { if (!this.on) { this.on = 1; seen.live++; } } disconnect() { if (this.on) { this.on = 0; seen.live--; } } };
 /* page.answer(path, opts) is the router; page.said what the toasts said. */
@@ -88,5 +88,10 @@ const page = {yes: true, said: [], calls: [], win, mq, sun, box, seen, tick, tur
   key: (key, target) => win.fire("keydown", {key, target: target || doc.activeElement}),
   btn: cmd => page.main.querySelectorAll("[data-do]").find(b => b.dataset.do === cmd), press: async cmd => { const b = page.btn(cmd); if (!b) throw new Error("no button " + cmd); b.focus(); b.click(); await turn(); await turn(); await turn(); },
   focus: () => doc.activeElement.dataset.do || doc.activeElement.tagName, text: s => { const e = page.main.querySelector(s); return !e || e.closest("[hidden]") ? null : e.textContent; }};
+/* page.under is what the pointer is over. page.hand(kind) is a mouse or a finger: down(on), move(over, x, y), up(). */
+doc.elementFromPoint = () => page.under || null;
+page.hand = (pointerType, pointerId = 1) => { let x = 100, y = 400; const e = more => ({pointerType, pointerId, isPrimary: true, button: 0, buttons: 1, clientX: x, clientY: y, ...more}); return {
+  down: (on, more) => { page.under = on; on.fire("pointerdown", e(more)); }, up: () => win.fire("pointerup", e({buttons: 0})), away: () => win.fire("pointercancel", e()),
+  move: (over, dx = 40, dy = 0, more) => { x += dx; y += dy; page.under = over; win.fire("pointermove", e(more)); }}; };
 doc.body.insertBefore(page.main, null);
 module.exports = page;

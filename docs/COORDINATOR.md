@@ -297,7 +297,15 @@ fails preservation. New or task-owned uncommitted closeout files still fail CLEA
   needs Studio: admitted after `studio_idle_minutes` without a main Studio tool
   call, no main request pending, bounded by `studio_track_max_minutes` and never
   interrupted), `track_merged`, worktree removed (branch kept). The merge
-  commits count as the coordinator's for the main sprint's scope checks. A
+  commits count as the coordinator's for the main sprint's scope checks.
+  When the Studio batch is red after the merge landed, the track fails and the red
+  sprints are repaired on main (`merge_red_repair`). Since v0.181.423 such a track ends
+  by itself (`tracks/settle.py`, event `track_settled`): it becomes `merged`, with the
+  note `settled`, when all of its sprints are complete again and on main, the sprint that
+  verifies one it owes has run since, and main holds the end of its branch. It is looked at once a
+  minute, at most three end in a round, and one line in the daily digest names them. Its
+  folder then goes like any other one that stayed (`clean_sprint_folders`); the branch
+  and the commits stay. A track that failed for another reason stays failed. A
   rebase conflict opens a decision whose default (after
   `decision_timeout_minutes`) is "stop this track". Studio holds and leases are
   journaled (`resource_journal`); the Tracks tab shows the timeline.

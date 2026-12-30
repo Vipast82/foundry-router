@@ -73,7 +73,18 @@
 .dash .d-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: var(--d-row); grid-auto-flow: row dense; gap: var(--d-gap); }
 .dash .d-pn { grid-column: span var(--w); grid-row: span var(--h); display: flex; flex-direction: column; min-width: 0; min-height: 0;
   background: var(--d-pn); border: 1px solid var(--d-ln); border-radius: var(--d-rad); padding: var(--d-pad); }
-.dash.editing .d-pn { cursor: grab; outline: 1px dashed var(--d-ln2); outline-offset: 2px; }
+.dash.editing .d-pn { outline: 1px dashed var(--d-ln2); outline-offset: 2px; }
+.dash.movable .d-ph, .dash.editing .d-pn { cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.dash.moving, .dash.moving .d-ph, .dash.moving .d-pn, .dash.moving button { cursor: grabbing; }
+.dash.moving { user-select: none; -webkit-user-select: none; }
+.dash .d-pn.held { opacity: .45; }
+.dash .d-pn.before { box-shadow: -5px 0 0 0 var(--d-m) !important; } .dash .d-pn.after { box-shadow: 5px 0 0 0 var(--d-m) !important; }    /* over the glow of a style */
+@container dash (max-width: 640px) {                       /* one below the other */
+  .dash .d-pn.before { box-shadow: 0 -5px 0 0 var(--d-m) !important; } .dash .d-pn.after { box-shadow: 0 5px 0 0 var(--d-m) !important; } }
+.dash .d-ghost, .dash .d-undo { position: fixed; z-index: 60; background: var(--d-pn2); color: var(--d-fg); border: 1px solid var(--d-ln2); border-radius: var(--d-rb); font: 600 13px var(--d-fn); }
+.dash .d-ghost { left: 0; top: 0; padding: 6px 10px; pointer-events: none; }
+.dash .d-undo { left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; }
+.dash .d-ghost[hidden], .dash .d-undo[hidden] { display: none; }
 .dash .d-ph { display: flex; align-items: center; gap: 6px; min-height: 24px; margin-bottom: 7px; }
 .dash .d-ph h3 { flex: 1; font: 600 14px/1.3 var(--d-fh); }
 .dash .d-pb { flex: 1; min-height: 0; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--d-ln2) transparent;

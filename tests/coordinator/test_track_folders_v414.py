@@ -228,7 +228,7 @@ def _(lab, wt):
 @spoil("its merge failed and can be asked for again")
 def _(lab, wt):
     lab.c.store.update_track("game", "go1", state="failed")
-    return "can still be asked for again"
+    return "Retry the merge"
 
 
 @spoil("a repository in its scratch folder")

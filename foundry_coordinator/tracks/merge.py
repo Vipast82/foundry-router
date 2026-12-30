@@ -393,7 +393,7 @@ class MergeManager:
                              "merge_wait_since", "delivered", "main_dirty", "tested",
                              "candidate_rounds", "candidate_again", "batch_faults",
                              "merge_window_since", "merge_hold_since", "merge_hold_expired",
-                             "repair_on_slot")}
+                             "repair_on_slot", "red_repair")}
         data.update(merge_stage="wait", merge_requested_by=actor, merge_window_since=self.clock())
         row = self.store.update_track(P.id, name, state="merging", data=data)
         self.store.event(P.id, "", "track_merge_requested", detail={"track": name, "actor": actor})
@@ -1661,6 +1661,8 @@ class MergeManager:
                     "merge_repair": f"{type(e).__name__}: {e}"[:300], "track": name})
                 continue
             out.append(sid)
+        # what this track waits for now (tracks/settle.py)
+        self.store.merge_track_data(P.id, name, red_repair={"reopened": out, "owed": owed})
         slot = self._repair_to_slot(P, row, out) if out else {}
         self.store.event(P.id, "", "track_studio_repair", detail={
             "track": name, "reopened": out, "owed": owed, **slot})

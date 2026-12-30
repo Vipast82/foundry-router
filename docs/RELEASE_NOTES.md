@@ -1,3 +1,26 @@
+## v0.181.423 - Repaired tracks end by themselves, and dashboard panels move by their title bar
+
+**Tracks.** When the Studio batch of a merge is red after the merge landed, the red sprints are repaired on the main branch. Such a track now ends by itself once that repair is done (docs/COORDINATOR.md, "tracks").
+
+- **When:** all of its sprints are complete again and on main, a sprint that another one verifies was verified after that merge, and main holds the end of its branch. Then the track is *merged*, and the Tracks tab says which sprints were put right on main.
+- **Tracks from before the update** are found too, at most three in a round, once a minute. One line in the daily digest names them. A folder that is gone already is fine.
+- **What stays as it is:** a track that failed for another reason, one that was stopped, and one with a sprint that is open or cancelled.
+- **Its folder goes only with `clean_sprint_folders` on** (Automation, Settings; off as delivered), with every check as before and never by force. The branch and all commits stay. A track that ran on a slot ends the same way; its copy on the slot stays there.
+- **Storage, Clean-ups** says why a folder stays: which sprint it waits for, or what releases a track that failed for another reason.
+
+**Dashboard.** A panel is moved by its title bar at any time, without Customize, in every style (docs/DASHBOARD.md, "Moving a panel").
+
+- **With the mouse** drag the title bar. **With a finger** press it for a moment first; a finger that moves at once scrolls the page. A line shows where the panel goes, and near the edge of the window the page scrolls along.
+- **Esc puts it back. Undo**, at the bottom for eight seconds after a drop, brings back the whole layout as it was.
+- The place is kept in the browser as before. In Customize the whole panel can still be dragged, and the arrows are there for the keyboard. On the detail pages, and while the controls are hidden, nothing moves.
+- **The long press was tried in an emulated phone only, not on a real one.**
+
+**The update: the router first, then the PC.** With the PC first, an Owner that watches the project reports each repaired track once as merged. No setting changes.
+
+Tests: with made-up games in real git repositories. A merge, its red Studio batch, the reopening, the repair, the end of the track and its folder, with the branch still there; tracks from before the update; a folder or a branch that is gone; what stays as it is; a sprint that another one verifies; a repair on another lane; a restart in the middle; a merge or a stop asked for at the same moment. The sessions before the reopening stay "repaired" in the grades. The dashboard in a stand-in for a browser, and in a real one with made-up data: mouse, an emulated finger, Esc, Undo, scrolling, all styles, wide and phone. v0.181.423
+Independent review: one reviewer read the whole change once and reported ten points. The ones in the code are fixed, with tests where a test can show it; for a track that ran on a slot these notes were corrected instead. The fixes were not reviewed again. v0.181.423
+Gate: on dad11de. Linux in Docker, the whole suite: 16135 passed, 340 skipped, none failed. Windows, the 105 affected files in two parts: 3756 passed, 6 skipped, none failed. After that only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.423
+
 ## v0.181.422 - A worked example from an earlier sprint in the first prompt
 
 A session that starts a sprint can now begin with one good example from the same project: a finished sprint that changed the same file, with a piece of its code as it was approved (docs/COORDINATOR.md, "Worked examples").

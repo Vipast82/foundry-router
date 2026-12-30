@@ -526,18 +526,6 @@ out({open, again, polls, end: count(), waiting: P.waiting(), more: P.calls.lengt
 
 
 @node
-def test_a_panel_is_dragged_only_while_customize_is_open_and_the_page_does_not_jump(tmp_path):
-    out = open_page(tmp_path, """
-const sec = id => P.main.querySelectorAll(".d-pn").find(s => s.dataset.id === id), ids = () => P.main.querySelectorAll(".d-pn").map(s => s.dataset.id).slice(0, 3).join();
-const drag = (a, b) => { sec(a).fire("dragstart", {dataTransfer: {setData() {}}}); sec(b).fire("dragover"); sec(b).fire("drop"); sec(a).fire("dragend"); };
-drag("log", "flow"); const shut = ids(); await P.press("edit");
-const body = sec("log").lastChild; body.focus(); drag("log", "flow"); const open = ids();
-sec("reqs").fire("drop"); out([shut, open, ids(), globalThis.document.activeElement === body]);
-""")
-    assert out == ["flow,reqs,tps", "log,flow,reqs", "log,flow,reqs", True]
-
-
-@node
 def test_a_hidden_page_asks_nothing_and_asks_at_once_when_it_is_seen_again(tmp_path):
     out = open_page(tmp_path, """
 const doc = globalThis.document; doc.hidden = true; await P.tick(2500); const n = P.calls.length; await P.tick(20000); const quiet = P.calls.length - n;

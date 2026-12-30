@@ -2160,7 +2160,7 @@ function trackCard(t, st) {
       <dt>Needs</dt><dd>${(t.needs || []).map(n => `<span class="pill ${n === "studio" ? "warn" : ""}">${esc(n)}</span>`).join(" ") || "<span class='hint' style='margin:0'>none</span>"}</dd>
       <dt>Worktree</dt><dd class="mono" title="${esc(t.worktree || "")}">${esc((t.worktree || "").split(/[\\/]/).slice(-2).join("/"))} <span class="hint" style="margin:0">on ${esc(t.branch || "")}${t.base ? " from " + esc(t.base) : ""}${t.host ? " · a read copy here; the real worktree is on " + esc(t.host) : ""}</span></dd>
       ${m.merge_stage ? `<dt>Merge</dt><dd>${esc(m.merge_stage)}${m.candidate ? ` <span class="hint" style="margin:0">tested before main moves</span>` : ""}${m.merge_wait ? ` <span class="hint" style="margin:0">waiting: ${esc(m.merge_wait)}</span>` : ""}${m.gate && m.gate.result ? ` <span class="pill ${m.gate.result === "PASS" ? "ok" : "bad"}">gate ${esc(m.gate.result)}</span>` : ""}</dd>` : ""}
-      ${m.failed ? `<dt>Failed</dt><dd style="color:var(--bad)">${esc(m.failed.why || "")}</dd>` : ""}
+      ${m.settled ? `<dt>Finished</dt><dd>Its Studio batch was red after the merge${(m.settled.sprints || []).length ? "; " + esc(m.settled.sprints.join(", ")) + " was put right on main since" : "; another sprint verified it since"}</dd>` : m.failed ? `<dt>Failed</dt><dd style="color:var(--bad)">${esc(m.failed.why || "")}</dd>` : ""}
       ${m.delivered ? `<dt>On main</dt><dd>${esc(m.delivered.by || "")} said its work is there already</dd>` : ""}
       ${m.stopped ? `<dt>Stopped</dt><dd>${esc(m.stopped.by || "")}${m.stopped.reason ? ": " + esc(m.stopped.reason) : ""}</dd>` : ""}
     </dl>

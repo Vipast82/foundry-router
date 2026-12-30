@@ -428,6 +428,8 @@ def _tracks(cfg, st: dict, tracks: Optional[dict], now: float) -> None:
         seen[name] = state
         if state in ("merged", "failed") and not first and st["tracks"].get(name) != state:
             m = t.get("merge") if isinstance(t.get("merge"), dict) else {}
+            if state == "merged" and m.get("settled"):
+                continue                   # its merge landed long ago; the repair after it is finished (the digest says it)
             bad = m.get("failed") or m.get("conflict")
             why = _s(bad.get("why") if isinstance(bad, dict) else bad, 200) if state == "failed" else ""
             _add(st, cfg, "merge", f"merge:{name}:{state}:{t.get('merged_sha') or t.get('updated_ts')}",

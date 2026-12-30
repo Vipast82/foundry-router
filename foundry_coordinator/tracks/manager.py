@@ -1351,6 +1351,11 @@ class TrackManager:
             return
         from . import candidate
         candidate.settle(self.merger, P)
+        from . import settle
+        try:
+            settle.tick(self.c, P)                 # v0.181.423: failed ones whose sprints were repaired since
+        except Exception as e:                                    # noqa: BLE001
+            self.c.log(f"{P.id}: the failed tracks: {type(e).__name__}: {e}")
         rows = [r for r in self.store.tracks(P.id) if r["state"] in LIVE_STATES]
         if not rows:
             return
@@ -1574,7 +1579,7 @@ class TrackManager:
                                                          "merge_head", "merge_base", "failed",
                                                          "stopped", "merge_requested_by",
                                                          "candidate",
-                                                         "delivered")
+                                                         "delivered", "settled")
                                    if d.get(k) is not None},
                          "kilo_config": d.get("kilo_config") or "",
                          # Distributed Foundry phase b: where the worktree is ('' = here)
