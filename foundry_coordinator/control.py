@@ -29,6 +29,7 @@ import time
 from typing import Callable, Optional
 
 from . import session_grades as SG
+from . import work_cards as WC
 from . import slot_pool as SP
 from . import states as S
 from .adapters.foundry import FoundryClient, FoundryError
@@ -120,6 +121,9 @@ REPLAY_FEATURE = "replay_set"
 # v0.181.421 (session_grades.py): grade_work {op: count | write | stop}: the counted report on every
 # finished sprint, or the grades of those that finished before. An admin's, from the Training page
 GRADE_KINDS = SG.KINDS
+# v0.181.422 (work_cards.py): example_hide {card, hidden}: that sprint is never shown as a worked
+# example again, or may be. An admin's, from the page of a sprint that got it
+EXAMPLE_KINDS = WC.KINDS
 KIT_FEATURE = "kit"
 # v0.181.368: checks a repo change of a user who is not an admin (prep_queue.limited_problem)
 PREP_LIMITED_FEATURE = "prep_limited"
@@ -318,6 +322,7 @@ class ControlChannel:
                                            *PROJECT_KINDS, *ASSISTANT_KINDS,
                                            *TRACK_KINDS, *QUEUE_KINDS, *PREP_KINDS,
                                            *ORDER_KINDS, *SP.KINDS, *EDITS_KINDS, *KIT_KINDS, *REPLAY_KINDS, *GRADE_KINDS,
+                                           *EXAMPLE_KINDS,
                                            *(LEAD_KINDS if lead_on else ()),
                                            *(MEMORY_KINDS if mem_on else ()),
                                            *(PLAYBOOK_KINDS if pb_on else ())]}},
@@ -331,7 +336,7 @@ class ControlChannel:
                              ["decision_answer"] if lead_on else [])
                 + ["project_pause", "tracks", TRACK_LANES_FEATURE, "queue", "prep_queue",
                    "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE, SP.ASK_FEATURE,
-                   "studio_edits", KIT_FEATURE, REPLAY_FEATURE, SG.FEATURE, PREP_LIMITED_FEATURE, SP.STUDIO_RESET_FEATURE,
+                   "studio_edits", KIT_FEATURE, REPLAY_FEATURE, SG.FEATURE, WC.FEATURE, PREP_LIMITED_FEATURE, SP.STUDIO_RESET_FEATURE,
                    # v0.181.354 (D62): a Windows slot's change of user resets both profiles
                    # (the router moves a Windows slot to another user only with it)
                    SP.PROFILE_RESET_FEATURE]
@@ -363,6 +368,8 @@ class ControlChannel:
                 "quality": self._quality_status(),
                 # the last pass over the finished sprints' sessions (the Training page)
                 "grades": SG.status(self.c),
+                # how the worked examples of new sprints stand (the same page)
+                "examples": WC.status(self.c),
                 # 2026-10-27: the project checks running in the background (verify /
                 # closeout), per check, for the control center's activity view
                 "checks": self._checks_running(),
@@ -468,6 +475,8 @@ class ControlChannel:
             return self._replay_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in GRADE_KINDS:
             return self._grade_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in EXAMPLE_KINDS:
+            return self._example_action(a, f"{a.get('actor') or 'operator'} (control center)")
         t = self.store.task(pid, tid)
         if not t:
             return self._report(a, "rejected", f"{pid}/{tid} is not on this coordinator's queue")
@@ -899,6 +908,18 @@ class ControlChannel:
             return self._report(a, "rejected", str(e)[:500])
         quality._mem(self.c).pop(("replay", P.id), None)         # the page shows it with the next heartbeat
         return self._report(a, "applied", said[:500])
+
+    def _example_action(self, a, actor):
+        """example_hide {card, hidden} (work_cards.py)."""
+        P = self.c.projects.get(a.get("project_id") or "")
+        if P is None:
+            return self._report(a, "rejected", "unknown project")
+        try:
+            p = a.get("payload") or {}
+            said = WC.hide(self.c, P, str(p.get("card") or ""), p.get("hidden") is not False, actor)
+        except ValueError as e:
+            return self._report(a, "rejected", str(e)[:500])
+        return self._report(a, "applied", said)
 
     def _grade_action(self, a, actor):
         """grade_work {op} (session_grades.py)."""

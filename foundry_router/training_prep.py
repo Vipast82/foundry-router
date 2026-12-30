@@ -113,6 +113,7 @@ def status(svc) -> dict:
            "max_tokens": int(getattr(cfg, "prep_max_tokens", 32768) or 32768),
            "unbound_project": getattr(cfg, "prep_unbound_project", "chat") or "chat",
            "keep_versions": int(getattr(cfg, "prep_keep_versions", 3) or 3),
+           "worked_examples": bool(getattr(cfg, "prep_worked_examples", True)),
            "alert_spool_hours": int(getattr(cfg, "alert_spool_hours", 48) or 0),
            "versions": [p.name for p in versions(_dirs(svc)["out"] / NAME)],
            "lock": training_lock.status(),
@@ -418,6 +419,8 @@ def _start(svc, build: bool = True) -> dict:
            "--unbound", str(getattr(cfg, "prep_unbound_project", "chat") or "chat"),
            "--name", NAME, "--max-tokens", str(int(getattr(cfg, "prep_max_tokens", 32768) or 32768))]
     cmd += ["--nested", "json"]              # v0.181.297: tools / meta as JSON strings
+    if not getattr(cfg, "prep_worked_examples", True):
+        cmd.append("--no-worked-examples")
     if not build:
         cmd.append("--take-in-only")
     cmd += ["--bench", str(Path(svc.capture.data_dir) / "bench")]   # v0.181.372 (05/T2)

@@ -369,6 +369,8 @@ Victor decided on 2026-10-21.
 | `split_sprints_above` | `0` | Source lines. A sprint planned above it is split before its first session (0 = off; see "Smaller sprints"). |
 | `split_sprints_persona` | `""` | The persona that estimates and splits. Empty: the project's deep reviewer, else its reviewer. |
 | `picture_review_ends` | `false` | A picture review ends after two fix rounds; what is left goes to the owner with yes or no. |
+| `work_examples` | `"off"` | `off`, `record` or `on`: a worked example from an earlier sprint in a building session's first prompt (see "Worked examples"). |
+| `work_examples_personas` | `[]` | Only for sprints built by these personas. Empty: all. |
 | `checks_first` | `"off"` | `off`, `trial` or `on`. A code sprint's first session writes the sprint's checks; they are read once and recorded before the build (see "Checks first"). |
 | `checks_first_persona` | `""` | Who reads the checks. Empty: the project's reviewer. Never the persona that wrote them. |
 | `checks_first_files` | `[]` | Files that are a sprint's checks, as patterns (`{task}`, `{task_}`). Added to what the project's adapter knows itself. |
@@ -1298,6 +1300,74 @@ Training, *Finished work*.
 first, then tests, then documents, with "and N more" when the list is cut. For a sprint that
 finished earlier the corrected list is on its page in the control center (Evidence); the summary
 in the game's repository stays as it was written.
+
+### Worked examples (`work_cards.py`)
+
+`[automation] work_examples`: `off` (the default), `record` or `on`.
+
+A session that starts a sprint often does not know that the same file was changed in good work some
+days before. With this on, the first prompt of a building or repairing session holds one card with a
+finished sprint of the same project: its title and goal, the files that were changed together, a
+piece of its code as it was approved (at most 25 whole lines), the test that proved it, what the review
+sent back about code, and the commit to read. For assets: the settings they were made with, as far
+as they are written down, and the picture review's words. At most 2,000 characters. It says that it is a
+precedent and not an instruction. No model writes it, and secrets are taken out.
+
+**Where the cards come from.** From the sessions graded `accepted` or `repaired` (see above), so
+grade the finished sprints first; without grades there is no card, and the page says so. The
+coordinator makes them by itself, 20 sprints a minute at most, and only reads git.
+
+**How one is chosen.** Of the sprints that were finished before, are in the code this session starts from
+and are not taken out on the page:
+
+1. The files the sprint's plan names decide. A file that few sprints changed counts much, and one
+   that more than five sprints and more than one in eight changed (an index, a list of texts) nothing.
+   A sprint that shares only a test comes after those that share code. The same kind of work and the
+   same words in title and goal add a little. Of equals the newer one is taken.
+2. The code shown is of that shared file: the lines a correction left there when a review had sent
+   it back, else the piece of the sprint's own that shows most: a function before plain statements, and
+   those before a list of data (a sprint with nothing but such a list comes last). A few lines are
+   shown with the block they stand in, no piece ends in an open block, and one with fewer than three
+   lines of code is none. Of a correction it is the change next to the line the finding names (of a finding without a line, the
+   only change of that file); only then what was there before is shown below it, headed "sent back:",
+   when it is 8 lines or fewer. Lines with a
+   secret in them and files of more than 5,000 lines are passed over.
+3. At least half of the lines shown must still be in the code the session starts from. Otherwise the next
+   file, or the next sprint, is tried. When some lines are different by now the card says so.
+4. Assets that share no code file: a sprint that made assets in the same folder.
+5. Nothing near: no card.
+
+What a review said is quoted only when it is about a code file that the sprint changed afterwards,
+in whole sentences, and not when a later review said it again or approved the same commit. A minor point
+is quoted only for the file shown. Findings on the game's code come before those on its tests, and each names
+the commit that put it right where that can be told: the one with that change, or the only one that
+changed the file afterwards when the finding names no line. The picture review's words stand only beside a screen, a part of the map
+or an asset.
+
+The files changed together are its other code files, the most changed first, without those that every
+sprint changes. The test is named with up to two of its rows that speak of the sprint's own matter.
+When the text gets too long, second quotes, names and other sprints go first, then code; the goal and the files
+changed together go last. A plan whose goal is a list of facts, or a few words without a verb,
+gives a card with its title alone.
+
+**One card for a sprint.** Every later session of it gets the same text, or none when the first got none
+because nothing was near. A session that starts from code without that work (the sprint moved to another lane) gets
+none. A choice may take eight seconds; one that takes longer or fails gives none for that session, and the
+next session asks again. The text is stored with the run, so a first prompt that is made again is the same to the byte, also after an update or a change of the
+setting. A closing session gets one line instead: the newest accepted summary of the same kind of
+work, when that file is in its checkout.
+
+**Past work** (the router's own block, docs/PROMPT_CACHE.md) stays out of a session that has a card. All other
+sessions keep it as it is set.
+
+**`record`** chooses and writes down, and shows the sessions nothing. Every choice is an event
+(`work_example`): the card, the rule that chose it, the reason, what else was near, its size. The
+sprint's page in the control center shows the same under *Worked example*, with *Never show this
+one* (an admin's button). A session that has the card in its prompt keeps it.
+
+`python -m foundry_coordinator work-cards <project>` counts the cards of the finished sprints that are graded.
+`--pairs 20` shows what the 20 newest would have got when they started, by their plan as it was then, `--sprint ID` one of
+them, `--out FILE` writes it to a file. Without `--write` the database is opened read-only.
 
 ### Testing the testers (`broken_lines.py`, `picture_labels.py`)
 

@@ -1642,6 +1642,9 @@ class TrainingCaptureConfig(BaseModel):
     # dated dataset versions kept on the router (datasets/router/all-sessions/<date>/);
     # an older one is removed only once every file of it is verified on the archive
     prep_keep_versions: int = Field(default=3, ge=1, le=365)
+    # v0.181.422: the worked example a building session's first prompt may hold; off = its text
+    # is left out of the dataset (what was captured stays as it is)
+    prep_worked_examples: bool = True
     # alert when a batch another machine sent waits longer than this to be folded into
     # the prepared store (training_alerts.py); 0 = no alert
     alert_spool_hours: int = Field(default=48, ge=0, le=8760)

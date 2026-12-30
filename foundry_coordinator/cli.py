@@ -45,6 +45,9 @@ Commands
   grade-work PROJECT [--write]             what became of each session of the finished
                                            sprints: a counted report (reads only); --write
                                            keeps the grades (session_grades.py)
+  work-cards PROJECT [--write] [--pairs N] the worked examples made from finished sprints: counts
+                                           (reads only); --write keeps the cards; --pairs shows
+                                           what the newest sprints would have got (work_cards.py)
   unblock PROJECT TASK --resolution TEXT [--reset-attempts]
   extend-time PROJECT TASK --minutes N [--by NAME] [--note TEXT]
                                            more active minutes for this sprint only, live
@@ -81,6 +84,7 @@ import foundry_platform as _plat
 from foundry_platform import keys as KEYS
 
 from . import session_grades
+from . import work_cards
 from . import states as S
 from .adapters import build_project
 from .engine import Coordinator
@@ -400,7 +404,7 @@ _WRITING = {("unblock", None), ("extend-time", None), ("approve", None), ("rejec
             ("kit", "upgrade"),                # v0.181.334: --queue adds a Repo change
             ("tick", None), ("tracks", "set-slot"), ("tracks", "set-needs"),
             ("tracks", "bring-home"), ("tracks", "propose"),
-            ("config-pull", None), ("studio-calls", "run"), ("grade-work", None),
+            ("config-pull", None), ("studio-calls", "run"), ("grade-work", None), ("work-cards", None),
             ("memory", "init"), ("memory", "import-state"), ("memory", "add"),
             ("memory", "reindex"), ("playbook", "init"), ("playbook", "add"),
             ("playbook", "reindex"),
@@ -640,7 +644,7 @@ def _writes(a) -> bool:
            or getattr(a, "kitcmd", None) or getattr(a, "mcmd", None)
            or getattr(a, "pcmd", None) or getattr(a, "sccmd", None) or getattr(a, "kcmd", None)
            or ("--apply" if getattr(a, "apply", False) else None))
-    if cmd == "grade-work":                 # without --write it opens the store read-only
+    if cmd in ("grade-work", "work-cards"):  # without --write it opens the store read-only
         return bool(a.write)
     return (cmd, None) in _WRITING or (cmd, sub) in _WRITING
 
@@ -1123,6 +1127,7 @@ def main(argv=None, clients=None, foundry=None) -> int:
                          "stopped and what it holds up, open decisions, done since the last check")
     sub.add_parser("tick")
     session_grades.add_parser(sub)
+    work_cards.add_parser(sub)
     r = sub.add_parser("run"); r.add_argument("--poll", type=float, default=5)
     r.add_argument("--max-ticks", type=int); r.add_argument("--until-settled", action="store_true")
     r.add_argument("--force", action="store_true")
@@ -1401,6 +1406,8 @@ def main(argv=None, clients=None, foundry=None) -> int:
         return 2
     if a.cmd == "grade-work":              # needs no profile: it reads the store and the game's git
         return session_grades.command(a, _state_dir(a))
+    if a.cmd == "work-cards":
+        return work_cards.command(a, _state_dir(a))
     from .plan_reading import Unreadable
     try:
         c = build(a, clients=clients, foundry=foundry)

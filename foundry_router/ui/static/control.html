@@ -792,7 +792,9 @@ const SECTIONS_V3 = ["readiness", "checklist", "decisions", "budgets", "evidence
 const SECTIONS_V4 = ["lead"];
 // checks first: the sprint's checks, agreed before its build; it stands after the sprint sections
 const SECTIONS_V5 = ["checks"];
-const SECTIONS = ["identity", ...SECTIONS_V3, ...SECTIONS_V5, ...SECTIONS_V4, "builds", "context", "tokens", "speed", "routes", "mcp", "todo", "helpers",
+// the worked example from an earlier sprint; it stands after Build replay
+const SECTIONS_V6 = ["example"];
+const SECTIONS = ["identity", ...SECTIONS_V3, ...SECTIONS_V5, ...SECTIONS_V4, "builds", ...SECTIONS_V6, "context", "tokens", "speed", "routes", "mcp", "todo", "helpers",
   "capacity", "lanes", "verification", "capabilities", "sessions", "search", "actions"];
 const SECTION_TITLES = {identity: "Identity & state", context: "Context", tokens: "Tokens", speed: "Speed & latency",
   routes: "Models & routes", mcp: "MCP servers", todo: "To-do", helpers: "Helpers",
@@ -800,7 +802,7 @@ const SECTION_TITLES = {identity: "Identity & state", context: "Context", tokens
   capabilities: "Other capabilities", sessions: "Sessions & history", search: "Search", actions: "Operator actions",
   readiness: "Readiness", checklist: "Required work", decisions: "Decisions", budgets: "Budgets",
   evidence: "Evidence", recovered: "Recovered results", findings: "Repeated findings & approach",
-  lead: "Lead recovery", builds: "Build replay", checks: "Checks agreed before the build"};
+  lead: "Lead recovery", builds: "Build replay", checks: "Checks agreed before the build", example: "Worked example"};
 // One plain-language line per Inspector section (hover the section title).
 const SECTION_HELP = {identity: "Which task and session this is, and the coordinator's state for it.",
   readiness: "Checks run before a session starts (tools, environment). A failing blocking check stops the task.",
@@ -813,6 +815,7 @@ const SECTION_HELP = {identity: "Which task and session this is, and the coordin
   builds: "Every Blender run of this task: the builder script and its diff, the result lines and the renders. Step through the runs to watch the model change.",
   lead: "The Lead manager's recovery case when the task got stuck.",
   checks: "With 'Checks first' on: the checks the sprint's first session wrote before anything was built, who read them, and the commit they were recorded at. Or why this sprint has none.",
+  example: "With 'Work examples' on: the earlier sprint whose work this sprint's sessions got to read in their first prompt, why it was chosen, and what else was near.",
   context: "How full the model's context window is.", tokens: "Tokens read, written and cached by this session.",
   speed: "Generation speed and response latency for this session.", routes: "Which models and backends served this session.",
   mcp: "MCP tool servers the session can use and whether they are up.",
@@ -922,6 +925,10 @@ function migratePrefs(raw) {
     const o = out.sidebar.order;
     const last = Math.max(o.indexOf("identity"), ...SECTIONS_V3.map(x => o.indexOf(x)), ...SECTIONS_V4.map(x => o.indexOf(x)));
     o.splice(last + 1, 0, "builds");
+  }
+  if (!out.sidebar.order.includes("example")) {
+    const o = out.sidebar.order;            // a saved layout from before this section
+    o.splice(o.indexOf("builds") + 1, 0, "example");
   }
   for (const s of SECTIONS) if (!out.sidebar.order.includes(s)) out.sidebar.order.push(s);
   out.v = PREF_VERSION;
@@ -1813,6 +1820,16 @@ function checksFirstHtml(c) {
     + (c.stage !== "agreed" && c.stage !== "changing" ? "" : c.locked ? `<div class="src">The building session cannot edit these files with its edit tools (the test index stays editable), and the coordinator compares them with the agreed text when a session's work is verified. Adding checks is allowed.</div>`
       : `<div class="src">This coordinator is an older version: it records the checks and does not stop a building session from changing them.</div>`);
 }
+// the worked example from an earlier sprint (the coordinator's work_cards.py)
+function exampleHtml(x) {
+  if (!x) return `<p class="dim">Nothing recorded. "Work examples" is off for this game, or this sprint has had no building session since it was switched on.</p>`;
+  const near = (x.near || []).map(n => `<li><code>${esc(n.card)}</code>${n.score === null ? "" : ` <span class="dim">${esc(n.score)}</span>`} ${(n.shared || []).map(f => `<code class="dim">${esc(f)}</code>`).join(" ")}${n.why ? `<div class="dim">passed over: ${esc(n.why)}</div>` : ""}</li>`).join("");
+  return `<div>${x.card ? sprintPill(x.card, "ok") : sprintPill("no example")} ${x.mode === "record" ? sprintPill("only recorded, not shown to the sessions", "warn") : x.card ? `<span class="dim">in the first prompt of ${esc(x.sessions)} session(s)</span>` : ""}${x.hidden ? ` ${sprintPill("never shown again", "bad")}` : ""}</div>
+    <p class="dim">${esc(x.reason)}</p>
+    ${x.text ? `<details><summary>What it says (${esc(x.text.length)} characters)</summary><pre class="code" style="white-space:pre-wrap">${esc(x.text)}</pre></details>` : ""}
+    ${near ? `<div class="sub dim">Also near</div><ul class="list">${near}</ul>` : ""}
+    ${x.card ? `<button class="ghost" data-exhide="${esc(x.card)}" data-exoff="${x.hidden ? "" : "1"}" title="${x.hidden ? "Later sprints may get it again." : "No later session of any sprint gets this one. A session that has it in its prompt keeps it."}">${x.hidden ? "May be shown again" : "Never show this one"}</button>` : ""}`;
+}
 function sprintPill(text, cls) { return `<span class="pill ${esc(cls || "")}">${esc(text)}</span>`; }
 // provenance (session / tool call / blob / artifact): collapsed by default
 function provRefs(key, refs) {
@@ -2410,6 +2427,12 @@ const SECTION_RENDER = {
     if (v.error) return `<div class="errbox">${esc(v.error)}</div>`;
     return checksFirstHtml(v.checks_first);
   },
+  example(s) {
+    const {v} = sprintView(s);
+    if (!v) return `<p class="dim">No coordinator task reported.</p>`;
+    if (v.error) return `<div class="errbox">${esc(v.error)}</div>`;
+    return exampleHtml(v.work_example);
+  },
   budgets(s) {
     const {v} = sprintView(s);
     const nr = notReported(v, "budgets", "Budgets"); if (nr) return nr;
@@ -2835,6 +2858,11 @@ async function loadHelperStatus() {
 }
 function wireSprint(sec) {
   wireOpenButtons(sec);
+  sec.querySelectorAll("[data-exhide]").forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    const a = await submitAction({kind: "example_hide", card: b.dataset.exhide, hidden: !!b.dataset.exoff, expected: {}}, `example_hide:${b.dataset.exhide}:${b.dataset.exoff}`);
+    if (!a) b.disabled = false;
+  });
   sec.querySelectorAll("[data-part]").forEach(a => a.onclick = ev => { ev.preventDefault(); openInPane(paneById("main"), a.dataset.sid, {pin: true, part: a.dataset.part}); });
   // provenance stays as the operator left it across re-renders (collapsed by default)
   S.openProv = S.openProv || new Set();
@@ -2872,6 +2900,7 @@ const SECTION_WIRE = {
   decisions(sec) { wireSprint(sec); wireDecisionForms(sec); },
   lead(sec) { wireSprint(sec); wireLead(sec); },
   builds(sec) { wireSprint(sec); wireBuilds(sec); },
+  example(sec) { wireSprint(sec); },
   capacity(sec) {
     sec.querySelectorAll("[data-recheck]").forEach(b => b.onclick = async () => {
       const [backend, model] = b.dataset.recheck.split("|");

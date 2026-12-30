@@ -1,3 +1,24 @@
+## v0.181.422 - A worked example from an earlier sprint in the first prompt
+
+A session that starts a sprint can now begin with one good example from the same project: a finished sprint that changed the same file, with a piece of its code as it was approved (docs/COORDINATOR.md, "Worked examples").
+
+**It is off until you switch it on,** per project: Automation, the project's settings, *Work examples*: *off*, *record* or *on*. *Record* chooses and writes the choice down but shows the sessions nothing, so you can look first. *Work examples personas* limits it to the personas you name.
+
+- **What the card says:** the sprint's title and goal, the files it changed together, at most 25 whole lines of its code, the test that proved it, what the review sent back about code, and the commit to read. For assets: the settings they were made with, as far as they are written down, and the picture review's words. At most 2,000 characters, no secrets, and no model writes it. It says that it is a precedent and not an instruction.
+- **How it is chosen:** the files the sprint's plan names decide, a rare one more than a common one; then the kind of work and the words. The example must be finished, in the code this session starts from, and at least half of the lines shown must still be there. When nothing is near, there is no card.
+- **One card for a sprint.** Every session of it gets the same text, and a prompt that is made again has it to the byte, also after an update. A choice takes about two seconds, and eight at most. A closing session gets one line instead, with the newest accepted summary of the same kind of work.
+- **Past work stays out** of a session that has a card. All other sessions and chats keep it as you set it.
+- **On the sprint's page** in the control center, *Worked example*: the card, why it was chosen, what else was near, and *Never show this one* (an admin's).
+- **It needs the grades** of finished sprints: Logs, Training, *Finished work*, *Grade finished sprints*. Without them there is no card, and the same row says so.
+- **In the training data** each conversation says which sprint its example shows. *Keep worked examples* beside the dataset's settings leaves the text out when you untick it; the project exports have the same choice (`[training.export] worked_examples`). What was captured stays as it is.
+- **To look at it first:** `python -m foundry_coordinator work-cards <project> --pairs 20` shows what the 20 newest sprints would have got. It writes nothing.
+
+**After the update** nothing changes until you switch it on. It needs this version on both the router and the coordinator.
+
+Tests: with made-up games in real git repositories, a scripted agent and a made-up router. What a card says and leaves out; which sprint and which piece of code is chosen, and why; whole blocks, long comments, lists of data, secrets; the change that answers a finding, and the commit that put it right; the shortening to 2,000 characters; one text for a sprint, to the byte, also after a restart; a sprint that moves to another lane, a repository that cannot be read, a choice that takes too long; off, record and on; the closing session's line; the sprint's page, its button and who may press it; the Training page; past work that stays out; the dataset and the exports with and without the text; the command. v0.181.422
+Independent review: one reviewer read the first version (19 points) and then the changes made after it (11 points); they are fixed, with tests where a test can show it. A second session built the cards of the 20 newest sprints on real records three times, read only, read them, and checked the commits, tests and rows they name. It also read the last fixes as code; the reviewer did not see those again. v0.181.422
+Gate: on 8a2c0b6. Linux in Docker, the whole suite: 16085 passed, 340 skipped, none failed. Windows, the 470 affected files in four parts: 11259 passed, 13 skipped, none failed. After that only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.422
+
 ## v0.181.421 - Every session of a finished sprint has its result
 
 The router keeps every session of your sprints, for training and for *past work*. Until now it knew how one was judged only where a check or a review spoke about that very step, mostly the last one. Now the coordinator works out what became of every session of a finished sprint (docs/COORDINATOR.md, "What became of each session").

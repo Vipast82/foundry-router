@@ -285,7 +285,7 @@ sprint closes only the `export --tag` step is manual.
 
 Every dataset gets `manifest.json`: projects, policy hashes, split policy,
 episode ids, skip counts, validation result, token method,
-`reasoning_included` (true only with `[training.export] include_reasoning = true`:
+`worked_examples_kept`, `reasoning_included` (true only with `[training.export] include_reasoning = true`:
 target turns then carry `reasoning_content`) and the restrictions below. A
 dataset that fails validation is recorded as `invalid`.
 
@@ -296,6 +296,16 @@ and purpose (`calls_purposes`, default `["agent_turn"]`); local-authored replies
 only while `allow_frontier_targets = false`. `[training] unbound_project` sends
 captures with no coordinator project (Cline, Chat, AnythingLLM, the brain) to a
 pseudo-project that feeds only this kind.
+
+**Worked examples** (v0.181.422). A building session's first prompt may hold a worked example from
+an earlier sprint (docs/COORDINATOR.md). Every conversation that has one says so in its meta:
+`worked_example` is the sprint it shows, empty for the others; for a closing session, which has one
+line in its place, the path of the summary that line names. `[training.export] worked_examples =
+false` leaves its text out of the exports, and so does `--no-worked-examples` for
+`foundry_training.sessions`; the rest of the prompt is then, to the byte, the one a session without
+an example gets. What was captured is not changed. For the router's
+prepared dataset it is the tick *keep worked examples* on the Training page (`[training]
+prep_worked_examples`, on).
 
 ## Storage, privacy and security
 

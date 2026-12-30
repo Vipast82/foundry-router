@@ -30,7 +30,7 @@ from . import handoff
 from . import selfheal
 from . import studio_reserve  # noqa: F401  (registers the studio_reserve hold owner)
 from . import crashguard
-from . import build_journal, checks_first, checks_lock, packet_tokens, pictures, quality
+from . import build_journal, checks_first, checks_lock, packet_tokens, pictures, quality, work_cards
 from . import skills_install, slot_clean
 from .adapters import Project
 from .adapters.clientset import worker_client_of
@@ -534,6 +534,10 @@ class Coordinator:
                 __import__(f"{__package__}.session_grades", fromlist=["tick"]).tick(self, P)
             except Exception as e:                                # noqa: BLE001
                 self.log(f"{pid}: session grades failed: {type(e).__name__}: {e}")
+            try:
+                work_cards.tick(self, P)          # a card for each graded sprint (in a thread)
+            except Exception as e:                                # noqa: BLE001
+                self.log(f"{pid}: worked examples failed: {type(e).__name__}: {e}")
             # Foundry-shipped Kilo skills into the game's local skill folder (gap 7; off
             # while [skills] install is empty; never raises)
             skills_install.tick(self, P)
@@ -1256,6 +1260,8 @@ class Coordinator:
         prompt = (P.adapter.repair_prompt(spec, findings, ctx) if findings
                   else P.adapter.implement_prompt(spec, ctx))
         prompt += self._skills_block(P, tid, spec)
+        if not cf_prompt:                # (a session that writes checks builds nothing)
+            prompt += work_cards.for_build(self, P, t, spec, run_id, base)
         prompt += lc_extra
         if self.tracks.is_track(P) and not getattr(P.adapter, "TRACK_AWARE", False):
             # an adapter whose prompts are track-aware (AU) states this itself, at the top
@@ -1710,6 +1716,9 @@ class Coordinator:
                               else "implementer" if role == "implementer" else "")
         from . import agent_lease as AL
         lease_meta = AL.bind_meta(self, P, tid, run_id, role)
+        if role == "implementer":
+            # its prompt holds a worked example: the router leaves its own past work out
+            lease_meta = {**(lease_meta or {}), **work_cards.bound(self, P, sid, tid, run_id)}
         try:
             P.foundry.bind(sid, P.id, tid, run_id, role, persona, parent=parent, purpose=purpose,
                            **({"meta": lease_meta} if lease_meta else {}),
@@ -2390,6 +2399,7 @@ class Coordinator:
                     prompt += review_rule.close_text(review_rule.notes(self.store, pid, t))
                 if phase != "closeout":
                     prompt += self._skills_block(P, tid, spec)
+                prompt += work_cards.again(self, P, tid, t["run_id"])
                 if phase != "closeout" and self._lc(P):
                     prompt += self._lc_prompt_extra(P, t, spec, t["base_sha"],
                                                     ctx.get("assignment"))
@@ -4535,7 +4545,8 @@ class Coordinator:
                     sid = self._start_session(P, tid, spec, "closeout", "implementer", run_id,
                                               t["attempt"], P.adapter.closeout_prompt(spec, ctx)
                                               + review_rule.close_text(
-                                                  review_rule.notes(self.store, pid, t)),
+                                                  review_rule.notes(self.store, pid, t))
+                                              + work_cards.for_close(self, P, t, spec, run_id),
                                               meta={**(self._lc_session_meta(P, P.ws.head())
                                                        or {}),
                                                     **({"closeout_frontier": True}

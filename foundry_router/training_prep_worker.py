@@ -183,7 +183,8 @@ def _watch(base: Path, every: float = 2.0):
 
 def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "json",
                   today: str = "", leave_out: Optional[dict] = None,
-                  bench: Optional[dict] = None, known_secrets=(), known=None) -> dict:
+                  bench: Optional[dict] = None, known_secrets=(), known=None,
+                  worked_examples: bool = True) -> dict:
     """v0.181.297: the dataset as a dated version, base/<yyyy-mm-dd>[.N]/, written
     under a temporary name and renamed when complete; an existing version is never
     written into. A build whose data files are the same as the newest version's is
@@ -206,7 +207,7 @@ def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "
                             max_tokens=max_tokens, out_dir=str(tmp), nested=nested,
                             log=lambda s: None, leave_out_call=test, hide_projects=gone,
                             bench=bench, known_secrets=known_secrets, tick=_watch(base),
-                            known=known)
+                            known=known, worked_examples=worked_examples)
         calls = int((m.get("skipped") or {}).get("left_out_user", 0))
         if test is not None and (gone or lo.get("clients") or calls):
             # how much was left out, never whose
@@ -257,6 +258,8 @@ def main(argv=None) -> int:
     ap.add_argument("--bench", default="", help="folder of the router's bench suites")
     ap.add_argument("--leave-out", default="",
                     help="JSON file {projects, clients} the dataset leaves out (D15)")
+    ap.add_argument("--no-worked-examples", action="store_true",
+                    help="leave out the worked example a first prompt may hold")
     ap.add_argument("--take-in-only", action="store_true",
                     help="read what is new into the store and write no dataset version")
     ap.add_argument("--secrets-stdin", action="store_true",
@@ -366,7 +369,8 @@ def main(argv=None) -> int:
         from foundry_router.training_quality import Known
         m = write_version(store, Path(a.out) / a.name, a.name, a.max_tokens, a.nested,
                           leave_out=leave_out, bench=bench_sources(a.bench), known_secrets=known,
-                          known=Known(rdb) if rdb is not None else None)
+                          known=Known(rdb) if rdb is not None else None,
+                          worked_examples=not a.no_worked_examples)
         st.update(state="done", phase="", finished=time.time(), built=time.time(),
                   dataset={k: m.get(k) for k in ("path", "sessions", "conversations", "examples",
                                                  "tokens", "tiers", "skipped", "files", "version",

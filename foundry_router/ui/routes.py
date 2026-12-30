@@ -1867,6 +1867,10 @@ async def training_capture_set(request: Request):
                 updates[k] = max(lo, min(hi, int(body[k])))
             except (TypeError, ValueError):
                 return JSONResponse({"error": f"{k} must be a number"}, status_code=400)
+    if "prep_worked_examples" in body:
+        if not isinstance(body["prep_worked_examples"], bool):
+            return JSONResponse({"error": "prep_worked_examples must be true or false"}, status_code=400)
+        updates["prep_worked_examples"] = body["prep_worked_examples"]
     if "prep_unbound_project" in body:
         updates["prep_unbound_project"] = (str(body["prep_unbound_project"] or "").strip() or "chat")[:60]
     if "retention_days" in body:

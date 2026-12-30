@@ -36,6 +36,10 @@ and canonical records keep each turn's `reasoning`. Off (the default), no
 reasoning field is written anywhere; validation checks this against the
 manifest's `reasoning_included`.
 
+Worked examples (v0.181.422): a conversation whose first prompt holds one says so in its meta
+(`worked_example`: the sprint it shows). `[training.export] worked_examples = false` leaves its
+text out.
+
 Targets per turn: with allow_frontier_targets = false only the local model's
 own assistant turns are targets. A helper step (a local turn that carried out
 a helper's prework patch or a harvested pre-code model) and, in a correction,
@@ -59,6 +63,7 @@ from . import SCHEMA_VERSION
 from .labels import is_target
 from .messages import canonical_text, pairing
 from .schema import content_hash
+from .worked_examples import find as worked_example
 
 RESTRICTIONS = [
     "Captured content may include third-party material (game assets, documentation, "
@@ -273,6 +278,8 @@ def export(store, projects: list, kind: str, target: str, cfgs: dict, purpose: s
     if kind == "preference":
         lines = _preference_lines(store, projects, target, cfgs, eval_guard, skipped)
         for ln in lines:
+            keep = cfgs[ln["project_id"]].export.get("worked_examples") is not False
+            ln["prompt"], ln["worked_example"] = worked_example(ln["prompt"], not keep)
             members[ln["_episode"]] += 1
     elif kind == "calls":
         if target == "dpo":
@@ -294,6 +301,7 @@ def export(store, projects: list, kind: str, target: str, cfgs: dict, purpose: s
             limit = int((cfg.policy.get("sft") or {}).get("max_tokens") or 32768)
             for r in rows:
                 ep = json.loads(r["data"])
+                ep["messages"], shows = worked_example(ep["messages"], cfg.export.get("worked_examples") is False)
                 if purpose == "train" and (r["group_id"] in eval_guard or
                                            r["content_hash"] in eval_guard):
                     skipped["eval_leakage_blocked"] += 1
@@ -317,7 +325,7 @@ def export(store, projects: list, kind: str, target: str, cfgs: dict, purpose: s
                 rsn = bool(cfg.export.get("include_reasoning", False))
                 if target == "canonical":
                     c = canonical(ep, r, allow)
-                    lines.append({"_episode": r["episode_id"],
+                    lines.append({"_episode": r["episode_id"], "worked_example": shows,
                                   **(c if rsn else strip_reasoning(c))})
                     members[r["episode_id"]] += 1
                     continue
@@ -347,7 +355,7 @@ def export(store, projects: list, kind: str, target: str, cfgs: dict, purpose: s
                               "tokens": n, "token_count": token_method,
                               "authors": ep["flags"].get("authors"),
                               "context_source": ep["context_source"],
-                              "tags": ep.get("tags") or [],
+                              "tags": ep.get("tags") or [], "worked_example": shows,
                               "frontier_targets_allowed": allow,
                               "context_only": [i for i, x in enumerate(w or []) if x == 0
                                                and i < len(ex["messages"])]}
@@ -369,6 +377,7 @@ def export(store, projects: list, kind: str, target: str, cfgs: dict, purpose: s
         "split_policy": {p: cfgs[p].split for p in projects}, "examples": len(lines),
         "episodes": sorted(members), "skipped": dict(skipped), "validation": val,
         "token_count": token_method, "reasoning_included": reasoning_on,
+        "worked_examples_kept": all(cfgs[p].export.get("worked_examples") is not False for p in projects),
         "tags": list(tags or []),
         **({"label_strength": sorted(label_strengths)} if kind == "calls" else {}),
         "restrictions": RESTRICTIONS,
@@ -506,7 +515,8 @@ def call_lines(store, pid: str, cfg, target: str, purpose: str, tok, guard: set,
             skipped["eval_leakage_blocked" if purpose == "train" else
                     "already_in_training"] += 1
             continue
-        msgs = [neutral(m) for m in f["messages"] if isinstance(m, dict)]
+        msgs, shows = worked_example([neutral(m) for m in f["messages"] if isinstance(m, dict)],
+                                     cfg.export.get("worked_examples") is False)
         final = neutral({"role": "assistant", "content": f.get("content") or "",
                          "tool_calls": f.get("tool_calls")}, author)
         if f.get("reasoning"):
@@ -525,7 +535,7 @@ def call_lines(store, pid: str, cfg, target: str, purpose: str, tok, guard: set,
                    "project_id": pid, "task_id": e["task_id"], "session_id": e["session_id"],
                    "request_id": e.get("request_id"), "kind": "call", "split": split,
                    "group_id": group, "messages": msgs, "tools": tools,
-                   "target": len(msgs) - 1, "label_strength": strength,
+                   "target": len(msgs) - 1, "label_strength": strength, "worked_example": shows,
                    "quality": st, "grade": grade, "purpose": f.get("purpose") or "agent_turn",
                    "provenance": {"sources": ["foundry"], "event_ids": [e["event_id"]]}}
             out.append({"_episode": "call:" + e["event_id"], "meta": {"label_strength": strength},
@@ -541,6 +551,7 @@ def call_lines(store, pid: str, cfg, target: str, purpose: str, tok, guard: set,
         ex["meta"] = {"call_id": e["event_id"], "project_id": pid, "task_id": e["task_id"],
                       "kind": "call", "request_id": e.get("request_id"),
                       "label_strength": strength, "labels": st["labels"], "grade": grade,
+                      "worked_example": shows,
                       "purpose": f.get("purpose") or "agent_turn", "tokens": n,
                       "token_count": how, "authors": [[author["kind"], author.get("model")
                                                        or ""]],

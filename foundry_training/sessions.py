@@ -407,7 +407,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
            known_secrets=(), out_root: Optional[str] = None, log=print,
            out_dir: Optional[str] = None, nested: str = "object",
            leave_out_clients=(), leave_out_call=None, hide_projects=(),
-           bench: Optional[dict] = None, tick=None, known=None) -> dict:
+           bench: Optional[dict] = None, tick=None, known=None, worked_examples: bool = True) -> dict:
     """Write the keep-everything dataset for `projects`. `tags` / `tiers` narrow
     it only when given (the default is everything).
 
@@ -429,11 +429,13 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
     `in_bench` in its meta. Nothing is left out; the manifest lists their ids.
 
     `tick` (v0.181.397) is called after each session; what it raises ends the export.
-    `known`: see build_example."""
+    `known`: see build_example. `worked_examples`: False leaves out the text of the worked example
+    a first prompt may hold (v0.181.422); its meta says in both cases which sprint it shows."""
     from pathlib import Path as _P
 
     from .export import load_tokenizer
     from .redact import Redactor
+    from .worked_examples import find as worked_example
     if nested not in ("object", "json"):
         raise ValueError("nested must be 'object' or 'json'")
     redactor = Redactor(known_secrets)
@@ -504,6 +506,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                         continue
                     meta = ex["meta"]
                     meta["project_id"] = pid
+                    ex["messages"], meta["worked_example"] = worked_example(ex["messages"], not worked_examples)
                     if tags and not set(tags) <= set(meta["tags"]):
                         stats["skipped"]["tag_filter"] += 1
                         continue
@@ -589,7 +592,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
         # v0.181.297: what a trainer (or the archive) checks the files against
         "sha256": {f: _file_sha(out_dir / f) for f in data_files},
         "validation_fraction": validation_fraction, "seed": seed,
-        "reasoning_included": include_reasoning, "filters": {"tags": tags or [], "tiers": tiers or []},
+        "reasoning_included": include_reasoning, "worked_examples_kept": worked_examples, "filters": {"tags": tags or [], "tiers": tiers or []},
         "sessions": stats["sessions"], "conversations": stats["conversations"],
         "examples": dict(stats["examples"]), "tokens": dict(stats["tokens"]),
         "tiers": dict(stats["tiers"]), "tags": dict(stats["tags"].most_common()),
@@ -699,6 +702,8 @@ def main(argv=None) -> int:
     ap.add_argument("--tag", action="append")
     ap.add_argument("--tier", action="append", choices=TIERS)
     ap.add_argument("--no-reasoning", action="store_true")
+    ap.add_argument("--no-worked-examples", action="store_true",
+                    help="leave out the worked example a building session's first prompt may hold")
     ap.add_argument("--tools", choices=("used", "all"), default="used",
                     help="tool definitions per example: the ones it calls (default), or all")
     ap.add_argument("--tokenizer")
@@ -712,7 +717,7 @@ def main(argv=None) -> int:
     m = export(store, projects, name=a.name, max_tokens=a.max_tokens,
                validation_fraction=a.validation, include_reasoning=not a.no_reasoning,
                tools=a.tools, tags=a.tag, tiers=a.tier, tokenizer_path=a.tokenizer, out_root=a.out,
-               nested=a.nested,
+               nested=a.nested, worked_examples=not a.no_worked_examples,
                log=lambda s: print(time.strftime("%H:%M:%S"), s, flush=True))
     print(json.dumps({k: m[k] for k in ("path", "sessions", "conversations", "examples", "tokens",
                                         "tiers", "tags", "skipped", "files")}, indent=1))

@@ -249,6 +249,11 @@ async def inject(svc: Any, persona: Optional[dict], messages: list,
     from . import lessons, recall
     lcfg, rcfg = cfg_for("lessons"), cfg_for("recall")
     rules, past = lessons.on_for(lcfg, persona), recall.on_for(rcfg, persona)
+    if past:
+        # the coordinator put a worked example into this session's first prompt (work_cards.py):
+        # that is its precedent, and past work stays out
+        from .orchestration import has_work_card
+        past = not has_work_card()
     if not (rules or past):
         return notes
     try:

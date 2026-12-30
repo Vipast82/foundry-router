@@ -176,6 +176,6 @@ def test_nothing_a_session_or_a_model_wrote_reaches_the_page_as_html(tmp_path):
 def test_the_section_has_its_place_on_the_sprints_page():
     s = _script()
     assert 'const SECTIONS_V5 = ["checks"];' in s
-    assert '"identity", ...SECTIONS_V3, ...SECTIONS_V5, ...SECTIONS_V4, "builds"' in s
+    assert '"identity", ...SECTIONS_V3, ...SECTIONS_V5, ...SECTIONS_V4, "builds", ...SECTIONS_V6' in s
     assert 'checks: "Checks agreed before the build"' in s
     assert "  checks(s) {" in s and "return checksFirstHtml(v.checks_first);" in s

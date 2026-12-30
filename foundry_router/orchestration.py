@@ -86,6 +86,21 @@ def current_pinned_route() -> Optional[dict]:
     return reg.pinned_route(sid) if sid else None
 
 
+def has_work_card() -> bool:
+    """Whether the bound session the current request carries got a worked example from its
+    coordinator (`work_card` in its binding)."""
+    reg = _REGISTRY
+    if reg is None:
+        return False
+    try:
+        from .client_auth import current
+        b = reg.lookup(current().get("session_id") or "")
+        meta = json.loads((b or {}).get("meta") or "{}")
+    except Exception:                                            # noqa: BLE001
+        return False
+    return isinstance(meta, dict) and bool(meta.get("work_card"))
+
+
 BOUND_S = 3 * 86400              # a session's binding counts for its key this long
 
 

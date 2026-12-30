@@ -241,6 +241,7 @@ SCOPE_DEFAULTS = ("deny", "approve")
 BUDGET_MODES = ("normal", "save_claude", "save_all")
 PLAN_CHECK_MODES = ("warn", "block", "off")
 CHECKS_FIRST_MODES = ("off", "trial", "on")
+WORK_EXAMPLE_MODES = ("off", "record", "on")
 DEFAULT_SCOPE_RULES = [
     {"name": "gate_runner_boot_and_mounted_rows", "path": "tests/GateRunner.lua",
      "blocks": ["EXPECTED_BOOT", "MOUNTED_TESTS"]},
@@ -381,6 +382,10 @@ AUTOMATION_DEFAULTS: dict = {
     # the build)
     "checks_first_files": [],
     "checks_first_command": [],
+    # work_cards.py: one worked example from an earlier sprint in the first prompt of a building
+    # session. record = chosen and noted, not shown. [] = every persona
+    "work_examples": "off",
+    "work_examples_personas": [],
     # progress_limits.py: a sprint goes on while it moves; standing still, or at this many building
     # sessions (0 = no ceiling), it asks the owner
     "progress_limits": False,
@@ -619,6 +624,9 @@ def automation_table(path: str, raw) -> dict:
     if out["checks_first"] not in CHECKS_FIRST_MODES:
         raise SettingsError(f"{path}: automation.checks_first must be one of "
                             f"{CHECKS_FIRST_MODES}", "automation.checks_first")
+    if out["work_examples"] not in WORK_EXAMPLE_MODES:
+        raise SettingsError(f"{path}: automation.work_examples must be one of "
+                            f"{WORK_EXAMPLE_MODES}", "automation.work_examples")
     for pat in out["checks_first_files"]:
         p = str(pat).replace("\\", "/")
         if not p.strip() or p.startswith("/") or ":" in p or ".." in p.split("/") \
@@ -1211,7 +1219,8 @@ _SC_DESC = {
 _AUTO_ENUMS = {"helpers": HELPER_MODES, "scope_unlisted_default": SCOPE_DEFAULTS,
                "ref_views_images": ("ask", "allow"), "budget_mode": BUDGET_MODES,
                "media_gen_3d": ("allow", "all", "deny"),
-               "plan_check": PLAN_CHECK_MODES, "checks_first": CHECKS_FIRST_MODES}
+               "plan_check": PLAN_CHECK_MODES, "checks_first": CHECKS_FIRST_MODES,
+               "work_examples": WORK_EXAMPLE_MODES}
 _AUTO_DESC = {
     "helpers": "on_demand: proactive helper lanes are off; a helper starts only when the "
                "primary asks for one and that primary consumes it. proactive: [lanes] apply.",
@@ -1302,6 +1311,19 @@ _AUTO_DESC = {
                             "fail then: any exit code but 0 counts as failing. "
                             "It has 15 minutes. Empty: the new checks are not run before the "
                             "build.",
+    "work_examples": "A building session gets one worked example from an earlier sprint of this "
+                     "project in its first prompt: the goal, the files that changed together, a "
+                     "piece of the approved code, what the review sent back about it and what "
+                     "proved it, at most 2,000 characters. Facts from the records and from git, no "
+                     "model. It is chosen by the code files both sprints touch (for assets also by "
+                     "folder); nothing near enough: no example. Every building and repairing session "
+                     "of a sprint gets the same one. A closing session gets one line instead: where "
+                     "an accepted summary of the same kind is. on: shown; the router then leaves its "
+                     "own past work out of these sessions. record: chosen and noted on the sprint's "
+                     "page, not shown to the session. off: as before. Needs the grades of the "
+                     "finished sprints (Logs, Training, Finished work).",
+    "work_examples_personas": "For 'Work examples': only for sprints whose implementer is one of "
+                              "these personas, one per line. Empty: every persona.",
     "picture_review_ends": "Before a sprint with a picture approval starts, the reviewer writes what "
                            "the pictures must show. Round 1 fixes that list and what it finds; the "
                            "next look checks only the list and what the fix broke. After two fix "
@@ -2522,6 +2544,9 @@ FIELDS: list[Field] = [
          "read when the selection policy is on (training.exclude).", {}),
         ("export.include_reasoning", "bool", False, "Keep each turn's reasoning "
          "(reasoning_content) in exports.", {}),
+        ("export.worked_examples", "bool", True, "Keep the worked example a building session's first "
+         "prompt may hold (work examples). Off: its text is left out. Each conversation says "
+         "in both cases which sprint it shows.", {}),
         ("export.calls_quality", "enum", "verified", "Call-level dataset: verified = a positive "
          "coordinator label; accepted = also the calls of sessions whose work is in an approved "
          "sprint; ok = succeeded and not rated down.",

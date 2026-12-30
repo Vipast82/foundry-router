@@ -2210,6 +2210,10 @@ class TelemetryBridge:
         cfv = _cf.view(t)
         if cfv:
             o["checks_first"] = cfv
+        from . import work_cards as _wc              # the worked example its sessions got
+        wcv = _wc.view(self.reader._q, P.id, t)
+        if wcv:
+            o["work_example"] = wcv
         try:
             o.update(self._lifecycle(P, t, o["limits"], len(revs)))
         except Exception as e:                                   # noqa: BLE001

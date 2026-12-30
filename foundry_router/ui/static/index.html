@@ -5106,6 +5106,12 @@ const GRADE_WHY = {check: "a check failed on what it handed over",
   no_name: "its commits on the main checkout name no sprint",
   only_merges: "it only made merges",
   same_session: "sent back once, and put right in the same session"};
+// the worked examples made from them (work_cards.py): only where the project uses them
+function examplesLine(x) {
+  if (!x || !x.mode) return "";
+  const n = v => (+v || 0).toLocaleString();
+  return `<div class="hint exline" title="A building session can get one worked example from an earlier sprint in its first prompt. The setting is 'Work examples' in the project's settings.">worked examples: <b>${x.mode === "on" ? "on" : "only recorded"}</b> · ${n(x.cards)} cards${x.hidden ? ` · ${n(x.hidden)} never shown` : ""} · ${n(x.sessions)} sessions ${x.mode === "on" ? "got one" : "chosen for"}${x.why ? ` · ${esc(x.why)}` : ""}</div>`;
+}
 function gradesHtml(g, when) {
   const names = Object.keys(g).sort();
   const n = x => (+x || 0).toLocaleString();
@@ -5125,7 +5131,7 @@ function gradesHtml(g, when) {
       ${(r.problems || []).length ? `<p class="hint">could not be graded: ${esc(r.problems.join("; "))}</p>` : ""}</details>` : "";
     return `<div style="flex-basis:100%"><div class="row" style="flex-wrap:wrap;gap:6px 12px"><b>${esc(pid)}</b> ${list(here) || '<span class="hint">no grades here yet</span>'} ${st}
       ${runs ? btn("stop", "Stop", "It stops after the sprint it is at; what is graded stays.") : btn("count", "Count", "Only counts: nothing is written.") + " " + btn("write", "Grade finished sprints", "Works out what became of every session of the finished sprints that have no grades yet, and keeps it.")}
-      ${p.online ? "" : '<span class="hint">its coordinator does not run, or is older than v0.181.421</span>'}</div>${rep}</div>`;
+      ${p.online ? "" : '<span class="hint">its coordinator does not run, or is older than v0.181.421</span>'}</div>${examplesLine(p.examples)}${rep}</div>`;
   };
   return `<div class="row" id="grades" style="flex-wrap:wrap;gap:6px 12px"><b title="A finished sprint was approved as a whole. This says what became of each session in it: is its work in the approved result, was it sent back and put right later, or thrown away. A new sprint is graded when it finishes; the ones from before need the button once. 'verified' keeps its meaning: a step that passed a check or a review itself.">Finished work</b>
     ${names.length ? names.map(one).join("") : '<span class="hint">no project with a coordinator is known here</span>'}</div>`;
@@ -5291,6 +5297,7 @@ async function tabTraining() {
           <label title="An example longer than this many tokens is cut into pieces of this size.">longest example <input type="number" id="prep-max" min="1024" step="1024" style="width:90px" value="${p.max_tokens ?? 32768}"> tokens</label>
           <label title="Calls made outside a coordinator project (plain chats) are filed under this project name.">chats filed as <input type="text" id="prep-unbound" style="width:90px" value="${esc(p.unbound_project || "chat")}"></label>
           <label title="Each build is a new dated version (never rewritten). The router keeps this many; an older one is removed from the router only once all of it is verified on the archive.">keep <input type="number" id="prep-keep" min="1" max="365" style="width:55px" value="${p.keep_versions ?? 3}"> versions</label>
+          <label title="With 'Work examples' on for a project, a building session's first prompt can hold one worked example from an earlier sprint. Unticked: its text is left out of the dataset; what was captured stays as it is. Each conversation says in both cases which sprint it shows."><input type="checkbox" id="prep-examples" ${p.worked_examples === false ? "" : "checked"}> keep worked examples</label>
           <label title="Alert when a batch another machine sent waits longer than this to be folded into the store. 0 = no alert.">alert after <input type="number" id="prep-spool" min="0" max="8760" style="width:60px" value="${p.alert_spool_hours ?? 48}"> h waiting</label>
           <button class="act" id="prep-save">Save</button>
           <button class="act" id="prep-run" ${r.state === "running" ? "disabled" : ""}>Prepare now</button>
@@ -5514,6 +5521,7 @@ async function tabTraining() {
     prep_hours: +$("#prep-hours").value || 0, prep_max_tokens: +$("#prep-max").value || 32768,
     prep_unbound_project: $("#prep-unbound").value.trim(),
     prep_keep_versions: Math.max(1, parseInt($("#prep-keep").value, 10) || 3),
+    prep_worked_examples: $("#prep-examples").checked,
     alert_spool_hours: Math.max(0, parseInt($("#prep-spool").value, 10) || 0)}, "Dataset settings saved");
   document.querySelectorAll("[data-grade]").forEach(b => b.onclick = async () => {
     const op = b.dataset.grade, pid = b.dataset.project;

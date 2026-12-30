@@ -160,12 +160,13 @@ def test_saved_layouts_get_build_replay_after_the_sprint_sections(tmp_path):
 const v4 = {v: 4, sidebar: {order: ["identity", "readiness", "findings", "lead", "context", "helpers"], hidden: [], collapsed: []}};
 const m = migratePrefs(JSON.parse(JSON.stringify(v4)));
 const kept = migratePrefs({v: 4, sidebar: {order: ["builds", "identity"], hidden: [], collapsed: []}});
-console.log(JSON.stringify({order: m.sidebar.order, kept: kept.sidebar.order.slice(0, 2),
+console.log(JSON.stringify({order: m.sidebar.order, kept: kept.sidebar.order.slice(0, 3),
   fresh: migratePrefs(null).sidebar.order}));
 """)
     # v0.181.384: "Checks agreed before the build" follows the sprint sections, before Lead recovery
     assert out["order"][:6] == ["identity", "readiness", "findings", "checks", "lead", "builds"]
-    assert out["kept"] == ["builds", "identity"]           # an operator's own place is kept
+    # an operator's own place is kept (v0.181.422: "Worked example" follows Build replay)
+    assert out["kept"] == ["builds", "example", "identity"]
     fresh = out["fresh"]
     assert fresh.index("builds") == fresh.index("lead") + 1
 

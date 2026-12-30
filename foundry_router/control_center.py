@@ -226,7 +226,8 @@ ACTION_KINDS = ("answer_question", "reply_permission", "approve_review", "reject
                 "prep_add", "prep_remove", "prep_reorder", "prep_run_now",
                 "build_rerun",
                 "order_add", "order_cancel", "extend_time",
-                "studio_edits_answer", "kit_status", "kit_upgrade", "replay", "grade_work")
+                "studio_edits_answer", "kit_status", "kit_upgrade", "replay", "grade_work",
+                "example_hide")
 # v0.181.368: what a caller who is not an admin may send for their own project: {kind: fields},
 # None = every field the kind has. Being the project's owner says which project, not what an
 # action may hold: what runs a command, reads a path of the coordinator's machine, or changes
@@ -250,7 +251,8 @@ USER_ACTIONS: dict = {
                             "per_day")),
 }
 ADMIN_ACTIONS = ("client_restart", "client_reload_kilo_config", "client_service_enable",
-                 "playbook_add", "playbook_edit", "set_max_agents", "replay", "grade_work")
+                 "playbook_add", "playbook_edit", "set_max_agents", "replay", "grade_work",
+                 "example_hide")
 USER_PREP_KINDS = ("patch", "branch")
 USER_AFTER_ACTIONS = ("kilo_config_apply",)
 USER_AFTER_PREFIX = ("resume:", "release_hold:")
@@ -324,6 +326,11 @@ REPLAY_OPS = ("collect", "start", "stop", "case", "label")
 GRADE_ACTIONS = ("grade_work",)
 GRADE_FEATURE = "grade_work"
 GRADE_OPS = ("count", "write", "stop")
+# v0.181.422: worked examples from finished sprints (foundry_coordinator/work_cards.py):
+# example_hide {card, hidden}: that sprint is never shown to a session again, or may be. An
+# admin's: it changes the prompts of every later sprint of the project
+EXAMPLE_ACTIONS = ("example_hide",)
+EXAMPLE_FEATURE = "work_examples"
 PREP_LIMITED_FEATURE = "prep_limited"
 ORDER_KINDS = ("keep_going", "pause_all", "claude_agents")
 ORDER_ID_RE = re.compile(r"^so-[0-9a-f]{10}$")
@@ -488,6 +495,7 @@ FEATURE_GATED_ACTIONS = {"decision_answer": "decision_answer", "project_pause": 
                          **{k: KIT_FEATURE for k in KIT_ACTIONS},
                          **{k: REPLAY_FEATURE for k in REPLAY_ACTIONS},
                          **{k: GRADE_FEATURE for k in GRADE_ACTIONS},
+                         **{k: EXAMPLE_FEATURE for k in EXAMPLE_ACTIONS},
                          # build replay R4: re-run a journal entry on a slot
                          "build_rerun": "build_rerun"}
 # observation types that only make sense inside a project: an empty project_id
@@ -931,6 +939,7 @@ class ControlCenter:
             "contract", "coordinator_version", "foundry_version", "boot_id", "store_schema",
             "features", "overall", "client_version", "manager_version", "tracks", "prep_queue",
             "orders", "watch_log", "board", "slot_pool", "studio_edits", "games", "quality", "grades",
+            "examples",
             # v0.181.337: slots a gate holds or a track is bound to (Access → Machines)
             "slot_use")
             if payload.get(k) is not None})
@@ -2233,7 +2242,7 @@ class ControlCenter:
 
     # per-project blocks of a coordinator heartbeat, cut to the session's projects
     _PER_PROJECT = ("board", "tracks", "orders", "prep_queue", "event_stream", "studio_edits",
-                    "games", "quality", "grades")
+                    "games", "quality", "grades", "examples")
     # what a session limited to projects sees of a source besides those (v0.181.317)
     _SAFE_DETAIL = ("contract", "coordinator_version", "foundry_version", "client_version",
                     "manager_version", "features", "overall", "tick", "uptime_s",
@@ -2533,6 +2542,21 @@ class ControlCenter:
     _OB_DONE = ("verified", "waived", "superseded", "done", "waived_by_human")
     CHECKS_FIRST_STAGES = ("writing", "revising", "agreed", "not_agreed", "skipped", "changing")
 
+    @staticmethod
+    def _example_view(v) -> Optional[dict]:
+        """The bridge's `work_example` for the page (work_cards.view), known keys only, each bounded."""
+        if not isinstance(v, dict) or not v:
+            return None
+        n = v.get("sessions")
+        near = v.get("near") if isinstance(v.get("near"), list) else []
+        return {**{k: _s(v.get(k), m) for k, m in (("mode", 10), ("card", 160), ("text", 4000), ("rule", 20),
+                                                   ("reason", 600))},
+                "sessions": n if isinstance(n, int) and 0 <= n < 10 ** 6 else 0, "hidden": v.get("hidden") is True,
+                "near": [{"card": _s(x.get("card"), 160), "why": _s(x.get("why"), 200),
+                          "score": x["score"] if type(x.get("score")) in (int, float) and abs(x["score"]) < 1e6 else None,
+                          "shared": [_s(f, 300) for f in (x.get("shared") if isinstance(x.get("shared"), list) else [])[:2]]}
+                         for x in near[:4] if isinstance(x, dict)]}
+
     @classmethod
     def _checks_first_view(cls, v) -> Optional[dict]:
         """The bridge's `checks_first` for the page: known keys only, each bounded. None when
@@ -2613,6 +2637,8 @@ class ControlCenter:
                 "blocker_class": d.get("blocker_class"),
                 # checks first: what the coordinator recorded of the sprint's checks (or why none)
                 "checks_first": self._checks_first_view(d.get("checks_first")),
+                # the worked example its sessions got (or would have got)
+                "work_example": self._example_view(d.get("work_example")),
                 # committed partial BUILD progress (not an attempt, not a decision)
                 "build": self._build_continuing(d, eff),
                 # the fast lane's gate / vision batches (v0.130): not Kilo sessions
@@ -3463,7 +3489,11 @@ class ControlCenter:
         if kind in GRADE_ACTIONS and pid and not self.coordinator_online(pid, GRADE_FEATURE):
             raise ControlError(f"{pid}'s coordinator does not run, or is older than v0.181.421 and "
                                "cannot grade its finished sprints", "no_grade_feature", 409)
-        if kind in PREP_ACTIONS or kind in KIT_ACTIONS or kind in REPLAY_ACTIONS or kind in GRADE_ACTIONS:
+        if kind in EXAMPLE_ACTIONS and pid and not self.coordinator_online(pid, EXAMPLE_FEATURE):
+            raise ControlError(f"{pid}'s coordinator does not run, or is older than v0.181.422 and has "
+                               "no worked examples", "no_example_feature", 409)
+        if kind in PREP_ACTIONS or kind in KIT_ACTIONS or kind in REPLAY_ACTIONS or \
+                kind in GRADE_ACTIONS or kind in EXAMPLE_ACTIONS:
             return self._create_prep_action(actor, projects, body, scopes, kind, idem, pid,
                                             limited)
         if kind in ORDER_ACTIONS:
@@ -3972,6 +4002,11 @@ class ControlCenter:
         files, task ids, after-action syntax); ControlError otherwise."""
         if kind == "prep_run_now" or kind in KIT_ACTIONS:
             return {}
+        if kind in EXAMPLE_ACTIONS:
+            card = _s(body.get("card"), 160).strip()
+            if not card or not isinstance(body.get("hidden"), bool):
+                raise ControlError("card (the sprint shown as an example) and hidden (true or false) are required")
+            return {"card": card, "hidden": body["hidden"]}
         if kind in GRADE_ACTIONS:
             op = _s(body.get("op"), 10)
             if op not in GRADE_OPS:
@@ -4450,6 +4485,11 @@ class ControlCenter:
         online = {k for s in self.sources([]) if s.get("kind") == "coordinator" and s.get("fresh")
                   and GRADE_FEATURE in rows(obj(s.get("detail")).get("features"))
                   for k in rows(obj(s.get("detail")).get("projects")) if isinstance(k, str)}
+        for k, v in self._coord_blocks([], "examples")[0].items():
+            v = obj(v)                                 # work_cards.status: only where they are switched on
+            out.setdefault(k, {"here": {}, "online": False, "run": None})["examples"] = {
+                "mode": _s(v.get("mode"), 10), "why": _s(v.get("why"), 200),
+                **{n: num(v.get(n)) for n in ("finished", "graded", "cards", "hidden", "sessions", "left")}}
         for k in {*blocks, *online}:
             r = obj(blocks.get(k))
             c = obj(r.get("counts"))
@@ -5157,6 +5197,9 @@ class ControlCenter:
             return {"count": "count what became of the sessions of the finished sprints",
                     "write": "grade the sessions of the finished sprints",
                     "stop": "stop grading the finished sprints"}.get(p.get("op"), "grades") + f" ({tid})"
+        if kind == "example_hide":
+            return (f"never show {p.get('card')} as a worked example" if p.get("hidden") else
+                    f"{p.get('card')} may be shown as a worked example again") + f" ({tid})"
         if kind == "replay":
             return f"replay set: {p.get('op')}" + (
                 f" (checks agreed before the build, built by {p['now']['persona'] or 'its own builder'})"
