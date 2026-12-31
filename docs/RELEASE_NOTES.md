@@ -1,3 +1,32 @@
+## v0.181.424 - Spec readings stay current, finished tracks free their slot, and four amounts in the unlock box
+
+**Spec readings.** Fleet shows how old each machine's spec check is, and the readings renew themselves.
+
+- **A Linux slot** is measured by its coordinator in every round (ten minutes), idle or busy. The check only reads: CPUs, memory, disk size, the names of the GPUs. In a container it took a third of a second; its limit is 15 seconds. **A Windows slot** is measured every hour as before, and again when it answers after it was away. The slots need no update for it.
+- **A workstation** is measured by its Foundry Client two minutes after the start and then once a day.
+- **When a check fails,** the last reading stays and Fleet says "last try failed". A reading older than two days is marked "old", and the warning about a machine below the minimum names the age.
+- **A slot that does not answer** keeps its last good disk, Foundry and image reading on Fleet, with the time. Alerts, warnings, updates and the clean-up go only by what was really read. After a restart of the coordinator the first round fills it again.
+- **"Last heard" of a slot** counts these readings too, also while a track holds it.
+
+**Tracks.** A planned track that never started, whose sprints were all done elsewhere and are on main, ends by itself and its slot is free again (docs/COORDINATOR.md, "tracks").
+
+- The Tracks tab says "Finished: its sprints were done elsewhere", and the daily digest names it. It ends an hour after it was made at the earliest.
+- **When its branch or folder holds something main does not,** the track stays. The Tracks tab says what, and the digest names it once a week. A slot it has for Studio only gets its upkeep, updates and clean-up again, and stays assigned to it; an agent lane keeps its slot busy.
+- The folder goes only with `clean_sprint_folders` on, with every check as before. The branch, the commits and a copy on a slot stay.
+
+**Slot clean-up.** With `slot_cleanup_evidence` off, only Studio's checkout is made whole again. The Blender checkouts on a slot stay as they are found.
+
+**The unlock box** offers 5, 10, 20 and 30 percent more, for Claude and for ChatGPT (docs/USAGE_GUARD.md, "In one step").
+
+- **Your cutoff always holds.** The first amount that goes past it becomes one button, "Go on up to your cutoff", which says how much is left; larger ones are not shown.
+- Everything else is as before: your password every time, only after a stop because of speed, and a new alarm about the cache stops it at once, whatever was given. The Enter key gives 5.
+
+**After the update** there is nothing to switch on. No setting changes. Update the router and the PC; the order does not matter.
+
+Tests: with made-up machines, slots and games in real git repositories. Spec readings of idle and busy slots, of a slot that is away, a failed and an old reading, a restart of the coordinator, a workstation once a day; planned tracks whose sprints were done elsewhere, with a branch, a folder, a detached folder or a lane's folder that holds something main does not; the slot's upkeep, updates and clean-up; the four amounts against the cutoff, for both providers. 21 of 25 chosen tests fail on v0.181.423, as they should. The unlock box and Fleet were looked at in a real browser with made-up data, at desktop and phone width. The spec check was timed in a container, not on a real slot. v0.181.424
+Independent review: one reviewer read the whole change once and reported seven points. All are fixed, with tests. The fixes were not reviewed again. v0.181.424
+Gate: Windows, the affected files in three parts: 9070 passed, 85 skipped, none failed (one part, 2449 tests, on 3d1e78b; two parts on a5ea0a1). Linux in Docker, the whole suite on 3d1e78b: 16181 passed, 340 skipped, 4 failed. Those four were outdated tests. They were corrected in a5ea0a1, which changes only two test files. The two files passed on Windows and did not run again on Linux before the tag: they run on Linux at GitHub before anything is signed. After that only the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.424
+
 ## v0.181.423 - Repaired tracks end by themselves, and dashboard panels move by their title bar
 
 **Tracks.** When the Studio batch of a merge is red after the merge landed, the red sprints are repaired on the main branch. Such a track now ends by itself once that repair is done (docs/COORDINATOR.md, "tracks").

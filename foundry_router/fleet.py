@@ -456,6 +456,16 @@ def build(svc, now: Optional[float] = None) -> dict:
                 continue
             if info.get("disk_pct") is not None:
                 r["disk_pct"] = info["disk_pct"]
+            # v0.181.424: when the coordinator last read the slot, also while a track or a gate holds it;
+            # `lost` while it does not answer (the values shown are the last good ones)
+            at = info.get("disk_at")
+            if isinstance(at, (int, float)) and not isinstance(at, bool) and at <= now + 300:
+                r["last_seen"] = max(r["last_seen"] or 0, float(at))
+                if isinstance(info.get("lost"), dict):
+                    lost = info["lost"]
+                    read = lost.get("read")
+                    r["lost"] = {"read": float(read) if isinstance(read, (int, float)) and not isinstance(read, bool) else float(at),
+                                 "what": str(lost.get("what") or "")[:40], "why": str(lost.get("why") or "")[:160]}
             if info.get("foundry") and "." in str(info["foundry"]):
                 r.update(version=_v(info["foundry"]), version_from="slot upkeep")
             if "image" in info:                  # read by the slot upkeep ('' = no label)
@@ -468,6 +478,8 @@ def build(svc, now: Optional[float] = None) -> dict:
                 r["specs"] = {"level": sp["level"], "kind": "slot_host",
                               "rows": [x for x in (sp.get("rows") or []) if isinstance(x, dict)][:12],
                               "ts": sp.get("ts")}
+                if isinstance(sp.get("failed"), str) and sp["failed"]:
+                    r["specs"].update(failed=sp["failed"][:160], failed_at=sp.get("failed_at"))
             if info.get("account") == "needs sign-in":
                 r["needs_signin"] = True
             # v0.181.349 (D49 W4): a Windows slot's Studio version and scripts' release (its
@@ -632,7 +644,7 @@ def _ago(ts, now: float) -> str:
         d = max(0.0, now - float(ts))
     except (TypeError, ValueError):
         return ""
-    return f"{round(d / 60)} min ago" if d < 5400 else f"{d / 3600:.1f} h ago"
+    return f"{round(d / 60)} min ago" if d < 5400 else f"{d / 3600:.1f} h ago" if d < 172800 else f"{round(d / 86400)} days ago"
 
 
 def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) -> list[dict]:
@@ -702,7 +714,8 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
                             "project": (r["projects"] or [""])[0],
                             "text": f"{r['name']} should hold lanes, but its lane agent does not "
                                     f"answer (tunnel {((r.get('tunnel') or {}).get('state'))})."})
-        if r.get("version_ok") is False:
+        lost = r.get("lost") or {}               # v0.181.424: a kept reading is shown, and warns of nothing
+        if r.get("version_ok") is False and not (lost and "image" != lost.get("what")):
             out.append({"kind": "version_mismatch", "machine": r["name"],
                         "text": f"{r['name']} runs Foundry v{r['version']} ({r['version_from']}), "
                                 f"this router v{rv}."})
@@ -719,7 +732,7 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
                                 f"v{r['client_app_version']}, older than this router (v{rv}). "
                                 f"Install the new Foundry Client package on that machine (Update "
                                 f"now moves the release it runs, not the app itself)."})
-        if r["kind"] == "slot" and r.get("image_ok") is False:
+        if r["kind"] == "slot" and r.get("image_ok") is False and not (lost and "Foundry" != lost.get("what")):
             img = r.get("image") or ""
             fix = (f"Update it when the slot is idle: on the slot, `foundry-slot update` (as "
                    f"studio or root), or `setup-host.sh --repair` once on a slot installed "
@@ -784,9 +797,11 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
                    "the pool" if low else
                    "a slot below the minimum: fix what it lacks or remove it from the pool")
             out.append({"kind": "slot_specs_red", "machine": r["name"], "rows": low, "fix": fix,
-                        "text": f"{r['name']}'s spec check is LOW: {fix}."})
+                        "text": f"{r['name']}'s spec check is LOW"
+                                + (f" (measured {_ago(sp['ts'], now)})" if now and isinstance(sp.get("ts"), (int, float)) else "")
+                                + f": {fix}."})
         pct = r.get("disk_pct")
-        if pct is not None and pct >= DISK_WARN_PCT:
+        if pct is not None and pct >= DISK_WARN_PCT and not (lost and not lost.get("what")):
             out.append({"kind": "disk_full", "machine": r["name"], "pct": pct,
                         "text": f"{r['name']}'s disk is {pct}% full. "
                                 + ("An idle slot is cleaned once a day (slot_cleanup), or now with (on "

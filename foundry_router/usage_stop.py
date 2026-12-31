@@ -13,7 +13,7 @@ one leaves the other open, and the work goes on with the next model of its perso
 
 Nothing ends it by itself: no better numbers, no new week, no restart (it is a row in
 ug_state). `override` ends it without a check, by a typed sentence, until a further
-`again_after_pct` of the week is used. `quick` does the same in one step for 5 or 10 percent more,
+`again_after_pct` of the week is used. `quick` does the same in one step for 5 to 30 percent more (QUICK),
 only after a stop because of speed (`long_way`). All of these, every looser setting of the guard and every
 higher cutoff of a subscription need the owner (`the_owner`, asked in ConfigStore.save too): an
 admin who signed in, or, on a router without users, the admin key of the protected page, asked for
@@ -52,7 +52,7 @@ WHY = {"cache": "conversations are read again on every call instead of from the 
        "daily": "too much of the week was used within a day",
        "runout": "at this pace the week is used up too early",
        "watch": "usage went up too fast right after it was let go on"}
-QUICK = (5, 10)                  # percent of the week that one quick unlock may give
+QUICK = (5, 10, 20, 30)          # percent of the week that one quick unlock may give (the box offers these)
 QUICK_KINDS = ("daily", "runout", "watch")       # stopped because of speed; every other kind: the long way
 _NO_PROOF = {"owner", "orchestration"}    # scopes of a key that is no proof
 KEYS_OPEN_S = 600
@@ -1172,7 +1172,7 @@ class StopRules:
             out.append({"provider": s["provider"], "name": PROVIDERS[s["provider"]], "id": s["id"],
                         "since": s["since"], "why": s["why"], "title": s["title"],
                         "long_way": self.long_way(s, week), "waiting": self._waiting(s["provider"]),
-                        "moved": self.moved_since(s),
+                        "moved": self.moved_since(s), "amounts": list(QUICK),
                         **week})
         return out
 
@@ -1196,7 +1196,7 @@ class StopRules:
         """Let it go on for a further `pct` percent of the week. Only the stop the owner saw
         (`stop_id`), only one that is about speed, and only once."""
         if type(pct) is not int or pct not in QUICK:
-            raise StopError(f"it can go on for {' or '.join(map(str, QUICK))} percent more")
+            raise StopError(f"it can go on for {', '.join(map(str, QUICK[:-1]))} or {QUICK[-1]} percent more")
         if p not in PROVIDERS:
             raise StopError(f"provider must be one of: {', '.join(PROVIDERS)}")
         who = PROVIDERS[p]

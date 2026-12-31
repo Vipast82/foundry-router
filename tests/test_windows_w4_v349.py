@@ -140,7 +140,8 @@ def test_fleet_warns_about_a_slot_below_the_minimum_naming_its_low_rows(app, cli
     assert w[0]["rows"] == ["RAM", "Disk size"]
     assert w[0]["fix"] == ("a slot below the minimum (RAM, Disk size): fix those or remove it "
                            "from the pool")
-    assert w[0]["text"] == f"slot-2's spec check is LOW: {w[0]['fix']}."
+    # v0.181.424: with the age of the reading (`ts` above is long ago)
+    assert re.fullmatch(r"slot-2's spec check is LOW \(measured \d+ days ago\): " + re.escape(w[0]["fix"]) + r"\.", w[0]["text"])
     # a red check whose rows name nothing red: the fix still reads as a sentence
     _beat(svc, "animaluprising", {"slot-2": {"specs": {"level": "red", "rows": []}}})
     w = _warn(client, "slot_specs_red")
@@ -558,7 +559,7 @@ def test_install_slots_names_the_owner_check():
               "owned by Administrators or SYSTEM", "removed and made again (by any account) has no mark"):
         assert s in flat, s
     up = t[t.index("**Upkeep, specs and the Studio version (v0.181.349"):]
-    assert "coordinator's upkeep runs it itself on an idle Windows slot" in up
+    assert "coordinator's upkeep runs it itself on a Windows slot, idle or not" in up
 
 
 def test_install_slots_names_kept_thresholds_and_when_scripts_are_behind():

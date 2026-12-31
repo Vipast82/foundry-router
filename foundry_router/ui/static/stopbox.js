@@ -18,7 +18,7 @@
   .sb label { display:grid; gap:3px; flex:0 1 260px; } .sb input { width:100%; min-height:36px; box-sizing:border-box; }
   .sb button { min-height:36px; } .sb a { color:inherit; text-decoration:underline; } .sb .sb-say:empty { display:none; }
   .sb .sb-say { font-weight:600; } .sb.went p { display:flex; gap:12px; align-items:center; justify-content:space-between; }
-  @media (max-width:600px) { .sb form { align-items:stretch; } .sb label, .sb button { flex:1 1 100%; } .sb button { min-height:44px; } .sb input { min-height:44px; font-size:16px; } }`;
+  @media (max-width:600px) { .sb form { align-items:stretch; } .sb label, .sb button { flex:1 1 100%; } .sb button { min-height:44px; } .sb form button { flex:1 1 calc(50% - 4px); min-width:0; white-space:normal; } .sb input { min-height:44px; font-size:16px; } }`;
   const style = document.createElement("style"); style.textContent = css; document.head.append(style);
 
   const LONG = "#Alerts%20%26%20digest", EVERY = 60000;
@@ -33,11 +33,17 @@
     st.moved ? `${st.moved} session${st.moved === 1 ? "" : "s"} went on with another model.` : "",
     st.waiting ? `${st.waiting} sprint${st.waiting === 1 ? " waits" : "s wait"}.` : "",
     st.resets_at ? `The week starts over ${day(st.resets_at)}.` : ""].filter(Boolean).join(" ");
-  // [amount, what its button says]; the cutoff always holds, and is named before it is pressed
+  // [amount, what its button says], for the amounts the router sent. The cutoff always holds, and is named before
+  // it is pressed: the first amount that goes past it is the one up to it, and there is none beyond that
   S.buttons = st => {
-    const short = n => st.left != null && st.left < n;
-    const upTo = `Go on up to your cutoff of ${pct(st.cutoff)} (${pct(st.left)} left)`;
-    return short(5) ? [[5, upTo]] : [[5, "Go on for 5% more"], [10, short(10) ? upTo : "Go on for 10% more"]];
+    const out = [];
+    for (const n of st.amounts || [5]) {
+      if (st.left == null || n <= st.left) { out.push([n, `Go on for ${n}% more`]); continue; }
+      const last = out.length ? out[out.length - 1][0] : 0;
+      if (pct(st.left) !== pct(last)) out.push([n, `Go on up to your cutoff of ${pct(st.cutoff)} (${pct(st.left)} left)`]);
+      break;
+    }
+    return out;
   };
   S.done = w => `${w.name} goes on. ` + (w.cutoff != null ? `Your cutoff of ${pct(w.cutoff)} still holds.` : `It stops again at about ${pct(w.until)}.`);
 
@@ -85,7 +91,7 @@
       const box = at("fold", st.provider), form = at("form", st.provider);
       box.open = !folded[st.id];
       box.addEventListener("toggle", () => { folded[st.id] = !box.open; });
-      if (form) form.addEventListener("submit", e => { e.preventDefault(); return go(st, +((e.submitter || {}).value || 5)); });
+      if (form) form.addEventListener("submit", e => { e.preventDefault(); return go(st, +((e.submitter || {}).value || S.buttons(st)[0][0])); });
     }
     el.querySelectorAll("[data-sb-long]").forEach(a => a.addEventListener("click", () => setTimeout(() => toCard(30), 150)));
     el.querySelectorAll("[data-sb-close]").forEach(b => b.addEventListener("click", () => { delete went[b.getAttribute("data-sb-close")]; draw(last); }));

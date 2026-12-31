@@ -862,7 +862,8 @@ def _run(slot: dict, job: dict, box: dict, give_way: threading.Event, work: str,
     step("evidence")
     ids = [str(sp["id"]) for sp in job["open"]]
     # v0.181.389: only a project that says so ([automation] slot_cleanup_evidence) has finished
-    # sprints' evidence left out of the slot's checkouts; for every other one they stay whole
+    # sprints' evidence left out of the slot's checkouts; for every other one Studio's stays whole
+    # (v0.181.424: and the Blender ones stay as they are found)
     if job.get("evidence"):
         ask(slot, "box", "sparse", all=everything, open=ids, timeout=1800)
         box["evidence"] = "left out"
@@ -1049,9 +1050,8 @@ def tick(c, P, sid: str, slot: dict, st: dict, now: float, start=None) -> list:
         if "done" not in cur["box"]:
             if cur.get("settle"):
                 return out
-            from .tracks.manager import LIVE_STATES
-            if any(str((t.get("data") or {}).get("slot") or "") == sid and t["state"] in LIVE_STATES
-                   for t in c.store.tracks(P.id)):
+            from . import slotkeep as SK
+            if SK.bound(c, P, sid):
                 cur["give_way"].set()
             return out
         c.store.release(P.id, CLEANER, [lock])

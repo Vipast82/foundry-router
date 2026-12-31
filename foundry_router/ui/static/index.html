@@ -6352,7 +6352,11 @@ function fleetSpecs(sp) {
   const low = (sp.rows || []).filter(x => x.level === "red" || x.level === "yellow");
   const tip = low.map(x => `${x.label}: ${x.have}${x.text ? " (" + x.text + ")" : ""}`).join("; ") || "meets the recommended specs";
   const word = sp.level === "red" ? (sp.accepted ? "below minimum (accepted)" : "below minimum") : sp.level === "yellow" ? "under recommended" : "specs ok";
-  return `<div><span class="pill ${sp.level === "red" ? "bad" : sp.level === "yellow" ? "warn" : "ok"}" title="${esc(tip)}">${esc(word)}</span></div>`;
+  // v0.181.424: how old the reading is; over two days it says old
+  const old = sp.ts && Date.now() / 1000 - sp.ts > 172800;
+  const age = sp.ts ? ` <span class="hint">${old ? "old: " : ""}${esc(fleetAgo(sp.ts))}</span>` : "";
+  const failed = sp.failed ? `<div class="hint" title="${esc(sp.failed)}">last try failed ${esc(fleetAgo(sp.failed_at))}</div>` : "";
+  return `<div><span class="pill ${sp.level === "red" ? "bad" : sp.level === "yellow" ? "warn" : "ok"}" title="${esc(tip)}">${esc(word)}</span>${age}${failed}</div>`;
 }
 function fleetRow(r, imageNeed) {
   const ws = r.kind === "workstation";
@@ -6375,6 +6379,7 @@ function fleetRow(r, imageNeed) {
       + (differ ? `<div><span class="pill bad" title="The Foundry Client and its coordinator should run the same release">not the same release</span></div>` : "");
   } else {
     ver = r.version ? vpill(r.version, r.version_ok, r.version_from, ws ? "" : "Foundry ") : '<span class="hint">not reported</span>';
+    if (r.lost) ver += `<div class="hint" title="${esc(r.lost.why || "")}">${r.lost.what ? esc(r.lost.what) + " could not be read" : "does not answer"}, last read ${esc(fleetAgo(r.lost.read))}</div>`;
   }
   // the installed Foundry Client app itself (heartbeat manager_version): it can be older than
   // the release it runs (Update now moves the release, not the app)

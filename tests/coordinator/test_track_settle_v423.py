@@ -221,7 +221,7 @@ def test_a_few_in_a_round_and_one_line_for_all(lab):
         assert settle(lab) == []
     said = said_of(lab)
     assert len(said) == 1 and said[0]["reason"] == \
-        "4 tracks repaired on main after a red merge; the folders can go: go1, go2, go3, go4"
+        "4 tracks ended, all sprints done and on main; the folders can go: go1, go2, go3, go4"
     assert digest_event("self_heal", said[0])
     one = [e for e in lab.c.store.events("game", 200) if e["kind"] == "track_settled"]
     assert len(one) == 4 and not any(digest_event("track_settled", detail(e["detail"])) for e in one)

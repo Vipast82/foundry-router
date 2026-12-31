@@ -759,7 +759,7 @@ def test_the_host_spec_check_is_read_and_cut(monkeypatch):
                         or (0, json.dumps(res)))
     got = SK.read_specs(s)
     assert got["level"] == "yellow" and len(got["rows"][0]["text"]) == 120
-    assert "/srv/studio-slot/specs-result.json" in seen[0]
+    assert seen == ["foundry-slot spec-check --json"]              # v0.181.424: measured there and then
     monkeypatch.setattr(SK, "_run", lambda argv, timeout=None: (0, '{"level": "purple"}'))
     assert SK.read_specs(s) == {}
     assert SK.read_specs({"container": "c"}) == {}                # a local slot has none

@@ -340,7 +340,7 @@ on Windows, `install/foundry-workstation.sh` on Linux; the installer puts it on 
 | `foundry-workstation install` | a new workstation: the router address and a one-time code (Access → Machines → Add a workstation, with the system chosen there) |
 | `foundry-workstation update` | the router's release and settings, the tools left as they are (no code) |
 | `foundry-workstation repair` | everything checked again, tools included (no code) |
-| `foundry-workstation status` | the Foundry Client, its components, the router, this machine against the recommended specs, and the platform check |
+| `foundry-workstation status` | the Foundry Client, its components, the router, this machine against the recommended specs (the Client also measures it by itself, two minutes after its start and once a day; Fleet shows how old the reading is), and the platform check |
 | `foundry-workstation uninstall` | the installer's uninstall, with its own questions (also `--uninstall`) |
 
 Other options pass through to the installer unchanged (`-Router`, `--root`, `--components`,

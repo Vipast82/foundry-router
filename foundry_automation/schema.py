@@ -1487,8 +1487,9 @@ _AUTO_DESC = {
                              "open sprint's own folder stays on the disk). This saves the most "
                              "disk, and a check that reads another sprint's evidence, or a "
                              "shared folder under docs/evidence, does not find it on the slot. "
-                             "Off (the default): every file stays, and a checkout that was "
-                             "thinned before is made whole again at the next gate or clean-up.",
+                             "Off (the default): every file stays, and Studio's checkout, when "
+                             "it was thinned before, is made whole again at the next gate or "
+                             "clean-up. The Blender checkouts stay as they are found.",
     "slot_history_days": "How many days of history a slot keeps when slot_cleanup shortens it "
                          "(at least 1), and how much a new slot starts with. Never less than "
                          "back to the start of every open sprint. The slot's disk needs room for the new copy beside the old "

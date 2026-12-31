@@ -84,7 +84,9 @@ def summary(specs) -> dict:
         return {}
     return {"level": specs["level"],
             "kind": text(specs.get("kind"), 30), "ts": num(specs.get("ts")),
-            "accepted": bool(specs.get("accepted")), "rows": rows}
+            "accepted": bool(specs.get("accepted")), "rows": rows,
+            **({"failed": text(specs["failed"], 160), "failed_at": num(specs.get("failed_at"))}
+               if specs.get("failed") else {})}
 
 
 @router.get("/admin/api/machine-specs")

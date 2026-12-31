@@ -298,29 +298,89 @@ def read_specs(slot: dict) -> dict:
     account): the check is run there and then (`foundry-slot spec-check --json`: the result
     JSON alone on its output, exit 0, or 4 below a minimum; it also writes
     C:/Foundry/specs-result.json, the slot root's parent); any other exit, or output that is no
-    result, falls back to that file as the last check left it (its Git bash has sh and cat)."""
+    result, falls back to that file as the last check left it (its Git bash has sh and cat).
+    v0.181.424: a Linux slot is measured there and then too (the check only reads: the CPUs, the memory,
+    the disk's size, the names of the GPUs; no Docker, no GPU work), with a short limit. A saved
+    file read in place of a check that did not run carries `failed`, why."""
     root = SL.host_root(slot)
     if not _remote(slot) or not root:
         return {}
     q = shlex.quote(root + "/specs-result.json")
     up = shlex.quote(root.rsplit("/", 1)[0] + "/specs-result.json") if "/" in root.strip("/") else q
+    why = ""
     if slot.get("os") == "windows":
         rc, out = _run(SL.host_argv(slot, [SL.FOUNDRY_SLOT_WIN, "spec-check", "--json"]),
                        timeout=SPEC_CHECK_TIMEOUT_S)
         got = _specs_cut(out) if rc in (0, 4) else {}
         if got:
             return got
+        why = _why(rc, out)
         script = f"cat {up} 2>/dev/null || true"
     else:
+        if SL.HOST_ROOT in (root, root.rsplit("/", 1)[0]):      # the folder the installed check looks at
+            rc, out = _run(SL.host_argv(slot, ["foundry-slot", "spec-check", "--json"]),
+                           timeout=SPEC_LINUX_TIMEOUT_S)
+            got = _specs_cut(out) if rc in (0, 4) else {}
+            if got:
+                return got
+            why = _why(rc, out)
         script = f"cat {q} 2>/dev/null || cat {up} 2>/dev/null || true"
     rc, out = _run(SL.word_argv(slot, "specs") if SL.limited(slot) else
                    SL.host_argv(slot, ["sh", "-c", script]))
-    if rc != 0:
-        return {}
-    return _specs_cut(out)
+    got = _specs_cut(out) if rc == 0 else {}
+    return {**got, "failed": why} if got and why else got
 
 
 SPEC_CHECK_TIMEOUT_S = 120      # v0.181.349: a Windows slot's spec-check, run by the upkeep
+SPEC_LINUX_TIMEOUT_S = 15       # v0.181.424: a Linux slot's, in every round, also beside a gate
+
+
+def _why(rc: int, out: str) -> str:
+    last = [x.strip() for x in (out or "").splitlines() if x.strip()][-1:]
+    return _printable(f"{last[0] if last else 'no answer'} (exit {rc})", 160)
+
+
+def _specs_seen(st: dict, got: dict, now: float) -> None:
+    """The newest reading stays (a saved file may be older than what was measured since), with why and
+    when the last try failed."""
+    keep, got = st.get("specs") or {}, dict(got or {})
+    why = got.pop("failed", "") or ("" if got else "no answer")
+    best = keep if keep and (not got or why and float(keep.get("ts") or 0) >= float(got.get("ts") or 0)) else got
+    if best:
+        best = {k: v for k, v in best.items() if k not in ("failed", "failed_at")}
+        st["specs"] = {**best, "failed": why, "failed_at": now} if why else best
+
+
+def _keep_reading(st: dict, disk: dict, fnd: dict, now: float, why: str = "") -> None:
+    """The last good reading of the disk, of Foundry and of the image, each kept while a round cannot read it
+    (v0.181.424). `lost` while any of them is kept: `ts` of the first such round, `why`, `read` (when what is
+    shown was read), `what` ("" = the slot does not answer, else the part that could not be read). Only the
+    board and Fleet show it: every decision goes by what its own round read."""
+    good = disk.get("pct") is not None
+    if good or (st.get("disk") or {}).get("pct") is None:
+        st["disk"], st["read_ts"] = disk, now if good else None
+    old, had = st.get("foundry") or {}, st.get("lost") or {}
+    parts = (("Foundry", ("version", "head", "error"), bool(fnd.get("version") or fnd.get("head")),
+              bool(old.get("version") or old.get("head"))),
+             ("image", ("image", "image_created", "image_pending", "started"), "image" in fnd, "image" in old))
+    new, kept, at = {}, [], st.setdefault("part_ts", {})
+    for name, keys, seen, before in parts:
+        if seen:
+            at[name] = now
+        elif before:
+            kept.append(name)
+        new.update({k: v for k, v in (old if not seen and before else fnd).items() if k in keys and
+                    not (k == "error" and not seen and before)})
+    st["foundry"] = new
+    if good and had and not had.get("what"):
+        st.pop("specs_at", None)               # it is back, perhaps after a restart: measured again now
+    if (not good and st["read_ts"]) or kept:
+        st["lost"] = {"ts": had.get("ts") or now, "what": "" if not good else " and ".join(kept),
+                      "why": str(why or (disk if not good else fnd).get("error") or "no answer")[:160],
+                      "read": min([at[n] for n in kept if at.get(n)] + ([st["read_ts"]] if not good and st["read_ts"] else []),
+                                  default=now)}
+    else:
+        st.pop("lost", None)
 
 
 def _specs_cut(out: str) -> dict:
@@ -733,11 +793,21 @@ def _alert_pct(P) -> int:
         return 80
 
 
+def bound(c, P, sid: str) -> bool:
+    """A live track holds the slot. v0.181.424: a planned one whose sprints were all done elsewhere
+    (tracks/settle.py `leftover`) does so only when it is an agent lane there."""
+    from .tracks.manager import LIVE_STATES
+    for r in c.store.tracks(P.id):
+        d = r.get("data") or {}
+        if r["state"] in LIVE_STATES and str(d.get("slot") or "") == sid and not (
+                r["state"] == "planned" and d.get("leftover") and not d.get("host")):
+            return True
+    return False
+
+
 def idle(c, P, sid: str) -> bool:
     """No live lane is bound to the slot and nothing holds its lock."""
-    from .tracks.manager import LIVE_STATES
-    if any(str((r.get("data") or {}).get("slot") or "") == sid
-           for r in c.store.tracks(P.id) if r["state"] in LIVE_STATES):
+    if bound(c, P, sid):
         return False
     return not any(l["resource"] == SL.LOCK_PREFIX + sid for l in c.store.locks())
 
@@ -769,8 +839,8 @@ def _work(slot: dict, jobs: dict, box: dict) -> None:
             # v0.181.351: its lanes account's check rides on the same read
             box["lanes_check"] = lanes_check_from(slot, sts)
             box["status"] = {k: v for k, v in sts.items() if k != "lanes_check"}
-        if jobs.get("specs"):
-            box["specs"] = read_specs(slot)
+        if jobs.get("specs") and (slot.get("os") == "windows" or "error" not in box["disk"]):
+            box["specs"] = read_specs(slot)         # v0.181.424: not asked of a Linux slot that is away
         if jobs.get("upgrade"):
             # v0.181.355 (slot upgrade): only when this round's own status read still shows the
             # scripts behind and no upgrade running there (one by hand since the tick decided)
@@ -926,9 +996,10 @@ def tick(c, P, start=None) -> list:
                     and now - float(st.get("foundry_tried") or -1e18) >= FOUNDRY_RETRY_S):
                 from . import __version__ as mine
                 jobs["foundry_to"] = mine
-            if not (up_now or up_due) and \
-                    now - float(st.get("specs_at") or -1e18) >= ACCOUNT_EVERY_S:
-                # v0.181.337: the host's spec check, hourly; v0.181.355 (fix355, round 2): not
+            if not (up_now or up_due) and (slot.get("os") != "windows" or
+                    now - float(st.get("specs_at") or -1e18) >= ACCOUNT_EVERY_S):
+                # v0.181.337: the host's spec check, hourly (v0.181.424: a Linux slot's, which takes
+                # under a second, in every round, so a restart or a new disk shows at once); v0.181.355 (fix355, round 2): not
                 # while the slot's upgrade runs or is due (its next round after it)
                 jobs["specs"] = True
             if free and _lane_keys_due(slot, pending.get(sid) or {}) and \
@@ -1850,13 +1921,12 @@ def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
             st["status_err"] = _status_error(box)               # v0.181.355 (fix355)
         return out
     disk, fnd, push = box.get("disk") or {}, box.get("foundry") or {}, box.get("push")
-    st["disk"], st["foundry"], st["read_ts"] = disk, fnd, now
+    _keep_reading(st, disk, fnd, now, str(box.get("error") or ""))
     if isinstance(box.get("lane_keys"), dict):
         out += _lane_keys_collect(c, P, sid, box["lane_keys"])     # v0.181.354 (D62)
     if "specs" in box:
         st["specs_at"] = now
-        if box["specs"]:
-            st["specs"] = box["specs"]
+        _specs_seen(st, box["specs"], now)
     sts = box.get("status")
     if isinstance(sts, dict) and "error" not in sts:
         _relay_event(c, P, sid, st.get("status"), sts)          # v0.181.352
@@ -1996,6 +2066,8 @@ def view(c, P) -> dict:
             # v0.181.411: total and when it was read, for the router's Storage page
             row.update(disk_pct=disk["pct"], free_gb=disk.get("free_gb"), total_gb=disk.get("total_gb"),
                        disk_at=st.get("read_ts"))
+        if st.get("lost"):
+            row["lost"] = {**st["lost"], "min": max(0, int((now - st["lost"]["read"]) // 60))}      # v0.181.424: what is shown is the last good reading
         if fnd.get("version") or fnd.get("head"):
             row["foundry"] = fnd.get("version") or fnd.get("head")
             if fnd.get("version") and fnd["version"] != mine:
@@ -2111,6 +2183,9 @@ def words(row: dict) -> str:
         # v0.181.354 (D64): the board and the Lead see why no track goes there
         bits.append("takes no track: studio_sync is manual, and a Windows slot's relay refuses "
                     "the script-edit tools (D64): set it to rojo or mcp_push")
+    if row.get("lost"):
+        what = row["lost"].get("what")
+        bits.append(f"{what + ' could not be read' if what else 'does not answer'}, last read {row['lost'].get('min')} min ago")
     if row.get("disk_pct") is not None:
         bits.append(f"disk {row['disk_pct']}%")
     if row.get("foundry"):

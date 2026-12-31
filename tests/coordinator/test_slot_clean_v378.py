@@ -974,6 +974,20 @@ def test_a_waiting_gate_and_a_waiting_blender_job_end_it_after_its_step(tmp_path
     assert box["busy"] and "Blender job waits" in box["why"]
 
 
+def test_a_track_that_only_waits_for_a_look_does_not_end_a_clean_up():
+    """v0.181.424: the slot is no longer kept for it (slotkeep.bound), so nothing gives way to it either."""
+    from types import SimpleNamespace
+    row = {"name": "go1", "state": "planned", "data": {"slot": "slot-1", "leftover": {"what": "1 commit"}}}
+    c = SimpleNamespace(store=SimpleNamespace(tracks=lambda pid: [row]))
+    P, way = SimpleNamespace(id="game"), threading.Event()
+    st = {"clean": {"box": {}, "give_way": way}}
+    SC.tick(c, P, "slot-1", {}, st, NOW)
+    assert not way.is_set()
+    row["data"]["host"] = "slot-1"                             # an agent lane there keeps it
+    SC.tick(c, P, "slot-1", {}, st, NOW)
+    assert way.is_set()
+
+
 def test_a_command_that_was_closed_lets_the_slot_go(tmp_path, monkeypatch):
     c, P, clk, asked, plan = world(tmp_path, monkeypatch)
     settled = []
@@ -1580,6 +1594,20 @@ def test_the_evidence_setting_is_saved_and_comes_back(client):
     r = client.put(url + "draft", json={"doc": d["doc"], "etag": d["etag"]}, headers=hdr)
     assert r.status_code == 200, r.text
     assert client.get(url + "draft").json()["doc"]["settings"]["automation"]["slot_cleanup_evidence"] is True
+
+
+def test_the_blender_checkouts_stay_as_they_are_found(lab, tmp_path):
+    """v0.181.424: only Studio's checkout, where the tests run, is made whole."""
+    co, thin, full = lab.checkout(), lab.checkout("blender"), lab.checkout("blender-two")
+    before = _evidence_names(co)
+    for p in (co, thin):
+        git(p, "sparse-checkout", "set", "--no-cone", "/*", "!/docs/evidence/")
+        assert _evidence_names(p) == []
+    box = clean(lab, tmp_path, evidence=False)
+    assert box["evidence"] == "whole again" and _evidence_names(co) == before
+    assert _evidence_names(thin) == [] and _evidence_names(full) == before
+    assert clean(lab, tmp_path, evidence=False)["evidence"] == "kept" and _evidence_names(thin) == []
+    assert clean(lab, tmp_path)["evidence"] == "left out" and _evidence_names(full) == []     # with the setting on
 
 
 def test_a_checkout_that_cannot_get_its_files_back_does_not_end_the_clean_up(lab, tmp_path, monkeypatch):

@@ -1066,7 +1066,9 @@ an older installer (v0.181.355 checks nothing) would run its next upgrade's copy
   too, as the admin account only (refused as the lanes account). It is the Linux one's twin: the
   same thresholds and defaults, the same rows, exit 4 below a minimum, 40 GB free with `--new`.
   It reads `C:\Foundry\specs.json` and writes `C:\Foundry\specs-result.json`. Each hour the
-  coordinator's upkeep runs it itself on an idle Windows slot and reads that file for Fleet.
+  coordinator's upkeep runs it itself on a Windows slot, idle or not, and Fleet shows the result. Since
+  v0.181.424 it runs a Linux slot's too, in every round (ten minutes), with a limit of 15 seconds,
+  and a Windows slot's again when it answers after it was away. When a check does not run, the last result stays.
   The installer runs the same check right after its tools and the enrolment, before ssh, the
   accounts and the lanes and Studio grants. Only the lock of `C:\Foundry` comes first: the
   installer locks it (administrators and SYSTEM write, other accounts read) as soon as it makes

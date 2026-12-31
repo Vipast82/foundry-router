@@ -5,7 +5,7 @@ thresholds read through the relay."""
 from fastapi.testclient import TestClient
 
 from foundry_client import __main__ as cli
-from foundry_client import api, config, specs
+from foundry_client import api, config, relay, specs
 from tests.client.test_client_w5 import cfg  # noqa: F401
 from tests.client.test_client_w5 import mk
 
@@ -15,8 +15,11 @@ ROWS = {"level": "yellow", "accepted": False, "rows": [
 
 
 class Relay:
-    def __init__(self):
-        self.asked = 0
+    """The router's answer is made up; the check itself is the real relay's (v0.181.424)."""
+    measure_specs = relay.Relay.measure_specs
+
+    def __init__(self, mgr):
+        self.asked, self.mgr = 0, mgr
 
     def machine_specs(self):
         self.asked += 1
@@ -29,7 +32,7 @@ def _app(m):
 
 def test_the_specs_route_reads_the_saved_check_or_runs_it_again(cfg, monkeypatch):  # noqa: F811
     m = mk(cfg)
-    m.relay = Relay()
+    m.relay = Relay(m)
     seen = {}
     monkeypatch.setattr(specs, "load", lambda cfg_dir=None: {"level": "ok", "saved": True})
 
@@ -49,7 +52,7 @@ def test_the_specs_route_reads_the_saved_check_or_runs_it_again(cfg, monkeypatch
 
 def test_status_prints_components_router_and_specs(cfg, monkeypatch, capsys):  # noqa: F811
     m = mk(cfg)
-    m.relay = Relay()
+    m.relay = Relay(m)
     config.save(cfg)
     monkeypatch.setattr(specs, "recheck", lambda *a, **k: ROWS)
     monkeypatch.setattr(cli, "_slot_ssh_line", lambda cfg: "not set up")

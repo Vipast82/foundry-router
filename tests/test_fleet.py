@@ -346,3 +346,22 @@ def test_the_page_shows_the_full_copy(tmp_path):
     assert "not reported" in none and "ws-pc" in good and ">checked<" in good and "days ago" in good
     assert "check failed" in bad and "<img>" not in bad and "<b>" not in bad and ">none<" in part
     assert "fleetCopy(p.full_copy)" in ui and ">full copy</th>" in ui
+
+
+def test_a_slots_last_reading_counts_as_heard_and_says_when_it_is_old(app, client, cc):  # noqa: F811
+    """v0.181.424: also while a track holds the slot; the last good values stay while it does not answer."""
+    import copy
+    _fleet_env(app, client)
+    now = time.time()
+    seen = copy.deepcopy(TRACKS)
+    seen["proj"]["slots"]["slot-2"].update(
+        disk_at=now - 1200, lost={"ts": now - 600, "why": "no route", "min": 20}, foundry="0.181.1",
+        specs={"level": "ok", "rows": [], "ts": now - 1200, "failed": "timed out", "failed_at": now - 5})
+    seen["proj"]["slots"]["slot-3"].update(disk_at=now + 9e6)                        # a wrong clock moves nothing
+    _beat(client, "coordinator", "ws-pc", "0.181.1", features=["tracks", "track_lanes"], tracks=seen)
+    rows = {m["name"]: m for m in client.get("/admin/api/fleet").json()["machines"]}
+    s2 = rows["slot-2"]
+    assert abs(s2["last_seen"] - (now - 1200)) < 2 and s2["disk_pct"] == 42 and s2["version"] == "0.181.1"
+    assert abs(s2["lost"]["read"] - (now - 1200)) < 2 and s2["lost"]["why"] == "no route"
+    assert s2["specs"]["failed"] == "timed out" and abs(s2["specs"]["ts"] - (now - 1200)) < 2
+    assert "lost" not in rows["slot-3"] and (rows["slot-3"]["last_seen"] or 0) < now + 300

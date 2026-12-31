@@ -85,14 +85,14 @@ The alert of the stop says which model takes over for which persona and whose wo
 
 A backend with Claude or ChatGPT models that is new, or whose address, kind or settings change, and one that a persona's changed route leads to, is on trial. It is judged before each call: from `trial_calls` (4) follow-up calls on, more than `cache_share_pct` percent of them reading their history again stop Claude, without the 500,000 tokens. ChatGPT's cache may miss now and then, so its trial takes twice as many calls. After an update of the router every such backend is on trial again, once. A trial is over after twice as many calls as it takes to judge, with at most half of that share bad.
 
-### In one step, for 5 or 10 percent more
+### In one step, for 5, 10, 20 or 30 percent more
 
-While Claude or ChatGPT is stopped, the router's page shows a box at the top, on every tab: how much of the week is used, why it was stopped and since when, how many sprints wait and when the week starts over. **Type your password and press *Go on for 5% more* or *Go on for 10% more*.** That is all. The box then says at how much of the week it stops again.
+While Claude or ChatGPT is stopped, the router's page shows a box at the top, on every tab: how much of the week is used, why it was stopped and since when, how many sprints wait and when the week starts over. **Type your password and press *Go on for 5% more*, *10%*, *20%* or *30%*.** That is all. The box then says at how much of the week it stops again.
 
 - **The password every time,** also when you are signed in: with users on, the password of the admin who is signed in; with users off on a protected page, the admin key. It goes with that one request and is kept nowhere. A wrong one counts as a wrong try to sign in. A page that is open to everyone has no buttons: protect it first.
 - **Only a stop because of speed:** the week used up too fast, at a pace that will not last, or stopped again at a further share. The long way is needed when the prompt cache had anything to do with it: the stop itself, an alarm about the cache beside it or since, a day on which a backend of this provider hardly used its cache, or a cache stop before it that was let go on without a check. It is needed too when there are no weekly figures. The box then says why and leads there.
 - **The amount holds for this one time.** When it is used, the provider stops again. When it is not used after a day and no alarm is on any more, the normal limits hold again. With a new week the count starts anew. The setting `again_after_pct` stays as it is. A new alarm about the cache stops it at once. Until then the week is read every two minutes, so it can go a little over.
-- **Your cutoff always holds.** When less than 5 or 10 percent is left before it, the button says so before you press it. At the cutoff there is no button.
+- **Your cutoff always holds.** The first amount that goes past it becomes one button, *Go on up to your cutoff*, which says how much is left; larger ones are not shown. At the cutoff there is no button.
 - **Pressed twice, or on two screens, it is one step,** not two. When the stop ended or another one began meanwhile, nothing is changed and the box says so.
 - It is written down under *Stops that are over* and *What was stopped, checked and let go on*: who, when, how much, without a check.
 

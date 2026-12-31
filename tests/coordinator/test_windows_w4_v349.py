@@ -217,14 +217,17 @@ def test_a_garbage_result_reads_as_none(monkeypatch):
         assert len(_spec_runs(seen)) == 1 and len(_cat_runs(seen)) == 1
 
 
-def test_a_linux_slots_spec_read_is_unchanged(monkeypatch):
+def test_a_linux_slot_is_measured_too_and_falls_back_to_its_file(monkeypatch):
+    """v0.181.424: the check itself, with a short limit; the file when it does not run."""
     seen = []
-    monkeypatch.setattr(SK, "_run", _runner([("specs-result.json", (0, ""))], seen))
-    SK.read_specs({**REMOTE, "id": "slot-2"})
-    assert len(seen) == 1 and not _spec_runs(seen)        # the file only, no check run
-    assert seen[0][0][-1] == shlex.join([
-        "sh", "-c", "cat /srv/studio-slot/specs-result.json 2>/dev/null || "
-                    "cat /srv/specs-result.json 2>/dev/null || true"])
+    monkeypatch.setattr(SK, "_run", _runner([("spec-check", (0, json.dumps({**RED, "level": "ok"})))], seen))
+    assert SK.read_specs({**REMOTE, "id": "slot-2"})["level"] == "ok" and len(seen) == 1
+    seen.clear()
+    monkeypatch.setattr(SK, "_run", _runner([("spec-check", (-1, "timed out after 15 s")),
+                                             ("specs-result.json", (0, json.dumps(RED)))], seen))
+    got = SK.read_specs({**REMOTE, "id": "slot-2"})
+    assert got["level"] == "red" and got["ts"] == 5.0 and "timed out" in got["failed"]
+    assert len(seen) == 2 and SK.SPEC_LINUX_TIMEOUT_S <= 15
 
 
 # ------------------------------------------------------------------ the status read

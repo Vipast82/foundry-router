@@ -562,7 +562,7 @@ class ControlChannel:
             sid: {"lanes": s.get("lanes") is True, "os": str(s.get("os") or "linux"),
                   "studio": str(s.get("studio") or "container"),
                   **{k: (kept.get(sid) or {})[k] for k in ("disk_pct", "free_gb", "total_gb",
-                                                           "disk_at", "foundry", "behind",
+                                                           "disk_at", "lost", "foundry", "behind",
                                                            "image", "image_created",
                                                            "image_pending", "specs",
                                                            "account",

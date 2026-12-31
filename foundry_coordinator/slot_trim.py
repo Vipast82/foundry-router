@@ -685,12 +685,15 @@ def is_open(name: str, ids: list) -> bool:
 def box_sparse(q: dict) -> dict:
     """The checkouts without old evidence: the tracked files stay in git, only their copies on the
     disk go. An open sprint's own stay, and so does every file somebody changed. With `whole`
-    nothing is left out, and a checkout that was thinned before is made whole again."""
+    nothing is left out, and Studio's checkout, where the tests run, is made whole again when it was
+    thinned before; the Blender ones stay as they are."""
     done = []
     for path, kind in checkouts(q["all"]):
         if kind == "lanes":
             continue
         if q.get("whole"):
+            if kind != "studio":
+                continue                         # v0.181.424: no test reads evidence there
             # v0.181.389: the project keeps its evidence on the slot (a spec may read any of
             # it): a checkout an earlier clean-up thinned gets its files back
             if git(path, "config", "--get", "core.sparseCheckout", rcs=None).strip() == "true":

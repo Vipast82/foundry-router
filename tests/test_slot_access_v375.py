@@ -280,6 +280,9 @@ def test_the_coordinator_asks_by_name_on_a_users_workstation(state, monkeypatch)
     for a in asks:
         a()
     assert SL.limited(REMOTE)
+    # v0.181.424: the spec check itself, a command the slot lets a user's key give; then the saved file
+    assert ["foundry-slot", "spec-check", "--json"] in said
+    said.remove(["foundry-slot", "spec-check", "--json"])
     assert {x[1] for x in said} == {"disk", "foundry", "specs", "image"}
     assert all([x[0], *x[2:4]] == ["foundry-slot-access", "--root", "/srv/studio-slot"] for x in said), said
     assert not SL.limited({**REMOTE, "host": ""})          # a slot on this PC

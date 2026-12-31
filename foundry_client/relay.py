@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import socket
 import threading
 import time
@@ -35,6 +36,8 @@ CONTRACT = "foundry.cc.v1"            # control_center.CONTRACT (the client neve
 FEATURES = ["stack_control"]
 KINDS = ("client_restart", "client_reload_kilo_config", "client_service_enable")
 HEARTBEAT_S = 15.0
+SPECS_FIRST_S = 120.0          # v0.181.424: this machine's spec check, after the start and once a day
+SPECS_EVERY_S = 86400.0
 CLAIM_S = 3.0
 BACKOFF = (5, 15, 30, 60, 120)
 
@@ -342,6 +345,31 @@ class Relay:
             self.thread = threading.Thread(target=self.run_forever, args=(stop,),
                                            name="foundry-client-relay", daemon=True)
             self.thread.start()
+            threading.Thread(target=self.keep_specs, args=(stop,), name="foundry-client-specs", daemon=True).start()
+
+    def keep_specs(self, stop: threading.Event) -> None:
+        """v0.181.424: the spec check again two minutes after the start and then once a day, in a thread of its
+        own (it asks Windows for a few seconds). The heartbeat carries what it saved."""
+        due = self.clock() + SPECS_FIRST_S
+        while not stop.is_set() and not self.halted:
+            if self.clock() >= due:
+                due = self.clock() + SPECS_EVERY_S
+                try:
+                    self.measure_specs()
+                except Exception as e:                           # noqa: BLE001
+                    self.log(f"spec check: {type(e).__name__}: {e}"[:300])
+            stop.wait(30)
+
+    def measure_specs(self) -> dict:
+        """This machine against the router's minimums of now (the saved ones when it does not answer)."""
+        from . import specs
+        try:
+            th = self.machine_specs()
+        except Exception:                                        # noqa: BLE001
+            th = {}
+        cfg = getattr(self.mgr, "cfg", None) or self.cfg
+        deploy = str((cfg.get("workspace") or {}).get("deploy") or "").rstrip("/\\")
+        return specs.recheck(th, str(cfg["client"].get("backend_url") or ""), root=os.path.dirname(deploy) if deploy else "")
 
     def stop(self) -> None:
         """Stop after the current wait (at most one claim interval or back-off): the loop

@@ -5,6 +5,7 @@ and ask "install anyway" below a minimum on a new install only, `foundry-client 
 again, the heartbeat brings the result to Fleet, and the slot installer checks the slot host
 (foundry-slot spec-check)."""
 
+import shutil
 import json
 import re
 import subprocess
@@ -142,6 +143,22 @@ def test_the_pages_have_the_controls():
     page = (ROOT / "foundry_client" / "static" / "client.html").read_text(encoding="utf-8")
     assert 'id="su-specs"' in page and 'id="su-specs-ok"' in page
     assert "specs_ok: !!(so && so.checked)" in page
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_fleet_says_how_old_a_reading_is(tmp_path):
+    """v0.181.424"""
+    ui = (ROOT / "foundry_router" / "ui" / "static" / "index.html").read_text(encoding="utf-8")
+    cut = [ui[ui.index(f"function {n}("):] for n in ("fleetAgo", "fleetSpecs")]
+    f = tmp_path / "t.js"
+    f.write_text("const esc = s => String(s ?? '');\n" + "\n".join(x[:x.index("\n}") + 2] for x in cut) + """
+const now = Date.now() / 1000, sp = m => fleetSpecs({level: "red", rows: [], ...m}).replace(/<[^>]*>/g, "");
+console.log(JSON.stringify([sp({ts: now - 600}), sp({ts: now - 50 * 86400}), sp({ts: now - 7200, failed: "timed out", failed_at: now - 600}), sp({})]));
+""", encoding="utf-8")
+    out = subprocess.run(["node", str(f)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == ["below minimum 10 min ago", "below minimum old: 50 days ago",
+                                      "below minimum 2 h agolast try failed 10 min ago", "below minimum"]
 
 
 # ------------------------------------------------------------------------- the check

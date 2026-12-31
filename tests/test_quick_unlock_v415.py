@@ -76,10 +76,12 @@ def test_its_share_holds_when_the_alarm_is_over_and_for_a_day(env):  # noqa: F81
     assert not e.g.stop() and e.g._get("allow:claude") == {}
 
 
-@pytest.mark.parametrize("pct", [0, 1, 6, 15, 100, -5, 5.0, "5", True, None, [5]])
-def test_five_and_ten_are_the_only_amounts(env, pct):  # noqa: F811
+@pytest.mark.parametrize("pct", [0, 1, 6, 15, 25, 31, 40, 100, -5, 5.0, 20.0, "5", "20", True, None, [5]])
+def test_the_four_amounts_are_the_only_ones(env, pct):  # noqa: F811
     e = env()
-    refused(e, "bad_request", pct, fast(e))
+    assert us.QUICK == (5, 10, 20, 30)
+    assert refused(e, "bad_request", pct, fast(e)) == "it can go on for 5, 10, 20 or 30 percent more"
+    assert e.g.boxes()[0]["amounts"] == [5, 10, 20, 30]
 
 
 def test_a_stop_because_of_the_cache_keeps_the_long_way(env):  # noqa: F811
@@ -236,9 +238,10 @@ def test_what_cannot_be_read_keeps_no_stop_from_being_written(env, monkeypatch):
     assert us.by_cache(e.g.stop()) and any(t.startswith("Claude is stopped") for t in e.alerts())
 
 
-def test_a_new_cache_alarm_stops_it_at_once(env):  # noqa: F811
+@pytest.mark.parametrize("pct", us.QUICK)
+def test_a_new_cache_alarm_stops_it_at_once(env, pct):  # noqa: F811
     e = env()
-    e.g.quick("anna", 10, fast(e))
+    e.g.quick("anna", pct, fast(e))
     e.g._start("cache:claude", "read again", "d", "claude")
     assert e.g.stop()["kind"] == "cache"
 
@@ -269,7 +272,7 @@ def test_twice_is_once_and_another_stop_is_not_this_one(env):  # noqa: F811
     ts = [threading.Thread(target=press, args=(p,)) for p in us.QUICK]
     [t.start() for t in ts]
     [t.join() for t in ts]
-    assert out.count("already") == 1 and e.g._get("allow:claude")["pct"] in out and len(e.g.past()) == 1
+    assert out.count("already") == len(us.QUICK) - 1 and e.g._get("allow:claude")["pct"] in out and len(e.g.past()) == 1
     read(e, 30.0 + e.g._get("allow:claude")["pct"])
     e.g.judge_stop()
     assert "read the new reason" in refused(e, "changed", 5, sid)
@@ -499,7 +502,7 @@ def test_an_alert_about_a_stop_has_a_link_and_no_button(app, client, monkeypatch
 STATIC = Path(us.__file__).parent / "ui/static"
 node = pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
 STOP = {"provider": "claude", "name": "Claude", "id": 7, "since": 1000, "why": "too much of the week was used within a day",
-        "title": "t", "long_way": "", "waiting": 2, "used": 73.0, "resets_at": 900000, "cutoff": 95, "left": 22}
+        "title": "t", "amounts": [5, 10, 20, 30], "long_way": "", "waiting": 2, "used": 73.0, "resets_at": 900000, "cutoff": 95, "left": 22}
 
 
 def box(tmp_path, body):
@@ -530,7 +533,7 @@ out({head, facts: facts.textContent, buttons, sent, after: el.textContent, form:
 """)
     assert out["head"] == "Claude is stopped: 73% of the week used"
     assert out["facts"].startswith("Too much of the week was used within a day. Stopped since") and "2 sprints wait." in out["facts"]
-    assert out["buttons"] == ["Go on for 5% more", "Go on for 10% more"]
+    assert out["buttons"] == ["Go on for 5% more", "Go on for 10% more", "Go on for 20% more", "Go on up to your cutoff of 95% (22% left)"]
     assert out["sent"] == [["quick", {"provider": "claude", "pct": 10, "stop": 7, "password": "secret"}]]
     assert "Claude goes on. It stops again at about 78%." in out["after"] and not out["form"] and out["focus"] == "status"
 
@@ -545,6 +548,15 @@ await press(5, "wrong"); out({same, head, left: q("[data-sb-pw]").value, say: q(
 """)
     assert out == {"same": True, "head": "Claude is stopped: 73.4% of the week used", "left": "",
                    "say": "That is not your password.", "on": True}
+
+
+@node
+def test_the_enter_key_gives_the_smallest_amount(tmp_path):
+    out = box(tmp_path, """
+q("[data-sb-pw]").value = "secret"; q("form").fire("submit", {}); for (let i = 0; i < 8; i++) await P.turn();
+out([all("[data-sb-go]").length, calls.filter(c => c[1])[0][1].pct]);
+""")
+    assert out[1] == 5
 
 
 @node
@@ -574,11 +586,15 @@ def test_the_cutoff_and_an_open_page_are_said_before(tmp_path):
     out = box(tmp_path, """
 const b = left => StopBox.buttons({...st, cutoff: 75, left}).map(x => x.join("|"));
 page.may = false; page.code = "protect_first"; page.need = "protect the page first"; await StopBox.look(); await P.turn();
-out({two: b(2), seven: b(7), ten: b(10), none: b(null), text: el.textContent, pw: all("[data-sb-pw]").length});
+const two = b(2), rest = Object.fromEntries([5, 7, 10, 15, 25, 30, 31].map(n => [n, b(n)])), sent = StopBox.buttons({...st, left: null, amounts: [3, 4]}).map(x => x[0]);
+out({two, rest, sent, none: b(null), text: el.textContent, pw: all("[data-sb-pw]").length});
 """)
     up = "Go on up to your cutoff of 75% ({}% left)"
-    assert out["two"] == ["5|" + up.format(2)] and out["seven"] == ["5|Go on for 5% more", "10|" + up.format(7)]
-    assert out["ten"] == out["none"] == ["5|Go on for 5% more", "10|Go on for 10% more"]
+    go = [f"{n}|Go on for {n}% more" for n in (5, 10, 20, 30)]
+    assert out["two"] == ["5|" + up.format(2)]
+    assert out["rest"] == {"5": go[:1], "7": [*go[:1], "10|" + up.format(7)], "10": go[:2], "15": [*go[:2], "20|" + up.format(15)],
+                           "25": [*go[:3], "30|" + up.format(25)], "30": go, "31": go}
+    assert out["none"] == go and out["sent"] == [3, 4]              # what the router sent, no list of its own
     assert "protect the page first" in out["text"] and out["pw"] == 0
 
 

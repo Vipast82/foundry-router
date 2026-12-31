@@ -198,7 +198,9 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
         if not fresh:
             return specs.load()
         relay = getattr(mgr, "relay", None)
-        th = relay.machine_specs() if relay else {}
+        if relay:
+            return relay.measure_specs()
+        th = {}
         deploy = str((mgr.cfg.get("workspace") or {}).get("deploy") or "")
         return specs.recheck(th, str(mgr.cfg["client"].get("backend_url") or ""),
                              root=os.path.dirname(deploy.rstrip("/\\")) if deploy else "")

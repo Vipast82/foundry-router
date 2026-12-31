@@ -305,7 +305,14 @@ fails preservation. New or task-owned uncommitted closeout files still fail CLEA
   verifies one it owes has run since, and main holds the end of its branch. It is looked at once a
   minute, at most three end in a round, and one line in the daily digest names them. Its
   folder then goes like any other one that stayed (`clean_sprint_folders`); the branch
-  and the commits stay. A track that failed for another reason stays failed. A
+  and the commits stay. A track that failed for another reason stays failed.
+  A planned track that never started ends the same way (v0.181.424) once all of its sprints
+  are COMPLETE and on main, done elsewhere: an hour after it was made at the earliest, and only when its
+  branch and its folder hold nothing that main does not (for an agent lane, its slot must
+  have answered just before). Its slot is free again. When there is something, the track
+  stays planned: the Tracks tab says what (*Left over*), the digest names it once a week, and
+  the upkeep and the clean-up of a slot it has for Studio only no longer wait for it (the slot
+  stays assigned to it, so no other track gets it). An agent lane keeps its slot busy. A
   rebase conflict opens a decision whose default (after
   `decision_timeout_minutes`) is "stop this track". Studio holds and leases are
   journaled (`resource_journal`); the Tracks tab shows the timeline.
@@ -349,7 +356,7 @@ Victor decided on 2026-10-21.
 | `slot_disk_alert_pct` | `80` | Alert once a day per slot when its disk is this full (read every ten minutes, in the background). `0` = no alert. |
 | `slot_cleanup` | `true` | An idle remote slot is cleaned up once a day and after a sprint on it ended (see "The clean-up of an idle slot"). Off = nothing is removed. |
 | `slot_history_days` | `21` | Days of history a slot keeps when the clean-up shortens it (at least 1), never less than back to the start of every open sprint. |
-| `slot_cleanup_evidence` | `false` | On: the clean-up also leaves finished sprints' files under `docs/evidence` out of a slot's checkout. Off: every file stays, and a checkout that was thinned before is made whole again. |
+| `slot_cleanup_evidence` | `false` | On: the clean-up also leaves finished sprints' files under `docs/evidence` out of a slot's checkout. Off: every file stays, and Studio's checkout, when it was thinned before, is made whole again; the Blender checkouts stay as they are found (v0.181.424). |
 | `clean_sprint_folders` | `false` | On: the folders of finished sprints that stayed in `.tracks` are removed, one at a time, when the main branch holds all of their work (see [STORAGE.md](STORAGE.md), "Clean-ups"). Off = they are only listed on the router's Storage page. |
 | `slot_tool_sources` | `[]` | Tool sources (owner/repo, as `rokit.toml` writes them) a slot may install from beside the ones it has used. See "The tools a slot installs" under Slot upkeep. |
 | `retry_after_upgrade` | `true` | When a new release starts running: a blocked sprint whose open Lead case is of the class coordinator has that case cancelled and is tried once on the new code, and a sprint the crash guard held under the old release goes on. Off: neither is done; the case takes its usual route, and the held sprint waits until you resume it (the board says so, and one notice of the kind `hold_kept` is raised). Neither is done while the project is paused; both are when it goes on. `self_heal_rerun_after_upgrade` and `self_heal_reverify_fixed` are other rules with switches of their own. |
@@ -580,7 +587,9 @@ events.
   day names the slot, the percent and what is free.
 - **Version.** Each slot's Foundry version and commit are read with the disk. The status
   board shows disk, version and the last refresh under each slot, and marks a slot that runs
-  another version than the coordinator.
+  another version than the coordinator. While a slot does not answer, the last good reading of
+  disk, Foundry and image stays, with "does not answer, last read ... min ago" (v0.181.424); every
+  decision goes by what its own round read.
 
 **The slot gets the files that are running.** Before a gate run the deployed Foundry is
 pushed to the slot's host. When the deploy checkout's files are ahead of its last commit (a
@@ -639,7 +648,7 @@ board says which step it was and why.
 | `save` | copies every changed or untracked file of every checkout to `<state>/slot-saves/<slot>/<time>/` on this machine and checks the copy by number, size and hash; a file already saved is not sent again |
 | `prove` | every commit on the slot is on this machine with all its history; those that the main branch here does not hold go into a backup file first, also the ones of a sprint's branch, which may go one day (`commits.bundle`, read back before it counts; a later file holds the new commits only, and `commits.txt` beside it names the files to read first). Also the ones nothing on the slot leads to any more: a branch that was pushed over, a dropped stash |
 | `branches` | removes `slot/<sprint>` of finished sprints and `blender/<worktree>` of worktrees that are gone; never `slot/_keep`, never an open sprint's |
-| `evidence` | with `slot_cleanup_evidence` on: every checkout but the lanes' is set to leave finished sprints' folders under `docs/evidence` off the disk (they stay in git; an open sprint's folder and every changed file stay). Off (the default): nothing is left out, and a checkout that was thinned before gets its files back; when they cannot come back (a full disk) the clean-up goes on with its other steps and the board says so |
+| `evidence` | with `slot_cleanup_evidence` on: every checkout but the lanes' is set to leave finished sprints' folders under `docs/evidence` off the disk (they stay in git; an open sprint's folder and every changed file stay). Off (the default): nothing is left out, and Studio's checkout, when it was thinned before, gets its files back (the Blender ones stay as they are found); when they cannot come back (a full disk) the clean-up goes on with its other steps and the board says so |
 | `scratch` | empties `.plan/tmp` and `tmp` **without saving them** (git ignores both), except the open sprints' files, the recent gate results whose passes a later gate may carry, and a git repository made in there |
 | `pack` | makes the copy with the shorter history beside the old one and has git check it; nothing of the old one has changed yet |
 | `cut` | tells the checkouts where the history ends, then puts the checked copy in place and removes the old one |

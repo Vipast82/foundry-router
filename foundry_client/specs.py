@@ -87,14 +87,14 @@ def ram_bytes() -> int:
     return 0
 
 
-def free_disk(path: str) -> int:
+def free_disk(path: str) -> Optional[int]:
     p = Path(path or ".").resolve()
     while not p.exists() and p.parent != p:
         p = p.parent                           # the folder does not exist yet: its drive does
     try:
         return shutil.disk_usage(str(p)).free
     except OSError:
-        return 0
+        return None
 
 
 # Windows: one PowerShell call (each call costs a second or two): physical cores, the video
@@ -306,9 +306,10 @@ def link_mbps(win: Optional[dict] = None) -> Optional[int]:
 
 
 def measure(root: str = "", router: str = "") -> dict:
-    win = win_facts()
-    return {"cores": cores(win), "ram_gb": round(ram_bytes() / GB, 1),
-            "disk_free_gb": round(free_disk(root) / GB, 1), "disk_path": root or ".",
+    win, ram, disk = win_facts(), ram_bytes(), free_disk(root)      # (a full disk is 0, one that cannot be read None)
+    return {"cores": cores(win), "ram_gb": round(ram / GB, 1),
+            "disk_free_gb": round((disk or 0) / GB, 1), "disk_path": root or ".",
+            "unread": [w for w, v in (("memory", ram or None), ("disk", disk)) if v is None],
             "gpus": gpus(win=win), "os": os_info(), "router": router,
             "rtt_ms": router_rtt(router), "link_mbps": link_mbps(win)}
 
@@ -428,7 +429,10 @@ def check(facts: dict, thresholds: Optional[dict] = None, kind: str = "",
 
 def report(res: dict) -> dict:
     """What the heartbeat carries (the router bounds it again): no thresholds, no paths."""
-    return {k: res.get(k) for k in ("level", "kind", "ts", "accepted", "rows")} if res else {}
+    out = {k: res.get(k) for k in ("level", "kind", "ts", "accepted", "rows")} if res else {}
+    if res and res.get("failed"):
+        out.update(failed=res["failed"], failed_at=res.get("failed_at"))
+    return out
 
 
 def recheck(thresholds: Optional[dict], router: str, cfg_dir: Optional[Path] = None,
@@ -436,14 +440,19 @@ def recheck(thresholds: Optional[dict], router: str, cfg_dir: Optional[Path] = N
     """`foundry-client status`: the check again, on the folder the installer checked (else
     `root`, the client's install folder), with the router's current thresholds (or the ones
     saved last time) and the asset pipeline as the installer saw it. Keeps whether it was
-    accepted."""
+    accepted. v0.181.424: when the disk or the memory could not be read, the last result stays and
+    says so (`failed`, `failed_at`)."""
     old = load(cfg_dir)
     th = thresholds or old.get("thresholds")
     root = old.get("root") or root or str(cfg_dir or result_path().parent)
     kind = old.get("kind") if old.get("kind") in ("windows_workstation", "linux_workstation") \
         else kind_for()
-    res = check(facts or measure(root, router), th, kind, bool(old.get("asset_pipeline")))
-    res["accepted"] = bool(old.get("accepted")) and res["level"] == "red"
+    facts = facts or measure(root, router)
+    if facts.get("unread") and old.get("rows"):
+        res = {**old, "failed": f"the {' and the '.join(facts['unread'])} could not be read", "failed_at": time.time()}
+    else:
+        res = check(facts, th, kind, bool(old.get("asset_pipeline")))
+        res["accepted"] = bool(old.get("accepted")) and res["level"] == "red"
     try:
         save(res, cfg_dir)
     except OSError:

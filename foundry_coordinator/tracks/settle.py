@@ -1,4 +1,5 @@
-"""A track whose merge was red, and whose sprints were then put right on main, ends by itself (v0.181.423).
+"""Tracks that have nothing left to do end by themselves: one whose merge was red and whose sprints were then put right
+on main (v0.181.423), and a planned one whose sprints were done elsewhere (v0.181.424, `planned` below).
 
 When the Studio batch of a merge is red after the merge landed, the Lead reopens the red sprints on main (or on a
 repair lane) and the track fails (merge._repair_red). Nothing came back to the track after that repair: it stayed
@@ -14,16 +15,25 @@ with the note `data.settled`:
 A track that failed for any other reason stays as it is. Nothing is removed here: the folder goes the way of
 folders.py, with every check that makes, and the branch and all commits stay. At most ROUND tracks a round, so that
 the first look after an update does not ask git, and have sprints graded again, for all old ones at once; one
-line for the owner's digest says which they were."""
+line for the owner's digest says which they were.
+
+A planned track that never started, whose sprints are all COMPLETE and on main, becomes `merged` too (`data.settled.elsewhere`),
+and its slot is free again. When its branch or its folder holds something main does not, it is not ended: `data.leftover`
+says what, the digest names it once a week, and the upkeep and the clean-up of its slot no longer wait for it
+(slotkeep.bound) unless an agent lane is there. It keeps its assignment: no other track is given that slot meanwhile."""
 from __future__ import annotations
 
 import json
+import os
 
 from .. import states as S
 
 EVERY_S = 60
 ROUND = 3
 AGAIN_S = 3600                     # a track git did not agree to
+YOUNG_S = 3600                     # a planned track is left alone this long after it was made
+NAME_S = 7 * 86400                 # how often the digest names one that waits for somebody
+FETCHED_S = 600                    # how old the last look at a lane on a slot may be
 RED = "merge Studio batch red"
 
 
@@ -89,6 +99,100 @@ def _held(c, P, row: dict) -> bool:
     return bool(P.ws.is_ancestor(end, c.tracks.base_sha(P)))
 
 
+def _elsewhere(c, P, row: dict, now: float) -> bool:
+    """Whether the records say that all sprints of this planned track were done elsewhere and are on main."""
+    if now - float(row.get("created_ts") or now) < YOUNG_S or not row["sprints"]:
+        return False
+    for sid in row["sprints"]:
+        t = c.store.task(P.id, sid) or {}
+        if t.get("state") != S.COMPLETE or c.store.task_track(P.id, sid) == row["name"] or not c.tracks.delivered(P, t):
+            return False
+    return True
+
+
+def _left(c, P, row: dict):
+    """What a planned track holds that main does not ("" = nothing), or None when that cannot be said now."""
+    from .manager import _git
+    ws, name = P.profile.workspace, row["name"]
+    if (row.get("data") or {}).get("host"):                   # an agent lane: only as its slot was just seen
+        key = (P.id, name)
+        if not (c.tracks._fetch_out.get(key) or {}).get("ok") or c.clock() - c.tracks._fetched.get(key, -1e18) > FETCHED_S:
+            return None
+    r = _git(ws, "rev-parse", "--verify", "--quiet", f"refs/heads/{row['branch']}^{{commit}}", check=False)
+    end = r.stdout.strip()
+    if end:
+        r = _git(ws, "rev-list", "--count", f"{c.tracks.base_sha(P)}..{end}", check=False)
+        if r.returncode != 0:
+            return None
+        n = int(r.stdout.strip() or 0)
+        if n:
+            return f"{n} commit{'s' if n > 1 else ''} on its branch {'are' if n > 1 else 'is'} not on {P.profile.branch}"
+    files, wt = [], row.get("worktree") or ""
+    if (row.get("data") or {}).get("remote_worktree"):        # the real folder is on the slot
+        from .. import lane_fetch as LF
+        try:
+            files = [x[1] for x in LF.dirty_rows(c.tracks._workspace(P, row))]
+        except Exception:                                     # noqa: BLE001 - its slot does not say
+            return None
+    elif os.path.exists(os.path.join(wt, ".git")):
+        r, own = _git(wt, "status", "--porcelain", check=False), _git(wt, "rev-list", "--count", f"{c.tracks.base_sha(P)}..HEAD", check=False)
+        if r.returncode != 0 or own.returncode != 0:
+            return None
+        n = int(own.stdout.strip() or 0)
+        if n:                                                 # not on its branch, or on none
+            return f"{n} commit{'s' if n > 1 else ''} in its folder {'are' if n > 1 else 'is'} not on {P.profile.branch}"
+        files = [x[3:].strip('"') for x in r.stdout.splitlines()]
+    if files:
+        from .folders import OURS                             # the settings files Foundry writes there
+        n = len([x for x in files if not OURS.fullmatch(x)])
+        if n:
+            return f"{n} file{'s' if n > 1 else ''} in its folder {'are' if n > 1 else 'is'} not committed"
+    return ""
+
+
+def _planned(c, P, row: dict, now: float) -> bool:
+    """Ends the planned track whose records fit, or names what keeps it. True when it ended."""
+    name, old = row["name"], (row.get("data") or {}).get("leftover")
+    left = _left(c, P, row)
+    if left is None:
+        return False
+    end = ""
+    if not left:
+        from .manager import _git
+        end = _git(P.profile.workspace, "rev-parse", "--verify", "--quiet", f"refs/heads/{row['branch']}^{{commit}}",
+                   check=False).stdout.strip()
+    with c.store.tx():
+        new = c.store.track(P.id, name) or {}                 # started, stopped or given another sprint meanwhile
+        if new.get("state") != "planned" or new.get("sprints") != row["sprints"]:
+            return False
+        if left:
+            said = float((old or {}).get("said") or 0)
+            say = now - said >= NAME_S
+            c.store.merge_track_data(P.id, name, leftover={"ts": float((old or {}).get("ts") or now), "what": left,
+                                                           "said": now if say else said})
+            if say:
+                c.store.event(P.id, "", "self_heal", detail={
+                    "action": "track needs a look", "track": name, "outcome": "waiting",
+                    "reason": f"track {name}: its sprints are done, but {left}. Stop the track, or bring its work to "
+                              f"{P.profile.branch}"[:240]})
+            return False
+        note = {"ts": now, "by": "coordinator", "sprints": list(row["sprints"]), "elsewhere": True}
+        c.store.merge_track_data(P.id, name, settled=note, leftover=None, merge_stage="merged", merge_wait=None)
+        c.store.update_track(P.id, name, state="merged", merged_sha=end, current_sprint="")
+        c.store.event(P.id, "", "track_settled", detail={"track": name, **note})
+        c.store.set_meta(_key(P.id), json.dumps([*_told(c, P), name]))
+    c.tracks.resources.release_studio(P, name, "track finished")
+    c.tracks.resources.release_for_track(P, name)
+    return True
+
+
+def _look_soon(c, P, now: float) -> None:
+    looks = (c.__dict__.get("_track_folders") or {}).get(P.id)
+    if looks:
+        from .folders import AGAIN_S as SOON
+        looks["next"] = min(looks["next"], now + SOON)             # not only tomorrow
+
+
 def _key(pid: str) -> str:
     return f"tracks_settled:{pid}"
 
@@ -104,6 +208,23 @@ def tick(c, P) -> list:
     out, asked = [], 0
     for row in c.store.tracks(P.id):
         d = row.get("data") or {}
+        if row["state"] == "planned":
+            try:
+                if not _elsewhere(c, P, row, now):
+                    if d.get("leftover"):
+                        c.store.merge_track_data(P.id, row["name"], leftover=None)
+                    continue
+                if asked >= ROUND or st["no"].get(row["name"], 0) > now:
+                    continue
+                asked += 1
+                if _planned(c, P, row, now):
+                    _look_soon(c, P, now)
+                    out.append(row["name"])
+                    continue
+            except Exception as e:                                # noqa: BLE001 - this one another time, the others now
+                c.log(f"track {row['name']}: {type(e).__name__}: {e}")
+            st["no"][row["name"]] = now + AGAIN_S
+            continue
         if row["state"] != "failed" or d.get("delivered") or st["no"].get(row["name"], 0) > now or \
                 removing(c, P.id) == row["name"]:
             continue
@@ -131,10 +252,7 @@ def tick(c, P) -> list:
             c.store.update_track(P.id, row["name"], state="merged", merged_sha=d["merge_head"], current_sprint="")
             c.store.event(P.id, "", "track_settled", detail={"track": row["name"], **note})
             c.store.set_meta(_key(P.id), json.dumps([*_told(c, P), row["name"]]))
-        looks = (c.__dict__.get("_track_folders") or {}).get(P.id)
-        if looks:
-            from .folders import AGAIN_S as SOON
-            looks["next"] = min(looks["next"], now + SOON)         # not only tomorrow
+        _look_soon(c, P, now)
         out.append(row["name"])
     if not asked and _told(c, P):
         names = _told(c, P)
@@ -142,7 +260,7 @@ def tick(c, P) -> list:
         with c.store.tx():                         # said once, also when it stops right here
             c.store.event(P.id, "", "self_heal", detail={            # the kind the daily digest prints
                 "action": "tracks finished", "tracks": names, "outcome": "done",
-                "reason": f"{n} track{'s' if n > 1 else ''} repaired on {P.profile.branch} after a red merge; the folders can go: "
+                "reason": f"{n} track{'s' if n > 1 else ''} ended, all sprints done and on {P.profile.branch}; the folders can go: "
                           f"{', '.join(names[:8])}{' and more' if n > 8 else ''}"[:240]})
             c.store.set_meta(_key(P.id), "[]")
     return out
