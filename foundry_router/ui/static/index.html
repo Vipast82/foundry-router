@@ -2002,11 +2002,21 @@ const BE_FIELDS = [
    kinds: ["openai", "llamacpp", "vllm", "unsloth", "cliproxyapi", "meridian"]},
   {s: "Subscription and plan limits", key: "usage_limit_pct", label: "stop at plan usage (%)", t: "num", ph: "global",
    kinds: ["cliproxyapi", "meridian"], hint: "Models of this backend are not used once a usage window reaches this percentage."},
+  {s: "Subscription and plan limits", key: "daily_share_pct", label: "stop at this share of the week in a day (%)", t: "num", ph: "as Claude",
+   kinds: ["meridian"], hint: "This account's own limit. A smaller plan uses its week up faster: the same work is a larger share of it. Raising it needs the owner."},
+  {s: "Subscription and plan limits", key: "runout_from_pct", label: "a pace that is too fast counts from (% used)", t: "num", ph: "as Claude", kinds: ["meridian"]},
+  {s: "Subscription and plan limits", key: "max_prompt_tokens", label: "longest prompt (tokens)", t: "int", ph: "the model's own",
+   kinds: ["cliproxyapi", "meridian"], hint: "A longer conversation goes to another connection that takes it, or to the next model. Nothing is cut."},
+  {s: "Subscription and plan limits", key: "skip_models", label: "models it must not get (comma-separated)", t: "csv", wide: true,
+   kinds: ["cliproxyapi", "meridian"], hint: "For models its plan does not have, although its server lists them. A pattern works too: claude-fable*. Empty = every model it lists."},
   {s: "Subscription and plan limits", key: "management_url", label: "management address", t: "text", ph: "the address without /v1",
    kinds: ["cliproxyapi"], wide: true},
   {s: "Subscription and plan limits", key: "management_key", label: "management key", t: "text", ph: "none",
    kinds: ["cliproxyapi"], hint: "Lets Foundry read each account's usage windows. Shown masked once saved."},
-  {s: "Meridian", key: "meridian_profile", label: "profile (Claude account)", t: "text", ph: "Meridian decides", kinds: ["meridian"]},
+  {s: "Meridian", key: "meridian_profile", label: "profile (Claude account)", t: "text", ph: "Meridian decides", kinds: ["meridian"],
+   hint: "One connection for each Claude account. Each account has its own weekly figures, cutoff and stop. With several accounts, name it on every connection."},
+  {s: "Meridian", key: "usage_profile", label: "usage read for profile", t: "text", ph: "the profile above", kinds: ["meridian"],
+   hint: "Only when the usage must be read under another name: it is asked from the auth companion with that profile. Empty: with one Claude account the usage profile of the auth companion counts, with several the profile above."},
   {s: "Meridian", key: "meridian_agent", label: "adapter", t: "text", ph: "Meridian's default", kinds: ["meridian"]},
   {s: "Anthropic API", key: "cache_ttl", label: "prompt cache lifetime", t: "select", options: ["1h", "5m"], kinds: ["anthropic"]},
   {s: "Model list", key: "models", label: "models, only when the server cannot list them (comma-separated)", t: "csv", wide: true}];
@@ -2024,9 +2034,10 @@ async function beSave(list, msg) {
   toast([msg, ...notes].join(". "), notes.length > 0);
 }
 // what a connection serves, and what it has but may not serve (paid per use, beside a subscription)
+const beRefused = st => Object.entries(st.refused || {}).map(([m, w]) => ` <span class="pill warn" title="${esc(w)}">${esc(m)}: not in its plan, out for an hour</span>`).join("");
 function beServing(st) {
-  const held = Object.keys(st.blocked || {}).length, n = (st.models || []).length - held;
-  return `<span class="pill ${n || !held ? "ok" : ""}">serving ${n} model${n === 1 ? "" : "s"}</span>` + beHeld(st);
+  const held = Object.keys(st.blocked || {}).length, n = (st.models || []).length - held, refused = beRefused(st);
+  return refused + `<span class="pill ${n || !held ? "ok" : ""}">serving ${n} model${n === 1 ? "" : "s"}</span>` + beHeld(st);
 }
 function beHeld(st) {
   const held = Object.entries(st.blocked || {});
@@ -7684,16 +7695,87 @@ function usageFoundHtml(st, who) {
       ${users ? `<div class="tscroll"><table><tr><th>who, in the 24 h before</th><th>persona</th><th>key</th><th>backend</th><th>sessions</th><th>calls</th><th>new tokens</th><th>from the cache</th></tr>${users}</table></div>` : `<p>No ${esc(who)} call in the 24 hours before went through Foundry.</p>`}
       ${changes ? `<p>Changed in the 48 hours before:</p><ul>${changes}</ul>` : `<p>No settings were changed in the 48 hours before.</p>`}`;
 }
+const ugKey = st => st.account ? `${st.provider}/${st.account}` : st.provider;
 function usageCheckHtml(ck) {
   const calls = (ck.calls || []).map((x, i) => `call ${i + 1}: ${ugN(x.prompt)} tokens, ${ugN(x.cached)} from the cache`).join("; ");
   return ck.ts ? `<p>${ck.ok ? "The check passed" : "<b>The check failed</b>: " + esc(ck.why)} <span class="hint">(${esc(ugDay(ck.ts))}, ${esc(ck.backend)}, ${esc(ck.model)}; ${esc(calls)})</span></p>` : "";
 }
+// every Claude account by itself (claude_accounts.py): its week, cutoff, stop and who uses only that one
+function claudeAccountsHtml(list, unnamed, may) {
+  if ((list || []).length < 2) return "";
+  const pct = v => v == null ? "—" : Math.round(v * 10) / 10 + "%";
+  const state = a => a.signed_out ? `<span class="pill bad">signed out</span>` : a.unguarded ? `<span class="pill bad">unguarded</span>` : a.stop ? `<span class="pill bad">stopped</span>${a.held_by ? ` <span class="hint">with ${esc(a.held_by)}, until its figures show that it is another subscription</span>` : ""}`
+    : a.used != null && a.cutoff != null && a.used >= a.cutoff ? `<span class="pill warn">at its cutoff</span>`
+    : a.window_full ? `<span class="pill warn">5-hour window ${pct(a.window_full.used)}</span>${a.window_full.resets_at ? ` <span class="hint">until ${esc(ugDay(a.window_full.resets_at))}</span>` : ""}` : `<span class="pill ok">goes on</span>`;
+  const rows = list.map((a, i) => `<tr><td>${i + 1}</td><td><b>${esc(a.name)}</b>${a.connections.length > 1 ? ` <span class="hint">${esc(a.connections.join(", "))}: one subscription</span>` : ""}</td><td>${pct(a.used)}</td><td>${pct(a.cutoff)}</td><td class="nw">${esc(ugDay(a.resets_at))}</td><td>${state(a)}</td></tr>`).join("");
+  const only = list.flatMap(a => (a.only || []).map(o => `<li>${esc(o.persona)} uses only ${esc(o.connection)}. ${may ? `<button class="act" data-ug-every="${esc(o.persona)}">Let it use every Claude account</button>` : ""}</li>`)).join("");
+  return `<h4>Claude accounts</h4><div class="tscroll"><table data-ug-accounts><tr><th>order</th><th>account</th><th>week used</th><th>cutoff</th><th>starts over</th><th>now</th></tr>${rows}</table></div>
+    <p class="hint">Work that runs by itself uses ${esc(list[0].name)} first, then ${esc(list.slice(1).map(a => a.name).join(", then "))}: the order of the connections' priority under Backends. When one is stopped, at its cutoff for the week or for its 5-hour window, the next one takes over before the next model on a persona's list. A session stays with the account it is on.</p>
+    ${(unnamed || []).length ? `<div class="errbox" role="alert"><b>${esc(unnamed.join(", "))}: no profile is named.</b> Meridian decides which account it uses. Set "profile (Claude account)" on that connection under Backends.</div>` : ""}
+    ${only ? `<p>These personas never go on with another account:</p><ul>${only}</ul>` : ""}`;
+}
+// the sign-in of each Claude account at Meridian (meridian_signin.py)
+function claudeSigninHtml(v) {
+  const rows = v.rows || [];
+  if (!rows.length) return `<p class="hint">No Meridian connection yet. Add one below.</p>`;
+  const says = {old: "this Meridian is older than 1.80 and does not say", failed: "Meridian did not answer", unknown: "Meridian has no profile with this name",
+    unnamed: "it names no profile and Meridian has several: set \"profile (Claude account)\" below"};
+  const state = r => r.error ? `<span class="pill warn">not known</span> <span class="hint">${esc(says[r.error] || r.error)}</span>`
+    : r.signed_in === false ? `<span class="pill bad">needs sign-in</span>` : r.signed_in ? `<span class="pill ok">signed in</span>` : r.doubt ? `<span class="pill">looking again</span>` : `<span class="pill">not looked at yet</span>`;
+  const soon = r => r.until && r.until * 1000 - Date.now() < 7 * 864e5;
+  return `${claudeAccountsHtml(v.accounts, v.unnamed, false)}<div class="tscroll"><table data-mer-signin><tr><th>connection</th><th>sign-in</th><th></th><th>sign in again by</th><th>last checked</th><th>profile</th></tr>${rows.map(r =>
+    `<tr><td><b>${esc(r.connection)}</b>${(r.twins || []).length ? `<br><span class="hint">the same account as ${esc(r.twins.join(", "))}</span>` : ""}</td>
+      <td>${state(r)}</td>
+      <td>${r.profile ? `<button class="act${r.signed_in === false ? " primary" : ""}" data-mer-start="${esc(r.connection)}">Sign in again</button>
+        <button class="act" data-mer-refresh="${esc(r.connection)}" title="Asks Claude for a new token for this profile, without a sign-in">Renew token</button>` : ""}</td>
+      <td class="nw">${r.signed_in === false ? "now" : r.until ? (soon(r) ? `<span class="pill warn">${esc(ugDay(r.until))}</span>` : esc(ugDay(r.until))) : "—"}</td>
+      <td class="nw">${r.checked ? esc(ugDay(r.checked)) : "—"}</td><td class="mono">${esc(r.profile || "—")}</td></tr>`).join("")}</table></div>
+    <div class="row"><button class="act" data-mer-look>Look now</button><span class="hint" id="mer-said" role="status"></span></div>`;
+}
+function claudeSigninWire() {
+  const flow = $("#mer-flow"), said = t => { const e = $("#mer-said"); if (e) e.textContent = t; };
+  const again = async () => { const e = $("#mer-signin"); if (!e) return; e.innerHTML = claudeSigninHtml(await api("meridian/signin")); claudeSigninWire(); };
+  const step = (name, body) => api("meridian/signin/" + name, {method: "POST", body});
+  const on = (sel, fn) => document.querySelectorAll(sel).forEach(b => { b.onclick = async () => { b.disabled = true;
+    try { await fn(b); } catch (e) { said(e.message); toast(e.message, true); } finally { b.disabled = false; } }; });
+  on("[data-mer-look]", async () => { said("looking…"); await step("look", {}); await again(); });
+  on("[data-mer-refresh]", async b => { said("renewing…"); await step("refresh", {connection: b.dataset.merRefresh}); await again(); said(`${b.dataset.merRefresh}: token renewed`); });
+  on("[data-mer-start]", async b => {
+    const name = b.dataset.merStart; said("asking Meridian for the link…");
+    const r = await step("start", {connection: name}); said("");
+    flow.hidden = false;
+    flow.innerHTML = `<fieldset><legend>Sign ${esc(name)} in again</legend>
+      <p><b>1.</b> Open the link in a private window and sign in with the account that belongs to ${esc(name)}. A browser that is signed in to another Claude account would put that one here.<br>
+        <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Open Claude's sign-in</a> <button class="act" data-mer-copy>Copy the link</button></p>
+      <p><b>2.</b> <label>Paste the code Claude shows<br><input data-mer-code autocomplete="off" spellcheck="false" style="width:min(520px,100%)"></label></p>
+      <p><button class="act primary" data-mer-done>Finish</button> <button class="act" data-mer-cancel>Cancel</button> <span class="hint">open until ${esc(ugDay(r.until))}</span></p>
+      <p class="hint" data-mer-told role="status"></p></fieldset>`;
+    const told = flow.querySelector("[data-mer-told]"), code = flow.querySelector("[data-mer-code]"), shut = () => { flow.hidden = true; flow.innerHTML = ""; };
+    code.focus();
+    flow.querySelector("[data-mer-copy]").onclick = () => navigator.clipboard.writeText(r.url).then(() => toast("Link copied"), () => toast("The browser does not allow copying here", true));
+    flow.querySelector("[data-mer-cancel]").onclick = shut;
+    flow.querySelector("[data-mer-done]").onclick = async e => {
+      if (!code.value.trim()) { told.textContent = "Paste the code first"; code.focus(); return; }
+      e.target.disabled = true; told.textContent = "Meridian is finishing the sign-in…";
+      try {
+        const x = await step("complete", {connection: name, id: r.id, code: code.value.trim()});
+        shut(); await again();
+        const twin = (x.twins || []).length ? ` It is the same account as ${x.twins.join(", ")}: sign in again with the other one if that is not meant.` : "";
+        said((x.signed_in ? `${name} is signed in.` : `Meridian took the code but does not say yet that ${name} is signed in. Look again in a minute.`) + twin);
+      } catch (err) { told.textContent = err.message; e.target.disabled = false; }
+    };
+  });
+}
+function claudeAccountsWire() {
+  document.querySelectorAll("[data-ug-every]").forEach(b => { b.onclick = () => { b.disabled = true;
+    run(api("usage-guard/every-account", {method: "POST", body: {persona: b.dataset.ugEvery}}).catch(e => { b.disabled = false; throw e; }), "It may use every Claude account now"); }; });
+}
 function usageStopHtml(u, st) {
-  const ck = st.check || {}, ca = st.cause || {}, p = esc(st.provider), who = esc(u.names[st.provider]);
+  const ck = st.check || {}, ca = st.cause || {}, p = esc(st.provider), who = esc(st.name || u.names[st.provider]);
   const pace = st.kind !== "cache";
   const steps = [["stopped", "1. Stopped"], ["cause", "2. Cause written down"], ["checked", "3. Checked"]];
   const at = steps.findIndex(x => x[0] === st.state);
-  return `<section class="ug-stop" data-ugstop="${p}"><div class="errbox" role="alert"><b>${who} is stopped since ${esc(ugDay(st.since))}: ${esc(st.title)}</b>
+  return `<section class="ug-stop" data-ugstop="${esc(ugKey(st))}" data-ugp="${p}" data-uga="${esc(st.account || "")}"><div class="errbox" role="alert"><b>${who} is stopped since ${esc(ugDay(st.since))}: ${esc(st.title)}</b>
     <p>${esc(st.detail)}</p><p>Sprints, reviews, helpers and the Lead get no ${who}${u.settings.when_stopped === "wait" ? " and wait, with their work kept" : ": they go on with the next model on their persona's list, and wait only when none of them can take the work"}. Your own chats go on. This never ends by itself.</p>
     ${(st.also || []).length ? `<p>Since then also: ${st.also.map(x => esc(x.title)).join("; ")}</p>` : ""}</div>
     <p>${steps.map((x, i) => `<span class="pill ${i <= at ? "ok" : ""}">${x[1]}</span>`).join(" ")}</p>
@@ -7720,13 +7802,14 @@ function usageGuardCard(u) {
   const pace = Object.entries(u.pace || {}).map(([who, p]) => `<tr><td>${esc(who)}</td><td>${pct(p.used)}</td><td>${pct(p.day)}</td><td class="nw">${esc(ugDay(p.runs_out_at))}</td><td class="nw">${esc(ugDay(p.resets_at))}</td><td class="nw">${esc(ugAgo(p.read_ts))}</td><td>${(u.share || {})[who] ? `about ${esc(u.share[who].through_pct)}% / ${esc(u.share[who].outside_pct)}%` : "—"}</td></tr>`).join("");
   const loose = (u.readings || []).filter(r => r.unguarded).map(r => `<div class="errbox" role="alert"><b>${esc(r.backend)} is unguarded for ${esc(u.names[r.provider])}:</b> its weekly usage cannot be read (${esc(r.unguarded)}). Nothing that runs by itself gets ${esc(u.names[r.provider])} there until it can.</div>`).join("");
   const trials = Object.entries(u.trials || {}).map(([n, t]) => `${esc(n)} (${esc(t.why)})`).join(", ");
-  const went = Object.entries(u.allow || {}).map(([p, al]) => `<p><span class="pill warn">${esc(u.names[p])} was let go on</span> by ${esc(al.by)} ${esc(ugDay(al.ts))}${al.how === "override" ? " without a check" : al.how === "quick" ? ` for ${esc(al.pct)}% more, without a check` : ""}.</p>`).join("");
-  const past = (u.past || []).map(st => `<details><summary>${esc(u.names[st.provider])}, ${esc(ugDay(st.since))} to ${esc(ugDay(st.ended))}: ${esc(st.title)} <span class="hint">(${st.how === "override" ? "let go on without a check" : st.how === "quick" ? `let go on for ${esc(st.pct)}% more, without a check` : "checked"}, ${esc(st.by)})</span></summary>
+  const went = (u.allows || []).map(al => `<p><span class="pill warn">${esc(al.name)} was let go on</span> by ${esc(al.by)} ${esc(ugDay(al.ts))}${al.how === "override" ? " without a check" : al.how === "quick" ? ` for ${esc(al.pct)}% more, without a check` : ""}.</p>`).join("");
+  const past = (u.past || []).map(st => `<details><summary>${esc(st.name || u.names[st.provider])}, ${esc(ugDay(st.since))} to ${esc(ugDay(st.ended))}: ${esc(st.title)} <span class="hint">(${st.how === "override" ? "let go on without a check" : st.how === "quick" ? `let go on for ${esc(st.pct)}% more, without a check` : "checked"}, ${esc(st.by)})</span></summary>
     <p>${esc(st.detail)}</p><p><b>Cause:</b> ${esc((st.cause || {}).text || "none written down")}${(st.cause || {}).change ? `<br><b>Changed:</b> ${esc(st.cause.change)}` : ""}</p>${usageCheckHtml(st.check || {})}${usageFoundHtml(st, u.names[st.provider])}</details>`).join("");
   const log = (u.log || []).map(l => `<tr><td class="nw">${esc(ugDay(l.ts))}</td><td>${esc(l.actor)}</td><td>${esc(l.what)}</td><td class="hint">${esc(String(l.detail || "").slice(0, 300))}</td></tr>`).join("");
   return `<div class="card" id="usage-guard"><div class="card-h">Usage safeguards</div>
     ${(u.stops || []).map(st => usageStopHtml(u, st)).join("")}${loose}
-    <p class="hint">An alarm about Claude or ChatGPT stops that one for everything that runs by itself, until you let it go on here. The other one goes on.</p>
+    ${claudeAccountsHtml(u.accounts, u.unnamed, u.may)}
+    <p class="hint">An alarm about Claude or ChatGPT stops that one for everything that runs by itself, until you let it go on here. The other one goes on, and so does another Claude account.</p>
     <p><label>When a subscription is stopped, its work <select data-ug="when_stopped" ${off}><option value="next" ${s.when_stopped === "wait" ? "" : "selected"}>goes on with the next model on the persona's list</option><option value="wait" ${s.when_stopped === "wait" ? "selected" : ""}>waits until you let it go on</option></select></label></p>
     <p class="hint">The order is the one you set for each persona. A session that has moved stays with its new model to its end. Work waits when no model is left on the list, or when none of them can hold the conversation.</p>
     ${went}
@@ -7760,18 +7843,19 @@ function usageGuardWire() {
     run(api("usage-guard", {method: "PUT", body}));
   });
   on("#ug-read", b => { b.disabled = true; run(api("usage-guard/read", {method: "POST", body: {}}), "Read"); });
+  claudeAccountsWire();
   document.querySelectorAll("[data-ugstop]").forEach(box => box.querySelectorAll("[data-ugdo]").forEach(b => { b.onclick = async () => {
-    const what = b.dataset.ugdo, body = {provider: box.dataset.ugstop}, label = b.textContent;
+    const what = b.dataset.ugdo, key = box.dataset.ugstop, body = {provider: box.dataset.ugp, account: box.dataset.uga}, label = b.textContent;
     if (what === "cause") box.querySelectorAll('[data-ugi="cause"],[data-ugi="change"]').forEach(i => { body[i.dataset.ugi] = i.value; });
     if (what === "override") body.confirm = box.querySelector('[data-ugi="confirm"]').value;
     b.disabled = true;
     if (what === "check") b.textContent = "Checking, up to a few minutes";
-    const mine = _ugTyped[body.provider] || {};
+    const mine = _ugTyped[key] || {};
     try {
       const v = await api("usage-guard/" + what, {method: "POST", body});
-      const ck = ((v.stops || []).find(s => s.provider === body.provider) || {}).check || {};
+      const ck = ((v.stops || []).find(s => ugKey(s) === key) || {}).check || {};
       toast(what === "cause" ? "Cause saved" : what === "check" ? (ck.ok ? "The check passed" : "The check failed: " + (ck.why || "")) : "It goes on", what === "check" && !ck.ok);
-      if (what === "cause") { delete mine.cause; delete mine.change; } else if (what !== "check") delete _ugTyped[body.provider];
+      if (what === "cause") { delete mine.cause; delete mine.change; } else if (what !== "check") delete _ugTyped[key];
       if (current === "Alerts & digest") render();
     } catch (e) {
       b.disabled = false; b.textContent = label;
@@ -8315,7 +8399,7 @@ async function tabBackends() {
       <td class="mono">${esc(b.url)}</td><td>${b.priority}</td>
       <td>${b.enabled === false ? '<span class="pill" title="Parked: not probed, not routed to, no alerts">disabled</span>'
         : `<span class="pill ${b.healthy ? "ok" : "bad"}">${b.healthy ? "healthy" : "down"}</span>`}</td>
-      <td class="mono">${(b.models || []).slice(0, 8).map(esc).join(", ")}${(b.models||[]).length > 8 ? "…" : ""}${beHeld(b)}</td>
+      <td class="mono">${(b.models || []).slice(0, 8).map(esc).join(", ")}${(b.models||[]).length > 8 ? "…" : ""}${beHeld(b)}${beRefused(b)}</td>
       <td class="mono">${esc(b.last_error || "")}</td>
       <td class="nw">${b.enabled === false ? "" : `<button class="act" onclick='testBackend(${jsq(b.name)})'>test</button>`}
         <button class="act" title="${b.enabled === false ? "Start probing and routing to this backend again" : "Park it: stop probing, routing and alerts (settings are kept)"}"
@@ -8340,6 +8424,7 @@ async function tabBackends() {
       if (!r.ok) toast(name + ": " + r.error, true);
     } catch (e) { if (el) el.innerHTML = '<span class="pill bad">error</span>'; toast(e.message, true); }
   };
+  const merSignin = await api("meridian/signin").catch(() => ({rows: [], companion: {}}));
   const merAuth = await api("meridian/auth").catch(() => ({url: "", has_token: false}));
   const fh = await api("health/functional").catch(() => null);
   $("#main").innerHTML = `
@@ -8353,40 +8438,18 @@ async function tabBackends() {
       title="Free read-only probe of Meridian's quota endpoint — answers 'is the Claude subscription login still valid' without burning a real generation">Test Meridian Auth</button>
       <span id="meridian-health" class="hint"></span></div>
     <div class="card">
-      <h2 style="margin-top:0">Meridian re-authentication</h2>
-      <p class="hint">Fix a stale Meridian login without SSHing into the host.
-        <b>Refresh token</b> asks Meridian's own <span class="mono">/auth/refresh</span> to swap in a
-        new access token — enough when the token has just <i>expired</i> (~8h). When the OAuth session
-        has gone <b>NULL</b> (the "oauth source NULL" warning), that can't recover it: use
-        <b>Re-authenticate</b> for a full sign-in. That runs
-        <span class="mono">meridian profile login &lt;profile&gt; --headless</span> on the host via the
-        companion service below, hands you the sign-in URL, and takes the code Claude gives you back.</p>
-      <div class="row">
-        <label title="Meridian profile to re-auth (see 'meridian profile list' on the host)">profile</label>
-        <input id="mer-profile" size="14" placeholder="victor" value="victor">
-        <button class="act" id="mer-refresh"
-          title="POST /auth/refresh on each Meridian backend — non-interactive, fixes an expired token">Refresh token</button>
-        <button class="act primary" id="mer-reauth"
-          title="Full OAuth login via the companion service — for a dead/NULL oauth session">Re-authenticate ▸</button>
-        <span id="mer-auth-status" class="hint"></span>
-      </div>
-      <div id="mer-reauth-flow" style="display:none;margin-top:6px;padding:8px;border:1px solid var(--line,#444);border-radius:6px">
-        <p class="hint" style="margin-top:0"><b>1.</b> Open this URL, sign in, and copy the code Claude shows:</p>
-        <div style="margin:4px 0"><a id="mer-auth-url" target="_blank" rel="noopener noreferrer" class="mono" style="word-break:break-all"></a></div>
-        <div class="row"><label><b>2.</b> paste code</label>
-          <input id="mer-code" size="44" placeholder="the code from Claude">
-          <button class="act primary" id="mer-code-submit">Submit code</button>
-          <button class="act" id="mer-code-cancel">Cancel</button></div>
-        <span id="mer-code-status" class="hint"></span>
-      </div>
+      <h2 style="margin-top:0">Claude sign-in</h2>
+      <p class="hint">Each Claude account behind Meridian is signed in by itself. An alert comes 7 days and 1 day before a
+        sign-in runs out, and at once when an account is signed out.</p>
+      <div id="mer-signin">${claudeSigninHtml(merSignin)}</div>
+      <div id="mer-flow" hidden></div>
       <details style="margin-top:8px">
-        <summary class="hint" style="cursor:pointer">Auth companion service ${merAuth.url
-          ? '<span class="pill ok">configured</span>' : '<span class="pill warn">not set</span>'}</summary>
-        <p class="hint">The full re-login is a host CLI with an interactive paste-back step, so it runs through a
-          small companion on the Meridian host. Run
-          <span class="mono">contrib/meridian-auth-service/meridian_auth_service.py</span> there
-          (localhost-bound, bearer token, firewalled to Foundry) and point Foundry at it. Refresh token doesn't
-          need it — that's a direct HTTP call to Meridian.</p>
+        <summary class="hint" style="cursor:pointer">Auth companion on Meridian's machine ${merAuth.url
+          ? '<span class="pill ok">configured</span>' : '<span class="pill">not set</span>'}</summary>
+<p class="hint">Meridian 1.80 and later signs in without it. An older one needs it for the sign-in, and it reads the weekly
+          usage where Meridian does not tell it. Install it on Meridian's machine with
+          <span class="mono">contrib/meridian-auth-service/install.sh</span>; it holds Claude's sign-ins, so let only the router reach it.</p>
+        ${(merSignin.companion || {}).old ? `<div class="errbox" role="alert"><b>This companion is too old for signing in.</b> It leaves files that Meridian's own user cannot write, and then every call waits. Run its installer again first.</div>` : ""}
         <div class="row">
           <label>companion URL</label>
           <input id="mer-auth-url-cfg" size="30" value="${esc(merAuth.url || "")}" placeholder="http://192.168.0.114:8898">
@@ -8860,63 +8923,7 @@ async function tabBackends() {
       }).join("<br><br>");
     } catch (e) { el.textContent = e.message; }
   };
-  let merSession = null;
-  $("#mer-refresh").onclick = async () => {
-    const el = $("#mer-auth-status");
-    el.textContent = "refreshing…";
-    try {
-      const r = await api("meridian/refresh", {method: "POST", body: {}});
-      if (!(r.backends || []).length) { el.textContent = "no anthropic-compatible backend configured"; return; }
-      el.innerHTML = r.backends.map(b =>
-        `${esc(b.backend)}: ` + (b.ok
-          ? '<span class="pill ok">refreshed</span>'
-          : `<span class="pill bad">failed</span> <span class="hint">${esc(b.detail || ("HTTP " + b.status))}</span>`)).join("<br>");
-    } catch (e) { el.textContent = e.message; }
-  };
-  $("#mer-reauth").onclick = async () => {
-    const el = $("#mer-auth-status"), flow = $("#mer-reauth-flow");
-    const profile = $("#mer-profile").value.trim();
-    if (!profile) { el.textContent = "enter a profile name"; return; }
-    el.textContent = "starting login on the host…"; flow.style.display = "none";
-    try {
-      const r = await api("meridian/reauth/start", {method: "POST", body: {profile}});
-      if (!r.ok || !r.url) {
-        el.innerHTML = '<span class="pill bad">no sign-in URL</span>';
-        toast(r.output || "the login command produced no URL", true);
-        return;
-      }
-      merSession = r.session_id;
-      const a = $("#mer-auth-url"); a.href = r.url; a.textContent = r.url;
-      $("#mer-code").value = ""; $("#mer-code-status").textContent = "";
-      flow.style.display = "block";
-      el.innerHTML = '<span class="pill warn">awaiting sign-in</span>';
-    } catch (e) { el.textContent = e.message; toast(e.message, true); }
-  };
-  $("#mer-code-submit").onclick = async () => {
-    const st2 = $("#mer-code-status"), code = $("#mer-code").value.trim();
-    if (!merSession) { st2.textContent = "start Re-authenticate first"; return; }
-    if (!code) { st2.textContent = "paste the code Claude gave you"; return; }
-    st2.textContent = "completing…";
-    try {
-      const r = await api("meridian/reauth/complete", {method: "POST", body: {session_id: merSession, code}});
-      if (r.ok) {
-        st2.innerHTML = '<span class="pill ok">authenticated</span>';
-        // Clear the outer "awaiting sign-in" pill — the sign-in is DONE. Leaving
-        // it stale made a successful re-auth look like it never finished.
-        $("#mer-auth-status").innerHTML = '<span class="pill ok">re-authenticated</span>';
-        toast("Meridian re-authenticated"); merSession = null;
-        $("#mer-reauth-flow").style.display = "none";
-        $("#test-meridian").click();
-      } else {
-        st2.innerHTML = `<span class="pill bad">failed</span> <span class="hint">${esc((r.output || r.error || "").slice(-300))}</span>`;
-        $("#mer-auth-status").innerHTML = '<span class="pill bad">sign-in failed</span>';
-      }
-    } catch (e) { st2.textContent = e.message; toast(e.message, true); }
-  };
-  $("#mer-code-cancel").onclick = () => {
-    merSession = null; $("#mer-reauth-flow").style.display = "none";
-    $("#mer-auth-status").textContent = "cancelled";
-  };
+  claudeSigninWire();
   $("#mer-auth-save").onclick = async () => {
     try {
       const body = {url: $("#mer-auth-url-cfg").value.trim()};
@@ -12181,7 +12188,7 @@ function quotaCard(q) {
      <span>${esc(b.backend)}: Meridian isn't reporting the Anthropic usage window
      (it skips this for non-Max plans). Claude still works — this is not an auth
      problem. To get the real 5h/weekly window (Pro included), set a
-     <b>usage profile</b> under Backends → Meridian re-authentication → Auth
+     <b>usage profile</b> under Backends → Claude sign-in → Auth
      companion service; Foundry then reads Anthropic's usage directly.</span></div>`);
   q.backends.filter(b => b.unguarded).forEach(b => alerts.unshift(`<div class="ug-loose" role="alert"><b>${esc(b.backend)} is unguarded:</b>
      its weekly usage cannot be read (${esc(b.unguarded)}), so no cutoff can protect it. Nothing that runs by itself gets its models until it can.</div>`));
@@ -12213,6 +12220,7 @@ function quotaCard(q) {
   const o5 = q.observed.last_5h || {}, o7 = q.observed.last_7d || {};
   return `<div class="card">
     <h2 style="margin-top:0">Claude usage window (live from Meridian)</h2>
+    ${claudeAccountsHtml(q.accounts, q.unnamed, false)}
     ${alerts.join("")}${credits.join("")}
     ${lines.join("") || `<p class="hint">${q.backends.length
       ? "no usage signal yet (fresh window, or quota endpoint returned no buckets)"

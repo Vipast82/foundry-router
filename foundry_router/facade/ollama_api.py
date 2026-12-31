@@ -1126,7 +1126,7 @@ def _recovering_backends(svc, persona) -> list[str]:
             continue
         held = getattr(svc.pool, "blocked", None)
         if any(not callable(held) or not held(s.config, m)      # one that stays out is not waited for
-               for m in allow & (set(s.models) | set(s.config.models or []))):
+               for m in allow & set(s.config.served([*s.models, *(s.config.models or [])]))):
             out.append(name)
     return out
 
@@ -1201,7 +1201,7 @@ def strict_candidates(svc, persona, ignore_closed: bool = False) -> list[str]:
                 (s.ever_checked and not usable(s)):
             return []
         held = getattr(svc.pool, "blocked", None)    # it is paid per use and stays out (connections.py)
-        avail = {m for m in [*s.models, *(s.config.models or [])]
+        avail = {m for m in s.config.served([*s.models, *(s.config.models or [])])
                  if not callable(held) or not held(s.config, m)}
     else:
         # a persona may name a lane's model (lanes.py); ranking never picks one
@@ -2498,7 +2498,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                 paused.append(getattr(v, "code", "") == "paused")
                 if v.code == "usage_hold":           # (stopped a moment ago: the next model)
                     _way.held = _way.held or {"reason": first_why, "provider": _un.provider_of(cand)}
-                    break
+                    if _un.provider_of(cand) != "claude":
+                        break            # (v0.181.425: another Claude account may go on with it)
             if model_id is not None:
                 break
             denials.append(f"{cand}: {first_why}")

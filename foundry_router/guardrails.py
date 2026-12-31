@@ -198,10 +198,8 @@ class GuardrailEngine:
 
         if backend_info and backend_info.get("url") and (
                 is_meridian or _claude_plan(model_id, backend_info)):
-            from .usage import claude_premium_level
-            from .usage_stop import usage_root
-            snap = await self.meridian_usage.snapshot(
-                usage_root(backend_info["url"]), backend_info.get("api_key"))
+            from .usage import claude_premium_level, snapshot_of
+            snap = await snapshot_of(self.meridian_usage, backend_info)
             mcfg = self.meridian_usage.cfg
             level = claude_premium_level(model_id)
             fable_used = snap.get("fable_used")

@@ -33,6 +33,8 @@
     st.moved ? `${st.moved} session${st.moved === 1 ? "" : "s"} went on with another model.` : "",
     st.waiting ? `${st.waiting} sprint${st.waiting === 1 ? " waits" : "s wait"}.` : "",
     st.resets_at ? `The week starts over ${day(st.resets_at)}.` : ""].filter(Boolean).join(" ");
+  // which stop a box is about: Claude can have one for each account (v0.181.425, claude_accounts.py)
+  const keyOf = st => st.account ? `${st.provider}/${st.account}` : st.provider;
   // [amount, what its button says], for the amounts the router sent. The cutoff always holds, and is named before
   // it is pressed: the first amount that goes past it is the one up to it, and there is none beyond that
   S.buttons = st => {
@@ -45,10 +47,10 @@
     }
     return out;
   };
-  S.done = w => `${w.name} goes on. ` + (w.cutoff != null ? `Your cutoff of ${pct(w.cutoff)} still holds.` : `It stops again at about ${pct(w.until)}.`);
+  S.done = w => w.held_by ? `The stop of ${w.name} is over, and it still waits: the stop of ${w.held_by} holds it until its figures show that it is another subscription.` : `${w.name} goes on. ` + (w.cutoff != null ? `Your cutoff of ${pct(w.cutoff)} still holds.` : `It stops again at about ${pct(w.until)}.`);
 
   function boxHtml(st, d) {
-    const p = esc(st.provider), key = d.code === "admin_key_needed";
+    const p = esc(keyOf(st)), key = d.code === "admin_key_needed";
     const way = st.long_way ? `<p>${esc(st.long_way)}.</p><p><a href="${LONG}" data-sb-long="1">Look into it on Alerts &amp; digest</a></p>`
       : !d.may ? `<p>To let ${esc(st.name)} go on: ${esc(d.need)}.</p>${d.code === "protect_first" ? `<p><a href="#Clients%20%26%20Keys">Open Clients &amp; Keys</a></p>` : ""}`
       : `<form data-sb-form="${p}"><input type="text" name="username" autocomplete="username" value="${esc(d.user || "admin key")}" readonly hidden>
@@ -62,9 +64,9 @@
 
   function draw(d) {
     last = d;
-    for (const st of d.stops) delete went[st.provider];               // stopped again: that is what counts now
+    for (const st of d.stops) delete went[keyOf(st)];               // stopped again: that is what counts now
     // what makes it another box. Figures that change are only written anew: what is typed stays
-    const shape = JSON.stringify([went, d.may, d.code, d.need, d.user, d.stops.map(s => [s.provider, s.id, s.long_way, s.long_way ? 0 : S.buttons(s).length])]);
+    const shape = JSON.stringify([went, d.may, d.code, d.need, d.user, d.stops.map(s => [keyOf(s), s.id, s.long_way, s.long_way ? 0 : S.buttons(s).length])]);
     if (shape !== drawn) {
       drawn = shape;
       // (what is typed for a stop that is still the same one stays, and so does the place in it)
@@ -78,7 +80,7 @@
       }
     }
     for (const st of d.stops) {
-      const box = at("fold", st.provider); if (!box) continue;
+      const box = at("fold", keyOf(st)); if (!box) continue;
       const [head, facts] = box.querySelectorAll("[data-sb-t]");
       if (head.textContent !== S.head(st)) head.textContent = S.head(st);
       if (facts.textContent !== S.facts(st)) facts.textContent = S.facts(st);
@@ -88,7 +90,7 @@
   }
   function wire(d) {
     for (const st of d.stops) {
-      const box = at("fold", st.provider), form = at("form", st.provider);
+      const box = at("fold", keyOf(st)), form = at("form", keyOf(st));
       box.open = !folded[st.id];
       box.addEventListener("toggle", () => { folded[st.id] = !box.open; });
       if (form) form.addEventListener("submit", e => { e.preventDefault(); return go(st, +((e.submitter || {}).value || S.buttons(st)[0][0])); });
@@ -106,20 +108,20 @@
   const say = (p, text) => { const box = at("fold", p), s = box && box.querySelector(".sb-say"); if (s) s.textContent = text; return !!s; };
 
   async function go(st, n) {
-    const field = at("pw", st.provider), password = field.value;
+    const mine = keyOf(st), field = at("pw", mine), password = field.value;
     if (busy || !password) return;
     busy = true; seq++; field.value = "";             // (seq: an answer that is on its way is an old one)
     const buttons = [...el.querySelectorAll("[data-sb-go]")];
     buttons.forEach(b => { b.disabled = true; });
-    say(st.provider, "");
+    say(mine, "");
     let r, why = "";
-    try { r = await ask("quick", {provider: st.provider, pct: n, stop: st.id, password}); }
+    try { r = await ask("quick", {provider: st.provider, ...(st.account ? {account: st.account} : {}), pct: n, stop: st.id, password}); }
     catch (e) { why = "No answer from the router. Whether it goes on is not known: look again in a moment."; }
     busy = false; buttons.forEach(b => { b.disabled = false; });
     if (r && r.ok && r.data.went) {
-      went[st.provider] = S.done(r.data.went);
+      went[mine] = S.done(r.data.went);
       draw({...last, stops: r.data.stops || []});
-      const w = at("went", st.provider); if (w) w.querySelector("[tabindex]").focus();
+      const w = at("went", mine); if (w) w.querySelector("[tabindex]").focus();
       if (opts.changed) opts.changed();
       return;
     }
@@ -127,8 +129,8 @@
     why = why || String((err && err.message) || err || `the router answered ${r.status}`);
     why = upper(why).replace(/\.?$/, ".");
     if (!r || r.status === 409) await S.look(true);    // it is another stop now, or none
-    if (at("fold", st.provider)) { say(st.provider, why); const f = at("pw", st.provider); if (f) f.focus(); }
-    else { went[st.provider] = why; draw(last); }
+    if (at("fold", mine)) { say(mine, why); const f = at("pw", mine); if (f) f.focus(); }
+    else { went[mine] = why; draw(last); }
   }
 
   // asked on every page that is opened and once a minute; no answer changes nothing

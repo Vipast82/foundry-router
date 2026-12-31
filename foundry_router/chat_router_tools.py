@@ -50,7 +50,7 @@ GET_DENY = [
     (re.compile(r"^/admin/api/media/artifacts/"), "an image download"),
     (re.compile(r"^/admin/api/training/(capture/download|datasets/[^/]+/[^/]+)"), "a file download"),
     (re.compile(r"^/admin/api/interventions/export"), "a file download"),
-    (re.compile(r"^/admin/api/meridian/auth"), "Meridian sign-in details"),
+    (re.compile(r"^/admin/api/meridian/(auth|signin)"), "Meridian sign-in details"),
     # v0.181.351 (C-8): a Windows slot's Studio password facts (its account, owner, when it
     # was set) need an admin's own sign-in or admin key, never the chat's in-process calls
     (re.compile(r"^/admin/api/machines/[^/]+/studio-password"), "a slot's Studio password and "
@@ -65,8 +65,8 @@ WRITE_DENY = [
      "in Access -> Clients & Keys"),
     (re.compile(r"^/admin/api/setup/clients/[^/]+/rotate"), "rotating a key shows the new key; do "
      "it in Access -> Clients & Keys"),
-    (re.compile(r"^/admin/api/meridian/(reauth|auth_config|refresh)"), "Meridian sign-in is done "
-     "in the dashboard (Pool -> Meridian)"),
+    (re.compile(r"^/admin/api/meridian/(signin|auth_config)"), "a Claude account is signed in "
+     "by the owner on the page (Backends -> Claude sign-in)"),
     (re.compile(r"^/admin/api/mcp_servers/token"), "MCP tokens are secrets; set them in MCP Servers"),
     (re.compile(r"^/admin/api/import"), "an import can write secrets; use the dashboard's Import"),
     (re.compile(r"^/admin/api/config/backends$"), "this writes API keys verbatim; use "

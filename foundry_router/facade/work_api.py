@@ -487,6 +487,11 @@ async def helper_admission(request: Request, persona: str = "", backend: str = "
            "model": first["model"], "next_eligible": first.get("next_eligible"),
            "streams_free": free, "routes": out, "pinned": False,
            "route": {"backend": first["backend"], "model": first["model"]}}
+    # v0.181.425: several Claude accounts: the coordinator's figure for Claude is the one of the
+    # account this persona would use now, whatever its connection is called
+    accounts = svc.usage_guard.accounts()
+    if len(accounts) > 1:
+        res["claude_connections"] = [n for x in accounts.values() for n in x["connections"]]
     if pol.optional_enabled:
         # v0.181.403: its provider is stopped. v0.181.419: a later route may be admitted, below
         held = svc.usage_guard._route_hold((first["backend"], first["model"]))

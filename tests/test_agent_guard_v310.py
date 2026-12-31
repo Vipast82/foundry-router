@@ -106,8 +106,9 @@ def test_the_lease_is_tied_to_its_session_and_freed_when_it_ends(app, client, mo
 
 
 def _state(name, models, priority=0):
-    return SimpleNamespace(config=SimpleNamespace(name=name, priority=priority, models=[],
-                                                  enabled=True),
+    from foundry_router.config import BackendConfig
+    return SimpleNamespace(config=BackendConfig(name=name, priority=priority, type="anthropic-compatible",
+                                                url="http://192.0.2.1"),
                            models=list(models), healthy=True, cooldown_until=0, ever_checked=True)
 
 

@@ -386,7 +386,8 @@ def limits_of(data: Path, config: Path, version: str = "") -> dict:
 
 def merge(a: dict, b: dict) -> dict:
     """The stricter of two: every stop of either, the lower cutoffs, the tighter limits."""
-    from .usage_stop import _known, by_cache, stricter
+    from .claude_accounts import join_rows
+    from .usage_stop import _known, by_cache, stricter, tighter_own
     if not b or not a:
         return a or b or {}
     rows = {k: v for k, v in b.get("rows") or []}
@@ -395,9 +396,16 @@ def merge(a: dict, b: dict) -> dict:
     for k, v in a.get("rows") or []:
         if k.startswith("cut:") and k in rows:
             v = _lower(v, rows[k])
+        elif k.startswith("lim:") and k in rows:
+            v = tighter_own(v, rows[k])
+        elif k.startswith("stop:") and k in rows:        # v0.181.425: every account stopped in either
+            v = join_rows(k, rows[k], v)
+        elif k.startswith("pair:") and k in rows and not _known(rows[k]).get("different"):
+            v = rows[k]                                  # one subscription when either says so
         rows[k] = v
     stopped = {k[5:] for k in rows if k.startswith("stop:")}
-    rows = {k: v for k, v in rows.items() if not (k.startswith("allow:") and k[6:] in stopped)}
+    rows = {k: v for k, v in rows.items() if not (
+        k.startswith(("allow:", "allow_by:")) and k.partition(":")[2] in stopped)}
     for p in cache & stopped:            # whichever of the two rows stayed: it needs the long way
         if _known(rows["stop:" + p]):
             rows["stop:" + p] = json.dumps({**_known(rows["stop:" + p]), "unchecked": True})

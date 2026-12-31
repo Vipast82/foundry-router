@@ -82,6 +82,8 @@ def _same_address(backends: dict, cfg):
         c = getattr(backends[name], "config", None)
         if c is None or c.name == cfg.name or _address(c.url) != mine:
             continue
+        if (getattr(c, "meridian_profile", None) or "") != (getattr(cfg, "meridian_profile", None) or ""):
+            continue                     # v0.181.425: another Claude account's figures are none of its own
         if c.type == "anthropic-compatible" or c.effective_flavor == "cliproxyapi":
             return c
     return None
@@ -118,8 +120,9 @@ class QuotaGate:
 
     async def _meridian_windows(self, cfg, model: str, now: float) -> dict:
         mu = self.svc.meridian_usage
-        snap = await mu.snapshot(cfg.url, cfg.api_key)
-        raw = mu.last_raw(cfg.url) or {}
+        from .usage import snapshot_of, usage_key
+        snap = await snapshot_of(mu, cfg)
+        raw = mu.last_raw(usage_key(mu, cfg)) or {}
         fetched = _iso_ts(raw.get("at"))
         companion = "companion" in str(raw.get("source") or "")
         trusted = cfg.name in (self.pol.trust_fetch_time_for or [])

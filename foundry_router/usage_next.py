@@ -187,6 +187,11 @@ class NextRules:
             if h["hold"]:
                 out.held, passed = out.held or h, True
                 continue
+            if not passed and not beside and need is not None and self._most(m):
+                why = self._too_small(persona, m, ids, need)     # (no connection left that takes it)
+                if why:
+                    out.left.append(why)
+                    continue
             # (its first provider again, with nothing stopped before it: an ordinary session)
             if passed or (row and m not in back):
                 why = self._cannot(persona, m, ids, need, None if beside or after or m in own else work)
@@ -230,7 +235,16 @@ class NextRules:
         except (TypeError, ValueError):
             return 0
         answer = lanes.output_cap(self.svc, model, oa._output_cap(self.svc, persona))
-        return window - min(int(answer or 0), window // 4) if window > 0 else 0
+        room = window - min(int(answer or 0), window // 4) if window > 0 else 0
+        most = self._most(model)                         # v0.181.425: what the connection itself takes
+        return min(room, most) if room and most else most or room
+
+    def _most(self, model: str) -> int:
+        """The longest prompt that the connections of this model take which could get it now (0 = any)."""
+        found = [s for s in (getattr(self.svc.pool, "_candidates", None) or (lambda m, every=False: []))(model, every=True)
+                 if not self._route_hold((s.config.name, model))["hold"]]
+        limits = [getattr(s.config, "max_prompt_tokens", None) or 0 for s in found]
+        return max(limits) if limits and all(limits) else 0
 
     def _too_small(self, persona: dict, model: str, ids: list, need: Need) -> str:
         """Would this conversation have to be cut for `model`? What the persona's own window cuts
@@ -325,6 +339,11 @@ class NextRules:
         from .budget import SLOT_EXEMPT_CLIENTS
         from .usage_stop import _CHECKING, automated
         name = getattr(ctx, "persona", "") or ""
+        if self.cfg.enabled:
+            try:
+                self.seat(ctx)           # v0.181.425: which Claude account it is with
+            except Exception:                                    # noqa: BLE001 (the call goes on)
+                log.warning("the account of a session was not written down", exc_info=True)
         if not name or not self.cfg.enabled or _CHECKING.get() or _ASIDE.get() or \
                 getattr(ctx, "client_id", "") in SLOT_EXEMPT_CLIENTS or not automated(ctx):
             return ""

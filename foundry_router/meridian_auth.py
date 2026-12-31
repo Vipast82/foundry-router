@@ -62,7 +62,7 @@ def _origin(url: str) -> str:
 
 async def refresh_token_direct(svc, base_url: str,
                                api_key: Optional[str] = None) -> dict:
-    """Ask Meridian itself to refresh the access token (POST /auth/refresh on the
+    """(The page renews one account's token by its profile: meridian_signin.refresh.) Ask Meridian itself to refresh the access token (POST /auth/refresh on the
     backend origin). Covers the common 'token expired' case with no companion and
     no SSH. Returns {ok, status, detail}. A 404 means this Meridian build predates
     the endpoint — reported as guidance to use the full re-login, not a crash."""

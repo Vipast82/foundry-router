@@ -36,6 +36,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from .claude_accounts import ALL, join_rows
+
 log = logging.getLogger(__name__)
 
 SCHEMA = ["""CREATE TABLE IF NOT EXISTS ug_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL,
@@ -328,9 +330,11 @@ def _reads(cfg, b) -> tuple:
     return is_paid(b), takes_plan(b)
 
 
-def loosens(old, new, kept: Optional[dict] = None) -> str:
+def loosens(old, new, kept: Optional[dict] = None, own: Optional[dict] = None) -> str:
     """What about the subscriptions' limits this new configuration would allow that the old one
-    does not ("" = nothing). `kept` = the owner's cutoffs, also of backends that are gone."""
+    does not ("" = nothing). `kept` = the owner's cutoffs, also of backends that are gone; `own` = the
+    limits of single Claude accounts (claude_accounts.own_limits)."""
+    from .claude_accounts import OWN_LIMITS, key_of, own_of
     a, b = old.usage_guard, new.usage_guard
     for k in type(b).model_fields:
         x, y = getattr(a, k), getattr(b, k)
@@ -361,11 +365,28 @@ def loosens(old, new, kept: Optional[dict] = None) -> str:
         if b.no_plan and not (same is not None and same.no_plan
                               and usage_root(same.url) == usage_root(b.url)):
             return f"'no subscription behind it' of {b.name}"
+        # v0.181.425: whose usage is read for it, by the account and not by the connection's name. One that is
+        # new is judged by the figures of the profile it uses
+        if takes_plan(b) and (b.usage_profile or "") not in (
+                {x.usage_profile or "" for x in olds.values() if key_of(x) == key_of(b)} or {""}):
+            return f"the profile whose usage is read for {b.name}"
+        for k in ("daily_share_pct", "runout_from_pct") if takes_plan(b) else ():
+            was, now = (getattr(same, k, None) if same is not None else None), getattr(b, k, None)
+            was = getattr(old.usage_guard, k) if was is None else was
+            if (getattr(new.usage_guard, k) if now is None else now) > was:
+                return f"the {k} of {b.name}"
         for k in ("call_budget_5h", "call_budget_daily") if takes_plan(b) == "other" else ():
             x, y = getattr(was_b, k, None), getattr(b, k)
             had = getattr(was_b, "call_budget_5h", None) or getattr(was_b, "call_budget_daily", None)
             if (x and (not y or y > x)) or (y and not had):      # nobody can read it: its guard
                 return f"the call budget of {b.name}"
+    was_own, had = own_of(old), {key_of(b) for b in olds.values()}      # an account keeps its own under any name
+    for key, now in own_of(new).items():
+        for k in OWN_LIMITS:
+            low = [x[k] for x in (was_own.get(key) or {}, (own or {}).get(key) or {}) if x.get(k) is not None]
+            if low and (getattr(new.usage_guard, k) if now.get(k) is None else now[k]) > min(low) \
+                    and (key not in had or was_own.get(key) != now):
+                return f"the {k} of a Claude account"
     for k in ("usage_profile", "quota_path"):
         if getattr(new.meridian, k, None) != getattr(old.meridian, k, None):
             return f"meridian.{k}"
@@ -421,12 +442,13 @@ def proof_need(what: str) -> str:
             "page can then make one")
 
 
-def guard_save(old, new, kept: Optional[dict] = None, keys_open: bool = False) -> None:
+def guard_save(old, new, kept: Optional[dict] = None, keys_open: bool = False,
+               own: Optional[dict] = None) -> None:
     """ConfigStore.save asks here before it writes: a looser limit needs the owner. `keys_open`:
     the command on the router's machine let the next minutes make an admin key."""
     if the_owner():
         return
-    what = loosens(old, new, kept)
+    what = loosens(old, new, kept, own)
     if what:
         who = who_may(old)
         raise UsageLimitRefused(f"{what} guards the subscriptions: {who['need']}", who["code"])
@@ -494,19 +516,35 @@ class StopRules:
                         (self.clock(), actor[:80], what[:200], detail[:4000]))
         self.db.log_event("warning", "usage_guard", f"{what} ({actor})"[:300], detail[:1000])
 
-    def stop(self, p: str = "claude") -> dict:
-        """The stop of this provider that is on, or {}."""
-        return self._get(f"stop:{p}") if p and self.cfg.enabled else {}
+    def stop(self, p: str = "claude", a: Optional[str] = None) -> dict:
+        """The stop of this provider that is on, or {}: of the account `a`, or without one the first there
+        is. What one connection is held by: claude_accounts.stop_on."""
+        by = self._by("stop", p) if p and self.cfg.enabled else {}
+        if a is None or p != "claude":
+            a = next(iter(by), "")
+        elif a not in by:
+            a = ALL
+        return {**by[a], "account": a} if a in by else {}
 
     def stops(self) -> list[dict]:
-        return [s for p in PROVIDERS if (s := self.stop(p))]
+        return [{**s, "account": a, "name": self.who(p, a)} for p in PROVIDERS
+                for a, s in (self._by("stop", p) if self.cfg.enabled else {}).items()]
 
-    def hold(self, p: str = "") -> dict:
-        """{hold, reason, since}: is this provider ("" = any) stopped for what runs by itself?"""
-        on = [s for s in self.stops() if not p or s["provider"] == p]
+    def _why(self, s: dict) -> str:
+        """The reason, with the account when there are several. ("Claude is stopped: " stays in front of
+        it: coordinators read that.)"""
+        who = self.who(s["provider"], s.get("account") or "")
+        return s["why"] + (f" on {who[len(PROVIDERS[s['provider']]) + 2:-1]}" if who != PROVIDERS[s["provider"]] else "")
+
+    def hold(self, p: str = "", name: Optional[str] = None) -> dict:
+        """{hold, reason, since}: is this provider ("" = any) stopped for what runs by itself? With a
+        connection's name: is this one?"""
+        on = [s for s in self.stops() if not p or s["provider"] == p] if name is None else \
+            [s for s in [self.stop_on(name, p)] if s]
         return {"hold": bool(on), "reason": "; ".join(
-                    f"{PROVIDERS[s['provider']]} is stopped: {s['why']}" for s in on),
-                **({"since": on[0]["since"], "state": on[0]["state"]} if on else {})}
+                    f"{PROVIDERS[s['provider']]} is stopped: {self._why(s)}" for s in on),
+                **({"since": on[0]["since"], "state": on[0]["state"], "account": on[0].get("account") or ""}
+                   if on else {})}
 
     def holds_call(self, ctx) -> str:
         """Why the ledger refuses this call ("" = it does not). The last gate, for every way a
@@ -519,9 +557,9 @@ class StopRules:
             if s is None or not disguised(ctx.model, s.config):
                 return ""
         self.judge_trial(name, p)
-        s = self.stop(p)
+        s = self.stop_on(name, p)
         if s:
-            return held(s["why"], p)
+            return held(self._why(s), p)
         return held(NO_READING, p) if self.unguarded(name, p) else ""
 
     def refusal(self, persona: dict) -> str:
@@ -543,7 +581,7 @@ class StopRules:
         if not p or (s is not None and not is_paid(s.config)
                      and not disguised(model, s.config)):
             return {"hold": False, "reason": ""}
-        h = {**self.hold(p), "provider": p}
+        h = {**self.hold(p, name), "provider": p}
         if not h["hold"] and self.cfg.enabled and self.unguarded(name, p):
             return {"hold": True, "provider": p,
                     "reason": f"{PROVIDERS[p]} is stopped: {NO_READING}"}
@@ -574,27 +612,30 @@ class StopRules:
 
     # ------------------------------------------------------------------ it starts
 
-    def _allowed(self, p: str, aid: str) -> bool:
+    def _allowed(self, p: str, acct: str, aid: str) -> bool:
         """Was it let go on although this alarm is on? A cache alarm after a passed check is new
         trouble; a pace stays high for a day."""
-        a = self._get(f"allow:{p}")
+        a = self._allow(p, acct)
         return bool(a) and (a.get("how") == "override" or not aid.startswith("cache:"))
 
-    def _trip(self, p: str, kind: str, aid: str, title: str, detail: str) -> None:
-        now, who = self.clock(), PROVIDERS[p]
-        key = f"usage_stop:{p}:{int(now)}"
+    def _trip(self, p: str, a: str, kind: str, aid: str, title: str, detail: str) -> None:
+        """`a` = the account it is about ("*" = all of Claude)."""
+        now, who = self.clock(), self.who(p, a)
+        sid, taken = int(now), {s.get("id") for s in self._by("stop", p).values()}
+        while sid in taken:              # two accounts in one second: the page tells them apart by it
+            sid += 1
+        key = f"usage_stop:{p}:{sid}"
         # (let go on although the cache did not work, and stopped again: still no matter of speed)
-        unchecked = by_cache(self._get(f"allow:{p}"))
-        beside = self._cache_now(p) + [a["id"] for a in self.alarms()
-                                       if a.get("provider") == p and a["id"] != aid]
-        self._drop(f"allow:{p}")
+        unchecked = by_cache(self._allow(p, a))
+        beside = self._cache_now(p, a) + [x["id"] for x in self._alarms_of(p, a) if x["id"] != aid]
+        self._set_allow(p, a, None)
         stop = {
-            "id": int(now), "provider": p, "state": "stopped", "since": now, "kind": kind,
+            "id": sid, "provider": p, "account": a, "state": "stopped", "since": now, "kind": kind,
             "why": WHY[kind], "backend": alarm_backend(aid), "alarm": aid, "title": title,
             "detail": detail, "also": [], "beside": beside, "unchecked": unchecked,
             "alerts": [key], "evidence": {}, "cause": {},
-            "check": {}, "used": self._used(p)}
-        self._put(f"stop:{p}", stop)
+            "check": {}, "used": self._used(p, a)}
+        self._set_stop(p, a, stop)
         self._note("router", f"{who} is stopped: {WHY[kind]}", f"{title}. {detail}")
         how = HOW
         try:
@@ -603,39 +644,56 @@ class StopRules:
         except Exception:                                        # noqa: BLE001 (the alert goes out)
             log.warning("whether %s can go on in one step is not known", who, exc_info=True)
         self.svc.control.raise_alert(key, "usage", "critical", f"{who} is stopped: {title}",
-                                     detail + self.figures_age(p) + STOPPED.replace(
+                                     detail + self.figures_age(p, a) + STOPPED.replace(
                                          "{who}", who).replace("{how}", how) + (
-                                         self.takes_over(p) or WAITS.replace("{who}", who)),
+                                         self.next_account(p, a) or self.takes_over(p) or WAITS.replace("{who}", who)),
                                      {"facts": self.facts(p, aid)})
 
-    def _used(self, p: str) -> dict:
-        return {a: v["used"] or 0 for a, v in self.pace().items() if account_provider(a) == p}
+    def _used(self, p: str, a: str = "") -> dict:
+        return {n: v["used"] or 0 for n, v in self._pace_of(p, a).items()}
+
+    def _alarms_of(self, p: str, a: str) -> list[dict]:
+        """The alarms that are on about this account, and those that belong to none ("*": only these)."""
+        return [x for x in self.alarms() if x.get("provider") == p
+                and (p != "claude" or self.alarm_account(p, x["id"]) in (a, ALL))]
+
+    def next_account(self, p: str, a: str) -> str:
+        """For the alert of a stop: the Claude account that goes on."""
+        n = self.free_account() if p == "claude" and a != ALL and self.passes_on() else ""
+        only = [q for q, name in self.pinned() if self.mine(p, a, name)] if n else []
+        return n and (f" The work goes on with {self.who(p, n)}." + (
+            f" These personas use only {self.label(a)} and wait or go on with their next model: "
+            f"{', '.join(only[:12])}." if only else ""))
 
     def judge_stop(self) -> None:
         for p in PROVIDERS:
-            self._judge_stop(p)
+            # (what belongs to no account first: it stops them all by one stop)
+            loose = [ALL] if any(self.alarm_account(p, x["id"]) == ALL for x in self.alarms()
+                                 if x.get("provider") == p) or ALL in self._by("allow", p) else []
+            for a in dict.fromkeys([*loose, *self.judged(p)]):
+                self._judge_stop(p, a)
 
-    def _judge_stop(self, p: str) -> None:
+    def _judge_stop(self, p: str, acct: str) -> None:
         """Once a minute, after the alarms were judged: stop when this provider was let go on and
         that is used up, and when an alarm is on that nobody has let go on."""
-        if self.stop(p):
+        if self.stop(p, acct):
             return
-        on = [a for a in self.alarms() if a.get("provider") == p]
-        allow, who = self._get(f"allow:{p}"), PROVIDERS[p]
+        on = self._alarms_of(p, acct)
+        allow, who = self._allow(p, acct), self.who(p, acct)
         if not allow:
             if on:                       # (the guard was off while it started)
-                self._trip(p, on[0]["id"].partition(":")[0], on[0]["id"], on[0]["title"],
+                self._trip(p, acct, on[0]["id"].partition(":")[0], on[0]["id"], on[0]["title"],
                            on[0]["detail"])
             return
-        now, used, base = self.clock(), self._used(p), dict(allow.get("used") or {})
+        now, used, base = self.clock(), self._used(p, acct), dict(allow.get("used") or {})
         low = {a: min(base.get(a, u), u) for a, u in used.items()}      # a new week, a new account
         if {**base, **low} != base:
             base.update(low)
-            self._put(f"allow:{p}", {**allow, "used": base})
+            self._set_allow(p, acct, {**allow, "used": base})
         more = max(((u - base[a], a) for a, u in used.items()), default=(0.0, ""))
         if allow.get("how") == "resumed" and now < float(allow.get("until") or 0):
             if more[0] >= self.cfg.watch_pct:
-                self._trip(p, "watch", f"daily:{more[1]}",
+                self._trip(p, acct, "watch", f"daily:{more[1]}",
                            f"{more[0]:g}% of the week used since {who} was let go on",
                            f"In the first {self.cfg.watch_minutes} minutes after a resume the "
                            f"limit is {self.cfg.watch_pct:g}%. " + self.through(
@@ -645,9 +703,9 @@ class StopRules:
         over = more[0] >= most
         if not on:
             if allow.get("how") not in ("override", "quick") or now - float(allow["ts"]) >= 86400:
-                return self._drop(f"allow:{p}")
+                return self._set_allow(p, acct, None)
             if over:                     # let go on without a check: the share counts by itself
-                self._trip(p, "watch", f"daily:{more[1]}", f"{more[0]:g}% of the week used since "
+                self._trip(p, acct, "watch", f"daily:{more[1]}", f"{more[0]:g}% of the week used since "
                            f"{who} was let go on without a check", "Its limit for the first day is "
                            f"{most:g}%. " + self.through(
                                more[1].rpartition(":")[0], p))
@@ -662,7 +720,7 @@ class StopRules:
                         1, self.cfg.cache_fresh_tokens):
                 a, over, again = x, True, True
         if over:
-            self._trip(p, a["id"].partition(":")[0], a["id"], a["title"],
+            self._trip(p, acct, a["id"].partition(":")[0], a["id"], a["title"],
                        f"Since {who} was let go on, " + ("as much history was read again as before. "
                        if again else f"a further {more[0]:g}% of the week was used. ")
                        + a["detail"])
@@ -793,7 +851,7 @@ class StopRules:
         cfg = self.cfg
         t = self._get(f"seen:{name}").get("trial") if name else None
         s = (getattr(self.svc.pool, "backends", None) or {}).get(name)
-        if not t or s is None or self.stop(p) \
+        if not t or s is None or self.stop_on(name, p) \
                 or self._get(f"alarm:{cache_alarm_id(name, p)}").get("on"):
             return {}                    # (one that is on and let go on is judge_stop's)
         newest = self.db.reader().query_one(
@@ -843,6 +901,8 @@ class StopRules:
         kind = takes_plan(s.config)
         if not kind:
             return ""
+        if p == "claude" and self.signed_out(name):
+            return "it is signed out of Claude: sign in again under Backends"
         r, gap = self._get(f"reading:{p}:{name}"), self.cfg.reading_gap_minutes * 60
         if kind == "other" and not r.get("ts"):
             twin = _same_address(pool, s.config)     # a second backend before the same server
@@ -866,13 +926,19 @@ class StopRules:
         return str(r.get("error") or "its server names no weekly usage")
 
     def _keep_reading(self, name: str, p: str, now: float, used: Optional[float],
-                      error: str, no_plan: bool = False, waits: bool = False) -> None:
+                      error: str, no_plan: bool = False, waits: bool = False, forget: bool = False,
+                      five: Optional[dict] = None) -> None:
         r = {**self._get(f"reading:{p}:{name}"), "error": error[:300], "tried": now}
+        if forget:                       # the ones before may have been another account's too
+            r.pop("ts", None), r.pop("used", None), r.pop("five", None)
         if no_plan or not error:         # a failed look keeps the last answer for a while
             r["no_plan"] = now if no_plan else 0
             r["waits"] = (r.get("waits") or now) if waits else 0
         if used is not None:
             r.update(ts=now, used=round(used, 1), error="")
+        if not error:
+            r.pop("five", None)
+            r.update({"five": {**five, "ts": now}} if five else {})
         self._put(f"reading:{p}:{name}", r)
 
     def plans(self) -> list[tuple]:
@@ -895,7 +961,7 @@ class StopRules:
             told = self._get(f"told:{p}:{name}")
             if why:
                 out.append(name)
-                if not told:
+                if not told and not (p == "claude" and self.signed_out(name)):     # (has its own alert)
                     self._put(f"told:{p}:{name}", {"ts": self.clock()})
                     self.svc.control.raise_alert(
                         key, "usage", "critical", f"{name}: {who} without a usage guard",
@@ -909,9 +975,9 @@ class StopRules:
 
     # ------------------------------------------------------------------ what the router finds out
 
-    def collect(self, p: str = "claude") -> dict:
+    def collect(self, p: str = "claude", a: Optional[str] = None) -> dict:
         """What the router knows by itself about the stop."""
-        s, now = self.stop(p), self.clock()
+        s, now = self.stop(p, a), self.clock()
         b = self._backends().get(s.get("backend") or "")
         out: dict = {"ts": now, "backend": {}, "cache": {}, "users": [], "changes": []}
         if b is not None:
@@ -931,7 +997,7 @@ class StopRules:
                             "fresh": sum(c["fresh"] for c in bad),
                             "cached_pct": round(100.0 * sum(c["cached"] for c in calls) / total, 1)
                             if total else None}
-        out["users"] = self.users(p)
+        out["users"] = self.users(p, a=s.get("account") or "")
         from .usage_guard import _iso
         since = _iso(now - CHANGES_S)
         try:
@@ -949,7 +1015,7 @@ class StopRules:
             log.warning("the changes before the stop were not read", exc_info=True)
         return out
 
-    def users(self, p: str = "claude", hours: float = 24, top: int = 8) -> list[dict]:
+    def users(self, p: str = "claude", hours: float = 24, top: int = 8, a: str = "") -> list[dict]:
         """Who used the most new tokens of this provider: a sprint, or a person's own chat."""
         from .usage_guard import _iso
         rows = self.db.reader().query(
@@ -962,7 +1028,7 @@ class StopRules:
         runs = {c.name for c in getattr(self.svc.config_store.config, "clients", None) or []
                 if "orchestration" in (c.scopes or [])}
         for r in rows:
-            if provider(r["model"]) != p:
+            if provider(r["model"]) != p or not self.mine(p, a, r["backend"] or ""):
                 continue
             client, own = r["client_id"] or "", False
             who = "/".join(x for x in (r["project_id"], r["work_task_id"]) if x)
@@ -989,22 +1055,27 @@ class StopRules:
                 await self._collect_one(s)
 
     async def _collect_one(self, s: dict) -> None:
-        key = f"stop:{s['provider']}"
-        ev = await asyncio.to_thread(self.collect, s["provider"])
+        p, a = s["provider"], s["account"]
+        ev = await asyncio.to_thread(self.collect, p, a)
         b = self._backends().get(s.get("backend") or "")
         if b is not None and takes_plan(b) == "meridian":
             ev["meridian"] = await meridian_says(self.svc, b)
         with self._lock:
-            now = self._get(key)
+            now = self._by("stop", p).get(a) or {}
             if now.get("id") == s["id"]:
-                self._put(key, {**now, "evidence": ev})
+                self._set_stop(p, a, {**now, "evidence": ev})
 
     # ------------------------------------------------------------------ it ends
 
-    def _need_stop(self, p: str, *states: str) -> dict:
+    def _need_stop(self, p: str, a: Optional[str], *states: str) -> dict:
+        """The stop of this account. Without an account only when there is just one."""
         if p not in PROVIDERS:
             raise StopError(f"provider must be one of: {', '.join(PROVIDERS)}")
-        s = self.stop(p)
+        by = self._by("stop", p) if self.cfg.enabled else {}
+        if not a and p == "claude" and len(by) > 1:
+            raise StopError("more than one Claude account is stopped: say which one ("
+                            + ", ".join(map(self.label, by)) + ")", "which_account", 409)
+        s = {**by[a], "account": a} if a in by and p == "claude" else {} if a and p == "claude" else self.stop(p)
         if not s:
             raise StopError(f"{PROVIDERS[p]} is not stopped", "not_stopped", 409)
         if states and s["state"] not in states:
@@ -1013,10 +1084,11 @@ class StopRules:
                             "wrong_state", 409)
         return s
 
-    def set_cause(self, actor: str, text: str, change: str = "", p: str = "claude") -> dict:
+    def set_cause(self, actor: str, text: str, change: str = "", p: str = "claude",
+                  a: Optional[str] = None) -> dict:
         text, change = str(text or "").strip()[:2000], str(change or "").strip()[:2000]
         with self._lock:
-            s = self._need_stop(p)
+            s = self._need_stop(p, a)
             if len(text) < 10:
                 raise StopError("say in a sentence what the cause was")
             if s["kind"] != "cache" and len(change) < 10:
@@ -1025,8 +1097,8 @@ class StopRules:
             s.update(cause={"text": text, "change": change, "by": actor, "ts": self.clock()})
             if s["state"] == "stopped":
                 s["state"] = "cause"
-            self._put(f"stop:{p}", s)
-            self._note(actor, f"wrote down why {PROVIDERS[p]} was stopped",
+            self._set_stop(p, s["account"], s)
+            self._note(actor, f"wrote down why {self.who(p, s['account'])} was stopped",
                        text + (f" Changed: {change}" if change else ""))
         return s
 
@@ -1034,7 +1106,7 @@ class StopRules:
         """The backend the check runs on: the stop's own, or, when that is gone, the first other
         one that serves a model of this provider."""
         pool, p = getattr(self.svc.pool, "backends", None) or {}, s["provider"]
-        serves = [n for n, st in pool.items() if n in self._backends()
+        serves = [n for n, st in pool.items() if n in self._backends() and self.mine(p, s.get("account") or "", n)
                   and any(provider(m) == p for m in getattr(st, "models", None) or [])]
         if s.get("backend") in serves:
             return s["backend"]
@@ -1043,9 +1115,10 @@ class StopRules:
                             "no_backend", 409)
         return sorted(serves)[0]
 
-    async def run_check(self, actor: str, p: str = "claude") -> dict:
+    async def run_check(self, actor: str, p: str = "claude", a: Optional[str] = None) -> dict:
         """The trial conversation. Its follow-up calls must read the history from the cache."""
-        s = self._need_stop(p, "cause", "checked")
+        s = self._need_stop(p, a, "cause", "checked")
+        a = s["account"]
         if self._check_runs:
             raise StopError("a check is running", "busy", 409)
         self._check_runs = True
@@ -1058,12 +1131,12 @@ class StopRules:
             got.update(backend=name, model=model, by=actor, ts=self.clock(),
                        sig=settings_sig(st.config))
             with self._lock:
-                now = self._get(f"stop:{p}")
+                now = self._by("stop", p).get(a) or {}
                 if now.get("id") != s["id"]:
                     raise StopError("the stop has ended meanwhile", "not_stopped", 409)
-                now.update(check=got, state="checked" if got["ok"] else "cause")
-                self._put(f"stop:{p}", now)
-            self._note(actor, f"the {PROVIDERS[p]} check " + ("passed" if got["ok"] else "failed"),
+                now = {**now, "check": got, "state": "checked" if got["ok"] else "cause"}
+                self._set_stop(p, a, now)
+            self._note(actor, f"the {self.who(p, a)} check " + ("passed" if got["ok"] else "failed"),
                        f"{name}, {model}: {got['why'] or 'the history came from the cache'}")
             return now
         finally:
@@ -1082,37 +1155,38 @@ class StopRules:
                 return r["model"]
         return sorted(serves)[0]
 
-    def resume(self, actor: str, p: str = "claude") -> dict:
+    def resume(self, actor: str, p: str = "claude", a: Optional[str] = None) -> dict:
         with self._lock:
-            s = self._need_stop(p, "checked")
+            s = self._need_stop(p, a, "checked")
+            acct = s["account"]
             c, now = s["check"], self.clock()
             b = self._backends().get(c["backend"])
             if b is None or settings_sig(b) != c["sig"] or now - c["ts"] > CHECK_KEEP_S:
                 s["state"] = "cause"
-                self._put(f"stop:{p}", s)
+                self._set_stop(p, acct, s)
                 raise StopError("the backend was changed since the check, or the check is older "
                                 "than a day: run it again", "check_again", 409)
             until = now + self.cfg.watch_minutes * 60
-            for a in self.alarms():
-                if a.get("provider") == p and a["id"].startswith("cache:"):
+            for a in self._alarms_of(p, acct):
+                if a["id"].startswith("cache:"):
                     self._end(a["id"], f"{alarm_backend(a['id'])}: checked and let go on",
                               "Its calls are judged anew.", stays=False)
             for name in self._backends():
                 has = {provider(m) for m in getattr(self.svc.pool.backends[name], "models", None)
                        or []}
-                if has and p not in has:
+                if has and p not in has or not self.mine(p, acct, name):
                     continue
                 self._put(f"seen:{name}", {**self._get(f"seen:{name}"), "from": now})
                 self.put_on_trial(name, now, "the first time after a stop", until)
             self._finish(s, actor, "resumed", {"until": until})
         return self.view()
 
-    def override(self, actor: str, confirm: str, p: str = "claude") -> dict:
-        self._need_stop(p)
+    def override(self, actor: str, confirm: str, p: str = "claude", a: Optional[str] = None) -> dict:
+        self._need_stop(p, a)
         if str(confirm or "").strip() != confirm_text(p):
             raise StopError(f"type exactly: {confirm_text(p)}", "confirm")
         with self._lock:
-            s = self._need_stop(p)
+            s = self._need_stop(p, a)
             self._finish(s, actor, "override", {"cache": self._cache_in(s)})
         return self.view()
 
@@ -1120,38 +1194,41 @@ class StopRules:
 
     def _cache_in(self, s: dict) -> bool:
         """Has this stop anything to do with a prompt cache that does not work, then or now?"""
-        return by_cache(s) or bool(self._cache_now(s["provider"]))
+        return by_cache(s) or bool(self._cache_now(s["provider"], s.get("account") or ""))
 
-    def _cache_now(self, p: str) -> list[str]:
+    def _cache_now(self, p: str, acct: str = "") -> list[str]:
         """The alarms about this provider's cache that are on, and its backends that hardly used
         theirs today (check_shares). When that cannot be told, it counts: a stop is written down
         in any case."""
         from .usage_guard import _iso
         try:
             day = _iso(self.clock())[:10]
-            return [a["id"] for a in self.alarms() if a.get("provider") == p
-                    and a["id"].startswith("cache:")] + [
+            return [a["id"] for a in self._alarms_of(p, acct) if a["id"].startswith("cache:")] + [
                 cache_alarm_id(n, p) for n, q in self.plans()
-                if q == p and self._get(f"share:{n}").get("day") == day]
+                if q == p and self.mine(p, acct, n) and self._get(f"share:{n}").get("day") == day]
         except Exception:                                        # noqa: BLE001
             log.warning("the cache alarms of %s could not be read", p, exc_info=True)
             return ["cache:?"]
 
-    def _week(self, p: str) -> dict:
+    def _week(self, p: str, acct: str = "") -> dict:
         """The account of this provider that has used the most of its week, with its cutoff. One
         that is at its cutoff only when they all are: the others can go on."""
         cfg, rows = self.svc.config_store.config, []
         cuts = plan_cutoffs(cfg) if hasattr(cfg, "backend_pool") else {}
-        for a, v in self.pace().items():
-            if account_provider(a) == p and v["used"] is not None:
-                cut = cuts.get(a.rpartition(":")[0])
+        one = self.accounts().get(acct) if p == "claude" else None
+        for a, v in self._pace_of(p, acct).items():
+            if v["used"] is not None:
+                # (an account with two connections: the lower cutoff)
+                cut = min((cuts[n] for n in one["connections"] if n in cuts), default=None) if one else \
+                    cuts.get(a.rpartition(":")[0])
                 rows.append({"used": v["used"], "resets_at": v.get("resets_at"), "cutoff": cut,
                              "left": None if cut is None else round(max(0.0, cut - v["used"]), 1)})
         return max(rows, key=lambda r: (r["left"] != 0, r["used"]), default={})
 
     def long_way(self, s: dict, week: Optional[dict] = None) -> str:
         """Why this stop cannot be ended in one step ("" = it can)."""
-        who, week = PROVIDERS[s["provider"]], self._week(s["provider"]) if week is None else week
+        p, a = s["provider"], s.get("account") or ""
+        who, week = self.who(p, a), self._week(p, a) if week is None else week
         if self._cache_in(s):
             return ("When the prompt cache does not work, a week can be used up in hours. So the cause "
                     "has to be found first")
@@ -1168,8 +1245,8 @@ class StopRules:
         """What every page says about each stop that is on."""
         out = []
         for s in self.stops():
-            week = self._week(s["provider"])
-            out.append({"provider": s["provider"], "name": PROVIDERS[s["provider"]], "id": s["id"],
+            week = self._week(s["provider"], s["account"])
+            out.append({"provider": s["provider"], "account": s["account"], "name": s["name"], "id": s["id"],
                         "since": s["since"], "why": s["why"], "title": s["title"],
                         "long_way": self.long_way(s, week), "waiting": self._waiting(s["provider"]),
                         "moved": self.moved_since(s), "amounts": list(QUICK),
@@ -1180,7 +1257,7 @@ class StopRules:
         """How many sprints wait for this provider, as their coordinators reported them last. A
         sprint that was stopped while it worked does not say for which one: it counts when only
         one is stopped."""
-        n, alone = 0, len(self.stops()) == 1
+        n, alone = 0, len({s["provider"] for s in self.stops()}) == 1
         try:
             for r in self.db.reader().query(
                     "SELECT data FROM cc_tasks WHERE data LIKE '%usage alarm has stopped%' OR data LIKE ?",
@@ -1192,16 +1269,21 @@ class StopRules:
             return 0
         return n
 
-    def quick(self, actor: str, pct: Any, stop_id: Any, p: str = "claude") -> dict:
+    def quick(self, actor: str, pct: Any, stop_id: Any, p: str = "claude", acct: Optional[str] = None) -> dict:
         """Let it go on for a further `pct` percent of the week. Only the stop the owner saw
         (`stop_id`), only one that is about speed, and only once."""
         if type(pct) is not int or pct not in QUICK:
             raise StopError(f"it can go on for {', '.join(map(str, QUICK[:-1]))} or {QUICK[-1]} percent more")
         if p not in PROVIDERS:
             raise StopError(f"provider must be one of: {', '.join(PROVIDERS)}")
-        who = PROVIDERS[p]
         with self._lock:
-            s, a = self.stop(p), self._get(f"allow:{p}")
+            by, given = self._by("stop", p) if self.cfg.enabled else {}, self._by("allow", p)
+            if not acct and p == "claude" and len(by) > 1:
+                self._need_stop(p, None)                         # says that there are several
+            if not acct:                 # the one that is stopped, or was let go on by this very press
+                acct = next(iter(by), None) or next((k for k, v in given.items() if v.get("stop") == stop_id), "")
+            who, a = self.who(p, acct), given.get(acct) or {}
+            s = {**by[acct], "account": acct} if acct in by else {}
             if not s and a.get("how") == "quick" and a.get("stop") == stop_id:
                 raise StopError(f"{who} goes on already: {a['by']} let it, for {a['pct']}% more. Nothing "
                                 "was added", "already", 409)
@@ -1210,30 +1292,35 @@ class StopRules:
             if type(stop_id) is not int or s["id"] != stop_id:
                 raise StopError(f"{who} was stopped anew since this page was drawn. Nothing was changed: "
                                 "read the new reason first", "changed", 409)
-            week = self._week(p)
+            week = self._week(p, acct)
             why = self.long_way(s, week)
             if why:
                 raise StopError(f"{why}. Nothing was changed", "long_way", 409)
             self._finish(s, actor, "quick", {"pct": pct, "stop": stop_id})
         until, cut = week["used"] + pct, week["cutoff"]
-        return {"provider": p, "name": who, "pct": pct, "until": round(until, 1),
+        rest = next(filter(None, map(self.stop_on, (self.accounts().get(acct) or {}).get("connections", ()))), {}) \
+            if p == "claude" else {}
+        return {"provider": p, "account": acct, "name": who, "pct": pct, "until": round(until, 1),
+                **({"held_by": self.label(rest.get("account") or "")} if rest else {}),
                 "cutoff": cut if cut is not None and cut <= until else None}
 
     def _finish(self, s: dict, actor: str, how: str, extra: dict) -> None:
-        now, p = self.clock(), s["provider"]
-        who = PROVIDERS[p]
-        self._put(f"allow:{p}", {"how": how, "ts": now, "by": actor, "used": self._used(p),
-                                 **extra})
+        now, p, acct = self.clock(), s["provider"], s.get("account") or ""
+        who = self.who(p, acct)
+        self._set_allow(p, acct, {"how": how, "ts": now, "by": actor, "used": self._used(p, acct),
+                                  **extra})
         self.db.execute("INSERT INTO ug_past (ts, provider, stop) VALUES (?,?,?)", (
-            now, p, json.dumps({**s, "ended": now, "how": how, "by": actor,
+            now, p, json.dumps({**s, "name": who, "ended": now, "how": how, "by": actor,
                                 **({"pct": extra["pct"]} if "pct" in extra else {})}, default=str)))
         self.db.execute("DELETE FROM ug_past WHERE id NOT IN (SELECT id FROM ug_past ORDER BY id "
                         "DESC LIMIT ?)", (KEEP_PAST,))
-        self._drop(f"stop:{p}")
-        for a in self.alarms():
-            for key in (a.get("alerts") or []) if a.get("provider") == p else []:
+        mine = self._alarms_of(p, acct)
+        self._set_stop(p, acct, None)
+        others = {k for x in self._by("stop", p).values() for k in x.get("alerts") or []}
+        for a in mine:
+            for key in a.get("alerts") or []:
                 self.svc.control._resolve(key, f"{actor} let {who} go on")
-        for key in s.get("alerts") or []:
+        for key in [k for k in s.get("alerts") or [] if k not in others]:
             self.svc.control._resolve(key, f"{actor} let {who} go on")
         self._note(actor, f"{who} goes on after a passed check" if how == "resumed"
                    else f"{who} goes on for {extra['pct']}% more (quick, without a check)" if how == "quick"
@@ -1261,7 +1348,8 @@ def _claude(model: str) -> bool:
     return claude_model(model)
 
 
-KEPT_KEYS = ("stop:", "allow:", "cut:", "had:")          # had: connections.py, the Claude subscription
+# had: connections.py, the Claude subscription. acct:, pair: which account is which (claude_accounts.py)
+KEPT_KEYS = ("stop:", "allow:", "allow_by:", "cut:", "had:", "acct:", "pair:", "lim:")
 
 
 def read_kept(path: Any) -> list:
@@ -1282,7 +1370,7 @@ def read_kept(path: Any) -> list:
 def put_back(db, rows: list) -> None:
     """After a restore the stops are those from before it, and not the backup's."""
     db.execute("CREATE TABLE IF NOT EXISTS ug_state (key TEXT PRIMARY KEY, value TEXT)")
-    for k in KEPT_KEYS[:2]:
+    for k in KEPT_KEYS[:3]:
         db.execute("DELETE FROM ug_state WHERE key LIKE ?", (k + "%",))
     for k, v in rows:
         db.execute("INSERT OR REPLACE INTO ug_state (key, value) VALUES (?,?)", (k, v))
@@ -1330,6 +1418,14 @@ def stricter(a: dict, b: dict) -> dict:
     return out
 
 
+def tighter_own(a: str, b: str) -> str:
+    """Two versions of an account's own limits (json): the lower of each."""
+    from .claude_accounts import OWN_LIMITS
+    x, y = _known(a) or {}, _known(b) or {}
+    ok = {k: min(v) for k in OWN_LIMITS if (v := [r["ok"][k] for r in (x, y) if (r.get("ok") or {}).get(k) is not None])}
+    return b if ok == (y.get("ok") or {}) else json.dumps({**y, "ok": ok})
+
+
 def keep_limits(config_store, db, data: Any) -> list:
     """The first start after an update, or after a going back (update_copy.py): every stop, cutoff
     and limit that was there before is still there, or is put back. Only ever tighter. Returns
@@ -1347,12 +1443,17 @@ def keep_limits(config_store, db, data: Any) -> list:
         k, v = str(row[0]), str(row[1])
         if k.startswith("stop:") and k[5:] in PROVIDERS and k not in have and _known(v):
             put(k, v)
-            db.execute("DELETE FROM ug_state WHERE key=?", ("allow:" + k[5:],))
+            db.execute("DELETE FROM ug_state WHERE key IN (?,?)", ("allow:" + k[5:], "allow_by:" + k[5:]))
             done.append(f"{PROVIDERS[k[5:]]} is stopped, as before")
-        elif k.startswith("stop:") and k in have and by_cache(_known(v)) and _known(have[k]):
-            put(k, json.dumps({**_known(have[k]), "unchecked": True}))      # the long way, as before
-        elif k.startswith("had:") and k not in have:
+        elif k.startswith("stop:") and k in have and _known(v) and _known(have[k]):
+            put(k, join_rows(k, v, have[k]))                     # every account that was stopped, as before
+            if by_cache(_known(v)):
+                put(k, json.dumps({**_known(join_rows(k, v, have[k])), "unchecked": True}))      # the long way
+        elif k.startswith(("had:", "acct:", "pair:", "lim:")) and k not in have:
             put(k, v)
+        elif k.startswith("lim:") and (low := tighter_own(v, have[k])) != have[k]:
+            put(k, low)
+            done.append("the limits of one Claude account")
         elif k.startswith("cut:"):
             old, new = _known(v).get("ok"), _known(have.get(k)).get("ok")
             if old and (not new or float(old) < float(new)):

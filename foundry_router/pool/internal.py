@@ -44,6 +44,24 @@ _REFUSAL_MARKERS = ("safeguards flagged", "/legal/aup", "acceptable use policy",
                     "maximum context length", "context_length_exceeded")
 # answered, but the request itself was wrong: bad payload, too large, unprocessable
 _REQUEST_STATUSES = {400, 413, 422}
+# v0.181.425: the plan behind this connection does not have this model. Meridian answers an ordinary
+# error for it; the other models there go on working
+_NOT_IN_PLAN = ("requires usage credits", "usage credits are required")
+NOT_IN_PLAN_S = 3600.0
+# ... or not for a prompt this long: only that call goes on elsewhere, shorter ones stay
+_NOT_THIS_LONG = ("long context beta is not yet available", "extra usage is required", "extra usage refusal")
+
+
+def not_in_plan(detail: str) -> bool:
+    low = str(detail or "").lower()
+    return any(k in low for k in _NOT_IN_PLAN) and not not_this_long(low)
+
+
+def not_this_long(detail: str) -> bool:
+    low = str(detail or "").lower()
+    return any(k in low for k in _NOT_THIS_LONG)
+
+
 # how such a call starts its detail in the usage ledger, so the health view can
 # tell it from a backend failing (v0.181.292)
 REFUSED = "refused: "
@@ -56,7 +74,7 @@ def refused_request(detail: str) -> bool:
     low = str(detail or "").lower()
     if "credit balance" in low:        # Anthropic's HTTP 400 for an account out of credit
         return False
-    if any(k in low for k in _REFUSAL_MARKERS):
+    if not_in_plan(low) or not_this_long(low) or any(k in low for k in _REFUSAL_MARKERS):
         return True
     m = re.search(r"\bhttp (\d{3})\b", low)
     return bool(m) and int(m.group(1)) in _REQUEST_STATUSES
@@ -83,6 +101,7 @@ class BackendState:
     consecutive_failures: int = 0
     cooldown_until: float = 0.0        # time.monotonic() deadline
     models: list[str] = field(default_factory=list)
+    refused: dict = field(default_factory=dict)      # model -> (until when, why): not in its plan
     last_error: str = ""
     last_ok: float = 0.0
     busy: int = 0                      # calls in flight on THIS backend right now
@@ -411,7 +430,7 @@ class InternalPool(BackendPool):
             s.listing_ok = False
             changed = self._record_failure(s, f"discovery failed: {describe_exception(e)}")
             if s.config.models and s.healthy:
-                s.models = list(s.config.models)
+                s.models = s.config.served(s.config.models)
             return changed
 
         if is_openrouter(s.config):
@@ -419,6 +438,7 @@ class InternalPool(BackendPool):
             models = openrouter_visible(s.config, models)
         elif not models and s.config.models:
             models = list(s.config.models)
+        models = s.config.served(models)     # v0.181.425: what the owner keeps off this connection
         s.listing_ok = True
         self.plan_models.note(s.config, models)
         if s.failing_live:
@@ -522,7 +542,8 @@ class InternalPool(BackendPool):
         now = time.monotonic()
         healthy, retryable = [], []
         for s in self.backends.values():
-            if model not in s.models and model not in s.config.models:
+            if model not in s.models and model not in s.config.models or s.config.skips(model) \
+                    or self.refused_now(s, model):
                 continue
             if s.healthy:
                 healthy.append(s)
@@ -542,11 +563,38 @@ class InternalPool(BackendPool):
             out = [s for s in out if not self._held_by(s.config, model, plans)]
         from ..request_context import backend_pin
         pin = backend_pin()
+        if len(out) > 1 and callable(getattr(self, "account_order", None)):
+            # v0.181.425: the next Claude account (claude_accounts.py)
+            out = self.account_order(model, out, open_only=not every and pin in (None, "", "*first"))
         if pin == "*first":
             return out if every else out[:1]
         if pin:
             return [s for s in out if s.config.name == pin]
         return out
+
+    @staticmethod
+    def refused_now(s: BackendState, model: str) -> str:
+        """Why this model is out on this connection for a while ("" = it is not)."""
+        until, why = (getattr(s, "refused", None) or {}).get(model) or (0.0, "")
+        return why if time.monotonic() < until else ""
+
+    def _not_in_plan(self, s: BackendState, model: str, detail: str) -> None:
+        s.refused[model] = (time.monotonic() + NOT_IN_PLAN_S, detail[:200])
+        self.db.log_event("warning", "backend_pool",
+                          f"{model} is out on {s.config.name} for an hour: its plan does not have "
+                          "it. Its other models go on", detail[:500])
+
+    @staticmethod
+    def _prompt_size(candidates: list, messages, tools, model: str) -> int:
+        """The prompt with its tool definitions, counted only when a connection has a limit for it."""
+        from ..context_guard import estimate
+        return estimate(messages, tools, model) if any(
+            getattr(s.config, "max_prompt_tokens", None) for s in candidates) else 0
+
+    @staticmethod
+    def _too_long(s: BackendState, est: int) -> str:
+        most = getattr(s.config, "max_prompt_tokens", None)
+        return f"it takes {most:,} tokens and this has about {est:,}" if most and est > most else ""
 
     @staticmethod
     def _per_use(s: BackendState) -> bool:
@@ -612,7 +660,8 @@ class InternalPool(BackendPool):
         return ""
 
     def _nobody(self, model: str) -> AllBackendsFailed:
-        held = self.held_back(model)
+        held = self.held_back(model) or "; ".join(
+            f"{s.config.name} refused it: {w}" for s in self.backends.values() if (w := self.refused_now(s, model)))
         return AllBackendsFailed(f"no backend serves model {model!r}" + (f": {held}" if held else ""))
 
     def available_models(self, lanes: bool = False) -> dict[str, list[str]]:
@@ -726,7 +775,8 @@ class InternalPool(BackendPool):
 
         def held(s) -> dict:
             why = {m: w for m in s.models if (w := self.blocked(s.config, m, plans))}
-            return {"blocked": why} if why else {}
+            out = {m: w for m in s.refused if (w := self.refused_now(s, m))}
+            return {**({"blocked": why} if why else {}), **({"refused": out} if out else {})}
         return [{
             "name": s.config.name, "type": s.config.type, "url": s.config.url,
             "flavor": getattr(s.config, "effective_flavor", None),
@@ -823,11 +873,14 @@ class InternalPool(BackendPool):
             raise self._nobody(model)
         errors = []
         due = {s.config.name for s in candidates if s.failing_live}      # their trial call
-        est = _estimate(messages, model) if self.ledger else 0
+        est, size = _estimate(messages, model) if self.ledger else 0, self._prompt_size(candidates, messages, tools, model)
         call_id, named = self._inflight_enter(model, candidates[0].config.name), None
         try:
             named = caching.Call(self.book, model, messages)
             for s in candidates:
+                if why := self._too_long(s, size):
+                    errors.append(f"{s.config.name}: refused: prompt is too long: {why}")
+                    continue
                 # Budget: reserved per attempt (retries count); a denial is raised
                 # as-is, never answered by trying another backend.
                 eid = await self._reserve(model, s, est)
@@ -903,6 +956,9 @@ class InternalPool(BackendPool):
                         cap.finish_call(ctok, model=model, backend=s.config.name,
                                         messages=messages, tools=tools, settings=csettings,
                                         error=detail, status="error")
+                    if not_in_plan(detail):
+                        self._not_in_plan(s, model, detail)
+                        continue
                     if refused_request(detail):
                         # it answered: refused this request, not down (v0.181.291)
                         self.db.log_event("info", "backend_pool",
@@ -1090,20 +1146,27 @@ class InternalPool(BackendPool):
                           tools: Optional[list] = None,
                           options: Optional[dict] = None,
                           keep_alive: Any = None, think: Any = None,
-                          max_tokens: Any = None, fmt: Any = None) -> AsyncIterator[dict]:
+                          max_tokens: Any = None, fmt: Any = None,
+                          _passed: tuple = ()) -> AsyncIterator[dict]:
         """Streaming passthrough (no failover mid-stream — once bytes have gone
         to the client we can't restart on another backend). Carries tools +
         keep_alive + think + max_tokens so direct-dispatch can stream a coding
-        client's turn (num_predict caps a runaway generation)."""
-        candidates = self._candidates(model)
+        client's turn (num_predict caps a runaway generation). `_passed`: the connections that
+        refused this very call for its length (v0.181.425)."""
+        candidates = [x for x in self._candidates(model) if x.config.name not in _passed]
         if not candidates:
             raise self._nobody(model)
-        s = candidates[0]
+        est, size = _estimate(messages, model) if self.ledger else 0, self._prompt_size(candidates, messages, tools, model)
+        long = {x.config.name: w for x in candidates if (w := self._too_long(x, size))}
+        candidates = [x for x in candidates if x.config.name not in long]
+        if not candidates:
+            raise AllBackendsFailed(f"no backend takes this for {model!r}: prompt is too long: "
+                                    + "; ".join(f"{n}: {w}" for n, w in long.items()))
+        s, begun, again = candidates[0], False, False
         due = s.failing_live                         # this would be its trial call
         from .. import request_context
         from ..budget import ended_final
         t_wait = time.monotonic()
-        est = _estimate(messages, model) if self.ledger else 0
 
         async def _admit():
             eid_ = await self._reserve(model, s, est)
@@ -1214,6 +1277,7 @@ class InternalPool(BackendPool):
                                  ct=chunk.get("completion_tokens") or 0)
                 if ctok is not None:
                     accumulate(cacc, chunk)
+                begun = begun or bool(chunk.get("content") or chunk.get("thinking") or chunk.get("tool_calls"))
                 yield chunk
             self._live_ok(s)
             usage.update(status="settled", detail="")
@@ -1227,7 +1291,15 @@ class InternalPool(BackendPool):
             if not refused_request(detail) and not rate_limited(detail) \
                     and self._record_failure(s, detail, live=True):
                 self._notify()
-            raise AllBackendsFailed(f"stream from {s.config.name} failed: {detail}") from e
+            if not_in_plan(detail):          # v0.181.425: the next connection that has the model
+                self._not_in_plan(s, model, detail)
+                again = not begun and bool(self._candidates(model))
+            elif not_this_long(detail):
+                _passed = (*_passed, s.config.name)
+                again = not begun and any(x.config.name not in _passed and not self._too_long(x, size)
+                                          for x in self._candidates(model))
+            if not again:
+                raise AllBackendsFailed(f"stream from {s.config.name} failed: {detail}") from e
         finally:
             s.busy = max(0, s.busy - 1)
             s.last_done = time.monotonic()
@@ -1249,6 +1321,12 @@ class InternalPool(BackendPool):
                                             and usage["detail"] != "stream did not complete"
                                             else "cancelled"),
                     error="" if ok else usage["detail"])
+        if again:
+            async for chunk in self.chat_stream(model, messages, tools=tools, options=options,
+                                                keep_alive=keep_alive, think=think,
+                                                max_tokens=max_tokens, fmt=fmt,
+                                                **({"_passed": _passed} if _passed else {})):
+                yield chunk
 
     async def embed(self, model: str, inputs: list[str], **kw) -> tuple[dict, str]:
         """Embeddings with the same priority-ordered failover as chat()."""

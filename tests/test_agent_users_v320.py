@@ -307,8 +307,9 @@ def test_a_users_call_is_held_through_the_real_middleware(env, monkeypatch):
     _set(env, {"enforce": True, "groups": GROUPS, "confirm_zero": True, "assignments": [
         {"user": "son", "group": "local", "count": 1}]})
     AG.install(env["svc"])
-    st = lambda n, ms: SimpleNamespace(config=SimpleNamespace(name=n, priority=0, models=[],
-                                                              enabled=True),
+    from foundry_router.config import BackendConfig
+    st = lambda n, ms: SimpleNamespace(config=BackendConfig(name=n, type="anthropic-compatible",
+                                                            url="http://192.0.2.1", priority=0),
                                        models=ms, healthy=True, cooldown_until=0,
                                        ever_checked=True)
     pool = object.__new__(InternalPool)

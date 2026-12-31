@@ -1,3 +1,31 @@
+## v0.181.425 - Every Claude account by itself
+
+Several Claude subscriptions can work side by side, each with its own weekly figures, cutoff, stop and unlock (docs/USAGE_GUARD.md, "Several Claude accounts").
+
+**How to add one:** sign the second account in under a profile of its own in Meridian, then add a connection for it under Backends with that name in *profile (Claude account)*. Name the profile on the first connection too. The order in which they are used is the connections' priority.
+
+- **Figures:** Alerts & digest and Backends show each account's week, cutoff, state and the time its week starts over. A new field, *usage read for profile*, reads an account's usage under another name; setting it needs the owner.
+- **A stop is one account's.** The box at the top has one entry for each, and each goes on by itself, with your password as before. An alarm that belongs to no account stops all of Claude.
+- **The next account takes over before the next model** of a persona's list. A session stays with the account it is on, a new one starts with the first. An account whose 5-hour window is at the cutoff is passed over until that starts over.
+- **A persona that is fixed to one connection** stays there. The page names it, and one press by the owner lets it use every Claude account. The update changes no persona.
+- **When it cannot be told whose figures a Meridian gives,** the account counts as unguarded: the page says why, and nothing that runs by itself uses it. A connection without a named profile gets a warning when there are several accounts.
+- **Limits of one connection:** its own share of the week in a day, its own pace, the longest prompt it takes, and models it must not get. Set the last one for a plan without a model its server lists. Empty = as before.
+- **A model the plan does not have** is out on that connection for an hour when Claude says that it needs usage credits. The call goes on, and so do the connection's other models. A refusal for the length of a prompt moves that call only.
+- **When in doubt, more is stopped, never less.** A new, renamed or changed connection is held by a stop that is on, until its figures show that it is another subscription. Two connections with the same subscription are counted as one, and a stop from that time stays on for both when they turn out to be two.
+
+**Claude sign-in for each account** (Backends; docs/MERIDIAN_AUTH.md).
+
+- Each account shows whether it is signed in, when that was looked at, and by when it needs a new sign-in.
+- **Sign in again** in its row: open the link in a private window, sign in, paste the code. **Renew token** does it without a sign-in. Both act on that connection's own profile, and only the owner can press them.
+- **An alert comes 7 days and 1 day before** a sign-in runs out, and when an account is signed out (two looks a minute apart say so). A signed-out account takes no work; the next account or model goes on.
+- Meridian 1.80 or later needs nothing else. An older one needs the companion on its machine: run its installer again after the update, so that it leaves a profile's files with the user they belong to. This panel takes the place of "Meridian re-authentication".
+
+**After the update:** a stop that is on holds every Claude account that exists then. With one Claude account nothing changes. ChatGPT keeps one stop. Going back to v0.181.424 keeps everything stopped. Update the router and the PC; the order does not matter.
+
+Tests: with made-up accounts and a stand-in for Meridian; no real account was signed in and no real Meridian was asked. Two accounts at one address and at two; a stop, an unlock and a cache alarm of one account and what the others do; a stop from before the update; a connection that is renamed, taken out and made again; readings that cannot be told apart, are old or missing; one subscription under two names, also when it turns out to be two; the next account before the next model, for the week and the 5-hour window; the limits of one connection; the update, a restored backup and going back to v0.181.424; the sign-in, its warnings and the companion's file owners (on Linux). The pages were looked at in a real browser with made-up data, at desktop and phone width, except the two newest labels, "5-hour window" and "looking again". v0.181.425
+Independent review: one reviewer read the whole change once and reported twelve points; a second reading of the program found three more. All are fixed, and the fixes in the program were read once more, without new points. v0.181.425
+Gate: Windows, the affected files in five parts on b996c10: 9268 passed, 12 skipped, 3 failed. Linux at GitHub, the whole suite on b996c10: the same three failed and no other. All three were stand-ins in the tests that did not know the new fields. They were corrected in three test files, which then ran again on Windows: 180 passed, none failed. They did not run again on Linux before the tag: they run on Linux at GitHub before anything is signed. After b996c10 only these test files and the release notes changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.425
+
 ## v0.181.424 - Spec readings stay current, finished tracks free their slot, and four amounts in the unlock box
 
 **Spec readings.** Fleet shows how old each machine's spec check is, and the readings renew themselves.

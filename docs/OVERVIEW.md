@@ -80,8 +80,8 @@ Worker model (± MCP tools, ± tiered review) → response streamed back to the 
 - **Access → Clients & Keys / Helpers & Limits** — make, rotate and revoke a
   key per program (shown once, stored hashed), access mode, unknown-key log,
   and per-backend helpers / concurrency ([CLIENTS.md](CLIENTS.md)).
-- **Backend Pool** — backends, health, the routing brain, and **Meridian
-  re-authentication** (refresh token / full re-login — [MERIDIAN_AUTH.md](MERIDIAN_AUTH.md)).
+- **Backend Pool** — backends, health, the routing brain, and **Claude
+  sign-in** for each account ([MERIDIAN_AUTH.md](MERIDIAN_AUTH.md)).
 - **Models** — the registry: score badges, `~seed` vs researched, cross-model
   conflation ⚠ flags, per-model benchmark editing, "research this model now".
 - **Personas** — the routing policies advertised to clients; the persona editor

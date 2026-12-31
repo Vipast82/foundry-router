@@ -493,7 +493,7 @@ def _not_the_owner(svc) -> JSONResponse:
 
 
 async def _by_admin(request: Request, act):
-    """Run act(owner's name, body, provider): only for who proves to be the owner
+    """Run act(owner's name, body, provider, account): only for who proves to be the owner
     (usage_stop.the_owner). A session, the chats and every tool are refused here."""
     from ..usage_stop import StopError, the_owner
     who = the_owner()
@@ -505,7 +505,7 @@ async def _by_admin(request: Request, act):
         body = {}
     try:
         body = body if isinstance(body, dict) else {}
-        await act(who, body, str(body.get("provider") or "claude"))
+        await act(who, body, str(body.get("provider") or "claude"), str(body.get("account") or "") or None)
     except StopError as e:
         return JSONResponse({"error": str(e), "code": e.code}, status_code=e.status)
     return {"ok": True, **await asyncio.to_thread(_svc(request).usage_guard.view)}
@@ -513,34 +513,51 @@ async def _by_admin(request: Request, act):
 
 @router.post("/admin/api/usage-guard/cause")
 async def usage_guard_cause(request: Request):
-    """{provider: claude|gpt, cause, change}: what stopped it, and what was changed
+    """{provider: claude|gpt, account, cause, change}: `account` = which Claude account, needed when
+    more than one is stopped (claude_accounts.py). What stopped it, and what was changed
     (usage_stop.py)."""
     g = _svc(request).usage_guard
-    return await _by_admin(request, lambda who, b, p: asyncio.to_thread(
-        g.set_cause, who, b.get("cause"), b.get("change"), p))
+    return await _by_admin(request, lambda who, b, p, a: asyncio.to_thread(
+        g.set_cause, who, b.get("cause"), b.get("change"), p, a))
 
 
 @router.post("/admin/api/usage-guard/check")
 async def usage_guard_check(request: Request):
     """{provider}: the trial conversation, four short calls, about 45,000 tokens."""
     g = _svc(request).usage_guard
-    return await _by_admin(request, lambda who, b, p: g.run_check(who, p))
+    return await _by_admin(request, lambda who, b, p, a: g.run_check(who, p, a))
 
 
 @router.post("/admin/api/usage-guard/resume")
 async def usage_guard_resume(request: Request):
     """{provider}: let it go on after a passed check."""
     g = _svc(request).usage_guard
-    return await _by_admin(request, lambda who, b, p: asyncio.to_thread(
-        g.resume, who, p))
+    return await _by_admin(request, lambda who, b, p, a: asyncio.to_thread(
+        g.resume, who, p, a))
 
 
 @router.post("/admin/api/usage-guard/override")
 async def usage_guard_override(request: Request):
     """{provider, confirm}: let it go on without a check, by the typed sentence."""
     g = _svc(request).usage_guard
-    return await _by_admin(request, lambda who, b, p: asyncio.to_thread(
-        g.override, who, b.get("confirm"), p))
+    return await _by_admin(request, lambda who, b, p, a: asyncio.to_thread(
+        g.override, who, b.get("confirm"), p, a))
+
+
+@router.post("/admin/api/usage-guard/every-account")
+async def usage_guard_every_account(request: Request):
+    """{persona}: a persona that uses one Claude connection may use every Claude account from now on:
+    its fixed connection is taken away, its models stay (v0.181.425). Only for the owner."""
+    svc = _svc(request)
+
+    async def act(who, body, *_):
+        from ..usage_stop import StopError
+        name = str(body.get("persona") or "")
+        if name not in {p for p, _ in svc.usage_guard.pinned()}:
+            raise StopError("this persona is not fixed to one Claude connection", "not_fixed", 409)
+        svc.personas.upsert(name, backend=None)
+        svc.usage_guard._note(who, f"{name} may use every Claude account")
+    return await _by_admin(request, act)
 
 
 @router.get("/admin/api/usage-guard/box")
@@ -557,7 +574,7 @@ async def usage_guard_box(request: Request):
 
 @router.post("/admin/api/usage-guard/quick")
 async def usage_guard_quick(request: Request):
-    """{provider, pct: 5|10, stop, password}: let it go on for that much more, in one step. The
+    """{provider, account, pct: 5|10, stop, password}: let it go on for that much more, in one step. The
     password proves the owner for this one request and is kept nowhere (usage_stop.typed_again)."""
     from ..usage_stop import StopError, typed_again
     from ..users import MAX_LOGIN_BODY, UserError, peer
@@ -575,7 +592,7 @@ async def usage_guard_quick(request: Request):
             raise StopError("body must be a JSON object")
         who = await typed_again(request, svc, body.get("password"))
         went = await asyncio.to_thread(svc.usage_guard.quick, who, body.get("pct"), body.get("stop"),
-                                       str(body.get("provider") or ""))
+                                       str(body.get("provider") or ""), str(body.get("account") or "") or None)
     except (StopError, UserError) as e:
         if e.code in ("wrong_password", "try_later"):
             svc.db.log_event("warning", "usage_guard", "letting a stopped provider go on was refused: "

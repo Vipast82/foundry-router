@@ -40,7 +40,7 @@ def run(guard, which: str = "", ask: Callable[[str], str] = input,
         say("Nothing is stopped." if not which else f"{PROVIDERS[which]} is not stopped.")
         return 0
     for s in stops:
-        who = PROVIDERS[s["provider"]]
+        who, acct = s["name"], s["account"]              # (v0.181.425: each Claude account by itself)
         say(f"\n{who} is stopped since {time.strftime('%Y-%m-%d %H:%M', time.localtime(s['since']))}: "
             f"{s['title']}\n{s['detail']}\n")
         try:
@@ -50,9 +50,9 @@ def run(guard, which: str = "", ask: Callable[[str], str] = input,
                 continue
             change = ask("What did you change (fewer agents, a fix, a new limit)? ").strip() \
                 if s["kind"] != "cache" else ""
-            guard.set_cause(ACTOR, cause, change, s["provider"])
+            guard.set_cause(ACTOR, cause, change, s["provider"], acct)
             guard.override(ACTOR, ask(f"To let {who} go on without a check, type: "
-                                      f"{confirm_text(s['provider'])}\n"), s["provider"])
+                                      f"{confirm_text(s['provider'])}\n"), s["provider"], acct)
         except StopError as e:
             say(f"{who} stays stopped: {e}")
             return 1

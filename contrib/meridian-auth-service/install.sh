@@ -98,7 +98,7 @@ echo
 echo "==> Done. Health check:"
 curl -fsS "http://$([ "$BIND" = 0.0.0.0 ] && echo 127.0.0.1 || echo "$BIND"):$PORT/health" && echo
 echo
-echo "In Foundry Router → Backend Pool → Meridian re-authentication → Auth companion service:"
+echo "In Foundry Router → Backends → Claude sign-in → Auth companion:"
 echo "   companion URL : http://$([ "$BIND" = 0.0.0.0 ] && echo "<this-host-LAN-ip>" || echo "$BIND"):$PORT"
 echo "   token         : $TOKEN"
 echo

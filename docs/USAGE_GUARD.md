@@ -64,6 +64,33 @@ An alarm about Claude stops Claude, an alarm about ChatGPT stops ChatGPT. An ala
 
 The stop is a row in the router's database. No better numbers, no new week and no restart end it, and a restored backup does not either. An update of the router does not, nor going back from one: the stops and the stricter of the limits before and after are kept (ROUTER_UPDATE.md). A version before v0.181.412 knows one pace limit for both: going back to one with the copy the update made, it gets the stricter of the two, and after the next update ChatGPT's own limits may have to be set again.
 
+### Several Claude accounts
+
+Two or more Claude subscriptions, each with its own connection, are guarded each by itself. **An account is a connection's address and its *profile (Claude account)***; two connections with both the same are one account.
+
+- **Its own figures.** Each account's week, cutoff, stop and the time its week starts over stand side by side on Alerts & digest and on Backends. With several accounts the usage is read for the profile the connection names (`GET /v1/usage/quota?profile=...` of Meridian). The field *usage read for profile* on the connection reads it under another name, through the auth companion. The router-wide usage profile counts for the one account there is, or for the connection that names the same profile.
+- **No account ever shows another one's figures.** Where connections name a profile, the router also asks Meridian's usage address for a profile that cannot exist. When that brings figures too, this Meridian does not look at the name: the connections count as *unguarded*, the page says so, and nothing that runs by itself uses them. It is asked again when Meridian's version or the profiles change. No model is called for it.
+- **Its own stop.** An alarm stops the account it is about, the box at the top has one entry for each, and each is let go on by itself, with its own amount up to its own cutoff. An alarm that belongs to no account stops all of Claude.
+- **The next account comes before the next model.** Your order is the connections' *priority*, and the page says it in words. When one account is stopped, or at its cutoff for the week or for its 5-hour window (until that starts over), a call goes to the next one that serves the same model, and only when none is left to the next model of the persona's list. A session stays with the account it is on, because the prompt cache is per account; a new session starts with the first. The number of sprints that run side by side follows the account that takes the next one.
+- **A persona that is fixed to one connection stays there.** The page names each such persona, and one press by the owner lets it use every Claude account. Its models stay as they are.
+- **Name the profile on every connection.** One without a profile uses the account Meridian has active, which can change under it. There is a warning, and a stop of any account at that address holds it too.
+
+**Limits of one connection** (Backends, "Subscription and plan limits"). Empty = as for every other one.
+
+- **stop at this share of the week in a day**, and **a pace that is too fast counts from**: this account's own values. The same work is a larger share of a smaller plan. Raising one needs the owner, like the values for all of Claude.
+- **longest prompt**: a longer conversation goes to another connection that takes it, or to the next model. A session never moves to an account that cannot hold it, and nothing is cut.
+- **models it must not get**: names, or patterns such as `claude-fable*`, for models that its server lists and its plan does not have. It holds everywhere, also for a persona that is fixed to this connection.
+
+**A model the plan does not have.** When Claude answers that a model needs usage credits, that model is out on this connection for an hour. The call goes to the next account or model, the connection's other models go on, and the page shows it beside the connection. When it refuses only the length of a prompt, just that call goes on elsewhere.
+
+**A signed-out account** takes no work until it is signed in again (MERIDIAN_AUTH.md, "Claude sign-in, per account").
+
+**When in doubt, more is stopped, never less.** An account that is new, renamed, or has another profile is held by every stop that is on until a reading shows that it is another subscription. Two whose weekly figures (within 3 points) and reset time (within 10 minutes) are the same are counted as one, with one stop. They become two again only when both were read in the same round and their reset times differ, or their figures differ twice in a row; a stop that was on then stays on for both. A reading that failed, is old or names no reset time changes nothing. A connection that is taken out and made again finds its stop and its own limits, under any name. A Claude account behind CLIProxyAPI is never compared, so a stop of any other account holds it too; the page says so when you let one go on.
+
+A stop from before v0.181.425 holds every Claude account that exists at the update. A router that goes back to an older version sees all of Claude stopped while any account is.
+
+ChatGPT keeps one stop for all of it.
+
 ### Who goes on
 
 You set an order of models for each persona. While a provider is stopped its models are passed over, and the call goes to the **next model of that list, in your order**: Claude stopped, then ChatGPT; both stopped, then the local model. It never goes to a model that is not on the list. This holds for sprints, reviews, close-outs, helpers, the Lead and the router's own work, and also when a provider gets nothing because its usage cannot be read.

@@ -41,6 +41,7 @@ from ..guardrails import GuardrailEngine, RequestGuardState
 from ..pool.base import AllBackendsFailed, ContextTooLarge
 from ..usage import (MeridianUsage, RequestLogger, account_call, claude_premium_level,
                      is_metered_call, spend_since)
+from ..usage import snapshot_of, usage_key
 from ..usage_next import aside
 from . import prompts
 from .client import BrainClient, BrainUnreachable
@@ -652,7 +653,7 @@ class AgentRunner:
         from ..pool.internal import usable
         for s in getattr(self.pool, "backends_of_type", lambda t: [])("anthropic-compatible"):
             if usable(s):
-                snap = await self.meridian_usage.snapshot(s.config.url, s.config.api_key)
+                snap = await snapshot_of(self.meridian_usage, s.config)
                 meridian_note = (snap["note"] if snap["available"]
                                  else f"EXHAUSTED — do not route to Claude ({snap['note']})")
                 break
@@ -1537,7 +1538,7 @@ class AgentRunner:
                 _note_subscription_failure(self.meridian_usage, info, e)
             raise
         if is_subscription:
-            self.meridian_usage.note_successful_call(info["url"])
+            self.meridian_usage.note_successful_call(usage_key(self.meridian_usage, info))
         # Reliability: an empty response is a soft failure (the model produced
         # nothing usable), everything else counts as a good call.
         self.model_registry.record_call_outcome(
@@ -1578,8 +1579,7 @@ class AgentRunner:
         a "yes" could unlock, so the normal denial explains instead."""
         btype = (backend_info or {}).get("type")
         if btype == "anthropic-compatible" and (backend_info or {}).get("url"):
-            snap = await self.meridian_usage.snapshot(
-                backend_info["url"], backend_info.get("api_key"))
+            snap = await snapshot_of(self.meridian_usage, backend_info)
             mcfg = self.meridian_usage.cfg
             level = claude_premium_level(model_id)
             worst, fable_used = snap.get("worst_used"), snap.get("fable_used")

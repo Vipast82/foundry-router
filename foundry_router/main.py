@@ -211,6 +211,9 @@ class Services:
         self.spend_alerts = SpendAlerts(self)
         from .usage_guard import UsageGuard                      # v0.181.403
         self.usage_guard = UsageGuard(self)
+        if getattr(self, "meridian_usage", None) is not None:    # v0.181.425: whose usage is asked
+            self.meridian_usage.who = self.usage_guard.reading_of
+        self.pool.account_order = self.usage_guard.order
         self.ledger.usage_hold = self.usage_guard.holds_call
         self.ledger.usage_take = self.usage_guard.take           # v0.181.419
         from .automation_store import AutomationStore
@@ -230,6 +233,7 @@ class Services:
         self.config_store.on_saved.append(connections.saved(self))
         self.config_history.tell_connections()
         self.config_store.owner_cutoffs = self.usage_guard.owner_cutoffs
+        self.config_store.own_limits = self.usage_guard.own_limits
         self.config_store.keys_open = self.usage_guard.keys_open
         # the slot pool (plan 8.2): Assign to finishes a move on the coordinator's slot_release
         from .slot_pool import install as install_slot_pool
@@ -452,6 +456,7 @@ class Services:
             new.keep_states(old)             # again: a call may have started meanwhile
             new.add_state_listener(self._on_pool_change)
             self.pool = new
+            new.account_order = self.usage_guard.order           # v0.181.425
             self.agent.pool = new
             self.ollama_admin.pool = new
             self.openai_admin.pool = new
@@ -886,11 +891,11 @@ class Services:
                 continue
             await asyncio.sleep(max(30, interval))
             try:
-                from .usage_stop import claude_backends, usage_root
+                from .usage import snapshot_of
+                from .usage_stop import claude_backends
                 for s in claude_backends(self):
                     # nobody else's reading within this interval: then it reaches the endpoint
-                    await self.meridian_usage.snapshot(usage_root(s.config.url), s.config.api_key,
-                                                       fresh=0.9 * interval)
+                    await snapshot_of(self.meridian_usage, s.config, fresh=0.9 * interval)
             except Exception:
                 log.exception("quota poll loop error")
 

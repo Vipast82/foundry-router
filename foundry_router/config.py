@@ -311,6 +311,19 @@ class BackendConfig(BaseModel):
     # (e.g. run two Foundry backends, one per Claude account). None = let
     # Meridian use its active/sticky routing.
     meridian_profile: Optional[str] = None
+    # v0.181.425: the profile whose usage is read for this connection. Empty = the router-wide
+    # meridian.usage_profile while there is one Claude account, else its meridian_profile
+    # (claude_accounts.reading_of).
+    usage_profile: Optional[str] = None
+    # Models this connection never gets, although its server lists them (a Claude plan without
+    # them, one account of several). Names, or patterns such as claude-fable*.
+    skip_models: list[str] = Field(default_factory=list)
+    # The longest prompt this connection takes, in tokens (a smaller plan refuses long ones).
+    # A longer conversation goes to another connection or the next model. None = the model's own.
+    max_prompt_tokens: Optional[int] = Field(default=None, ge=1000)
+    # This Claude account's own limits for its pace. None = the ones of the usage safeguards.
+    daily_share_pct: Optional[float] = Field(default=None, ge=1, le=100)
+    runout_from_pct: Optional[float] = Field(default=None, ge=0, le=100)
     # Meridian adapter to use (sent as x-meridian-agent), e.g. "opencode" or
     # "passthrough". None = Meridian's own default for an unrecognised client
     # (its MERIDIAN_DEFAULT_AGENT, else the OpenCode adapter — which forwards
@@ -344,6 +357,15 @@ class BackendConfig(BaseModel):
     # "1h" (writes cost 2x input, reads 0.1x; survives long tool waits such as a
     # Studio gate) or "5m" (writes 1.25x). Ignored by other backend types.
     cache_ttl: Literal["5m", "1h"] = "1h"
+
+    def skips(self, model: str) -> bool:
+        """Is this one of the models the connection must not get?"""
+        from fnmatch import fnmatchcase
+        m = str(model or "").lower()
+        return any(fnmatchcase(m, p.strip().lower()) for p in self.skip_models if p.strip())
+
+    def served(self, models) -> list[str]:
+        return [m for m in models or [] if not self.skips(m)] if self.skip_models else list(models or [])
 
     @property
     def is_subscription(self) -> bool:
@@ -2355,7 +2377,8 @@ class ConfigStore:
         from .usage_stop import guard_save
         kept = getattr(self, "owner_cutoffs", None)
         keys = getattr(self, "keys_open", None)
-        guard_save(self.config, config, kept() if kept else None, bool(keys and keys()))
+        own = getattr(self, "own_limits", None)
+        guard_save(self.config, config, kept() if kept else None, bool(keys and keys()), own() if own else None)
 
     def save(self, mutate) -> AppConfig:
         """Apply ``mutate(raw_dict)`` to the raw document, persist, reload.

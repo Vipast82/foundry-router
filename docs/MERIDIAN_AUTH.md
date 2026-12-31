@@ -9,12 +9,41 @@
 > separately. Only re-authenticate for a genuine **not logged in** / token-expiry
 > state, described below.
 
-When Meridian's Claude login genuinely expires (**not logged in** on the health
-check), the host fix is `meridian profile login <profile> --headless`. You no
-longer have to SSH in to run it: the **Backend Pool → Meridian re-authentication**
-panel does it.
+When a login runs out, the owner signs that account in again on the router's page: **Backends → Claude sign-in**.
+Each Claude account behind Meridian has its own row there.
 
-There are two tiers, because a stale login has two causes.
+## Claude sign-in, per account
+
+| the row shows | meaning |
+|---|---|
+| signed in / needs sign-in | what Meridian says about this connection's profile (`GET /profiles/list`), and when it last looked |
+| sign in again by | when the sign-in runs out |
+| the same account as … | another connection's profile holds the same Claude account |
+| not known | Meridian did not answer, is older than 1.80, has no such profile, or the connection names none while there are several |
+
+**Sign in again**
+
+1. Press it in the account's row. The profile is the connection's own; there is nothing to type.
+2. Open the link **in a private window** and sign in with the account that belongs there. A browser that is signed
+   in to another Claude account would put that one into this profile.
+3. Paste the code Claude shows and press **Finish**. The router hands it to Meridian and then looks at this profile's
+   state. No model is called.
+
+**Renew token** asks Claude for a new token for this profile, without a sign-in. Meridian does this by itself; it helps
+after an outage.
+
+**In time:** an alert comes 7 days and 1 day before a sign-in runs out, and when an account is signed out: two looks in a row,
+a minute apart, have to say so, and a call that works afterwards ends it. It
+names the connection. A signed-out account takes no work: the next Claude account or the next model on a persona's list
+goes on, and the other accounts are untouched. The state is read every ten minutes, and every minute while an account is
+signed out.
+
+Only the owner can sign in or renew (the same proof as for a usage stop, USAGE_GUARD.md). A chat, a session and a tool
+cannot, and they do not see this list. The link and the code are not stored, logged or put in an alert; the e-mail
+address and organization that Meridian also tells are not kept or shown there.
+
+Meridian 1.80 and later does this over HTTP with the connection's own key (`/profiles/login/start` and `/complete`). An
+older one needs the companion below.
 
 ## Real usage window — including Claude **Pro** (the important one)
 
@@ -27,8 +56,11 @@ the Claude app shows). Foundry pulls it directly through the companion:
 1. Update the companion so it has the `/usage` endpoint — re-run the installer
    (`contrib/meridian-auth-service/install.sh`) or re-copy the script, then
    `systemctl restart meridian-auth`.
-2. In **Backend Pool → Meridian re-authentication → Auth companion service**, set
+2. In **Backends → Claude sign-in → Auth companion**, set
    **usage profile** to your Meridian profile name (e.g. `victor`) and Save.
+
+(With several Claude accounts this router-wide profile counts only for the connection
+that names the same one; see *Several Claude accounts* in USAGE_GUARD.md.)
 
 Foundry then polls `POST {companion}/usage` (which reads the profile's current
 OAuth token from Meridian's credentials and calls `/api/oauth/usage`), and the
@@ -37,20 +69,14 @@ usage-aware routing, and the **conservation guardrails** (`conserve_*_at`) — s
 "use Claude until the window fills, then fall back to local" works on Pro too.
 Companion env: `MERIDIAN_PROFILES_DIR` (default `/root/.config/meridian/profiles`).
 
-## 1. Token expired → **Refresh token** (no companion, no SSH)
+## The companion on Meridian's machine
 
-Meridian access tokens live ~8 hours. When only the token has expired, Foundry
-asks Meridian directly: `POST {backend-origin}/auth/refresh` on every
-anthropic-compatible backend. Click **Refresh token**; each backend reports
-`refreshed` or the error. This is a plain HTTP call to Meridian — nothing else to
-install. (A `404` means your Meridian build predates that endpoint — use tier 2.)
+Needed for the sign-in with a Meridian before 1.80, and to read the usage as described above. The login is a program on
+that machine that asks for the code, so a small service there runs it.
 
-## 2. OAuth session dead (NULL) → **Re-authenticate** (companion service)
-
-A refresh can't revive a *dead* credential — that needs a full OAuth sign-in,
-which is interactive: the CLI prints a URL, you authenticate in a browser, then
-paste a code back. Foundry can't answer that stdin prompt across the network, so
-a small companion on the Meridian host does it.
+**After an update of the router to v0.181.425, run its installer again.** From then on the companion gives a profile's
+files back to the user they belonged to after each login and renewal. Meridian runs as a user of its own, and files of
+root's stop it from renewing the token. The page says when the companion is too old for that.
 
 ### Install the companion (on the Meridian LXC/host)
 
@@ -72,17 +98,8 @@ runs host commands **and touches live Claude credentials**, so keep it
 localhost-bound and firewall it to Foundry Router's host only. Run it under a
 process manager (systemd/pm2) if you want it always available.
 
-Then in Foundry: **Meridian re-authentication → Auth companion service →** set the
+Then in Foundry: **Backends → Claude sign-in → Auth companion →** set the
 URL (e.g. `http://192.168.0.114:8898`) and the token, **Save**.
-
-### Do the re-auth
-
-1. Enter the **profile** (from `meridian profile list` — e.g. `victor`).
-2. **Re-authenticate ▸** — the companion runs the headless login and Foundry
-   shows the **sign-in URL**.
-3. Open it, sign in to Claude, copy the code Claude shows.
-4. Paste it into **paste code → Submit code**.
-5. Foundry re-runs **Test Meridian Auth** — you should see `auth valid`.
 
 ### How it works
 
@@ -95,7 +112,7 @@ The login is a two-step exchange because of the paste-back:
   returns the result. Sessions expire (`MERIDIAN_LOGIN_TTL`, default 600s).
 
 The pasted code is a short-lived OAuth authorization code; it transits Foundry's
-admin backend once and is not stored. Profile names and codes are constrained to
+admin backend once and is not stored. `GET /health` tells the companion's version. Profile names and codes are constrained to
 safe character sets before they reach the command line.
 
 ### Companion env vars

@@ -50,10 +50,12 @@ Env:
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import threading
 import time
@@ -75,10 +77,12 @@ PROFILES_DIR = os.environ.get("MERIDIAN_PROFILES_DIR",
 OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 OAUTH_BETA = os.environ.get("MERIDIAN_OAUTH_BETA", "oauth-2025-04-20")
 
+VERSION = 2          # /health says it: from 2 on a profile's files go back to their owner
+
 # A profile name is operator-facing but goes on a command line — constrain it
 # hard so this can never become a shell-injection foothold (we never use a
 # shell, but defense in depth).
-_SAFE_PROFILE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_SAFE_PROFILE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]{1,64}$")
 # An OAuth authorization code: base64url-ish plus the '#state' suffix Meridian
 # prints. No whitespace, bounded length.
 _SAFE_CODE = re.compile(r"^[A-Za-z0-9._~#/+=-]{1,4096}$")
@@ -105,6 +109,48 @@ def _reap() -> None:
                 SESSIONS.pop(sid, None)
 
 
+def _owner(profile: str):
+    """(uid, gid) the profile's folder has, or the one of the folder with all of them."""
+    for path in (os.path.join(PROFILES_DIR, profile), PROFILES_DIR):
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            return st.st_uid, st.st_gid
+    return None
+
+
+def _give_back(profile: str, owner) -> None:
+    """This service runs as root and so does the CLI it starts: what the CLI wrote goes back to the
+    folder's owner, or Meridian cannot renew the sign-in. Only folders and plain files with one name, each by
+    what was opened and not by its path: no link leads out of the folder."""
+    top = os.path.join(PROFILES_DIR, profile)
+    if not owner or not profile or not hasattr(os, "fwalk") or os.path.islink(top):
+        return
+
+    def give(fd: int) -> None:
+        st = os.fstat(fd)
+        plain = stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+        if (plain or stat.S_ISDIR(st.st_mode)) and (st.st_uid, st.st_gid) != owner:
+            os.fchown(fd, *owner)
+
+    for base, _, files, at in os.fwalk(top, follow_symlinks=False):
+        for name in [None, *files]:
+            try:
+                if name is None:
+                    give(at)
+                    continue
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=at)
+                try:
+                    give(fd)
+                finally:
+                    os.close(fd)
+            except OSError as e:
+                if name is None or e.errno != errno.ELOOP:       # (a link is left as it is)
+                    print(f"could not give {base}/{name or ''} back: {e.strerror}", flush=True)
+
+
 def _reader(session: dict) -> None:
     """Drain the login process's stdout: buffer every line, and flag the first
     sign-in URL. Lines are newline-terminated (the URL, the instructions); the
@@ -122,17 +168,19 @@ def _reader(session: dict) -> None:
     except Exception:
         pass
     session["returncode"] = proc.wait()
+    _give_back(session["profile"], session["owner"])      # also after a cancelled or failed one
     session["done"] = True
 
 
 def _start_login(profile: str) -> dict:
+    owner = _owner(profile)
     proc = subprocess.Popen(
         [MERIDIAN, "profile", "login", profile, "--headless"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True, bufsize=1)
     sid = secrets.token_hex(8)
     session = {"proc": proc, "buf": [], "url": None, "done": False,
-               "returncode": None, "started": time.time()}
+               "returncode": None, "started": time.time(), "profile": profile, "owner": owner}
     with _LOCK:
         SESSIONS[sid] = session
     threading.Thread(target=_reader, args=(session,), daemon=True).start()
@@ -230,12 +278,15 @@ def _refresh(profile: str) -> dict:
     cmd = [MERIDIAN, "refresh-token"]
     if profile:
         cmd += ["--profile", profile]
+    owner = _owner(profile) if profile else None
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "refresh timed out after 60s"}
     except FileNotFoundError:
         return {"ok": False, "error": f"{MERIDIAN!r} not found on PATH"}
+    finally:
+        _give_back(profile, owner)
     out = (proc.stdout or "") + (("\n" + proc.stderr) if proc.returncode else "")
     return {"ok": proc.returncode == 0, "exit_code": proc.returncode,
             "output": out.strip()[:2000]}
@@ -261,7 +312,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         if self.path.rstrip("/") == "/health":
-            return self._send(200, {"ok": True})
+            return self._send(200, {"ok": True, "version": VERSION})
         self._send(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):  # noqa: N802

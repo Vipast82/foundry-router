@@ -226,7 +226,7 @@ def test_switched_off_while_it_stops_keeps_the_alert(env):  # noqa: F811
     e = env()
     read(e, 30.0)
     e.g.cfg.enabled = False
-    e.g._trip("claude", "daily", f"daily:{ACCOUNT}", "too fast", "d")
+    e.g._trip("claude", ACCOUNT, "daily", f"daily:{ACCOUNT}", "too fast", "d")
     assert any(t.startswith("Claude is stopped") for t in e.alerts())
 
 

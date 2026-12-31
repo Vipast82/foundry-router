@@ -63,6 +63,7 @@ def by_account(guard) -> dict:
     out = {}
     for account, p in guard.pace().items():
         prov, backend = account_provider(account), account.rpartition(":")[0]
+        mine = guard.account_named(account) if prov == "claude" and len(guard.accounts()) > 1 else ""
         since = max(now - WEEK_S, (p.get("resets_at") or 0) - WEEK_S)
         rs: list = []
         for r in guard.db.query("SELECT ts, used FROM ug_weekly WHERE account=? AND ts >= ? ORDER BY "
@@ -76,6 +77,8 @@ def by_account(guard) -> dict:
         hours: dict = {}
         for r in rows:
             b = conf.get(r["backend"])
+            if mine and not guard.mine(prov, mine, r["backend"]):
+                continue
             if provider(r["model"]) != prov or (
                     b is None or anthropic_address(b.url) if prov == "claude" else r["backend"] != backend):
                 continue

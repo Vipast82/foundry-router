@@ -26,6 +26,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from .claude_accounts import AccountRules, SCHEMA as SEATS_SCHEMA, key_of, own_of
 from .usage_stop import (PROVIDERS, SCHEMA as STOP_SCHEMA, StopRules, account_provider,
                          alarm_backend, cache_alarm_id, plan_cutoffs, provider, takes_plan,
                          usage_root)
@@ -163,12 +164,13 @@ def cache_reason(v: dict, backend: Any) -> str:
 
 # --------------------------------------------------------------------------- the pace
 
-def judge_pace(readings: list[dict], now: float, cfg, provider: str = "") -> dict:
+def judge_pace(readings: list[dict], now: float, cfg, provider: str = "",
+               limits: Optional[tuple] = None) -> dict:
     """What one account's weekly readings ({ts, used, resets_at}, oldest first) say:
     {used, day, day_known_s, runs_out_at, resets_at, daily, runout}. `day` = percentage points
     of THIS week used in the last 24 hours. `daily` and `runout` = that limit is passed, the one
-    for this provider."""
-    limit, runout_from = cfg.pace_limits(provider)
+    for this provider, or the account's own (`limits`)."""
+    limit, runout_from = limits or cfg.pace_limits(provider)
     out = {"used": None, "day": None, "day_known_s": 0, "runs_out_at": None, "resets_at": None,
            "daily": False, "runout": False}
     if not readings:
@@ -229,7 +231,7 @@ def judge_pace(readings: list[dict], now: float, cfg, provider: str = "") -> dic
 
 # --------------------------------------------------------------------------- the service
 
-class UsageGuard(StopRules, NextRules):
+class UsageGuard(StopRules, NextRules, AccountRules):
     def __init__(self, svc, clock=time.time):
         self.svc = svc
         self.db = svc.db
@@ -243,7 +245,7 @@ class UsageGuard(StopRules, NextRules):
         self._outside: Optional[tuple] = None
         self._judged: dict = {}          # (backend, provider) -> what its trial was judged by
         self._failed: dict = {}          # step of check() -> how often in a row it failed
-        for sql in SCHEMA + STOP_SCHEMA + NEXT_SCHEMA:
+        for sql in SCHEMA + STOP_SCHEMA + NEXT_SCHEMA + SEATS_SCHEMA:
             self.db.execute(sql)
         try:                             # its calls are looked up before each call while on trial
             self.db.execute("CREATE INDEX IF NOT EXISTS ix_perf_backend_ts ON perf_samples "
@@ -281,17 +283,18 @@ class UsageGuard(StopRules, NextRules):
     def _start(self, aid: str, title: str, detail: str, p: str,
                severity: str = "critical") -> None:
         """`p` = the provider it is about; "" is one that is never stopped."""
-        now, stop, who = self.clock(), self.stop(p), PROVIDERS.get(p)
+        now, a = self.clock(), self.alarm_account(p, aid) if p else ""
+        stop, who = self.stop(p, a) if p else {}, self.who(p, a) if p else None
         alarm = {"on": True, "since": now, "title": title, "detail": detail, "provider": p}
-        if p and not stop and not self._allowed(p, aid):
+        if p and not stop and not self._allowed(p, a, aid):
             self._put(f"alarm:{aid}", alarm)                     # the stop has the alert
-            return self._trip(p, aid.partition(":")[0], aid, title, detail)
+            return self._trip(p, a, aid.partition(":")[0], aid, title, detail)
         key = f"usage:{aid}:{int(now)}"      # each its own alert: one that was read stays read
         self._put(f"alarm:{aid}", {**alarm, "alerts": [key]})
         if p and not stop and aid.startswith("cache:"):       # (the next stop knows of it)
-            self._put(f"allow:{p}", {**self._get(f"allow:{p}"), "cache": True})
+            self._set_allow(p, a, {**self._allow(p, a), "cache": True})
         if stop:
-            self._put(f"stop:{p}", {**stop, "also": (stop.get("also") or [])[-9:] + [
+            self._set_stop(p, stop.get("account") or "", {**stop, "also": (stop.get("also") or [])[-9:] + [
                 {"ts": now, "title": title, "id": aid}]})
         self.svc.control.raise_alert(
             key, "usage", severity, title,
@@ -308,8 +311,10 @@ class UsageGuard(StopRules, NextRules):
         self._put(f"alarm:{aid}", {**was, "on": False, "ended": now})
         for key in was.get("alerts") or []:
             self.svc.control._resolve(key, why)
-        if stays and self.stop(was.get("provider") or ""):
-            why += f" {PROVIDERS[was['provider']]} stays stopped until you let it go on."
+        p = was.get("provider") or ""
+        a = self.alarm_account(p, aid) if p else ""
+        if stays and p and self.stop(p, a):
+            why += f" {self.who(p, a)} stays stopped until you let it go on."
         self.svc.control.raise_alert(f"usage_over:{aid}:{int(now)}", "usage_over", "info", title, why,
                                      {"facts": self.facts(was.get("provider") or "", "")})
         self.db.log_event("info", "usage_guard", title, why[:1000])
@@ -478,7 +483,8 @@ class UsageGuard(StopRules, NextRules):
 
     async def read_weekly(self) -> int:
         """One reading of every subscription's weekly window into ug_weekly."""
-        now, n, asked = self.clock(), 0, {}
+        import asyncio
+        now, n, asked, best, figs, late = self.clock(), 0, {}, {}, {}, []
         for name, s in (getattr(self.svc.pool, "backends", None) or {}).items():
             c, kind, error, used, keyed, waits = s.config, takes_plan(s.config), "", {}, (), ()
             if not kind or kind == "other" and not any(claude_model(m) for m in
@@ -489,31 +495,78 @@ class UsageGuard(StopRules, NextRules):
                     k, used, error, keyed, waits = await self._read_cliproxy(name, c, now)
                     n += k
                 else:
-                    who = usage_root(c.url)
-                    if who not in asked:     # it answers with the same numbers for any profile
-                        asked[who] = await self._read_meridian(who, c.api_key)
-                        if asked[who][0] is not None:
-                            n += self._keep(f"{name}:claude", now, *asked[who][:2])
-                    used, error = {"claude": asked[who][0]}, asked[who][2]
+                    who, root = self.reading_of(c), usage_root(c.url)
+                    k = (root, *(who.values() if who else ()))
+                    if k not in asked:   # one answer for every connection of the same account
+                        asked[k] = await self._read_meridian(root, c.api_key, who)
+                    late.append((name, c, k, who))
+                    continue
             except Exception as e:                               # noqa: BLE001
                 error = type(e).__name__
                 log.warning("the weekly usage of %s was not read", name, exc_info=True)
             for p in PROVIDERS if kind == "cliproxy" else ["claude"]:
                 self._keep_reading(name, p, now, used.get(p), error, p in keyed, p in waits)
+        blind = await self._not_apart(asked, late)
+        for name, c, k, who in late:
+            used, resets_at, error, five = asked[k]
+            if name in blind:
+                self._keep_reading(name, "claude", now, None, blind[name], forget=True)
+                continue
+            if used is not None and used >= figs.get(key_of(c), (0, 0))[0]:
+                figs[key_of(c)] = (used, resets_at)      # (two readings of one account: the fuller one counts)
+            self._keep_reading(name, "claude", now, used, error, five=five)
+        # (before the figures get their account's name; beside the event loop, because the lock may be held)
+        await asyncio.to_thread(self._compare_now, now, figs)
+        for name, c, k, who in late:
+            a = self.account_of(name)
+            if name not in blind and asked[k][0] is not None and asked[k][0] >= best.get(a, (0,))[0]:
+                best[a] = asked[k][:2]
+        for a, (used, resets_at) in best.items():
+            n += self._keep(a, now, used, resets_at)
         self._tried = True
         self.db.execute("DELETE FROM ug_weekly WHERE ts < ?", (now - KEEP_READINGS_S,))
         return n
 
-    async def _read_meridian(self, url: str, key: Optional[str]) -> tuple:
-        """(percent of the week used, when it starts over, why there is none)."""
-        snap = await self.svc.meridian_usage.snapshot(url, key, fresh=CHECK_EVERY_S / 2)
+    def _compare_now(self, now: float, figs: dict) -> None:
+        with self._lock:
+            self.compare(now, figs)
+
+    async def _not_apart(self, asked: dict, late: list) -> dict:
+        """{connection: why its figures may be another account's}: Meridian was asked for its profile and
+        may have answered for the one it uses itself (v0.181.425)."""
+        mu, out, roots = getattr(self.svc, "meridian_usage", None), {}, {}
+        for name, c, k, who in late:
+            if mu is not None and who and who["profile"] and not mu.by_companion(who) and asked[k][0] is not None:
+                roots.setdefault(k[0], []).append((name, c, k, who["profile"]))
+        for root, rows in roots.items():
+            # (figures that differ prove nothing: the active account's own move between two answers)
+            if await mu.obeys_profile(root, rows[0][1].api_key, [p for *_, p in rows]) is not True:
+                for name, _, _, p in rows:
+                    out[name] = (f"this Meridian does not answer for the profile '{p}' that is asked for, so its "
+                                 "figures could be another account's: update Meridian, or set 'usage read for "
+                                 "profile' with the companion")
+        return out
+
+    async def _read_meridian(self, url: str, key: Optional[str], who: Optional[dict] = None) -> tuple:
+        """(percent of the week used, when it starts over, why there is none, the 5-hour window:
+        {used, resets_at} or None)."""
+        snap = await self.svc.meridian_usage.snapshot(url, key, fresh=CHECK_EVERY_S / 2,
+                                                      **({"who": who} if who else {}))
         if snap.get("fetch_error"):
-            return None, None, str(snap["fetch_error"])[:200]
+            return None, None, str(snap["fetch_error"])[:200], None
+        five = self.five_hours(snap)
         for b in snap.get("buckets") or []:
             if b.get("type") == "seven_day" and b.get("used") is not None \
                     and not b.get("contradicted"):
-                return float(b["used"]) * 100, _ts(b.get("resets_at")), ""
-        return None, None, "its server names no weekly usage"
+                return float(b["used"]) * 100, _ts(b.get("resets_at")), "", five
+        return None, None, "its server names no weekly usage", five
+
+    @staticmethod
+    def five_hours(snap: dict) -> Optional[dict]:
+        """{used (percent), resets_at} of the 5-hour window in Meridian's answer, when it applies."""
+        return next(({"used": round(float(b["used"]) * 100, 1), "resets_at": _ts(b.get("resets_at"))}
+                     for b in snap.get("buckets") or [] if b.get("type") == "five_hour" and b.get("used") is not None
+                     and not b.get("contradicted") and not b.get("rolled_over")), None)
 
     async def _read_cliproxy(self, name: str, c: Any, now: float) -> tuple:
         """(readings kept, {provider: percent of the week used by its fullest account}, why there
@@ -568,15 +621,21 @@ class UsageGuard(StopRules, NextRules):
         for r in self.db.query("SELECT account, ts, used, resets_at FROM ug_weekly WHERE ts >= ? "
                                "ORDER BY ts", (now - 2 * 86400,)):
             by.setdefault(r["account"], []).append(r)
-        return {a: judge_pace(rs, now, cfg, account_provider(a)) for a, rs in by.items()
+        return {a: judge_pace(rs, now, cfg, p := account_provider(a),
+                              self.pace_limits(p, self.account_named(a) if p == "claude" else "", cfg)) for a, rs in by.items()
                 if rs[-1]["ts"] >= now - 86400}
+
+    def _pace_of(self, p: str, a: str) -> dict:
+        """pace() of one account's figures (ChatGPT and "all of Claude": of all of them)."""
+        return {n: v for n, v in self.pace().items() if account_provider(n) == p
+                and (p != "claude" or a in ("", "*") or self.account_named(n) == a)}
 
     def facts(self, p: str, aid: str) -> dict:
         """What an e-mail about it may name (alert_ways.FACTS): never the alarm's own text."""
         kind, _, account = aid.partition(":")
         try:
-            used = [v for a, v in self.pace().items() if account_provider(a) == p
-                    and v["used"] is not None]
+            used = [v for v in self._pace_of(p, self.alarm_account(p, aid) if aid else "").values()
+                    if v["used"] is not None]
         except Exception:                                        # noqa: BLE001
             used = []
         out = {"provider": PROVIDERS.get(p, ""), "reason": kind}
@@ -586,10 +645,9 @@ class UsageGuard(StopRules, NextRules):
             out["connection"] = account if kind == "local" else alarm_backend(aid)
         return out
 
-    def figures_age(self, p: str) -> str:
+    def figures_age(self, p: str, a: str = "") -> str:
         """How old the usage figures behind a stop are: they can stand still for an hour."""
-        ts = max((v["read_ts"] for a, v in self.pace().items()
-                  if account_provider(a) == p and v.get("read_ts")), default=None)
+        ts = max((v["read_ts"] for v in self._pace_of(p, a).values() if v.get("read_ts")), default=None)
         return "" if ts is None else f" The usage figures were last read {_span(self.clock() - ts)} ago." \
             if self.clock() - ts >= 90 else " The usage figures were read just now."
 
@@ -617,9 +675,11 @@ class UsageGuard(StopRules, NextRules):
         for account, p in out.items():
             backend, _, kind_of = account.rpartition(":")
             prov = account_provider(account)
+            if prov == "claude" and self.account_named(account):
+                backend = self.label(self.account_named(account))      # (its connection's name now)
             who = f"{PROVIDERS.get(prov) or kind_of.partition('#')[0]} ({backend})"
             left = max(0.0, (p["resets_at"] or 0) - self.clock())
-            limit, runout_from = cfg.pace_limits(prov)
+            limit, runout_from = self.pace_limits(prov, self.account_named(account), cfg)
             for kind, title, over in (
                     ("daily", f"{who}: {p['day'] or 0:g}% of the week used within a day",
                      (p["day"] or 0) <= limit * 0.8),
@@ -667,6 +727,7 @@ class UsageGuard(StopRules, NextRules):
         conf = {n: s.config for n, s in (getattr(self.svc.pool, "backends", None) or {}).items()}
         calls = new = cached = 0
         claude = p == "claude"
+        acct = self.account_of(backend) if claude and len(self.accounts()) > 1 else ""
         by: dict[str, int] = {}
         for r in self.db.reader().query(
                 "SELECT backend, model, project_id, work_task_id, persona, COUNT(*) AS n, "
@@ -678,6 +739,8 @@ class UsageGuard(StopRules, NextRules):
             if provider(r["model"]) != p or (b is None if claude
                                                       else r["backend"] != backend):
                 continue
+            if acct and not self.mine(p, acct, r["backend"]):
+                continue                                         # another Claude account
             if claude and anthropic_address(b.url):
                 continue                                         # paid per token, no subscription
             fresh = max(0, r["p"] - r["c"]) + r["o"]
@@ -707,13 +770,19 @@ class UsageGuard(StopRules, NextRules):
             return await self.collect_all()
         self._checked = now
         watched = any(now < float(a.get("until") or 0) or a.get("how") == "quick"
-                      for a in (self._get(f"allow:{p}") for p in PROVIDERS))
+                      for p in PROVIDERS for a in self._by("allow", p).values())
         # one without figures is asked again at the next look: it may only have started later
-        every = CHECK_EVERY_S if any(self.unguarded(n, p) for n, p in self.plans()) else \
+        every = CHECK_EVERY_S if self.signin.in_doubt() or any(self.unguarded(n, p) for n, p in self.plans()) else \
             READ_WATCHED_S if watched else READ_EVERY_S
         if self.cfg.enabled and now - self._read >= every:
             self._read = now
-            await self.read_weekly()
+            for name, look in (("signin", self.signin.read), ("weekly", self.read_weekly)):
+                try:                     # (what fails here keeps none of the checks below from its work)
+                    await look()
+                    self._works(name)
+                except Exception as e:                           # noqa: BLE001
+                    log.exception("usage guard: %s failed", name)
+                    self._fails(name, e)
         await asyncio.to_thread(self.check)
         await self.collect_all()
 
@@ -721,10 +790,11 @@ class UsageGuard(StopRules, NextRules):
         """The configuration was saved: a changed backend is on trial from now on."""
         old = getattr(self.svc.config_store, "before_save", None)
         try:
-            cuts = plan_cutoffs(old) if old is not None else {}
+            cuts, own = (plan_cutoffs(old), own_of(old)) if old is not None else ({}, {})
         except Exception:                                        # noqa: BLE001
-            cuts = {}
+            cuts, own = {}, {}
         self.note_cutoffs(cuts)
+        self.note_own_limits(own)
         if self._lock.acquire(timeout=0.5):      # else the look of this minute does it
             try:
                 self.note_settings()
@@ -736,10 +806,10 @@ class UsageGuard(StopRules, NextRules):
         that fails again and again is an alert of its own: then this part watches nothing."""
         out: dict = {}
         with self._lock:
-            for name, step in (("cutoffs", self.note_cutoffs), ("settings", self.note_settings),
+            for name, step in (("accounts", self.settle_rows), ("cutoffs", self.note_cutoffs), ("limits", self.note_own_limits), ("settings", self.note_settings),
                                ("pace", self.check_pace), ("cache", self.check_cache),
                                ("local", self.check_local), ("shares", self.check_shares),
-                               ("unguarded", self.check_readings), ("stop", self.judge_stop)):
+                               ("unguarded", self.check_readings), ("profiles", self.check_named), ("stop", self.judge_stop)):
                 try:
                     out[name] = step()
                     self._works(name)
@@ -769,8 +839,10 @@ class UsageGuard(StopRules, NextRules):
         who = who_may(self.svc.config_store.config)
         return {"settings": self.cfg.model_dump(), "alarms": self.alarms(), "hold": self.hold(),
                 "stops": [{**s, "confirm": confirm_text(s["provider"])} for s in self.stops()],
-                "allow": {p: a for p in PROVIDERS if (a := self._get(f"allow:{p}"))},
-                "names": PROVIDERS, "log": self.log(), "past": self.past(),
+                "allow": {p: next(iter(by.values())) for p in PROVIDERS if (by := self._by("allow", p))},
+                "allows": [{**v, "provider": p, "account": a, "name": self.who(p, a)} for p in PROVIDERS
+                           for a, v in self._by("allow", p).items()],
+                "names": PROVIDERS, "accounts": self.account_rows(), "unnamed": self.unnamed(), "log": self.log(), "past": self.past(),
                 # "admin_key_needed": the page asks for the key when something is clicked
                 "may": bool(the_owner()) or who["code"] == "admin_key_needed", **who,
                 "command": COMMAND, "pace": self.pace(), "share": self.shares(),

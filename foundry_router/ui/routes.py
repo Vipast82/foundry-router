@@ -1377,13 +1377,15 @@ async def quota(request: Request):
     from ..usage import observed_subscription_usage
     svc = _svc(request)
     backends = []
-    from ..usage_stop import claude_backends, usage_root
+    from ..usage import snapshot_of, usage_key
+    from ..usage_stop import claude_backends
+    mu = svc.meridian_usage
     for s in claude_backends(svc):                   # v0.181.403: whatever its type
-        snap = await svc.meridian_usage.snapshot(usage_root(s.config.url), s.config.api_key)
+        snap = await snapshot_of(mu, s.config)
         backends.append({"backend": s.config.name, "healthy": s.healthy, **snap,
                          "unguarded": svc.usage_guard.unguarded(s.config.name),
-                         "raw": svc.meridian_usage.last_raw(usage_root(s.config.url))})
-    return {"backends": backends,
+                         "raw": mu.last_raw(usage_key(mu, s.config))})
+    return {"backends": backends, "accounts": svc.usage_guard.account_rows(), "unnamed": svc.usage_guard.unnamed(),
             "observed": observed_subscription_usage(svc.db),
             "thresholds": {
                 "conserve_premium_at": svc.meridian_usage.cfg.conserve_premium_at,
@@ -1414,7 +1416,8 @@ async def meridian_health(request: Request):
     from ..db import utcnow
     out = []
     for s in getattr(svc.pool, "backends_of_type", lambda t: [])("anthropic-compatible"):
-        health = await svc.meridian_usage.auth_health(s.config.url, s.config.api_key)
+        health = await svc.meridian_usage.auth_health(
+            s.config.url, s.config.api_key, **({"who": w} if (w := svc.usage_guard.reading_of(s.config)) else {}))
         tele = await svc.meridian_usage.telemetry(s.config.url, s.config.api_key)
         out.append({"backend": s.config.name, "url": s.config.url,
                     **health, "telemetry": tele})
@@ -2759,9 +2762,7 @@ async def set_meridian(request: Request):
 
 @router.get("/admin/api/meridian/auth")
 async def meridian_auth_settings(request: Request):
-    """Companion-service config for the re-auth panel (URL + whether a token is
-    set). The panel is always shown; without a companion URL only Refresh token
-    (the direct HTTP path) is available."""
+    """The companion's address and whether it has a token. Only an older Meridian needs it to sign in."""
     from ..meridian_auth import auth_settings
     svc = _svc(request)
     return {**auth_settings(svc.db),
@@ -2780,57 +2781,41 @@ async def set_meridian_auth_config(request: Request):
     return {"ok": True, **auth_settings(svc.db)}
 
 
-@router.post("/admin/api/meridian/refresh")
-async def meridian_refresh(request: Request):
-    """Refresh the Meridian access token — the common 'token expired' case. Tries
-    Meridian's own HTTP endpoint (POST /auth/refresh) on every anthropic-
-    compatible backend directly (no companion, no SSH); reports per-backend."""
-    from ..meridian_auth import refresh_token_direct
-    svc = _svc(request)
-    out = []
-    for s in getattr(svc.pool, "backends_of_type", lambda t: [])("anthropic-compatible"):
-        res = await refresh_token_direct(svc, s.config.url, s.config.api_key)
-        out.append({"backend": s.config.name, **res})
-    svc.meridian_usage.clear_cache(limited=True)      # a person asked: read now
-    return {"backends": out}
+@router.get("/admin/api/meridian/signin")
+async def meridian_signin_state(request: Request):
+    """Each Claude account's sign-in at Meridian: signed in or not, until when, when it was looked at
+    (meridian_signin.py). No address, no organization, no code."""
+    return _svc(request).usage_guard.signin.view()
 
 
-@router.post("/admin/api/meridian/reauth/start")
-async def meridian_reauth_start(request: Request):
-    """Begin a full OAuth re-login via the companion service: returns the sign-in
-    URL to open plus a session_id to finish with. 400 if no companion is set."""
-    from ..meridian_auth import login_start
-    body = await request.json()
-    profile = str(body.get("profile") or "").strip()
-    if not profile:
-        return JSONResponse({"error": "profile is required (e.g. 'victor')"},
-                            status_code=400)
-    res = await login_start(_svc(request), profile)
-    if res.get("configured") is False:
-        return JSONResponse(
-            {"error": "auth companion service not configured — set its URL below "
-                      "(runs contrib/meridian-auth-service on the Meridian host)"},
-            status_code=400)
-    return res
-
-
-@router.post("/admin/api/meridian/reauth/complete")
-async def meridian_reauth_complete(request: Request):
-    """Finish the re-login: hand the pasted code back to the held login process."""
-    from ..meridian_auth import login_complete
-    svc = _svc(request)
-    body = await request.json()
-    session_id = str(body.get("session_id") or "")
-    code = str(body.get("code") or "").strip()
-    if not session_id or not code:
-        return JSONResponse({"error": "session_id and code are required"},
-                            status_code=400)
-    res = await login_complete(svc, session_id, code)
-    if res.get("configured") is False:
-        return JSONResponse({"error": "auth companion service not configured"},
-                            status_code=400)
-    svc.meridian_usage.clear_cache(limited=True)      # a person signed in again: read now
-    return res
+@router.post("/admin/api/meridian/signin/{step}")
+async def meridian_signin_step(step: str, request: Request):
+    """{connection} for `look`, `start` (gives the link and an id) and `refresh`; {connection, id, code}
+    for `complete`. The profile is always the connection's own. Only for the owner."""
+    from ..usage_stop import StopError, the_owner
+    from .alerts_routes import _not_the_owner
+    svc, who = _svc(request), the_owner()
+    if not who:
+        return _not_the_owner(svc)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    s, name = svc.usage_guard.signin, str(body.get("connection") or "")
+    try:
+        if step == "look":
+            await s.read()
+            return s.view()
+        if step == "start":
+            return await s.start(name)
+        if step == "complete":
+            return await s.complete(name, str(body.get("id") or ""), body.get("code"), who)
+        if step == "refresh":
+            return await s.refresh(name, who)
+    except StopError as e:
+        return JSONResponse({"error": str(e), "code": e.code}, status_code=e.status)
+    return JSONResponse({"error": "no such step"}, status_code=404)
 
 
 # --------------------------------------------------------------------------- #

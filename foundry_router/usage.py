@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 import sys
 import time
 from datetime import datetime, timezone
@@ -369,6 +370,28 @@ def parse_extra_usage(data: Any) -> Optional[float]:
         return None
 
 
+def usage_key(mu, conn) -> str:
+    """What a connection's readings are kept under: its address, and the profile asked for when there
+    are several Claude accounts (v0.181.425)."""
+    from .usage_stop import usage_root
+    url = conn.get("url") if isinstance(conn, dict) else getattr(conn, "url", "")
+    who = _who_asked(mu, conn)
+    return usage_root(url) if who is None else f"{usage_root(url)}#{who['profile']}"
+
+
+def _who_asked(mu, conn) -> Optional[dict]:
+    fn = getattr(mu, "who", None)
+    return fn(conn) if callable(fn) else None
+
+
+async def snapshot_of(mu, conn, **kw) -> dict:
+    """The usage of the subscription behind this connection (its configuration, or backend_info)."""
+    from .usage_stop import usage_root
+    get = conn.get if isinstance(conn, dict) else lambda k: getattr(conn, k, None)
+    who = _who_asked(mu, conn)
+    return await mu.snapshot(usage_root(get("url")), get("api_key"), **kw, **({"who": who} if who else {}))
+
+
 def note_subscription_failure(usage, binfo: dict, err) -> Optional[str]:
     """Every path a subscription call can fail on, through one classifier.
 
@@ -379,7 +402,7 @@ def note_subscription_failure(usage, binfo: dict, err) -> Optional[str]:
         return None
     kind = subscription_error_kind(str(err), str(binfo.get("name") or ""))
     if kind == "exhausted":
-        usage.note_observed_exhaustion(binfo["url"])
+        usage.note_observed_exhaustion(usage_key(usage, binfo))
     elif kind in ("overloaded", "rate_limited"):
         usage.note_transient(binfo["url"], kind, str(err))
     return kind
@@ -407,6 +430,10 @@ class MeridianUsage:
         self._limited_n: dict[str, int] = {}             # base_url -> 429 answers in a row
         self._limited_until: dict[str, tuple] = {}       # base_url -> (deadline, what it said)
         self._read_ts: dict[str, float] = {}             # base_url -> when it last answered
+        # v0.181.425: claude_accounts.reading_of, set by the services. With several Claude accounts
+        # everything above goes by "<address>#<profile>" instead of the address
+        self.who: Any = None
+        self._obeys: dict[str, tuple] = {}               # address -> (what was asked, the answer)
 
     def clear_cache(self, limited: bool = False) -> None:
         """Read again at the next look. `limited` (a person's own ask: "Refresh token" on the
@@ -537,8 +564,10 @@ class MeridianUsage:
     FAILED_KEEP_S = 30
 
     async def snapshot(self, base_url: str, api_key: Optional[str] = None,
-                       fresh: Optional[float] = None) -> dict:
-        now = time.monotonic()
+                       fresh: Optional[float] = None, who: Optional[dict] = None) -> dict:
+        root, now = base_url, time.monotonic()
+        if who is not None:
+            base_url = f"{root}#{who['profile']}"
         held = self._limited_until.get(base_url)
         if held and now < held[0]:
             # still asked to wait: what it said then, whatever dropped the cache meanwhile
@@ -547,7 +576,8 @@ class MeridianUsage:
         if cached and now - cached[0] < (self.FAILED_KEEP_S if cached[1].get("fetch_error") else
                                          self.READ_KEEP_S if fresh is None else fresh):
             return self._decorate(base_url, cached[1])
-        snap = await self._fetch(base_url, api_key)
+        snap = await (self._fetch(base_url, api_key) if who is None else
+                      self._fetch(base_url, api_key, root, who))
         if re.search(r"\b429\b", str(snap.get("fetch_error") or "")):
             n = self._limited_n[base_url] = self._limited_n.get(base_url, 0) + 1
             wait = self.LIMITED_WAITS_S[min(n, len(self.LIMITED_WAITS_S)) - 1]
@@ -562,6 +592,11 @@ class MeridianUsage:
             self._read_ts[base_url] = time.time()
         self._cache[base_url] = (time.monotonic(), snap)
         return self._decorate(base_url, snap)
+
+    def last_read(self, key: str) -> Optional[dict]:
+        """The last answer for this address (and profile), whatever its age; nobody is asked."""
+        snap = (self._cache.get(key) or (0, None))[1]
+        return self._decorate(key, snap) if snap and not snap.get("fetch_error") else None
 
     def _apply_contradiction(self, base_url: str, snap: dict) -> dict:
         sig = self._contradicted.get(base_url)
@@ -639,7 +674,8 @@ class MeridianUsage:
                 "cache_creation_tokens": tu.get("totalCacheCreationTokens"),
                 "error": None}
 
-    async def auth_health(self, base_url: str, api_key: Optional[str] = None) -> dict:
+    async def auth_health(self, base_url: str, api_key: Optional[str] = None,
+                          who: Optional[dict] = None) -> dict:
         """On-demand auth-validity probe. Validity now comes from
         `/health.loggedIn` — NOT from the quota endpoint. A null quota oauth
         usage source is surfaced separately as 'usage figures unavailable', never
@@ -648,8 +684,8 @@ class MeridianUsage:
         if not h.get("reachable"):
             return {"valid": False, "last_checked": utcnow(), "logged_in": None,
                     "error": h.get("error"), "note": "Meridian /health unreachable"}
-        self._cache.pop(base_url, None)
-        snap = await self.snapshot(base_url, api_key)   # drives the usage note
+        self._cache.pop(base_url if who is None else f"{base_url}#{who['profile']}", None)
+        snap = await self.snapshot(base_url, api_key, **({"who": who} if who else {}))   # drives the usage note
         return {"valid": bool(h["logged_in"]), "last_checked": utcnow(),
                 "logged_in": h["logged_in"], "email": h.get("email"),
                 "subscription_type": h.get("subscription_type"),
@@ -665,14 +701,15 @@ class MeridianUsage:
         return snap["available"], snap["note"]
 
     async def _raw_quota(self, base_url: str,
-                         api_key: Optional[str]) -> tuple[Optional[dict], Optional[str]]:
+                         api_key: Optional[str],
+                         who: Optional[dict] = None) -> tuple[Optional[dict], Optional[str]]:
         """Get a quota-shaped payload. Prefers the REAL Anthropic
         `/api/oauth/usage` via the host companion when `usage_profile` is set —
         that endpoint serves Pro accounts (Meridian's own /v1/usage/quota skips
         non-Max). Falls back to the direct Meridian quota endpoint. Returns
         (data, error)."""
-        profile = (self.cfg.usage_profile or "").strip()
-        if profile:
+        profile = (self.cfg.usage_profile or "").strip() if who is None else who["profile"]
+        if profile and (who is None or who["companion"]):
             from .meridian_auth import AUTH_TOKEN_KEY, AUTH_URL_KEY
             curl = (self.db.kv_get(AUTH_URL_KEY) or "").rstrip("/")
             if curl:
@@ -703,19 +740,56 @@ class MeridianUsage:
             headers["Authorization"] = f"Bearer {api_key}"
             headers["x-api-key"] = api_key
         try:
-            r = await self.client.get(url, headers=headers, timeout=10)
+            r = await self.client.get(url, headers=headers, timeout=10,
+                                      **({"params": {"profile": profile}} if who and profile else {}))
             r.raise_for_status()
             return r.json(), None
         except Exception as e:
             return None, describe_exception(e)
 
-    async def _fetch(self, base_url: str, api_key: Optional[str]) -> dict:
-        data, fetch_error = await self._raw_quota(base_url, api_key)
+    def by_companion(self, who: Optional[dict]) -> bool:
+        from .meridian_auth import AUTH_URL_KEY
+        return bool(who and who["companion"] and self.db.kv_get(AUTH_URL_KEY))
+
+    async def obeys_profile(self, root: str, api_key: Optional[str], names: list) -> Optional[bool]:
+        """Does this Meridian answer for the profile that is asked for? It is asked for one that cannot
+        exist: figures in the answer mean that it reads the name past. None = it did not say. Only its
+        usage address is asked, no model call is made; again when its version or the names change."""
+        h = await self.health(root, api_key)
+        asked = (h.get("version"), tuple(sorted(names)))
+        kept = self._obeys.get(root)
+        if kept and kept[0] == asked and h.get("reachable") and kept[2]:
+            return kept[1]
+        headers = {"Authorization": f"Bearer {api_key}", "x-api-key": api_key} if api_key else {}
+        try:
+            r = await self.client.get(root.rstrip("/") + "/" + str(self.cfg.quota_path or "").lstrip("/"),
+                                      params={"profile": f"no-such-profile-{secrets.token_hex(4)}"},
+                                      headers=headers, timeout=10)
+            if r.status_code in (400, 404, 422):
+                yes: Optional[bool] = True
+            elif r.status_code == 200:
+                yes = not any(b.get("used") is not None for b in parse_quota(r.json()) or [])
+            else:
+                yes = None
+            # (an answer without figures may be a passing one: it is asked again with the next readings)
+            sure = r.status_code != 200 or yes is False
+        except Exception:                                        # noqa: BLE001
+            yes = None
+        if yes is None:                  # no answer to this: the last one counts while the names are the same
+            return kept[1] if kept and kept[0][1] == asked[1] and h.get("version") in (None, kept[0][0]) else None
+        if h.get("reachable"):
+            self._obeys[root] = (asked, yes, sure)
+        return yes
+
+    async def _fetch(self, base_url: str, api_key: Optional[str], root: str = "",
+                     who: Optional[dict] = None) -> dict:
+        data, fetch_error = await (self._raw_quota(base_url, api_key) if who is None else
+                                   self._raw_quota(root, api_key, who))
         if data is not None:
             self._last_raw[base_url] = {
                 "at": utcnow(), "data": data,
                 "source": ("companion (Anthropic /api/oauth/usage)"
-                           if (self.cfg.usage_profile or "").strip() else
+                           if ((self.cfg.usage_profile or "").strip() if who is None else self.by_companion(who)) else
                            f"Meridian {self.cfg.quota_path}")}
         if data is None:
             log.info("Meridian quota unreachable (%s) — assuming window available",
@@ -866,7 +940,7 @@ def account_call(logger, registry, pool, model: str, backend: str, res,
     if info.get("type") == "anthropic-compatible" or info.get("subscription"):
         log_subscription_usage(registry.db, model, backend, pt, ct)
     if info.get("type") == "anthropic-compatible" and meridian_usage is not None:
-        meridian_usage.note_successful_call(info.get("url"))
+        meridian_usage.note_successful_call(usage_key(meridian_usage, info))
     cost = 0.0 if flat_rate(info) else estimate_cost_usd(
         registry.get(model), pt, ct, cached_tokens=getattr(res, "cached_tokens", 0) or 0,
         binfo=info, model=model)

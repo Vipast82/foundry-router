@@ -130,9 +130,15 @@ def claude_used_pct(admission: dict, backend: str = "meridian"):
     helper-admission answer (None when it has no reading). A window the router marks
     `applies: false` for the asked persona's model is not counted: 2026-11-11 the
     Fable-only weekly window reached 75 % and cut the sprint cap from 4 to 2 while the
-    sprints ran on Sonnet, at 54 % of the all-models week."""
+    sprints ran on Sonnet, at 54 % of the all-models week.
+    v0.181.425: a router with several Claude accounts names their connections; then the first
+    route on one of them counts: the account the next sprint would use."""
     best = None
-    for route in (admission or {}).get("routes") or []:
+    routes = (admission or {}).get("routes") or []
+    names = (admission or {}).get("claude_connections")
+    if isinstance(names, list) and names:
+        backend = next((str(r.get("backend")) for r in routes if r.get("backend") in names), backend)
+    for route in routes:
         if str(route.get("backend") or "") != backend:
             continue
         for acct in route.get("accounts") or []:

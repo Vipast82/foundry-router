@@ -727,11 +727,12 @@ async def provider_accounts(svc) -> tuple:
         paid = is_paid(c)
         kind = "subscription" if (c.type == "anthropic-compatible" or c.is_subscription) \
             else "paid API" if paid else "local"
-        from .usage_stop import takes_plan, usage_root
+        from .usage import snapshot_of
+        from .usage_stop import takes_plan
         if takes_plan(c) == "meridian":                          # v0.181.403: whatever its type
             a = acct(account_of(c, "claude"), c.name, kind)
             try:
-                snap = await svc.meridian_usage.snapshot(usage_root(c.url), c.api_key)
+                snap = await snapshot_of(svc.meridian_usage, c)
                 bk = [b for b in snap.get("buckets") or [] if b.get("used") is not None]
                 a["provider_windows"] = [{"name": b.get("label") or b.get("type"),
                                           "used_pct": round(b["used"] * 100, 1),

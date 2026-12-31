@@ -584,12 +584,12 @@ def gen(leaf: Leaf, current, overrides: dict):
         return not current
     lo, hi = _bounds(leaf.finfo)
     if t is int:
-        n = 5 if current is None else current + 1
+        n = max(5, lo or 0) if current is None else current + 1
         return current - 1 if hi is not None and n > hi else n
     if t is float:
         c = current or 0.0
         tries = [c + 0.5] if c > 1 or current is None or c == 0 else [round(c / 2 + 0.01, 4)]
-        tries += [round(c + 0.05, 4), round(c - 0.05, 4)]
+        tries += [round(c + 0.05, 4), round(c - 0.05, 4)] + [float(x) for x in (lo, hi) if x is not None]
         return next(n for n in tries if n != current and (lo is None or n >= lo)
                     and (hi is None or n <= hi))
     if t is str:

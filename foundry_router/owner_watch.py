@@ -321,17 +321,19 @@ def _act(db, pid: str, ts: float, target: str, word: str, who: str, ref: str, no
 
 
 def _stops(svc) -> dict:
-    """{provider: its usage stop} now."""
-    from .usage_stop import PROVIDERS
-    out = {p: svc.usage_guard.stop(p) for p in PROVIDERS}
-    return {p: s for p, s in out.items() if s}
+    """{provider: its usage stop} now; "claude/<account>" for each when several are stopped."""
+    out: dict = {}
+    for s in svc.usage_guard.stops():
+        p = s["provider"]
+        out[f"{p}/{s['account']}" if p in out else p] = s
+    return out
 
 
 def _stop_event(st: dict, cfg, p: str, stop: dict, now: float) -> None:
     """One event for each stop, whether its alarm shows first or a sprint that it holds."""
     from .usage_stop import PROVIDERS
-    _add(st, cfg, "usage", f"usagestop:{p}:{stop.get('id') or stop.get('since')}", now, now,
-         f"{PROVIDERS.get(p, p)} is stopped" + (f": {_s(stop.get('why'), 120)}" if stop.get("why") else ""))
+    _add(st, cfg, "usage", f"usagestop:{p.partition('/')[0]}:{stop.get('id') or stop.get('since')}", now, now,
+         f"{stop.get('name') or PROVIDERS.get(p, p)} is stopped" + (f": {_s(stop.get('why'), 120)}" if stop.get("why") else ""))
 
 
 def _moves(db, pid: str, cfg, st: dict, now: float, stops: dict) -> None:
