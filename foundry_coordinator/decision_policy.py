@@ -86,6 +86,9 @@ PRODUCT_KINDS = frozenset({"approval", "scope_change", "scope_request", "expecta
                            "policy", "playbook_promotion", "quarantine_check", "commit_owner",
                            "sprint_limit",
                            "obligation_conflict", "obligation_phase"})
+# answered by the Lead or the owner only (v0.181.426): the sprint waits for it either way, and
+# every other check of it passed, so a time limit would only turn the wait into a stop
+ANSWER_ONLY_KINDS = frozenset({"commit_owner"})
 # lead escalations that are the lead's own product question (lead.py _route)
 LEAD_PRODUCT_REASONS = frozenset({"lead_asks", "scope_core", "external"})
 _IMAGE_ASK = re.compile(r"\b(?:2d (?:image )?assets?|image assets?)\b", re.I)
@@ -260,7 +263,9 @@ def meta(P, kind: str, evidence: Optional[dict], options: list,
                 "category": cat}
     if cls == "decision":
         if kind == "scope_request":
-            rec = _option(options, str(auto_get(P, "scope_unlisted_default") or "deny"))
+            from .scope import ask_first
+            rec = _option(options, "deny" if ask_first(str(ev.get("path") or "")) else
+                          str(auto_get(P, "scope_unlisted_default") or "deny"))
         else:
             cands = [c for c in (ev.get("recommended"), recommendation) if c]
             for cand in cands:
@@ -277,6 +282,8 @@ def meta(P, kind: str, evidence: Optional[dict], options: list,
                 # a timeout never applies a human act nobody did (the next session would
                 # hit the same blocker); it parks instead. The recommendation is shown.
                 rec = park
+            if kind in ANSWER_ONLY_KINDS:
+                rec = None
             # 2026-10-27 one stop protocol, narrowed by audit D: only a `user_action`
             # blocker (a person must act) waits for the owner with no timeout
             if str(ev.get("blocker_kind") or "") == "user_action":
@@ -303,13 +310,14 @@ def meta(P, kind: str, evidence: Optional[dict], options: list,
 
 def due(store, now: float) -> list[dict]:
     try:
-        return store.q("SELECT decision_id, project_id, task_id, kind, recommended, "
+        rows = store.q("SELECT decision_id, project_id, task_id, kind, recommended, "
                        "timeout_minutes, category, evidence, question FROM decisions "
                        "WHERE status='open' AND "
                        "recommended IS NOT NULL AND deadline_ts IS NOT NULL AND deadline_ts<=? "
                        "ORDER BY deadline_ts", (now,))
     except Exception:                                            # noqa: BLE001
         return []
+    return [r for r in rows if r["kind"] not in ANSWER_ONLY_KINDS]
 
 
 # lead case states in which the lead is still working the stop (NEEDS_VICTOR: it gave up)

@@ -362,7 +362,10 @@ def app(tmp_path):
     cfg_path = tmp_path / "config.yaml"
     cfg_path.write_text(TEST_CONFIG, encoding="utf-8")
     from foundry_router.main import create_app
-    return create_app(config_path=cfg_path, database_path=tmp_path / "test.sqlite")
+    yield create_app(config_path=cfg_path, database_path=tmp_path / "test.sqlite")
+    # v0.181.426: the next test in this worker may use a pool with no router around it
+    from foundry_router import agent_guard
+    agent_guard.install(None)
 
 
 @pytest.fixture()

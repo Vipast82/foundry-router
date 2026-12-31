@@ -112,12 +112,12 @@ def test_transient_usage_429_retries_adviser_without_spending_attempt(tmp_path):
     admit = f.helper_admission
     calls = 0
 
-    def temporarily_unavailable(persona):
+    def temporarily_unavailable(persona, **kw):
         nonlocal calls
         calls += 1
         if calls == 1:
             raise FoundryError('anthropic usage HTTP 429')
-        return admit(persona)
+        return admit(persona, **kw)
 
     f.helper_admission = temporarily_unavailable
     c.tick()

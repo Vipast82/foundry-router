@@ -342,6 +342,9 @@ class BackendConfig(BaseModel):
     # serves models of those names (a local model, or an API paid by the token). Without it
     # such a server has no usage guard and gets no automated calls (usage_stop.disguised).
     no_plan: bool = False
+    # v0.181.426: the user this connection belongs to (Access -> Users). Closed to everybody
+    # else, the router's own work included (user_access.py). Empty = the admins'.
+    belongs_to: str = Field(default="", pattern=r"^(?:[a-z][a-z0-9_.-]{1,31}|!)?$")
     # CLIProxyAPI usage readings (flavor "cliproxyapi"): its management key
     # lets Foundry read the usage windows each signed-in account reported
     # (ChatGPT 5-hour / weekly %, Claude Code 5h / 7d utilization) from
@@ -1062,11 +1065,24 @@ class AgentAssignment(BaseModel):
     # user row, counted only while that owner has a row in the group (never a grant of its own)
     share: bool = False
     by: str = Field(default="", pattern=r"^(?:[a-z][a-z0-9_.-]{1,31})?$")   # who made the share
+    # v0.181.426 (user_access.py): what a user's row gives. A row in a connection's own group
+    # ("conn.<account>") names the connection. No model = every model of it
+    connection: str = Field(default="", max_length=200)
+    models: list[str] = Field(default_factory=list, max_length=500)
+    max_calls_day: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+    max_tokens_day: Optional[int] = Field(default=None, ge=0, le=100_000_000_000)
+    max_usd_day: Optional[float] = Field(default=None, ge=0, le=1_000_000)
+    max_usd_month: Optional[float] = Field(default=None, ge=0, le=1_000_000)
 
     @model_validator(mode="after")
     def _low_pair(self):
         if bool(self.project) == bool(self.user):
             raise ValueError("an assignment is for a project or for a user (one of them)")
+        if not self.user and (self.connection or self.models or any(getattr(self, k) is not None for k in (
+                "max_calls_day", "max_tokens_day", "max_usd_day", "max_usd_month"))):
+            raise ValueError("models and limits are for a user's row")
+        if self.group.startswith("conn.") and not (self.user and self.connection):
+            raise ValueError("a connection's own group is for a user's row that names the connection")
         if self.share and (not self.project or not self.by):
             raise ValueError("a share is a project's row and names who made it")
         if (self.low_count is None) != (self.low_over_pct is None):
@@ -1084,6 +1100,14 @@ class AgentLeasesConfig(BaseModel):
     # a lease nobody renews for this long ends by itself (a coordinator that went away)
     lease_seconds: int = Field(default=900, ge=60, le=86400)
     groups: list[AgentGroup] = Field(default_factory=list)
+
+    @field_validator("groups")
+    @classmethod
+    def _made_by_hand(cls, v):
+        if any(g.name.startswith("conn.") for g in v):
+            raise ValueError("a group's name does not start with conn. (those are the connections' own)")
+        return v
+
     assignments: list[AgentAssignment] = Field(default_factory=list)
 
 
@@ -2338,6 +2362,8 @@ class ConfigStore:
                 self.path.write_text("{}\n", encoding="utf-8")
         with open(self.path, "r", encoding="utf-8") as f:
             self.raw = yaml.safe_load(f) or {}
+        from .access_kept import from_file               # v0.181.426: what is off for an older version
+        self._off_for_old = from_file(self.raw)
         if self.fresh:
             # a fresh install: the web UI opens the first-run wizard (/ui/setup)
             self.raw["setup"] = {"completed": False}
@@ -2398,10 +2424,14 @@ class ConfigStore:
             # edit stayed in memory and the next unrelated save wrote it to disk.
             mutate(self.raw)
             _drop_gone(self.raw)
+            from .user_access import follow_renames, not_personal        # v0.181.426
+            follow_renames(before, self.raw)
             self._refresh_file_env()
             config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
+            if why := not_personal(self.config, config):
+                raise ValueError(why)
             self._guard(config)
-            self._write_raw()
+            self._write_raw(config)
         except BaseException:
             self.raw = before            # never keep a document that wasn't saved
             raise
@@ -2413,8 +2443,25 @@ class ConfigStore:
                 log.exception("config on_saved hook failed")
         return self.config
 
-    def _write_raw(self) -> None:
+    def _write_raw(self, config: Optional[AppConfig] = None) -> None:
+        """v0.181.426: the file has what an older version must not use as switched off (access_kept.py)."""
+        from .access_kept import for_file
+        off, hook = getattr(self, "_off_for_old", {}), getattr(self, "held_for_old", None)
+        if hook is not None:
+            try:
+                off = hook(config or self.config)
+            except Exception:                            # not readable now: as the file has it
+                log.warning("what an older version must not use was not read", exc_info=True)
+        doc = for_file(self.raw, off)
         tmp = self.path.with_suffix(".yaml.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
-            yaml.safe_dump(self.raw, f, sort_keys=False, allow_unicode=True)
+            yaml.safe_dump(doc, f, sort_keys=False, allow_unicode=True)
         tmp.replace(self.path)
+        self._off_for_old = off
+
+    def hold_for_old(self) -> None:
+        """Whose a key or a connection is changed outside the settings: write the file when it says other."""
+        with _SAVE_LOCK:
+            hook = getattr(self, "held_for_old", None)
+            if hook is not None and hook(self.config) != getattr(self, "_off_for_old", {"clients": set(), "backends": set()}):
+                self._write_raw()

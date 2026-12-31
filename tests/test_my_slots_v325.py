@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from foundry_router import my_slots as MS
 from foundry_router import slot_pool as SP
 from tests.test_slot_pool_v307 import _beat, _slot, _slots, _inline  # noqa: F401
+from tests.as_owner import as_owner
 from tests.test_isolation_v317 import COORD, H, PW, env  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,9 +26,10 @@ def _login(env, name="son"):
 
 
 def _agents(env, assignments):
-    r = env["c"].post("/admin/api/config/agent_leases", headers=H, json={
-        "groups": [{"name": "local", "backends": []}, {"name": "claude", "backends": []}],
-        "assignments": assignments})
+    with as_owner():
+        r = env["c"].post("/admin/api/config/agent_leases", headers=H, json={
+            "groups": [{"name": "local", "backends": []}, {"name": "claude", "backends": []}],
+            "assignments": assignments})
     assert r.status_code == 200, r.text
 
 
@@ -63,6 +65,7 @@ def test_a_user_splits_their_own_agents_per_project(env):              # noqa: F
     assert len(env["svc"].config_store.config.agent_leases.assignments) == 2
 
 
+@as_owner()
 def test_shares_go_with_a_new_owner_and_a_user_made_again(env):        # noqa: F811
     _agents(env, [{"user": "son", "group": "local", "count": 2}])
     c, csrf = _login(env)

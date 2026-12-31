@@ -540,6 +540,8 @@ class Users:
                     and not self.admins_with_password(but=name):
                 raise UserError("this is the last admin who can sign in: make another admin "
                                 "first", "last_admin", 409)
+            from .user_access import user_gone
+            user_gone(self.db, name)       # v0.181.426: their own connections: closed to all
             self.db.execute("DELETE FROM users WHERE name=?", (name,))
             self.end_sessions(name)
         _clear_owner_cache()
@@ -754,6 +756,12 @@ class Users:
 def _clear_owner_cache() -> None:
     from .owners import clear_cache
     clear_cache()
+
+
+def _file_too(svc) -> None:
+    """v0.181.426: whose key is a user's may have changed: config.yaml says it for an older version."""
+    from .access_kept import sync
+    sync(svc)
 
 
 def store(request_or_app) -> Users:
@@ -1172,6 +1180,12 @@ async def users_save(request: Request):
         if about_admin and not the_owner() and by_program(svc.config_store.config) \
                 and not svc.usage_guard.keys_open():
             raise UserError(proof_need("an admin's account"), "own_key_needed", 403)
+        if b.get("role") == "admin" and not the_owner() and users.admins_with_password() and not any(
+                u["name"] == str(b.get("name") or "").strip().lower() and u["role"] == "admin"
+                for u in users.list()):
+            from .user_access import needs_admin       # v0.181.426
+            if no := needs_admin(svc, "a new admin"):
+                raise UserError(no[0], no[1], 403)
         before: dict = {}
 
         def _save():
@@ -1220,6 +1234,7 @@ async def users_save(request: Request):
             own = _live(svc, str(getattr(c, "owner", "") or ""))
             if (own or before.get("first")) == out["name"]:
                 end_key_access(svc, c.name)
+    await run_sync(_file_too, svc)
     request.app.state.services.db.log_event(
         "info", "users", f"user {out['name']} saved by {actor.get('client_id')} "
         f"(role {out['role']}, {'enabled' if out['enabled'] else 'disabled'}"
@@ -1251,6 +1266,7 @@ async def users_delete(request: Request, name: str):
                                     "someone else first (Owners, below)", "still_owns", 409)
                 users.delete(name, users_on)
         await run_sync(_delete)
+        await run_sync(_file_too, svc)
     except UserError as e:
         return _err(e)
     request.app.state.services.db.log_event(

@@ -21,8 +21,11 @@ works too). The coordinator then, deterministically:
     task prefix, journals the grant and continues the SAME session;
   * a path no grant may ever cover (the Kilo config, git internals, hook folders,
     secrets): denied by rule at once, no decision;
-  * anything else: opens a `scope_request` decision with a recommended answer
-    ([automation] scope_unlisted_default) and the editable timeout (B11).
+  * any other file, with [automation] scope_unlisted_default = "approve": granted the same way at once,
+    without a question (v0.181.426), and so is a pattern for pictures or reports (output_pattern). The
+    sprint's page lists what was granted;
+  * with "deny", and for any other request that names more than one file (a folder, a pattern): opens a
+    `scope_request` decision with that recommended answer and the editable timeout (B11).
 
 2026-10-27 rules streamline: the session is always told the answer in the same
 session, with the reason (granted by rule X; denied by rule; denied by the owner;
@@ -40,6 +43,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
 from typing import Optional
 
@@ -110,13 +114,82 @@ NEVER_GRANT = ("kilo.jsonc", "kilo.json", ".kilo/*", "opencode.jsonc", "opencode
                "*credential*")
 
 
+# never given by a setting or a time limit, only by a person's yes: what tools and hooks run by
+# themselves, what git and a build server read, keys and sign-in files
+ASK_FIRST = (".claude/*", ".claude.json", ".mcp.json", "mcp.json", ".kilocode/*", ".kilocodemodes", ".cursor/*",
+             ".codex/*", ".gemini/*", ".vscode/*", ".idea/*", ".devcontainer/*", ".pre-commit-config.y*ml",
+             "lefthook*.y*ml", ".lefthook*", ".gitmodules", ".gitattributes", ".gitconfig",
+             ".github/workflows/*", ".github/actions/*", ".gitlab-ci.y*ml", "id_rsa*", "id_dsa*", "id_ecdsa*",
+             "id_ed25519*", ".ssh/*", "*.pem", "*.key", "*.p12", "*.pfx", "*.ppk", "*.jks", "*.keystore",
+             ".netrc", "_netrc", ".npmrc", ".pypirc", ".yarnrc*", ".envrc")
+
+
+def _named(path: str, pats) -> str:
+    parts = path.lower().split("/")
+    ends = ["/".join(parts[i:]) for i in range(len(parts))]      # .kilo/* also below another folder
+    return next((pat for pat in pats if any(fnmatch.fnmatchcase(e, pat) for e in ends)), "")
+
+
 def never_grant(path: str) -> str:
     """The rule that forbids granting `path` ('' = none)."""
-    low = path.lower()
-    for pat in NEVER_GRANT:
-        if fnmatch.fnmatchcase(low, pat) or fnmatch.fnmatchcase(low.rsplit("/", 1)[-1], pat):
-            return pat
-    return ""
+    return _named(path, NEVER_GRANT)
+
+
+def ask_first(path: str) -> str:
+    """The rule by which only a person says yes to `path` ('' = none); also for the folder of such files."""
+    return never_grant(path) or _named(path, ASK_FIRST) or _named(path + "/x", ASK_FIRST)
+
+
+# a pattern, or a name Windows reads as another file's
+_NOT_PLAIN = re.compile(r"[*?\[\]:<>|\"\x00-\x1f]|~\d|[ .](?:/|$)")
+
+
+def one_file(P, path: str) -> bool:
+    """Does the request name one file? A line of the list with a pattern or a folder covers all below it."""
+    if _NOT_PLAIN.search(path):
+        return False
+    try:
+        return not os.path.isdir(os.path.join(str(P.profile.workspace), path))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+# where a sprint's pictures and reports go
+OUTPUT_ROOTS = ("docs/evidence", "docs/progress")
+
+
+def output_pattern(P, path: str) -> bool:
+    """A pattern for pictures or reports: it starts with a folder written out in full below the project's
+    evidence or progress folder (docs/evidence/AB-1/*.png; not docs/evidence/**)."""
+    if not re.search(r"[*?]", path) or _NOT_PLAIN.search(re.sub(r"[*?]", "x", path)):
+        return False
+    roots = list(OUTPUT_ROOTS)
+    try:                                                         # [roblox] evidence_folder: "shots/{task}"
+        roots.append(P.adapter._evidence_folder("{task}").split("{task}")[0])
+    except Exception:                                            # noqa: BLE001
+        pass
+    for root in (x.replace("\\", "/").strip("/") for x in roots):
+        folder, below, _ = path[len(root) + 1:].partition("/")
+        if root and path.startswith(root + "/") and below and folder and not re.search(r"[*?]", folder):
+            return True
+    return False
+
+
+def protected_by_pattern(t: dict, f: str, allowed: list) -> bool:
+    """A file only a person may give that a pattern granted by the setting covers: not the sprint's."""
+    from .profile import matches_any
+    pats = {g.get("path") for g in grants(t) if g.get("actor") == "policy:scope_unlisted_default"
+            and re.search(r"[*?]", str(g.get("path") or ""))}
+    return bool(pats and ask_first(f)) and not matches_any(f, [a for a in allowed if a not in pats])
+
+
+def _asked(c, P, tid: str, path: str) -> Optional[dict]:
+    """The question that was opened for this file before, open or answered."""
+    try:
+        rows = c.obligations.active_decisions(P.id, tid, DECISION_KIND)
+    except Exception:                                            # noqa: BLE001
+        return None
+    return next((d for d in reversed(rows) if (d.get("evidence") or {}).get("path") == path), None)
 
 
 def _is_memory(path: str) -> bool:
@@ -242,7 +315,7 @@ def handle(c, P, t: dict, spec, reqs: list[dict]) -> Optional[str]:
         if matches_any(path, approved):
             granted.append({**r, "rule": "already in scope"})
             continue
-        forbidden = never_grant(path)
+        forbidden = never_grant(path) or never_grant(path + "/x")          # (also the folder of such files)
         if forbidden:
             denied.append({**r, "decision_id": "", "why": f"denied by rule: {path} matches "
                            f"{forbidden!r}, which no scope grant may cover"})
@@ -256,6 +329,23 @@ def handle(c, P, t: dict, spec, reqs: list[dict]) -> Optional[str]:
                                                **({} if g else {"why": "the plan's file list "
                                                    "could not be edited"})})
             continue
+        if auto_get(P, "scope_unlisted_default") == APPROVE and not ask_first(path) and (
+                one_file(P, path) or output_pattern(P, path)):
+            old = _asked(c, P, tid, path)
+            said_yes = old is not None and old["status"] == "answered" and _approved(old)
+            # a person's no stands: only a new reason asks again
+            if old is None or old["status"] == "open" or said_yes or old.get("authority") == "timeout_default":
+                name = "decision " + old["decision_id"] if said_yes else "scope_unlisted_default: approve"
+                g = _grant(c, P, t, spec, path, r["reason"], name, {}, actor=str(
+                    old.get("actor") or "operator") if said_yes else "policy:scope_unlisted_default")
+                (granted if g else failed).append({**r, "rule": name, **({"commit": g} if g else {
+                    "why": "the plan's file list could not be edited"})})
+                if old is not None and old["status"] == "open":      # a question from before: nobody has to answer it any more
+                    c.store.x("UPDATE decisions SET status='withdrawn' WHERE decision_id=? AND status='open'",
+                              (old["decision_id"],))
+                    c.store.event(pid, tid, "decision_withdrawn", detail={
+                        "decision_id": old["decision_id"], "path": path, "why": name})
+                continue
         d = _decision(c, P, t, r)
         if d is None:
             failed.append({**r, "rule": "no decisions table",
@@ -288,8 +378,8 @@ def handle(c, P, t: dict, spec, reqs: list[dict]) -> Optional[str]:
                     + " Do not edit the refused file(s). Finish the sprint inside the approved "
                       "file list, or report BLOCKED (`product`, with options) if the sprint "
                       "cannot be done without them.")
-            if c._prompt_primary(P, t, text, "scope-denied:" + ",".join(
-                    sorted(x["path"] for x in denied + failed))):
+            if _fresh_session(c, P, t, spec, granted, text) or c._prompt_primary(
+                    P, t, text, "scope-denied:" + ",".join(sorted(x["path"] for x in denied + failed))):
                 c.store.event(pid, tid, "scope_denied", session_id=t.get("session_id"),
                               detail={"paths": [x["path"] for x in denied + failed],
                                       "why": [x.get("why") or "" for x in denied + failed]})
@@ -304,31 +394,34 @@ def handle(c, P, t: dict, spec, reqs: list[dict]) -> Optional[str]:
         text += (" docs/memory is the coordinator's project memory: the grant keeps "
                  "done_check's SCOPE row green, but never edit or revert those files; record "
                  "facts with MEMORY_NOTE lines in your final message.")
-    key = "scope-grant:" + ",".join(sorted(x["path"] for x in granted))
-    new_files = [x for x in granted if x.get("rule") != "already in scope"]
-    sid = t.get("session_id") or ""
-    if new_files and sid and callable(getattr(c, "_session_failed", None)) and \
-            _edits_allow_listed(P, spec):
-        # 2026-10-28 AS-P5: a session's edit permissions are fixed when it starts (from the
-        # plan's file list), so a granted file stayed denied ("Session rule {permission:
-        # edit, pattern: *, action: deny}") and the session reported BLOCKED. A fresh
-        # session starts with the granted files; no attempt is charged.
-        cur = c.store.task(pid, tid) or t
-        phase = "closeout" if cur.get("state") == "CLOSING" else "implement"
-        try:
-            c._end_session(P, sid, "scope_grant")
-        except Exception:                                         # noqa: BLE001
-            pass
-        c._session_failed(P, cur, text + " (A fresh session: the granted files are in its "
-                          "edit permissions.)", phase, free=True)
-        c.store.event(pid, tid, "scope_continued", session_id=sid,
-                      detail={"granted": granted, "fresh_session": True})
+    if _fresh_session(c, P, t, spec, granted, text):
         return "continued"
+    key = "scope-grant:" + ",".join(sorted(x["path"] for x in granted))
     if not c._prompt_primary(P, t, text, key):
         return None
     c.store.event(pid, tid, "scope_continued", session_id=t.get("session_id"),
                   detail={"granted": granted})
     return "continued"
+
+
+def _fresh_session(c, P, t: dict, spec, granted: list, text: str) -> bool:
+    """2026-10-28 AS-P5: a session's edit permissions are fixed when it starts (from the plan's file
+    list), so a granted file stayed denied and the session reported BLOCKED. A fresh session starts with
+    the granted files; no attempt is charged. False = nothing new, or it may edit them already."""
+    pid, tid, sid = P.id, t["task_id"], t.get("session_id") or ""
+    if not [x for x in granted if x.get("rule") != "already in scope"] or not sid or \
+            not callable(getattr(c, "_session_failed", None)) or not _edits_allow_listed(P, spec):
+        return False
+    cur = c.store.task(pid, tid) or t
+    phase = "closeout" if cur.get("state") == "CLOSING" else "implement"
+    try:
+        c._end_session(P, sid, "scope_grant")
+    except Exception:                                            # noqa: BLE001
+        pass
+    c._session_failed(P, cur, text + " (A fresh session: the granted files are in its edit permissions.)",
+                      phase, free=True)
+    c.store.event(pid, tid, "scope_continued", session_id=sid, detail={"granted": granted, "fresh_session": True})
+    return True
 
 
 def _approved(d: dict) -> bool:
@@ -343,7 +436,7 @@ def _decision(c, P, t: dict, r: dict) -> Optional[dict]:
         O = c.obligations
     except Exception:                                            # noqa: BLE001
         return None
-    rec = auto_get(P, "scope_unlisted_default")
+    rec = DENY if ask_first(r["path"]) else auto_get(P, "scope_unlisted_default")
     q = (f"{t['task_id']} asks to change {r['path']}, which is outside the sprint's file list "
          f"and not on the harness allow-list. Reason given: {r['reason'] or '(none)'}")
     did = O.open_decision(

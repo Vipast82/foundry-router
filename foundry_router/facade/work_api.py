@@ -398,6 +398,8 @@ async def usage_hold(request: Request, persona: str = "", project: str = "", tas
     g = request.app.state.services.usage_guard
     if not persona:
         return g.hold_any()
+    from ..user_access import ask_for
+    ask_for(project)                       # v0.181.426: what that project's owner may reach
     from ..usage_next import work_of
     return await g.hold_or_next(persona, work_of(project, task, ""), session)
 
@@ -405,7 +407,7 @@ async def usage_hold(request: Request, persona: str = "", project: str = "", tas
 @router.get("/v1/foundry/helpers/admission")
 async def helper_admission(request: Request, persona: str = "", backend: str = "",
                            model: str = "", vision: bool = False, purpose: str = "",
-                           models: str = ""):
+                           models: str = "", project: str = ""):
     """Would optional helper work be admitted right now? For a coordinator
     deciding whether to dispatch a helper unit: quota sources only, except one
     tiny refresh probe started IN THE BACKGROUND when a reading merely went
@@ -418,7 +420,8 @@ async def helper_admission(request: Request, persona: str = "", backend: str = "
     instead, and only one that is ADMIT itself, not local, has a free helper
     stream, can see images when the helper needs them (vision=1 or a
     visual purpose) and is in `models` (the coordinator's approved models,
-    comma-separated) when given. That answer is PINNED: {route, pinned: true};
+    comma-separated) when given. With `project` only what that project's owner may
+    reach counts (v0.181.426). That answer is PINNED: {route, pinned: true};
     the coordinator binds the session with meta.pinned_route, Foundry then
     serves that session only on that route and refuses (optional_deferred),
     never re-routes, once it is no longer admitted. When the first route is
@@ -428,6 +431,8 @@ async def helper_admission(request: Request, persona: str = "", backend: str = "
     if refused is not None:
         return refused
     svc = request.app.state.services
+    from ..user_access import ask_for, gate as access_gate
+    ask_for(project)
     gate = svc.quota_gate
     routes = []
     p = None
@@ -491,7 +496,9 @@ async def helper_admission(request: Request, persona: str = "", backend: str = "
     # account this persona would use now, whatever its connection is called
     accounts = svc.usage_guard.accounts()
     if len(accounts) > 1:
-        res["claude_connections"] = [n for x in accounts.values() for n in x["connections"]]
+        g = access_gate()                  # (not one that belongs to somebody else)
+        shut = g.shut() if g is not None else set()
+        res["claude_connections"] = [n for x in accounts.values() for n in x["connections"] if n not in shut]
     if pol.optional_enabled:
         # v0.181.403: its provider is stopped. v0.181.419: a later route may be admitted, below
         held = svc.usage_guard._route_hold((first["backend"], first["model"]))

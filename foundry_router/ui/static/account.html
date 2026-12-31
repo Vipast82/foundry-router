@@ -142,6 +142,13 @@
       <div class="msg" id="m-agents" role="status"></div>
     </form>
   </section>
+  <section aria-labelledby="h-access">
+    <h2 id="h-access">What I may use</h2>
+    <div id="ax-own"></div>
+    <div id="ax-flow" hidden></div>
+    <div id="ax-given"></div>
+    <div class="msg" id="m-access" role="status"></div>
+  </section>
   <section aria-labelledby="h-usage">
     <h2 id="h-usage">My usage</h2>
     <p class="hint">Your own projects and keys only. The shared subscriptions show as one status: ok, or tight when they are near their limits (work may wait or go to local models). Nobody's account details or other users' numbers are shown here.</p>
@@ -202,7 +209,7 @@ function render() {
   if (!$("#k-scopes").children.length)
     $("#k-scopes").innerHTML = ME.key_scopes.map(s => `<label><input type="checkbox" value="${esc(s)}" ${s === "inference" ? "checked" : ""}> ${esc(SCOPE_TEXT[s] || s)}</label>`).join("");
 }
-async function load() { ME = await call("/auth/me"); render(); await loadMachines(); await loadSlots(); await loadSecrets(); await loadUsage(); await loadRequests(); }
+async function load() { ME = await call("/auth/me"); render(); await loadMachines(); await loadSlots(); await loadSecrets(); await loadAccess(); await loadUsage(); await loadRequests(); }
 // v0.181.371: a list built again keeps what was chosen in it (after a save it fell back to the
 // first project, and the next secret went to the wrong game)
 function fill(sel, values, empty) {
@@ -221,6 +228,50 @@ async function loadSecrets() {
   fill("#se-proj", SE.projects.map(p => p.project));
   if (SE.store !== "unlocked") say("#m-secrets", "The router's secret store is " + SE.store + ": values cannot be saved until an admin unlocks it.", true);
   else if (!SE.https) say("#m-secrets", "Values are saved over HTTPS only: open this page over HTTPS.", true);
+}
+// v0.181.426 (my_access.py): what an admin gave, the limits, and the person's own Claude account
+const LIMIT_TEXT = {max_calls_day: "calls in 24 hours", max_tokens_day: "tokens in 24 hours", max_usd_day: "in 24 hours", max_usd_month: "in 30 days"};
+async function loadAccess() {
+  let a;
+  try { a = await call("/auth/me/access"); } catch (err) { say("#m-access", err.message, true); return; }
+  const amount = (k, n) => k.includes("usd") ? "$" + Number(n).toFixed(2) : Number(n).toLocaleString();
+  const day = t => t ? esc(when(t)) : "not known";
+  $("#ax-own").innerHTML = a.own.length ? `<p class="hint">Your own Claude account: nobody else can use it.</p><div class="tscroll"><table><thead><tr><th>Connection</th><th>Sign-in</th><th>Sign in again by</th><th>Week used</th><th></th></tr></thead><tbody>${a.own.map(o =>
+    `<tr><td>${esc(o.connection)}${o.enabled ? "" : " (switched off by an admin)"}${o.stopped ? `<div class="msg bad">Stopped since ${day(o.stopped.since)}: ${esc(o.stopped.why || "")}. Only an admin lets it go on.</div>` : ""}</td>
+      <td>${o.signed_in === false ? "needs sign-in" : o.signed_in ? "signed in" : o.doubt ? "looking again" : "not looked at yet"}</td><td>${o.signed_in === false ? "now" : day(o.until)}</td>
+      <td>${o.used == null ? "not read yet" : esc(Math.round(o.used)) + " %"}</td>
+      <td>${o.can_sign_in ? `<button class="quiet" type="button" data-ax-start="${esc(o.connection)}">Sign in again</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` : "";
+  $("#ax-given").innerHTML = a.everything ? `<p class="hint">You are an admin: you may use everything that belongs to nobody else.</p>` :
+    `<div class="tscroll"><table><thead><tr><th>Given to you</th><th>Models</th><th>Agents at once</th><th>Used</th></tr></thead><tbody>${a.given.map(g =>
+      `<tr><td>${esc(g.kind)}</td><td>${g.models.map(esc).join(", ") || "none can be reached now"}</td><td>${g.agents == null ? "as your projects have" : esc(g.agents)}</td>
+        <td>${g.used.map(x => `${esc(amount(x.limit, x.used))} of ${esc(amount(x.limit, x.most))} ${esc(LIMIT_TEXT[x.limit])}`).join("<br>") || "no limit"}</td></tr>`).join("") ||
+      `<tr><td colspan="4" class="hint">Nothing yet: an admin gives it on Access → Users.</td></tr>`}</tbody></table></div>
+     <p class="hint">Personas that can answer you: ${a.personas.map(esc).join(", ") || "none"}.</p>`;
+  document.querySelectorAll("[data-ax-start]").forEach(b => b.onclick = async () => {
+    const name = b.dataset.axStart, flow = $("#ax-flow");
+    b.disabled = true; say("#m-access", "Asking for the link…");
+    try {
+      const r = await call("/auth/me/claude/start", {connection: name});
+      say("#m-access", ""); flow.hidden = false;
+      flow.innerHTML = `<p>1. Open the link in a private window and sign in with your own Claude account: <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Open Claude's sign-in</a></p>
+        <p><label for="ax-code">2. Paste the code Claude shows</label><input id="ax-code" autocomplete="off" spellcheck="false"></p>
+        <p><button type="button" id="ax-done">Finish</button> <button class="quiet" type="button" id="ax-cancel">Cancel</button> <span class="hint">open until ${day(r.until)}</span></p>`;
+      const shut = () => { flow.hidden = true; flow.innerHTML = ""; };
+      $("#ax-code").focus();
+      $("#ax-cancel").onclick = shut;
+      $("#ax-done").onclick = async e => {
+        const code = $("#ax-code").value.trim();
+        if (!code) { say("#m-access", "Paste the code first", true); return; }
+        e.target.disabled = true; say("#m-access", "Finishing the sign-in…");
+        try {
+          const x = await call("/auth/me/claude/complete", {connection: name, id: r.id, code});
+          shut(); await loadAccess();
+          say("#m-access", (x.signed_in ? `${name} is signed in.` : "The code was taken, but Claude does not say yet that you are signed in. Look again in a minute.") + (x.same_account ? " Another connection has the same account: tell the admin if that is not meant." : ""));
+        } catch (err) { say("#m-access", err.message, true); e.target.disabled = false; }
+      };
+    } catch (err) { say("#m-access", err.message, true); }
+    b.disabled = false;
+  });
 }
 const SHARED_TEXT = {ok: "ok", tight: "tight (near their limits)", unknown: "unknown (not read yet)"};
 async function loadUsage() {

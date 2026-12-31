@@ -1569,12 +1569,7 @@ class LeadManager:
             afn = getattr(F, "helper_admission", None)
             if callable(afn):
                 try:
-                    adm = afn(persona, purpose=LEAD_PURPOSE)
-                except TypeError:
-                    try:
-                        adm = afn(persona)
-                    except Exception as e:                       # noqa: BLE001
-                        adm_err = str(e)
+                    adm = afn(persona, purpose=LEAD_PURPOSE, project=P.id)
                 except Exception as e:                           # noqa: BLE001
                     adm_err = str(e)
             transient = bool(info_err or adm_err)
@@ -2986,6 +2981,16 @@ class LeadManager:
         except Exception:                                        # noqa: BLE001
             return {}
 
+    def _checkout_of(self, P, data: dict):
+        """The project whose checkout a session had (its `prompt_track`): a case is also closed
+        from the main project, and there HEAD is main's. Raises when the track is gone."""
+        T = self.c.tracks
+        track = data.get("prompt_track")
+        if track is None or T.track_name(P) == track:
+            return P
+        main = T.main_of(P)
+        return T.track_project(main, self.store.track(P.id, track)) if track else main
+
     def _end_session(self, P, key: str, outcome: str) -> None:
         """End the lead / repair session journaled under `key`, once: the
         store's session row (status ended, outcome, ended_ts) and Foundry's
@@ -3010,7 +3015,7 @@ class LeadManager:
                 more = {}
                 if data.get("prompt_head"):
                     try:
-                        data["end_head"] = P.ws.head()
+                        data["end_head"] = self._checkout_of(P, data).ws.head()
                     except Exception:                            # noqa: BLE001
                         data["end_head"] = ""
                     more = {"data": data}
@@ -4948,6 +4953,9 @@ class LeadManager:
                 return out
             if self.settings(P).get("full_authority") and reason in DELEGABLE_BOUNDS:
                 question = self._ceiling_question(P, case, reason, question)
+        kept = self._left_to_the_owner(P, case, reason, question)
+        if kept is not None:
+            return kept
         self._abort_sessions(P, case, f"escalated: {reason}")
         self._end_case_sessions(P, case, "escalated")
         case = self.case(case["case_id"])
@@ -5024,13 +5032,35 @@ class LeadManager:
         return self._save(case["case_id"], state="NEEDS_VICTOR", decision_id=did,
                           needs_human=bool(user_action), outcome=f"needs_victor: {reason}")
 
+    def _left_to_the_owner(self, P, case: dict, reason: str, question: str) -> Optional[dict]:
+        """v0.181.426: the case came from a question that only an answer ends
+        (decision_policy.ANSWER_ONLY_KINDS). The Lead does not ask a second one, whose time
+        limit would stop the sprint: the case ends, and no other case is opened for the first
+        question. The review judges it (engine._judge_in_review); the owner answers it only where
+        that cannot be. None otherwise."""
+        from .decision_policy import ANSWER_ONLY_KINDS
+        ids = [d["decision_id"] for d in self._wait_originals(P, case, ANSWER_ONLY_KINDS)]
+        if not ids:
+            return None
+        cid, tid = case["case_id"], case["task_id"]
+        data = (self.store.task(P.id, tid) or {}).get("data") or {}
+        self.store.merge_data(P.id, tid, lead_handback={
+            **dict(data.get("lead_handback") or {}), **{i: self.clock() for i in ids}})
+        why = f"the Lead does not answer {', '.join(ids)} ({reason}): the review judges it, or the " \
+              f"owner answers it where there is no review"
+        self._act(case, "left_to_owner", result=why[:500], op_key=f"{cid}:left:{ids[0]}", detail={
+            "decisions": ids, "reason": reason, "note": self.redact(P, _cut(question, 1200))})
+        self.store.event(P.id, tid, "lead_left_to_owner", detail={
+            "case_id": cid, "decisions": ids, "reason": reason})
+        return self.cancel(cid, why, actor="lead_manager", P=P)
+
     WAIT_KINDS = ("no_progress", "recovery_escalation", "implementer_blocked")
 
-    def _wait_originals(self, P, case: dict) -> list[dict]:
+    def _wait_originals(self, P, case: dict, kinds=WAIT_KINDS) -> list[dict]:
         """The still-open decisions a case opened from a decision wait was
         about (engine._lead_from_wait: trigger class `decision_<kind>`, the ids
-        in the trigger evidence): only no_progress / recovery_escalation
-        questions of this very task."""
+        in the trigger evidence): only questions of `kinds`, and of this very
+        task."""
         trig = case.get("trigger") or {}
         if not str(trig.get("class") or "").startswith("decision_"):
             return []
@@ -5040,7 +5070,7 @@ class LeadManager:
         for did in [x.strip() for x in raw.split(",") if x.strip()]:
             d = O.decision(did)
             if d and d["project_id"] == P.id and d["task_id"] == case["task_id"] and \
-                    d["kind"] in self.WAIT_KINDS and d["status"] == "open":
+                    d["kind"] in kinds and d["status"] == "open":
                 out.append(d)
         return out
 

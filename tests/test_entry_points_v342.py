@@ -63,7 +63,7 @@ def test_a_strict_chat_on_a_closed_backend_is_refused_through_api_chat(strict, c
                            backend="cliproxy", model_allowlist=["gpt-5.5"], pinned_models=[])
     assert _ask(client, "Kilo-GPT").status_code == 200 and HITS == ["cpa-host"]
     HITS.clear()
-    monkeypatch.setattr(AG, "closed_now", lambda: {"cliproxy"})
+    monkeypatch.setattr(AG, "leased_closed", lambda: {"cliproxy"})
     monkeypatch.setattr(AG, "current_project", lambda: "sonsgame")
     monkeypatch.setattr(AG, "current_user", lambda: "")
     r = _ask(client, "Kilo-GPT")

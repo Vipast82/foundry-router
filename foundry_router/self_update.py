@@ -460,6 +460,12 @@ async def loop(svc) -> None:
 
 # --------------------------------------------------------------------------- the page
 
+def _personal(svc) -> list:
+    """v0.181.426: the connections that belong to one person, named before an update is confirmed."""
+    from .user_access import belongs
+    return sorted(b.name for b in svc.config_store.config.backend_pool.internal.backends if belongs(svc, b))
+
+
 def view(svc) -> dict:
     from .usage_stop import the_owner, who_may
     cfg, k, h = svc.config_store.config, kept(svc), helper()
@@ -478,6 +484,7 @@ def view(svc) -> dict:
             "failed": k.get("failed") or [], "clock": datetime.now().strftime("%H:%M"), "settings": cfg.updates.model_dump(),
             "stops": [s["provider"] for s in svc.usage_guard.stops()],
             "may": bool(the_owner()) or who["code"] == "admin_key_needed", **who,
+            "personal": _personal(svc),
             "folder": folder, "command": COMMAND + "now", "setup_command": COMMAND + "setup"}
 
 

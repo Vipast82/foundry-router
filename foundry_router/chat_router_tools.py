@@ -153,6 +153,8 @@ WRITE_DENY = [
      "dashboard"),
     (re.compile(r"^/admin/api/config/agent_leases"), "who may use which agents is set on "
      "Access -> Agent assignments"),
+    (re.compile(r"^/admin/api/config/user_access"), "what a user may use is given on Access -> Users; "
+     "the chat can take it away: {user, connection, count: 0}"),
     # v0.181.402: a layout is a picture of the page, made where it is seen
     (re.compile(r"^/admin/api/dash/"), "layouts, the first page and the router's style are set "
      "on the Dashboard page (Customize)"),
@@ -508,6 +510,7 @@ def _body_reason(path: str, body: Any) -> str:
 def needs_full_admin(path: Any, method: str, body: Any = None) -> bool:
     """A write the ordinary chat refuses and a Full admin chat may make."""
     return (method != "GET" and isinstance(path, str) and not FULL_ADMIN_KEEP.search(path)
+            and not _takes_away(path, method, body)
             and (any(rx.search(path) for rx, _ in WRITE_DENY) or bool(_body_reason(path, body))))
 
 
@@ -671,7 +674,13 @@ def _no_logins(v: Any) -> Any:
     return [_no_logins(x) for x in v] if isinstance(v, list) else v
 
 
-def _admin_path_problem(path: str, method: str, full: bool = False) -> str:
+def _takes_away(path: str, method: str, body: Any) -> bool:
+    """v0.181.426: the chat may take a connection away from a user (Access -> Users), never give one."""
+    return (method == "POST" and path == "/admin/api/config/user_access" and isinstance(body, dict)
+            and set(body) == {"user", "connection", "count"} and type(body["count"]) is int and body["count"] == 0)
+
+
+def _admin_path_problem(path: str, method: str, full: bool = False, body: Any = None) -> str:
     if not isinstance(path, str) or not path.startswith(ADMIN_PREFIX):
         return f"only {ADMIN_PREFIX}... paths (list_admin_endpoints shows them)"
     if ".." in path or "?" in path or "#" in path:
@@ -681,6 +690,8 @@ def _admin_path_problem(path: str, method: str, full: bool = False) -> str:
     if "%" in path or "\\" in path or "//" in path or \
             any(seg in (".", "..") for seg in path.split("/")):
         return "give the path as it is, with no %-escapes, backslashes, . segments or //"
+    if _takes_away(path, method, body):
+        return ""
     for rx, why in (GET_DENY if method == "GET" else WRITE_DENY):
         if rx.search(path):
             lifts = needs_full_admin(path, method)
@@ -1517,7 +1528,7 @@ def _register(eng) -> None:                   # noqa: C901 - the catalog in one 
         if m not in ("POST", "PUT", "PATCH", "DELETE"):
             return "method must be POST, PUT, PATCH or DELETE (reads: admin_get)"
         full = ctx.admin is not None
-        why = _admin_path_problem(a["path"], m, full)
+        why = _admin_path_problem(a["path"], m, full, a.get("body"))
         if why:
             return why
         if "{" in a["path"] or "<" in a["path"]:

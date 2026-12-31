@@ -47,9 +47,9 @@ class AdmissionFoundry(FakeFoundry):
         super().__init__()
         self.asked = []
 
-    def helper_admission(self, persona):
+    def helper_admission(self, persona, **kw):
         self.asked.append(persona)
-        return super().helper_admission(persona)
+        return super().helper_admission(persona, **kw)
 
 
 def admit(state, reason="fixture", nxt=None):

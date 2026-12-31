@@ -71,7 +71,7 @@ def admission(c, P, persona: str) -> Optional[dict]:
     if hit and now - hit[0] < ADMISSION_CACHE_S:
         return hit[1]
     try:
-        ans = P.foundry.helper_admission(persona) if P.foundry is not None else None
+        ans = P.foundry.helper_admission(persona, project=P.id) if P.foundry is not None else None
     except Exception:                                            # noqa: BLE001
         ans = None
     cache[(P.id, persona)] = (now, ans if isinstance(ans, dict) else None)

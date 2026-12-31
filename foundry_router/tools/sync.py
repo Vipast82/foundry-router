@@ -217,7 +217,8 @@ def parse_preferred_mcp(persona: Optional[dict]) -> tuple[set[str], dict[str, se
 
 def _describe_model(model_id: str, backends: list[str], meta: Optional[dict]) -> str:
     import json as _json
-    parts = [f"Send a prompt to the model '{model_id}' (served by: {', '.join(backends)})."]
+    by = f" (served by: {', '.join(backends)})" if backends else ""
+    parts = [f"Send a prompt to the model '{model_id}'{by}."]
     if meta:
         try:
             tags = _json.loads(meta.get("tags") or "[]")
@@ -242,6 +243,14 @@ def _describe_model(model_id: str, backends: list[str], meta: Optional[dict]) ->
         parts.append("No registry data yet — treat as unknown capability and moderate "
                      "cost; you may call request_model_research for it.")
     return " ".join(parts)
+
+
+def every_model(pool) -> dict:
+    """What there is, whoever may use it (user_access.py)."""
+    try:
+        return pool.available_models(every=True)
+    except TypeError:
+        return pool.available_models()
 
 
 class ToolRegistry:
@@ -406,7 +415,20 @@ class ToolRegistry:
         persona's preferred_mcp_tools grants (whole-server or scoped-tool) —
         the 'preferentially load for this persona's sessions' field from §4.8.
         (The Research Agent bypasses this and calls MCPManager directly.)"""
-        out = [t.spec() for t in self.enabled() if t.kind != "mcp"]
+        from ..user_access import gate
+        g = gate()
+        if g is None or not g.held:
+            out = [t.spec() for t in self.enabled() if t.kind != "mcp"]
+        else:                  # v0.181.426: the models that were given, and no connection's name
+            mine, out = g.svc.pool.available_models(), []
+            for t in self.enabled():
+                if t.kind == "model" and t.model_id in mine:
+                    sp = t.spec()
+                    sp["function"]["description"] = _describe_model(
+                        t.model_id, [], self.registry.get(t.model_id))
+                    out.append(sp)
+                elif t.kind not in ("mcp", "model"):
+                    out.append(t.spec())
         out += [t.spec() for t in self.offered_mcp_tools(persona)]
         return out
 
@@ -512,7 +534,7 @@ class ToolRegistry:
             disabled = self._disabled_set()
 
             # 1+2: model tools from pool state, described from the registry
-            for model_id, backends in pool.available_models().items():
+            for model_id, backends in every_model(pool).items():
                 meta_row = self.registry.get(model_id)
                 if meta_row is not None and meta_row.get("enabled") == 0:
                     # Governance disable (registry `enabled`): excluded from

@@ -17,6 +17,7 @@ from tests.test_isolation_v317 import H, env  # noqa: F401
 from tests.test_new_game_v321 import GAME, _user, g
 from tests.test_new_game_v321 import env as ngenv  # noqa: F401
 from tests.test_training_usage_v326 import _call
+from tests.as_owner import signed_in_admin  # noqa: F401  (every owner change here is a signed-in admin's)
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "kits" / "roblox"

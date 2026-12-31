@@ -10,6 +10,7 @@ from foundry_router import training_prep as TP
 from foundry_training.store import TrainingStore
 from tests.test_isolation_v317 import H, env  # noqa: F401
 from tests.test_training_usage_v326 import _call
+from tests.as_owner import signed_in_admin  # noqa: F401  (every owner change here is a signed-in admin's)
 
 
 def _row(project="", client="", ts=None):

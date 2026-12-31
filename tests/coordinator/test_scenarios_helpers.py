@@ -89,11 +89,11 @@ class ScenarioFoundry(FakeFoundry):
         self.answer = None
         self.bind_error = None
 
-    def helper_admission(self, persona):
+    def helper_admission(self, persona, **kw):
         self.asked.append(persona)
         if self.answer is not None:
             return self.answer(persona)
-        return super().helper_admission(persona)
+        return super().helper_admission(persona, **kw)
 
     def bind(self, session_id, project_id, task_id, run_id, role, persona, parent="", meta=None,
              purpose="", worker_client="", assignment=None):

@@ -521,8 +521,10 @@ class AccountRules:
 
     def free_account(self) -> str:
         """The account that would take the next sprint: the first that is not stopped, can be read and is
-        below its cutoff ("" = none)."""
-        return next((a for a, x in self.accounts().items() if any(
+        below its cutoff ("" = none). An account that belongs to one user takes nobody else's."""
+        from .user_access import belongs
+        own = {n for n, c in self._conns() if belongs(self.svc, c)}
+        return next((a for a, x in self.accounts().items() if not own & set(x["connections"]) and any(
             not self.stop_on(n) and not self.unguarded(n) and not self.used_up(n) for n in x["connections"])), "")
 
     # ------------------------------------------------------------------ what the page shows

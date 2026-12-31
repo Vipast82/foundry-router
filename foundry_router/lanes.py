@@ -69,10 +69,10 @@ def facts_for(persona: Optional[dict], messages: list, has_tools: bool) -> Facts
 
 # -- the pool, lanes included ------------------------------------------------------------
 
-def all_models(pool) -> dict:
+def all_models(pool, every: bool = False) -> dict:
     """available_models() with lane models (other pool modes have no lanes)."""
     try:
-        return pool.available_models(lanes=True)
+        return pool.available_models(lanes=True, **({"every": True} if every else {}))
     except TypeError:
         return pool.available_models()
 

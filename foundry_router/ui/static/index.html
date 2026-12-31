@@ -5705,6 +5705,7 @@ async function tabClient() {
 
 async function tabClients() {
   const d = await api("setup/clients");
+  const people = await api("users").catch(() => null);     // v0.181.426: whose key a new one is
   const o = window._clientOpts;
   const a = d.auth;
   const when = ts => ts ? esc(_tsText(ts)) : "";
@@ -5758,6 +5759,7 @@ async function tabClients() {
         <label>note</label><input id="nc-note" value="${esc(ps.note || "")}" style="min-width:260px"></div>
       <div class="row"><label>scopes</label>${d.scopes.map(s => `<label style="min-width:0"><input type="checkbox" class="nc-scope" value="${s}" ${(ps.scopes || []).includes(s) ? "checked" : ""}> ${s}</label>`).join(" ")}</div>
       <div class="row"><label title="Leave empty for all personas. Otherwise only these are listed and usable for this client.">only personas</label><input id="nc-personas" data-multi="csv" data-options="personas" data-free="0" placeholder="all personas (pick to restrict)" value="${esc((ps.personas || []).join(", "))}">
+        ${people && (people.users || []).length ? `<label for="nc-owner" title="A key acts for its user: it reaches what that person may use. While users are on every new key belongs to somebody.">belongs to</label><select id="nc-owner"><option value="">${(people.settings || {}).enabled ? "pick a user" : "nobody yet"}</option>${people.users.map(u => `<option value="${esc(u.name)}">${esc(u.name)}${u.role === "admin" ? " (admin)" : ""}</option>`).join("")}</select>` : ""}
         <button class="act primary" id="nc-create">Create client and key</button></div>
       <div class="row"><label title="Comma-separated. Empty = every project; for the secrets scope empty = the shared group only.">only projects</label><input id="nc-projects" placeholder="e.g. my-game">
         <label title="secrets scope: only these Studio slots">only slots</label><input id="nc-slots" placeholder="e.g. slot-1">
@@ -5793,7 +5795,7 @@ async function tabClients() {
     .catch(e => toast(e.message, true));
   $("#nc-preset").onchange = e => { o.preset = e.target.value; render(); };
   $("#nc-create").onclick = () => api("setup/clients", {method: "POST", body: {name: $("#nc-name").value.trim(),
-    note: $("#nc-note").value, scopes: scopesOf(".nc-scope"), personas: list($("#nc-personas").value),
+    note: $("#nc-note").value, ...($("#nc-owner") ? {owner: $("#nc-owner").value} : {}), scopes: scopesOf(".nc-scope"), personas: list($("#nc-personas").value),
     projects: list($("#nc-projects").value), slots: list($("#nc-slots").value), secret_names: list($("#nc-snames").value)}})
     .then(r => { render(); showKey(`Client ${r.client.name} created`, r.client.name, r.key, o.preset); })
     .catch(e => toast(e.message, true));
@@ -7266,6 +7268,8 @@ async function tabLimits() {
 async function tabUsers() {
   const d = await api("users");
   const ow = await api("owners").catch(() => null);   // v0.181.316: owners (owners.py)
+  const ax = await api("user-access").catch(() => null);   // v0.181.426: what each may use
+  const before = ax && !ax.users_on ? await api("user-access/before").catch(() => null) : null;
   const st = d.settings || {};
   const tsText = t => t ? new Date(t * 1000).toLocaleString() : "";
   const yes = (v, a, b) => `<span class="pill ${v ? "ok" : ""}">${esc(v ? a : b)}</span>`;
@@ -7320,6 +7324,7 @@ async function tabUsers() {
         <label for="nu-role">role</label><select id="nu-role">${(d.roles || []).map(r => `<option>${esc(r)}</option>`).join("")}</select>
         <label for="nu-pw">password</label><input id="nu-pw" type="password" autocomplete="new-password" placeholder="at least ${esc(d.min_password)} characters" style="width:190px">
         <button class="act primary" id="nu-add">Add user</button></div></div>
+    ${ax ? _accessCard(ax, before) : ""}
     ${ow ? _ownersCard(ow, d.users || []) : ""}
     <div class="card"><h3>Sessions</h3>
       <div class="tscroll"><table><tr><th>user</th><th>role</th><th>by</th><th>address</th><th>last seen</th><th>expires</th><th></th></tr>
@@ -7356,6 +7361,7 @@ async function tabUsers() {
     try { await api("owners", {method: "POST", body: {kind: sel.dataset.ownKind, name: sel.dataset.ownName, owner: sel.value}}); toast("Owner saved"); again(); }
     catch (e) { toast(e.message, true); again(); }
   });
+  if (ax) _accessWire(ax, again);
   if ($("#ua-signout")) $("#ua-signout").onclick = async () => {
     try { await fetch("/auth/logout", {method: "POST", headers: _authHeaders()}); } catch (e) {}
     _toLogin();
@@ -7380,6 +7386,94 @@ async function tabUsers() {
     if (body.enabled && !st.enabled && !confirm(`Turn users on? Every page then asks you to sign in.${cut} Admin users who can sign in: ${admins || "none"}. Check that you know each of them. Keep this browser tab open until you have signed in once in another tab.`)) return;
     try { await api("config/users_auth", {method: "POST", body}); toast("Saved"); again(); } catch (e) { toast(e.message, true); }
   };
+}
+// v0.181.426 (user_access.py, user_limits.py): what each user may use, connection by connection.
+const UX_KIND = {local: "local", per_use: "paid per call", subscription: "subscription"};
+const UX_LIMITS = [["max_calls_day", "calls a day", 1], ["max_tokens_day", "tokens a day", 1], ["max_usd_day", "$ a day", 0.01], ["max_usd_month", "$ in 30 days", 0.01]];
+function _accessCard(ax, before) {
+  const amount = (k, n) => n == null ? "none" : k.includes("usd") ? `$${Number(n).toFixed(2)}` : Number(n).toLocaleString();
+  const LIM = {max_calls_day: "calls in 24 hours", max_tokens_day: "tokens in 24 hours", max_usd_day: "in 24 hours", max_usd_month: "in 30 days"};
+  const row = (u, c) => {
+    const r = c.row || {}, id = `${esc(u.user)}|${esc(c.connection)}`, paid = c.kind === "per_use", on = c.row || (c.groups || []).length;
+    const used = (c.used || []).map(x => `<div>${esc(amount(x.limit, x.used))} of ${esc(amount(x.limit, x.most))} ${esc(LIM[x.limit])}${x.group === "own" ? "" : ` (group ${esc(x.group)})`}</div>`).join("");
+    const state = c.personal ? '<span class="pill ok">their own</span>' : c.open ? '<span class="pill ok">yes</span>' : on && c.may_give ? '<span class="pill warn">closed</span>' : '<span class="pill">no</span>';
+    const via = (c.groups || []).length ? `<div class="hint">through the group ${esc(c.groups.join(", "))} (Agent assignments)</div>` : "";
+    const head = `<td><b class="nw">${esc(c.connection)}</b><div class="hint">${esc(UX_KIND[c.kind] || c.kind)}${c.enabled ? "" : ", switched off"}</div></td><td>${state}</td>`;
+    if (!on || !c.may_give) return `<tr>${head}<td colspan="3" class="hint">${esc(c.personal ? "This connection belongs to them." : c.note || (c.row || via ? c.why : "") || "Not given.")}</td>
+      <td class="nw">${c.may_give ? `<button class="act" data-ux-edit="${id}" aria-expanded="false">Give…</button>` : ""}</td></tr>${c.may_give ? form(u, c, r, id, paid) : ""}`;
+    const many = c.agents_from ? `<div class="hint">the lower number, of the group ${esc(c.agents_from)}</div>` : "";
+    return `<tr>${head}<td>${esc(c.agents ?? "—")}${many}</td>
+      <td>${esc((r.models || []).join(", ")) || "every model"}${via}${c.open ? "" : `<div class="hint">${esc(c.why)}</div>`}${(c.unpriced || []).length ? `<div class="hint" title="${esc(c.unpriced.join(", "))}">${c.unpriced.length} of its models closed: no price known</div>` : ""}</td>
+      <td>${used || '<span class="hint">no limit</span>'}</td>
+      <td class="nw"><button class="act" data-ux-edit="${id}" aria-expanded="false">${c.row ? "Change…" : "Give…"}</button> ${c.row ? `<button class="act" data-ux-off="${id}">Take away</button>` : ""}</td></tr>${form(u, c, r, id, paid)}`;
+  };
+  const form = (u, c, r, id, paid) => `<tr data-ux-form="${id}" hidden><td colspan="6"><fieldset><legend>${esc(c.connection)} for ${esc(u.user)}</legend>
+    <div class="row" style="flex-wrap:wrap;gap:8px 16px;align-items:end">
+      <label>Agents at once<br><input type="number" min="1" max="64" value="${esc(r.count || 1)}" data-ux="${id}" data-xf="count"></label>
+      ${UX_LIMITS.filter(l => paid || !l[0].includes("usd")).map(([k, label, step]) => `<label>${esc(label)}<br><input type="number" min="0" step="${step}" value="${esc(r[k] ?? "")}" placeholder="no limit" data-ux="${id}" data-xf="${k}"></label>`).join("")}</div>
+    <p><label>Models, with commas between them (empty = every model)<br><input value="${esc((r.models || []).join(", "))}" placeholder="every model" data-ux="${id}" data-xf="models" style="width:min(640px,100%)"></label></p>
+    ${(c.models || []).length ? `<p class="hint">It has: ${esc(c.models.slice(0, 30).join(", "))}${c.models.length > 30 ? ` and ${c.models.length - 30} more` : ""}.</p>` : ""}
+    ${(c.unpriced || []).length ? `<p class="hint">Closed, because no price is known (Models): ${esc(c.unpriced.slice(0, 12).join(", "))}${c.unpriced.length > 12 ? ` and ${c.unpriced.length - 12} more` : ""}.</p>` : ""}
+    ${paid ? '<p class="hint">It is paid per call: set a dollar limit for a day or for 30 days.</p>' : ""}
+    <p><button class="act primary" data-ux-save="${id}">${c.row ? "Save" : "Give"}</button> <button class="act" data-ux-shut="${id}">Cancel</button></p></fieldset></td></tr>`;
+  const one = u => `<details data-ux-user="${esc(u.user)}"${(ax.users || []).length < 3 ? " open" : ""}><summary><b>${esc(u.user)}</b>${u.enabled ? "" : ' <span class="pill">switched off</span>'}
+      <span class="hint">${esc((u.connections || []).filter(c => c.open).length)} of ${esc((u.connections || []).length)} connections, ${esc((u.personas || []).filter(p => p.can).length)} of ${esc((u.personas || []).length)} personas</span></summary>
+    <div class="tscroll"><table><tr><th>connection</th><th>may use</th><th>agents at once</th><th>models</th><th>used</th><th></th></tr>${(u.connections || []).map(c => row(u, c)).join("")}</table></div>
+    <p class="hint">Personas that can answer them: ${(u.personas || []).filter(p => p.can).map(p => `<code>${esc(p.name)}</code>`).join(" ") || "none"}.
+      ${(u.personas || []).some(p => !p.can) ? `Cannot, and are not shown to them: ${u.personas.filter(p => !p.can).map(p => `<code>${esc(p.name)}</code>`).join(" ")}.` : ""}</p>
+    <div class="row"><select data-ux-tryp="${esc(u.user)}" aria-label="persona to try as ${esc(u.user)}">${(u.personas || []).map(p => `<option>${esc(p.name)}</option>`).join("")}</select>
+      <button class="act" data-ux-try="${esc(u.user)}">Try it</button> <span class="hint">Shows what would answer ${esc(u.user)}. Nothing is sent to a model.</span></div>
+    <div data-ux-tried="${esc(u.user)}" role="status"></div></details>`;
+  const conns = ((ax.users || [])[0] || {}).connections || [];
+  const mine = conns.filter(c => c.kind === "subscription" || (ax.belongs || {})[c.connection]).map(c => `<tr><td>${esc(c.connection)}</td><td><select data-ux-belongs="${esc(c.connection)}" aria-label="whose connection ${esc(c.connection)} is">
+      <option value="">the admins</option>${[...new Set([...(ax.users || []).map(u => u.user), ...(ax.admins || []), ...((ax.belongs || {})[c.connection] ? [ax.belongs[c.connection]] : [])])].map(n => `<option value="${esc(n)}"${(ax.belongs || {})[c.connection] === n ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></td></tr>`).join("");
+  const nokey = (before && before.without_key) || [], lost = (before && before.users) || [];
+  const first = before && before.since ? new Date(before.since).toLocaleString() : "";
+  return `<div class="card" id="ux-card"><h3>What each user may use</h3>
+    <p class="hint">${ax.users_on ? "Users are on: a user who is not an admin reaches only what is given here, also through their projects' sprints." : "Users are off: nothing here acts yet, and everything answers as before."}
+      Giving more needs you signed in with your name and password; taking away does not. A limit is counted before a call is sent.</p>
+    ${(ax.users || []).map(one).join("") || '<p class="hint">No user who is not an admin yet.</p>'}
+    ${mine ? `<h4>Whose subscription it is</h4><p class="hint">${esc(ax.sentence)} The admins share those that belong to nobody else.</p><div class="tscroll"><table><tr><th>connection</th><th>belongs to</th></tr>${mine}</table></div>` : ""}
+    ${(ax.ownerless || []).length ? `<h4>Keys that belong to nobody</h4><p class="hint">These may use everything the admins may: ${ax.ownerless.map(n => `<code>${esc(n)}</code>`).join(" ")}. Give each to a user under Owners, below.</p>` : ""}
+    ${!before || ax.users_on ? "" : `<h4>What closes when users are switched on</h4>
+      ${lost.map(x => `<p>${esc(x.user)} (${esc([...x.keys, ...x.projects].join(", "))}) no longer reaches: ${x.closed.map(c => `<b>${esc(c.connection)}</b> (${esc(c.why.replace(/\.$/, ""))})`).join("; ")}.</p>`).join("") || '<p class="hint">No key or project of a user loses a connection.</p>'}
+      ${nokey.length ? `<div class="tscroll"><table><tr><th>called without a key</th><th>address</th><th>asked for</th><th>afterwards</th></tr>${nokey.map(k => `<tr><td>${esc(k.program || "?")}</td><td><code>${esc(k.addr || "?")}</code></td><td>${esc((k.personas || []).join(", ") || (k.kinds || []).join(", ") || "?")}</td><td>only the personas named under "Without a key"; local models only, none of a group made by hand</td></tr>`).join("")}</table></div>` : '<p class="hint">No program called without a key in the last 7 days.</p>'}
+      <p class="hint">${esc(before.without_key_gets || "")}${first ? ` The router's record starts ${esc(first)}.` : ""}</p>`}</div>`;
+}
+function _accessWire(ax, again) {
+  const post = async (body, said) => { try { await api("config/user_access", {method: "POST", body}); toast(said); again(); } catch (e) { toast(e.message, true); } };
+  const show = (id, open) => {
+    const f = document.querySelector(`[data-ux-form="${CSS.escape(id)}"]`), b = document.querySelector(`[data-ux-edit="${CSS.escape(id)}"]`);
+    f.hidden = !open; b.setAttribute("aria-expanded", String(open));
+    (open ? f.querySelector("input") : b).focus();
+  };
+  document.querySelectorAll("[data-ux-edit]").forEach(b => b.onclick = () => show(b.dataset.uxEdit, b.getAttribute("aria-expanded") !== "true"));
+  document.querySelectorAll("[data-ux-shut]").forEach(b => b.onclick = () => show(b.dataset.uxShut, false));
+  document.querySelectorAll("[data-ux-save]").forEach(b => b.onclick = () => {
+    const at = b.dataset.uxSave.indexOf("|"), user = b.dataset.uxSave.slice(0, at), connection = b.dataset.uxSave.slice(at + 1);
+    const f = k => { const el = document.querySelector(`[data-ux="${CSS.escape(b.dataset.uxSave)}"][data-xf="${k}"]`); return el ? el.value.trim() : ""; };
+    const num = k => f(k) === "" ? null : Number(f(k));
+    post({user, connection, count: Number(f("count")) || 1, models: f("models").split(",").map(x => x.trim()).filter(Boolean),
+      max_calls_day: num("max_calls_day"), max_tokens_day: num("max_tokens_day"), max_usd_day: num("max_usd_day"), max_usd_month: num("max_usd_month")},
+      `${user} may use ${connection}`);
+  });
+  document.querySelectorAll("[data-ux-off]").forEach(b => b.onclick = () => {
+    const at = b.dataset.uxOff.indexOf("|"), user = b.dataset.uxOff.slice(0, at), connection = b.dataset.uxOff.slice(at + 1);
+    if (confirm(`Take ${connection} away from ${user}? Their next call there is refused.`)) post({user, connection, count: 0}, `${user} no longer uses ${connection}`);
+  });
+  document.querySelectorAll("[data-ux-try]").forEach(b => b.onclick = async () => {
+    const user = b.dataset.uxTry, at = k => document.querySelector(`[data-ux-${k}="${CSS.escape(user)}"]`);
+    try {
+      const x = await api(`user-access/try?user=${encodeURIComponent(user)}&persona=${encodeURIComponent(at("tryp").value)}`);
+      at("tried").innerHTML = `<p>${x.answers ? `<span class="pill ok">answers</span>` : `<span class="pill bad">does not answer</span>`} ${esc(x.why)}</p>${x.routes.length ? `<div class="tscroll"><table><tr><th>connection</th><th>model</th><th></th></tr>${x.routes.slice(0, 40).map(r =>
+        `<tr><td>${esc(r.connection)}</td><td>${esc(r.model)}</td><td>${r.open ? '<span class="pill ok">open</span>' : `<span class="hint">${esc(r.why)}</span>`}</td></tr>`).join("")}</table></div>` : ""}`;
+    } catch (e) { toast(e.message, true); }
+  });
+  document.querySelectorAll("[data-ux-belongs]").forEach(sel => sel.onchange = () => {
+    const connection = sel.dataset.uxBelongs, belongs_to = sel.value;
+    if (confirm(belongs_to ? `${connection} then belongs to ${belongs_to}: nobody else can use it, you and the router's own work included.` : `${connection} then belongs to the admins again.`))
+      post({connection, belongs_to}, "Saved"); else again();
+  });
 }
 // v0.181.316 (owners.py): who owns each project, key and machine. Empty = the first admin, so
 // everything that was here before users is the first admin's until given to someone else.
@@ -14982,12 +15076,21 @@ async function backupCard() {
   const card = document.createElement("div");
   card.className = "card";
   const st = d.staged;
+  // who is an admin in the waiting backup and whose the projects are, where it is not as now (v0.181.426)
+  const ad = d.admins || {names: [], kept: [], projects: []};
+  const tick = (kind, name, on, text) => `<br><label><input type="checkbox" data-bk-${kind}="${esc(name)}" ${on ? "checked" : ""}> ${esc(text)}</label>`;
+  const asks = [
+    ...(ad.text ? [esc(ad.text) + (ad.needed ? "" : ad.names.map(n => tick("admin", n, false, `${n} stays an admin`)).join(""))] : []),
+    ...(ad.needed || !ad.kept.length ? [] : ["An admin in this backup and none now: comes back as an admin."
+      + ad.kept.map(n => tick("admin", n, true, `${n} stays an admin`)).join("")]),
+    ...ad.projects.map(x => esc(x.text) + (x.only ? "" : tick("project", x.project, x.to === x.then, `give it back to ${x.then || "the first admin"}`)))];
   card.innerHTML = `<h3 style="margin-top:0">Backup &amp; restore</h3>
     <p class="hint">One encrypted file with the whole router: config.yaml, provider keys, the main database (personas, clients, machines,
       automation settings, history), the secret store (its values stay locked under its own passphrase) and the HTTPS certificate.
       It is encrypted with the backup passphrase you type here (${d.min_passphrase}+ characters), which Foundry never stores. To move the router,
       install a new one and choose "Restore from a backup" in its setup wizard (or <code>router.sh --restore FILE</code>).</p>
     ${st ? `<p><span class="pill warn">restore waiting</span> the backup made ${esc(st.created)} on ${esc(st.host)} is applied when the router restarts.
+      ${asks.length ? `</p><ul>${asks.map(a => `<li>${a}</li>`).join("")}</ul><p>` : ""}
       <button class="act" id="bk-restart">Restart now</button> <button class="act" id="bk-cancel">Cancel it</button></p>` : ""}
     ${d.restored ? `<p><span class="pill ok">restored</span> from the backup made ${esc(d.restored.created)} on ${esc(d.restored.host)}.</p>` : ""}
     <div class="row"><input type="password" id="bk-pass" autocomplete="new-password" placeholder="backup passphrase" style="min-width:240px">
@@ -15020,13 +15123,18 @@ async function backupCard() {
       if (!confirm(`Replace EVERYTHING on this router with the backup made ${u.backup.created} on ${u.backup.host} (router v${u.backup.router_version})?\n\nThe current files are kept in data/restore/previous. The router restarts.`)) {
         await api("backup/restore", {method: "DELETE"}); return;
       }
-      await api("backup/restore", {method: "POST", body: {passphrase: $("#bk-rpass").value}});
+      const done = await api("backup/restore", {method: "POST", body: {passphrase: $("#bk-rpass").value}});
       $("#bk-rpass").value = "";
+      // who was an admin then and is none now is named before it is put in place (v0.181.426)
+      if (done.admins && (done.admins.text || (done.admins.projects || []).length)) { toast("Checked. Read who comes back, then press Restart now"); render(); return; }
       await api("restart", {method: "POST"});
       toast("Restoring: the router restarts and this page reloads");
       setTimeout(function wait() { fetch("/health").then(r => r.ok ? location.reload() : setTimeout(wait, 2000), () => setTimeout(wait, 2000)); }, 3000);
     } catch (e) { toast(e.message, true); }
   };
+  card.querySelectorAll("[data-bk-admin],[data-bk-project]").forEach(b => b.onchange = () => api("backup/restore/admins", {method: "POST",
+    body: {keep: [...card.querySelectorAll("[data-bk-admin]:checked")].map(x => x.dataset.bkAdmin),
+      projects: [...card.querySelectorAll("[data-bk-project]:checked")].map(x => x.dataset.bkProject)}}).then(() => { toast("Saved"); render(); }).catch(e => { b.checked = !b.checked; toast(e.message, true); }));
   if ($("#bk-restart")) $("#bk-restart").onclick = () => api("restart", {method: "POST"}).then(() => {
     toast("Restarting"); setTimeout(() => location.reload(), 8000); }).catch(e => toast(e.message, true));
   if ($("#bk-cancel")) $("#bk-cancel").onclick = () => api("backup/restore", {method: "DELETE"}).then(render).catch(e => toast(e.message, true));

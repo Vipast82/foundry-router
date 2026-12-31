@@ -319,6 +319,24 @@ def _estimate(messages, model: str) -> int:
     return estimate_tokens(messages, model)
 
 
+def _longest(conf, model: str, options, max_tokens, think) -> int:
+    """The longest answer a call as asked can have (0 = it names none)."""
+    n = 0
+    for v in ((options or {}).get("num_predict"), max_tokens):
+        try:
+            if int(v or 0) > 0:
+                n = int(v)
+                break
+        except (TypeError, ValueError):
+            pass
+    if think and getattr(conf, "type", "") in ("anthropic-api", "anthropic-compatible"):
+        from .. import thinking
+        block = thinking.claude_thinking_for(model, think, n or 4096)
+        if block is not None:              # its thinking comes on top (protocols.py)
+            n = max(n, int(block[1] or 0))
+    return n
+
+
 class InternalPool(BackendPool):
     def __init__(self, backends: list[BackendConfig], pool_cfg: BackendPoolConfig,
                  client: httpx.AsyncClient, db: Database):
@@ -554,8 +572,9 @@ class InternalPool(BackendPool):
         out = healthy + retryable
         # v0.181.310 agent assignments (agent_guard.py): a bound session never reaches a
         # backend in a group its project has no assignment for (empty while enforce is off)
+        # and v0.181.426 what a user may reach (user_access.py)
         from ..agent_guard import closed_now
-        closed = closed_now()
+        closed = closed_now(model)
         if closed:
             out = [s for s in out if s.config.name not in closed]
         if any(self._per_use(s) for s in out):
@@ -662,14 +681,26 @@ class InternalPool(BackendPool):
     def _nobody(self, model: str) -> AllBackendsFailed:
         held = self.held_back(model) or "; ".join(
             f"{s.config.name} refused it: {w}" for s in self.backends.values() if (w := self.refused_now(s, model)))
-        return AllBackendsFailed(f"no backend serves model {model!r}" + (f": {held}" if held else ""))
+        return self._failed(f"no backend serves model {model!r}" + (f": {held}" if held else ""))
 
-    def available_models(self, lanes: bool = False) -> dict[str, list[str]]:
+    def _failed(self, text: str) -> AllBackendsFailed:
+        """The error a caller gets. One that has only what was given (user_access.py) reads no
+        connection's name; the event log keeps the whole text."""
+        from ..user_access import plain
+        said = plain(text)
+        if said != text:
+            self.db.log_event("warning", "backend_pool", "a user's call failed", text[:500])
+        return AllBackendsFailed(said)
+
+    def available_models(self, lanes: bool = False, every: bool = False) -> dict[str, list[str]]:
         """The models of backends in use, a backend that is due its trial call last. Lane
         backends (lanes.py) are left out unless `lanes` is set: nothing routes to a lane by
-        ranking, only by name or divert."""
+        ranking, only by name or divert. `every`: also what is closed to the running call (the
+        router's own list of what there is)."""
         out: dict[str, list[str]] = {}
         plans = self._plans()
+        from ..user_access import gate
+        g = gate()                         # v0.181.426: only what the running call may reach
         for s in sorted(self.backends.values(), key=lambda s: (not s.healthy, -s.config.priority)):
             if not usable(s):
                 continue
@@ -677,6 +708,8 @@ class InternalPool(BackendPool):
                 continue
             paid = bool(plans) and self._per_use(s)
             for m in s.models:
+                if g is not None and not every and g.why(s.config, m):
+                    continue
                 if not (paid and self._held_by(s.config, m, plans)):
                     out.setdefault(m, []).append(s.config.name)
         return out
@@ -883,7 +916,7 @@ class InternalPool(BackendPool):
                     continue
                 # Budget: reserved per attempt (retries count); a denial is raised
                 # as-is, never answered by trying another backend.
-                eid = await self._reserve(model, s, est)
+                eid = await self._reserve(model, s, est, tools, options, max_tokens, think)
                 try:
                     await self._acquire(s)
                 except QueueTimeout as e:
@@ -923,9 +956,10 @@ class InternalPool(BackendPool):
                 try:
                     sent = time.monotonic()
                     named.use()
+                    o_, m_, t_ = self._answer(eid, s, model, options, max_tokens, think)
                     result = await s.protocol.chat(model, messages, tools=tools,
-                                                   options=options, max_tokens=max_tokens,
-                                                   keep_alive=keep_alive, think=think, fmt=fmt)
+                                                   options=o_, max_tokens=m_,
+                                                   keep_alive=keep_alive, think=t_, fmt=fmt)
                     note_whole(meter_of(self), (model, s.config.name), result, sent)
                     if isinstance(result, ChatResult):
                         result.conversation, result.streamed = named.watched, False
@@ -936,7 +970,8 @@ class InternalPool(BackendPool):
                     self._live_ok(s)
                     from ..budget import ended_final
                     self._settle(eid, "settled", result.prompt_tokens, result.completion_tokens,
-                                 final=ended_final(result.tool_calls))
+                                 final=ended_final(result.tool_calls),
+                                 cached=getattr(result, "cached_tokens", 0) or 0)
                     settled = True
                     if ctok is not None:
                         cap.finish_call(ctok, model=model, backend=s.config.name,
@@ -992,7 +1027,7 @@ class InternalPool(BackendPool):
             if named is not None:
                 named.end()
             self._inflight_exit(model, call_id)
-        raise AllBackendsFailed(f"all backends failed for {model!r}: " + " | ".join(errors))
+        raise self._failed(f"all backends failed for {model!r}: " + " | ".join(errors))
 
     def _size(self, named: "caching.Call", model: str, messages, tools, used: int,
               told: int, answered: int, s: BackendState) -> int:
@@ -1116,11 +1151,29 @@ class InternalPool(BackendPool):
         self._notify()
         return True
 
-    async def _reserve(self, model: str, s: BackendState, est: int) -> Optional[int]:
+    async def _reserve(self, model: str, s: BackendState, est: int, tools=None, options=None,
+                       max_tokens: Any = None, think: Any = None, no_answer: bool = False) -> Optional[int]:
         if self.ledger is None:
             return None
         from ..budget import context_for
-        return await self.ledger.reserve_wait(context_for(model, s.config, est))
+        ctx = context_for(model, s.config, est, no_answer=no_answer)
+        if ctx.user:                       # v0.181.426: all this call can cost (user_limits.py)
+            if tools:
+                ctx.raw_tokens += _estimate(tools, model)
+            ctx.asked_out = _longest(s.config, model, options, max_tokens, think)
+        return await self.ledger.reserve_wait(ctx)
+
+    def _answer(self, eid, s: BackendState, model: str, options, max_tokens, think) -> tuple:
+        """(options, max_tokens, think) of the call as it may be sent: a user's token or dollar limit
+        sets the answer's length."""
+        ctx = self.ledger._active.get(eid) if self.ledger is not None and eid else None
+        most = int(getattr(ctx, "max_out", 0) or 0)
+        if not most:
+            return options, max_tokens, think
+        options = {k: v for k, v in (options or {}).items() if k != "num_predict"}
+        if _longest(s.config, model, None, most, think) > most:
+            think = None                   # (its thinking alone would be longer than that)
+        return options, most, think
 
     async def _recheck_optional(self, s: BackendState, eid) -> None:
         """An optional-purpose call that waited in the backend queue is admitted
@@ -1138,9 +1191,10 @@ class InternalPool(BackendPool):
             self.ledger.record(ctx, "denied", denial.rule, denial.message)
             raise denial
 
-    def _settle(self, eid, status, pt=0, ct=0, detail="", final=False):
+    def _settle(self, eid, status, pt=0, ct=0, detail="", final=False, cached=0):
         if self.ledger is not None and eid:
-            self.ledger.settle(eid, status, pt, ct, detail, final=final)
+            self.ledger.settle(eid, status, pt, ct, detail, final=final,
+                               **({"cached": cached} if cached else {}))
 
     async def chat_stream(self, model: str, messages: list[dict],
                           tools: Optional[list] = None,
@@ -1160,7 +1214,7 @@ class InternalPool(BackendPool):
         long = {x.config.name: w for x in candidates if (w := self._too_long(x, size))}
         candidates = [x for x in candidates if x.config.name not in long]
         if not candidates:
-            raise AllBackendsFailed(f"no backend takes this for {model!r}: prompt is too long: "
+            raise self._failed(f"no backend takes this for {model!r}: prompt is too long: "
                                     + "; ".join(f"{n}: {w}" for n, w in long.items()))
         s, begun, again = candidates[0], False, False
         due = s.failing_live                         # this would be its trial call
@@ -1169,12 +1223,12 @@ class InternalPool(BackendPool):
         t_wait = time.monotonic()
 
         async def _admit():
-            eid_ = await self._reserve(model, s, est)
+            eid_ = await self._reserve(model, s, est, tools, options, max_tokens, think)
             try:
                 await self._acquire(s)
             except QueueTimeout as e:
                 self._settle(eid_, "released", detail=f"queue — {e}")
-                raise AllBackendsFailed(f"{s.config.name}: queue — {e}") from None
+                raise self._failed(f"{s.config.name}: queue — {e}") from None
             except BaseException:
                 self._settle(eid_, "released", detail="cancelled while queued")
                 raise
@@ -1222,7 +1276,7 @@ class InternalPool(BackendPool):
             self._release(s)
             detail = f"{s.config.name}: out of rotation, its trial call is running"
             self._settle(eid, "released", detail=detail)
-            raise AllBackendsFailed(detail)
+            raise self._failed(detail)
         request_context.slot_wait_note((time.monotonic() - t_wait) * 1000.0)
         usage = {"pt": 0, "ct": 0, "status": "error", "detail": "stream did not complete"}
         tools_seen: list = []
@@ -1246,11 +1300,12 @@ class InternalPool(BackendPool):
                 # admitted: clear the "queued behind N" status the client was shown
                 yield {"content": "", "done": False, "progress": {"queued": None}}
             named.use()
+            o_, m_, t_ = self._answer(eid, s, model, options, max_tokens, think)
             async for chunk in s.protocol.chat_stream(model, messages, tools=tools,
-                                                      options=options,
+                                                      options=o_,
                                                       keep_alive=keep_alive,
-                                                      think=think,
-                                                      max_tokens=max_tokens,
+                                                      think=t_,
+                                                      max_tokens=m_,
                                                       fmt=fmt):
                 if chunk.get("progress") and call_id in calls:
                     calls[call_id]["progress"] = chunk["progress"]
@@ -1274,7 +1329,8 @@ class InternalPool(BackendPool):
                                  chunk.get("context_tokens"), chunk.get("completion_tokens"), s)}
                     named.end("".join(said), tools_seen, done=True)
                     usage.update(pt=chunk.get("prompt_tokens") or 0,
-                                 ct=chunk.get("completion_tokens") or 0)
+                                 ct=chunk.get("completion_tokens") or 0,
+                                 cached=chunk.get("cached_tokens") or 0)
                 if ctok is not None:
                     accumulate(cacc, chunk)
                 begun = begun or bool(chunk.get("content") or chunk.get("thinking") or chunk.get("tool_calls"))
@@ -1299,7 +1355,7 @@ class InternalPool(BackendPool):
                 again = not begun and any(x.config.name not in _passed and not self._too_long(x, size)
                                           for x in self._candidates(model))
             if not again:
-                raise AllBackendsFailed(f"stream from {s.config.name} failed: {detail}") from e
+                raise self._failed(f"stream from {s.config.name} failed: {detail}") from e
         finally:
             s.busy = max(0, s.busy - 1)
             s.last_done = time.monotonic()
@@ -1308,7 +1364,7 @@ class InternalPool(BackendPool):
             self._release(s)
             self._inflight_exit(model, call_id)
             self._settle(eid, usage["status"], usage["pt"], usage["ct"], usage["detail"],
-                         final=ended_final(tools_seen))
+                         final=ended_final(tools_seen), cached=usage.get("cached") or 0)
             if ctok is not None:
                 ok = usage["status"] == "settled" and cacc["done"]
                 cap.finish_call(
@@ -1334,12 +1390,25 @@ class InternalPool(BackendPool):
         if not candidates:
             raise self._nobody(model)
         errors = []
+        from ..user_access import gate
+        g = gate()
         for s in candidates:
+            eid = None                     # v0.181.426: a user's calls are counted here too
+            if g is not None and g.kind == "user":
+                eid = await self._reserve(model, s, _estimate(inputs, model), no_answer=True)
             try:
-                return await s.protocol.embed(model, inputs, **kw), s.config.name
+                out = await s.protocol.embed(model, inputs, **kw)
+                self._settle(eid, "settled", int((out or {}).get("prompt_eval_count") or 0)
+                             if isinstance(out, dict) else 0)
+                return out, s.config.name
             except (httpx.HTTPError, ProtocolError, OSError, ExceptionGroup) as e:
+                self._settle(eid, "released" if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
+                             else "error", detail=describe_exception(e))
                 errors.append(f"{s.config.name}: {describe_exception(e)}")
-        raise AllBackendsFailed(f"embedding failed for {model!r}: " + " | ".join(errors))
+            except BaseException:
+                self._settle(eid, "error", detail="cancelled")
+                raise
+        raise self._failed(f"embedding failed for {model!r}: " + " | ".join(errors))
 
     # -- convenience -------------------------------------------------------------------
 

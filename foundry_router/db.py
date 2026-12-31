@@ -750,6 +750,13 @@ class Database:
             # 1 = the call ended in a final answer (no tool call to come back
             # from): the session frees its backend stream at once (budget.py).
             ("usage_events", "final", "INTEGER"),
+            # v0.181.426 (user_limits.py): a user's call: whose, on which account, the longest
+            # answer it may have, what it can cost and what it did
+            ("usage_events", "user", "TEXT"),
+            ("usage_events", "conn", "TEXT"),
+            ("usage_events", "max_out", "INTEGER"),
+            ("usage_events", "est_usd", "REAL"),
+            ("usage_events", "usd", "REAL"),
             ("work_sessions", "purpose", "TEXT"),
             ("work_sessions", "assignment", "TEXT"),
             ("work_sessions", "worker_client", "TEXT"),
@@ -873,6 +880,7 @@ class Database:
                     # Ledger.sessions(): the calls on one backend in the last minutes
                     ("idx_usage_events_live", "usage_events",
                      "backend, COALESCE(settled_ts, ts)"),
+                    ("idx_usage_events_user", "usage_events", "user, conn, ts"),
                     ("idx_request_log_task", "request_log", "project_id, work_task_id"),
                     ("idx_perf_samples_task", "perf_samples", "project_id, work_task_id")):
                 self._conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {table}({cols})")

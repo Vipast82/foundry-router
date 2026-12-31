@@ -57,6 +57,9 @@ OWN = {
     "/auth/me": "the session cookie of a password sign-in, CSRF on writes (account.py)",
     "/auth/me/password": "the session, its CSRF token and the current password (account.py)",
     "/auth/me/sessions/{sid}/end": "the session and its CSRF token; own sessions only (account.py)",
+    "/auth/me/access": "the session of a password sign-in; what was given to the user themself (my_access.py)",
+    "/auth/me/claude/{step}": "the session and its CSRF token; a connection that belongs to them "
+                              "only (my_access.py)",
     "/auth/me/keys": "the session and its CSRF token (account.py)",
     "/auth/me/keys/{name}/rotate": "the session and its CSRF token; own keys only (account.py)",
     "/auth/me/keys/{name}/delete": "the session and its CSRF token; own keys only (account.py)",

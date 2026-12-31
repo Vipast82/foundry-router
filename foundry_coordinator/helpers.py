@@ -701,8 +701,7 @@ class HelperManager:
                 continue
             try:
                 need = self._admission_needs(P, u)
-                adm = (P.foundry.helper_admission(persona, **need) if need
-                       else P.foundry.helper_admission(persona))
+                adm = P.foundry.helper_admission(persona, project=P.id, **need)
             except Exception as e:                               # noqa: BLE001
                 why = str(e) if isinstance(e, FoundryError) else f"{type(e).__name__}: {e}"
                 if hasattr(self, "_adm_fail"):

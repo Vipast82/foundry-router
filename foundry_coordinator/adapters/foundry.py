@@ -141,13 +141,16 @@ class FoundryClient:
         return self._req("POST", "/v1/foundry/work/sessions", body, timeout=20)[0]
 
     def helper_admission(self, persona: str, vision: bool = False,
-                         models: Optional[list] = None, purpose: str = "") -> dict:
+                         models: Optional[list] = None, purpose: str = "",
+                         project: str = "") -> dict:
         """Would optional helper work run on this persona now? (quota sources; Foundry
         may start one bounded background refresh probe for a stale idle reading)
         vision / models / purpose are the helper's requirements: when the first
         route is not admitted Foundry may admit (and pin) a later chain route
         that meets them; the answer then has pinned=true and route={backend, model},
-        and the session must be bound with meta.pinned_route = that route."""
+        and the session must be bound with meta.pinned_route = that route.
+        project: whose work it is for (v0.181.426): what that project's owner may reach. A router
+        that does not know it leaves it out of account."""
         q = {"persona": persona}
         if vision:
             q["vision"] = "true"
@@ -155,6 +158,8 @@ class FoundryClient:
             q["models"] = ",".join(str(m) for m in models)
         if purpose:
             q["purpose"] = purpose
+        if project:
+            q["project"] = project
         return self._req("GET", "/v1/foundry/helpers/admission", query=q, timeout=20)[0]
 
     def usage_hold(self, persona: str, project: str = "", task: str = "", session: str = "") -> dict:

@@ -84,7 +84,9 @@ def test_the_personas_and_media_it_may_use_are_settings(env):            # noqa:
 
 
 def test_it_never_reaches_an_assigned_backend(env):                      # noqa: F811
+    from tests.test_agent_users_v320 import _conns
     svc = env["svc"]
+    _conns(env)
     svc.config_store.save(lambda raw: raw.update(agent_leases={
         "enforce": True, "groups": GROUPS, "assignments": [
             {"group": "local", "user": "son", "count": 1}]}))

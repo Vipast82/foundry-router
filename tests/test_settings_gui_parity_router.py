@@ -141,6 +141,18 @@ class Owner:
     admin_key: bool = False                    # v0.181.357: strict admin (an admin-scoped key sent)
 
 
+def _uconn(ctx: dict, paid: bool) -> str:
+    """A connection to give a user: one of its own, or one that is paid per call and has a price."""
+    if paid:
+        ctx["svc"].registry.db.execute("INSERT OR REPLACE INTO models (id, display_name, cost_per_1k_input, "
+                                       "cost_per_1k_output) VALUES ('dear', 'dear', 0.001, 0.002)")
+    b = {"name": "gui-paid", "type": "openai-compatible", "url": "https://api.example.com/v1",
+         "models": ["dear"]} if paid else {
+        "name": "gui-parity", "type": "openai-compatible", "url": "http://192.0.2.9", "flavor": "llamacpp"}
+    ctx["svc"].config_store.save(lambda raw: raw["backend_pool"]["internal"].update(backends=[b]))
+    return b["name"]
+
+
 def _nest(values: dict) -> dict:
     out: dict = {}
     for rel, v in values.items():
@@ -229,7 +241,12 @@ OWNERS = [
         Region(I, '$("#save-rto").onclick', "/* ---------------------------------------------------------------- models -- */")]),
     Owner("backend_pool.internal.backends[]", ("POST", "/admin/api/config/backends"), [
         Region(I, '$("#save-backends").onclick', '$("#save-mode").onclick')], page_keys=False,
-        body=lambda v, c: [{**v}], read=lambda raw: raw["backend_pool"]["internal"]["backends"][0]),
+        # `belongs_to` on a second connection, one with a subscription: only that can be one person's own
+        body=lambda v, c: [{k: x for k, x in v.items() if k != "belongs_to"},
+                           {"name": "gui-plan", "type": "anthropic-compatible", "url": "http://127.0.0.1:8",
+                            "belongs_to": v["belongs_to"]}],
+        read=lambda raw: {**raw["backend_pool"]["internal"]["backends"][0], **{
+            k: b[k] for b in raw["backend_pool"]["internal"]["backends"][1:] for k in ("belongs_to",) if k in b}}),
     Owner("guardrails", ("POST", "/admin/api/config/guardrails"), [
         Region(I, '$("#g-save").onclick', "await renderTurnAssistCard();")]),
     Owner("meridian", ("POST", "/admin/api/config/meridian"), [
@@ -381,6 +398,16 @@ OWNERS = [
                            "assignments": [{"user": v["user"], "group": "gui-parity",
                                             "count": 1}]},
         read=lambda raw: raw["agent_leases"]["assignments"][0]),
+    # v0.181.426 Access → Users → "What each user may use" (user_access_api.py): the numbers of a
+    # user's row for one connection, on a grant's own save
+    *(Owner(f"agent_leases.assignments[].{k}", ("POST", "/admin/api/config/user_access"), [
+        Region(I, "function _accessWire(", "// v0.181.316 (owners.py)")],
+        pre=(("POST", "/admin/api/users", {"name": "guiparity", "role": "user",
+                                            "password": "correct horse battery"}),),
+        body=lambda v, c, k=k: {"user": "guiparity", "connection": _uconn(c, "usd" in k),
+                                **({"max_usd_day": 5} if "usd" in k else {}), **({k: v[k]} if k != "connection" else {})},
+        read=lambda raw: raw["agent_leases"]["assignments"][0])
+      for k in ("connection", "models", "max_calls_day", "max_tokens_day", "max_usd_day", "max_usd_month")),
     # v0.181.332 Access → Git servers (git_servers.py): the alert thresholds (+ mirrors, .333)
     Owner("git_servers", ("POST", "/admin/api/config/git_servers"), [
         Region(I, '$("#gs-save", m).onclick', window=700)]),
@@ -550,6 +577,12 @@ def _values(ctx: dict) -> dict:
         "agent_leases.assignments[].count": 3,
         "agent_leases.assignments[].low_count": 1,
         "agent_leases.assignments[].low_over_pct": 80,
+        "agent_leases.assignments[].connection": "gui-parity",
+        "agent_leases.assignments[].models": ["claude-sonnet-5-6"],
+        "agent_leases.assignments[].max_calls_day": 30,
+        "agent_leases.assignments[].max_tokens_day": 4000,
+        "agent_leases.assignments[].max_usd_day": 7.0,
+        "agent_leases.assignments[].max_usd_month": 70.0,
         "audio.speech_servers": {"media-gen": "Media_Gen", "other": "Other_Server"},
         "audio.speech_aliases": {"tts-1": "other"},
         "audio.default_speech": "other",
@@ -733,7 +766,7 @@ def test_handler_accepts_every_owned_field(o, client, tmp_path, monkeypatch):
     svc = client.app.state.services
     # v0.181.403: a looser limit of a subscription is the owner's to save, as the page asks
     monkeypatch.setattr("foundry_router.usage_stop.the_owner", lambda: "the owner")
-    ctx = {"tmp": tmp_path}
+    ctx = {"tmp": tmp_path, "svc": svc}
     overrides = _values(ctx)
     leaves = [x for x in owned(o) if rel(o, x.path).rsplit(".", 1)[-1] not in o.static_only]
     values, wanted = {}, {}

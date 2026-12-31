@@ -239,6 +239,7 @@ class MediaService:
         self.db = svc.db
         self.dir = Path(self.db.path).parent / "media"
         self._tasks: dict[str, asyncio.Task] = {}
+        self._counted: dict[str, int] = {}        # job -> its row on the budget ledger (a user's)
         self._events: dict[str, asyncio.Event] = {}
         self._inputs: dict[str, tuple[list[bytes], Optional[bytes]]] = {}
         self._sem: Optional[asyncio.Semaphore] = None
@@ -536,7 +537,7 @@ class MediaService:
             # a bound session of a project) never reaches a backend outside them; refused,
             # never moved to another server
             from .agent_guard import closed_now, refusal
-            if state.config.name in closed_now():
+            if state.config.name in closed_now(model_id):
                 raise MediaError(403, "agent_backend_closed",
                                  refusal("image jobs") or f"backend {state.config.name} is not "
                                  "in your agent assignments (Access → Agent assignments)")
@@ -570,7 +571,10 @@ class MediaService:
             dup = self._find_duplicate(cid, key, window)
             if dup:
                 return dup, True
+        eid = None if fallback or state is None else self._reserve_user(model_id, state.config)
         job_id = "img_" + secrets.token_hex(8)
+        if eid:
+            self._counted[job_id] = eid
         from .request_context import job_caller, project_owner
         self.db.execute(
             "INSERT INTO media_jobs (id, created_at, created_ts, op, status, model, backend, "
@@ -584,6 +588,31 @@ class MediaService:
         self._events[job_id] = asyncio.Event()
         self._tasks[job_id] = asyncio.create_task(self._run(job_id))
         return self.get(job_id), False
+
+    def _reserve_user(self, model: str, conf) -> Optional[int]:
+        """v0.181.426: a user's picture is a call on the budget ledger too, counted before it is
+        sent (user_limits.py)."""
+        from .budget import BudgetDenied, context_for
+        ledger = getattr(self.svc, "ledger", None)
+        if ledger is None:
+            return None
+        ctx = context_for(model, conf, no_answer=True)
+        if not ctx.user:
+            return None
+        from .user_limits import picture_uncounted
+        if why := picture_uncounted(self.svc, ctx):
+            ledger.record(ctx, "denied", "user_limit", why)
+            from .user_access import plain
+            raise MediaError(429, "budget_denied", plain(why))
+        denied = ledger.user_limits(ledger, ctx) if ledger.user_limits else None
+        if denied is not None:
+            ledger.record(ctx, "denied", denied.rule, denied.message)
+            from .user_access import plain
+            raise MediaError(429, "budget_denied", plain(denied.message),
+                             **({"reset_seconds": int(denied.reset_s)} if denied.reset_s else {}))
+        eid = ledger._insert(ctx, "reserved")
+        ledger._active[eid] = ctx
+        return eid
 
     async def wait(self, job_id: str, timeout: float) -> Optional[dict]:
         row = self.get(job_id)
@@ -657,6 +686,11 @@ class MediaService:
         finally:
             self._inputs.pop(job_id, None)
             self._tasks.pop(job_id, None)
+            eid = self._counted.pop(job_id, None)
+            if eid:
+                row = self.get(job_id) or {}
+                self.svc.ledger.settle(eid, "settled" if row.get("status") == "succeeded" else
+                                       "error" if row.get("charged") else "released")
             self.capture_job(job_id)
             ev = self._events.pop(job_id, None)
             if ev is not None:

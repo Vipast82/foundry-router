@@ -208,10 +208,12 @@ def test_a_limited_owners_game_names_only_their_personas(env):
 
 
 def test_given_counts_what_the_admin_gave(env):
+    from tests.as_owner import as_owner
     a = env["c"]
-    a.post("/admin/api/config/agent_leases", headers=H, json={
-        "groups": [{"name": "local", "backends": ["strata"]}],
-        "assignments": [{"user": "son", "group": "local", "count": 2}]})
+    with as_owner():
+        assert a.post("/admin/api/config/agent_leases", headers=H, json={
+            "groups": [{"name": "local", "backends": ["strata"]}],
+            "assignments": [{"user": "son", "group": "local", "count": 2}]}).status_code == 200
     c, _ = _user(env)
     g = c.get("/control/api/newgame").json()["given"]
     assert g["agents"] == 2 and not any("agents" in w for w in g["waits"])

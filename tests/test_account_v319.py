@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from foundry_router import users as U
+from tests.as_owner import signed_in_admin  # noqa: F401  (every owner change here is a signed-in admin's)
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "foundry_router" / "ui" / "static"

@@ -480,6 +480,36 @@ def staged(data: Path) -> Optional[dict]:
         return None
 
 
+# v0.181.426: who is an admin in the backup and is none now comes back as an ordinary user, unless an
+# admin who signed in names them here; a project that changed hands since stays with its owner of now,
+# unless they name it. It goes with the staged restore
+def _keep_file(data: Path, what: str = "ADMINS") -> Path:
+    return pending_dir(data) / f"KEEP_{what}"
+
+
+def keep_admins(data: Path, what: str = "ADMINS") -> list:
+    try:
+        v = json.loads(_keep_file(Path(data), what).read_text(encoding="utf-8"))
+        return [str(n) for n in v] if isinstance(v, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def admins_again(data: Path, db_file: Path, config_file: Path) -> dict:
+    """{names, kept, needed, projects, text} of the staged restore, against the files that stand now."""
+    from . import access_kept
+    pend = pending_dir(Path(data))
+    try:
+        main = str(json.loads((pend / "READY").read_text(encoding="utf-8")).get("main_db") or "foundry.sqlite")
+        was = access_kept.read(db_file, config_file)
+        a = access_kept.staged_admins(pend / "data" / main, was, keep_admins(data))
+        projects = access_kept.staged_projects(pend / "data" / main, was, keep_admins(data, "PROJECTS"))
+        return {**a, "text": access_kept.admins_text(a), "projects": projects}
+    except Exception as e:                                       # noqa: BLE001
+        return {"names": [], "kept": [], "needed": False, "shut": [], "projects": [],
+                "text": f"Who is an admin and whose the projects are in this backup could not be read ({type(e).__name__})."}
+
+
 class RestoreStuck(SystemExit):
     """The replaced files could not be put back. The router must not start: it would make new,
     empty databases in their place."""
@@ -615,13 +645,15 @@ def before_restore(data: Path, db_file: Path, config_file: Path) -> tuple:
     try:
         v = json.loads(note.read_text(encoding="utf-8"))
         return {"stops": [(str(k), x) for k, x in v["stops"]], "by_itself": tuple(v["by_itself"]),
-                "paid": v.get("paid") is True}, True
+                "paid": v.get("paid") is True, "keep_admins": list(v.get("keep_admins") or []),
+                "keep_projects": list(v.get("keep_projects") or [])}, True
     except (OSError, ValueError, KeyError, TypeError):
         pass
     if not pending_dir(Path(data)).is_dir():
-        return {"stops": [], "by_itself": (False, ""), "paid": False}, False
+        return {"stops": [], "by_itself": (False, ""), "paid": False, "keep_admins": [], "keep_projects": []}, False
     out = {"stops": usage_stop.read_kept(db_file), "by_itself": self_update.by_itself(config_file),
-           "paid": usage_stop.paid_allowed(config_file)}
+           "paid": usage_stop.paid_allowed(config_file), "keep_admins": keep_admins(data),
+           "keep_projects": keep_admins(data, "PROJECTS")}
     try:
         update_box._write(note, json.dumps(out).encode())
     except OSError:
@@ -763,12 +795,18 @@ def _sweep(data: Path, ttl: float = DOWNLOAD_TTL) -> None:
                 continue                 # still being sent (Windows): the next sweep
 
 
+async def _admins_now(svc, data: Path) -> dict:
+    import asyncio
+    return await asyncio.to_thread(admins_again, data, Path(svc.db.path), Path(svc.config_store.path))
+
+
 @router.get(A)
 async def backup_status(request: Request):
     svc = _svc(request)
     data, _ = _paths(svc)
     _sweep(data)
-    return {"staged": staged(data), "min_passphrase": MIN_PASSPHRASE,
+    st = staged(data)
+    return {"staged": st, "admins": await _admins_now(svc, data) if st else None, "min_passphrase": MIN_PASSPHRASE,
             "restored": getattr(svc, "restored_from", None), "version": _version()}
 
 
@@ -912,7 +950,42 @@ async def restore_backup(request: Request):
     src.unlink(missing_ok=True)
     svc.db.log_event("warning", "backup", f"a restore from the backup made {s['created']} on "
                      f"{s['host']} is staged: applied at the next router start")
-    return {"ok": True, "staged": s}
+    return {"ok": True, "staged": s, "admins": await _admins_now(svc, data)}
+
+
+@router.post(A + "/restore/admins")
+async def restore_admins(request: Request):
+    """{keep: [names], projects: [ids]}: who of the staged restore's former admins is an admin again, and
+    which projects go back to their owner of then. Only an admin who signed in; all others come back as
+    ordinary users, and every other project stays with its owner of now."""
+    svc = _svc(request)
+    from .usage_stop import the_owner, who_may
+    if not the_owner():
+        who = who_may(svc.config_store.config)
+        return JSONResponse({"error": f"who is an admin after the restore: {who['need']}", "code": who["code"]},
+                            status_code=403)
+    try:
+        body = await request.json()
+        keep, projects = body["keep"], body.get("projects")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        keep = projects = None
+    data, _ = _paths(svc)
+    if staged(data) is None:
+        return JSONResponse({"error": "no restore is waiting"}, status_code=409)
+    a = await _admins_now(svc, data)
+    if not isinstance(keep, list) or not all(isinstance(n, str) for n in keep) \
+            or set(keep) - {*a["names"], *a["kept"]}:
+        return JSONResponse({"error": "keep is a list of the names this restore shows"}, status_code=400)
+    if projects is not None and (not isinstance(projects, list) or not all(isinstance(p, str) for p in projects)
+                                 or set(projects) - {x["project"] for x in a["projects"] if not x["only"]}):
+        return JSONResponse({"error": "projects is a list of the projects this restore shows"}, status_code=400)
+    if projects is not None:
+        _keep_file(data, "PROJECTS").write_text(json.dumps(sorted(set(projects))), encoding="utf-8")
+        svc.db.log_event("warning", "backup", f"{the_owner()}: after the restore back to their owner of then: "
+                         f"{', '.join(projects) or 'no project'}")
+    _keep_file(data).write_text(json.dumps(sorted(set(keep))), encoding="utf-8")
+    svc.db.log_event("warning", "backup", f"{the_owner()}: after the restore admins again: {', '.join(keep) or 'nobody more'}")
+    return {"ok": True, "admins": await _admins_now(svc, data)}
 
 
 @router.delete(A + "/restore")
@@ -960,9 +1033,16 @@ def main(argv: Optional[list] = None) -> int:
         pw = _read_passphrase("backup passphrase: ")
         with open(a.file, "rb") as f:
             s = stage(f, pw, data_dir())
+        again = admins_again(data_dir(), data_dir() / "foundry.sqlite", config_path())
         print(f"restore staged: the backup made {s['created']} on {s['host']} "
               f"(router v{s['router_version']}, {s['files']} files). "
               "It is applied when the router starts.")
+        if again["text"] or again["projects"]:
+            print("Before it is put in place:")
+            for x in [again["text"], *(p["text"] for p in again["projects"])]:
+                if x:
+                    print("  " + x)
+            print("  To choose otherwise, restore on the router's page instead (Logs -> Data).")
         return 0
     except BackupError as e:
         print(f"error: {e}", file=sys.stderr)

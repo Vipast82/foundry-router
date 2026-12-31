@@ -375,7 +375,10 @@ def active_seconds(c, t: dict, now: Optional[float] = None) -> float:
     return max(0.0, total - float((t.get("data") or {}).get("usage_held_s") or 0))
 
 
-_RESETS_IN = re.compile(r"denied by the usage budget.*?resets in\s+(?:(\d+)\s*d\s*)?"
+# (v0.181.426: also what a user may use, foundry_router/user_limits.py)
+_NO_PLACE = re.compile(r"may run \d+ agents? at once on this connection, and .{2,12} at work", re.I)
+_RESETS_IN = re.compile(r"(?:denied by the usage budget.*?resets in|the next call of this size is possible in)"
+                       r"\s+(?:(\d+)\s*d\s*)?"
                        r"(?:(\d+)\s*h\s*)?(?:(\d+)\s*m(?:in)?(?![a-z]))?", re.I | re.S)
 
 
@@ -385,7 +388,7 @@ def budget_reset_seconds(text: str) -> Optional[int]:
     when the text is no budget refusal or names no time."""
     m = _RESETS_IN.search(str(text or ""))
     if not m or not any(m.groups()):
-        return None
+        return 60 if _NO_PLACE.search(str(text or "")) else None
     d, h, mi = (int(x or 0) for x in m.groups())
     secs = d * 86400 + h * 3600 + mi * 60
     return secs + 60 if secs > 0 else None

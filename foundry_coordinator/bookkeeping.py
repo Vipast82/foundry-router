@@ -17,7 +17,7 @@ import json
 import re
 from typing import Optional
 
-from .adapters.git import GitError, git_env, parse_named
+from .adapters.git import GitError, Workspace, git_env, parse_named
 from .profile import matches_any
 
 KEY = "coord_commits"            # task data: SHAs of commits the coordinator made
@@ -127,7 +127,9 @@ def prep_commit(subject: str, prep: tuple = ()) -> bool:
 #     SHA on the coordinator's list, a landed prep entry, a track that landed on main, or another
 #     sprint's session whose start and end are both known and which holds the commit;
 #   * one from between its sessions: the same, and on the main checkout also the owner's chat
-#     (a trailer without a sprint id), a prep message, and the claimed sprint's own sessions.
+#     (a trailer without a sprint id), a prep message, and the claimed sprint's own sessions;
+#   * one that was on main before a merge brought it into the track its session worked in is
+#     main's, unless it changes a file of this sprint's own list (v0.181.426).
 # What the records cannot say never counts for the claim.
 
 START_KEYS = ("prompt_head", "head_start")       # session data: HEAD when it started
@@ -136,6 +138,7 @@ WHERE_KEY = "prompt_track"                       # ... and the track whose workt
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _LOGS: "collections.OrderedDict" = collections.OrderedDict()      # what git said of a fixed range
 MAX_LOGS = 24
+_HISTORY: "collections.OrderedDict" = collections.OrderedDict()   # (path, base, head): (parents, closures)
 
 
 def _mapped(t: dict, sha: str) -> str:
@@ -182,10 +185,70 @@ class _Range:
                 self.when[parts[0]] = float(parts[1])
         self._anc = _once(P, base, head, "ancestors", dict)
         self._windows: dict = {}
+        self._came: dict = {}
+
+    def _history(self) -> Optional[tuple]:
+        """({commit: its parents}, {commit: everything it was made on}, commits git does not have):
+        the history of base and head, read once, and what _know added."""
+        if not (_SHA.match(str(self.base)) and _SHA.match(str(self.head))):
+            return None
+        key = (str(getattr(self.P.ws, "path", "")), self.base, self.head)
+        if key not in _HISTORY:
+            _HISTORY[key] = (self._read_history(self.head, self.base), {}, set())
+            while len(_HISTORY) > 2:
+                _HISTORY.popitem(last=False)
+        return _HISTORY[key]
+
+    def _read_history(self, *args: str) -> dict:
+        text = self.P.ws.run("rev-list", "--parents", "--ignore-missing", *args, "--")
+        return {x: ps for x, *ps in (line.split() for line in text.splitlines() if line)}
+
+    def _know(self, points) -> None:
+        """Reads the history of `points` too, all in one call: where sessions began and ended."""
+        try:
+            got = self._history()
+            if got is None:
+                return
+            up, _seen, gone = got
+            new = sorted({p for p in points if _SHA.match(str(p or "")) and p not in up and p not in gone})
+            for i in range(0, len(new), 400):
+                part = new[i:i + 400]
+                up.update(self._read_history(*part, f"^{self.head}", f"^{self.base}"))
+                gone.update(p for p in part if p not in up)
+        except Exception:                                         # noqa: BLE001
+            pass                                                  # git is asked for each pair
+
+    def _older_than(self, b: str) -> Optional[set]:
+        """Everything `b` was made on, itself included; None when it cannot be read."""
+        self._know([b])
+        try:
+            got = self._history()
+        except Exception:                                         # noqa: BLE001
+            return None
+        if got is None or (b not in got[0] and b not in got[2]):
+            return None
+        up, seen, gone = got
+        if b in gone:
+            return set()
+        if b not in seen:
+            found, todo = set(), [b]
+            while todo:
+                x = todo.pop()
+                if x not in found:
+                    found.add(x)
+                    todo.extend(up.get(x) or ())
+            if len(seen) >= 12:                                  # each may hold the whole history
+                seen.clear()
+            seen[b] = found
+        return seen[b]
 
     def is_anc(self, a: str, b: str) -> bool:
         if not a or not b:
             return False
+        if (a, b) not in self._anc and _SHA.match(str(a)):
+            older = self._older_than(b)
+            if older is not None:
+                self._anc[(a, b)] = a in older
         if (a, b) not in self._anc:
             try:
                 self._anc[(a, b)] = bool(self.P.ws.is_ancestor(a, b))
@@ -204,6 +267,9 @@ class _Range:
 
     def _met(self, a: str, b: str) -> set:
         """The commits of this range that `a` and `b` have in common."""
+        x, y = self._older_than(a), self._older_than(b)
+        if x is not None and y is not None:
+            return {c for c in self.parents if c in x and c in y}
         try:
             rc, out, _ = self.P.ws._proc(["merge-base", a, b], timeout=60, env=git_env())
         except Exception:                                         # noqa: BLE001
@@ -234,6 +300,8 @@ class _Range:
         rows = [s for s in self.store.sessions(self.P.id, str(t.get("task_id") or ""))
                 if s.get("role") == "implementer"
                 or (s.get("role") == "lead" and self._start(s))]
+        self._know(_mapped(t, x) for s in rows for x in (
+            self._start(s), str((s.get("data") or {}).get(END_KEY) or "")))
         return sorted(rows, key=lambda s: float(s.get("created_ts") or 0))
 
     def _times(self, s: dict) -> set:
@@ -313,9 +381,58 @@ class _Range:
                 # git could not say where it ended: before its next session's start at the latest
                 later = [_mapped(t, self._start(x)) for x in rows[i + 1:]]
                 end = next((x for x in later if x in self.parents), self.head)
-            out |= self.closure(end) - self._before(start, end)
+            made = self.closure(end) - self._before(start, end)
+            out |= made - (self.came_in(str(data.get(WHERE_KEY) or "")) if made else set())
         self._windows[key] = out
         return out
+
+    def came_in(self, where: str) -> set:
+        """The commits a merge brought into track `where` that were on main before: what main
+        held when the track landed, and for the track being judged what it holds now. Without
+        what the track itself landed, and without one that changes a file of this sprint's own
+        list. Nothing where the records or git cannot say."""
+        if not where:
+            return set()
+        if where not in self._came:
+            try:
+                self._came[where] = self._not_its_files(self._from_main(where))
+            except Exception:                                     # noqa: BLE001
+                self._came[where] = set()
+        return self._came[where]
+
+    def _from_main(self, where: str) -> set:
+        row = next((x for x in self.store.tracks(self.P.id) if x.get("name") == where), None) or {}
+        spans = [(str(a), str(b)) for a, b in (row.get("data") or {}).get("ff_spans") or []]
+        out: set = set()
+        for a, b in spans:
+            out |= self.closure(a) - self.chain(b)
+        if where == self.track:
+            main = str(getattr(self.P.profile, "__dict__", {}).get("main_workspace") or "")
+            if main:
+                out |= self._met(Workspace(main).head(), self.head) - self.chain(self.head)
+        for a, b in spans:
+            out -= self.closure(b) - self.closure(a)
+        return out
+
+    def _not_its_files(self, shas: set) -> set:
+        """`shas` without the commits that change a file of the judged sprint's own list. A file it
+        got by a grant after such a commit was made was not its own then: the allow-list grants a
+        file because somebody's commit changed it, and that commit then looked like the sprint's."""
+        if not shas:
+            return shas
+        scope = list(self.P.adapter.describe(self.tid).scope)
+        data = self.t.get("data") or {}
+        start = data.get("scope_start")
+        start = set(start) if isinstance(start, list) else set()
+        # a grant without a commit found the line there already: it says nothing about when
+        got = {str(g.get("path")): float(g.get("ts") or 0) for g in reversed(data.get("scope_grants") or [])
+               if isinstance(g, dict) and g.get("commit") and g.get("commit") != "recorded"}
+        def own(sha: str) -> list:
+            return [s for s in scope if s in start or got.get(s, 0) <= self.when.get(sha, 0)]
+        files = dict(_once(self.P, self.base, self.head, "files", lambda: [
+            (sha, tuple(fs)) for sha, fs in self.P.ws.commit_files(self.base, self.head)]))
+        return {x for x in shas if x in files
+                and not any(matches_any(f.replace("\\", "/"), own(x)) for f in files[x])}
 
     def before_first(self, t: dict) -> set:
         """The commits that were there before `t`'s first session: it had no process yet."""
@@ -340,10 +457,12 @@ class _Range:
             return set()
         ok = self.spoken_for()
         inside, early = self.window(self.t), self.before_first(self.t)
+        came = set().union(*(self.came_in(w) for w in {
+            str((s.get("data") or {}).get(WHERE_KEY) or "") for s in self._sessions(self.t)}))
         out: set = set()
         others: dict = {}
         for sha, owner in claimed.items():
-            if sha in ok or (sha in early and sha not in inside):
+            if sha in ok or (sha in early | came and sha not in inside):
                 out.add(sha)
                 continue
             if owner and owner != self.tid and owner not in others:
@@ -376,10 +495,22 @@ class _Range:
 
 def recorded(store, P) -> set:
     """Every commit the coordinator itself recorded in this project: its own ones for any task
-    (merges of tracks into main included) and the landed prep entries."""
+    (merges of tracks into main included) and the landed prep entries. A task keeps its last
+    MAX_KEPT; the events have them all (v0.181.426)."""
     out: set = set()
     for x in store.tasks(P.id):
         out |= commits(x)
+    try:
+        for r in store.q("SELECT detail FROM events WHERE project_id=? AND "
+                         "kind='coordinator_commit'", (P.id,)):
+            try:
+                sha = json.loads(r["detail"] or "{}").get("sha")
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if sha:
+                out.add(str(sha))
+    except Exception:                                             # noqa: BLE001
+        pass                                            # a store without events
     try:
         out |= {r["sha"] for r in store.q("SELECT sha FROM prep_queue WHERE project_id=? AND "
                                           "status='landed' AND sha<>''", (P.id,))}
@@ -393,13 +524,17 @@ def recorded(store, P) -> set:
 OWNER_KIND = "commit_owner"
 NOT_OURS = "not this sprint's work: leave the commit and judge the sprint without it"
 OURS = "this sprint's work: the session takes the change out with a new commit"
+# nobody who could say: the commit stays, the scope check lets it pass, and the code review sees it
+# and judges it as part of the sprint (engine._judge_in_review)
+JUDGED = "judged in the review: the review looks at the change as part of the sprint"
 
 
 def owner_answer(answer) -> str:
-    """NOT_OURS, OURS or '' (the answer says neither). The option's words before its colon
+    """NOT_OURS, OURS, JUDGED or '' (the answer says neither). The option's words before its colon
     count, or a plain yes or no to the question ("Is this T1's work?")."""
     said = _said(answer)
-    for want, plain in ((NOT_OURS, ("no", "not ours")), (OURS, ("yes", "ours"))):
+    for want, plain in ((NOT_OURS, ("no", "not ours")), (OURS, ("yes", "ours")),
+                        (JUDGED, ())):
         if said.startswith(want.partition(":")[0].lower()) or said.strip(" .!") in plain:
             return want
     return ""
@@ -415,7 +550,7 @@ def _said(answer) -> str:
 
 def cleared(store, P, t: dict, answer: str = NOT_OURS) -> set:
     """The commits the owner or the Lead said are not this sprint's (OWNER_KIND decisions); with
-    `answer` OURS, those they said are."""
+    `answer` OURS, those they said are; with JUDGED, those the review looks at."""
     out: set = set()
     try:
         rows = store.q("SELECT evidence, answer FROM decisions WHERE project_id=? AND task_id=? "
@@ -484,12 +619,14 @@ def leads_own(store, P, t: dict, base: str, head: str, shas) -> bool:
         return True
 
 
-def agent_files(P, t: dict, base: str, head: str, prep: tuple = (), store=None) -> Optional[set]:
+def agent_files(P, t: dict, base: str, head: str, prep: tuple = (), store=None,
+                judged=frozenset()) -> Optional[set]:
     """Files changed base..head by commits the coordinator did NOT make and no other
     sprint made (nor a prep-queue landing, when `prep` lists entry messages), or None when
     git can't say (callers then treat every changed file as the agent's). `store`: the
-    coordinator's store; without one a claim cannot be checked and is not believed."""
-    mine = commits(t)
+    coordinator's store; without one a claim cannot be checked and is not believed. `judged`:
+    commits left out as well (the scope check's, whose changes the review looks at)."""
+    mine = commits(t) | set(judged)
     others = foreign(store, P, t, base, head, _claims(P, t, base, head, prep)) or set()
     if not mine and not others:
         return None
@@ -578,9 +715,9 @@ def _merge_edits(P, t: dict, base: str, head: str, store, skip: set) -> Optional
 
 
 def only_coordinator(P, t: dict, base: str, head: str, files: list, prep: tuple = (),
-                     store=None) -> list:
+                     store=None, judged=frozenset()) -> list:
     """The subset of `files` that only coordinator commits touched in base..head."""
-    agent = agent_files(P, t, base, head, prep, store)
+    agent = agent_files(P, t, base, head, prep, store, judged)
     if agent is None:
         return []
     return [f for f in files if f.replace("\\", "/") not in agent]

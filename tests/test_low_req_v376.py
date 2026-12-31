@@ -200,7 +200,7 @@ class _Mcp:
 
 def test_a_disabled_tool_keeps_its_name_while_the_other_server_is_silent(tmp_path):
     db = Database(tmp_path / "r.sqlite")
-    mcp, pool = _Mcp(A=["x", "only_a"], B=["x", "x", "y"]), SimpleNamespace(available_models=dict)
+    mcp, pool = _Mcp(A=["x", "only_a"], B=["x", "x", "y"]), SimpleNamespace(available_models=lambda **kw: {})
 
     def sync(reg):
         asyncio.run(reg.sync(pool))

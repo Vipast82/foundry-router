@@ -340,6 +340,10 @@ def test_agent_assignment_saves_refuse_a_changed_list(genv):
     body = {"groups": [{"name": "local", "backends": []}],
             "assignments": [{"user": "son", "group": "local", "count": 2}], "rev": v["rev"]}
     r = c.post("/admin/api/config/agent_leases", json=body, headers=H)
+    assert r.status_code == 403 and r.json()["code"] == "sign_in_needed"     # a key gives nothing
+    from tests.as_owner import as_owner
+    with as_owner():
+        r = c.post("/admin/api/config/agent_leases", json=body, headers=H)
     assert r.status_code == 200, r.text
     # a second page still holding the old rev is refused
     r = c.post("/admin/api/config/agent_leases", json={**body, "assignments": []}, headers=H)
@@ -389,10 +393,10 @@ def test_the_logs_carry_project_and_owner(genv):
 
 def test_a_deleted_keys_name_is_never_given_out_again(genv):
     c = genv["c"]
-    r = c.post("/admin/api/setup/clients", json={"name": "t339-tool"}, headers=H)
+    r = c.post("/admin/api/setup/clients", json={"name": "t339-tool", "owner": "son"}, headers=H)
     assert r.status_code == 200, r.text
     assert c.delete("/admin/api/setup/clients/t339-tool", headers=H).status_code == 200
-    r = c.post("/admin/api/setup/clients", json={"name": "t339-tool"}, headers=H)
+    r = c.post("/admin/api/setup/clients", json={"name": "t339-tool", "owner": "son"}, headers=H)
     assert r.status_code == 409 and "deleted key had this name" in r.text, r.text
     # a user's own key on My account: the same
     uc, uh = _user(genv)
@@ -408,7 +412,7 @@ def test_a_deleted_keys_name_is_never_given_out_again(genv):
     d = c.get("/admin/api/setup/clients", headers=H).json()
     assert {"t339-tool", name} <= {r["name"] for r in d["retired_names"]}
     assert c.delete("/admin/api/setup/retired-names/t339-tool", headers=H).status_code == 200
-    assert c.post("/admin/api/setup/clients", json={"name": "t339-tool"},
+    assert c.post("/admin/api/setup/clients", json={"name": "t339-tool", "owner": "son"},
                   headers=H).status_code == 200
     assert c.delete("/admin/api/setup/retired-names/nope", headers=H).status_code == 404
 

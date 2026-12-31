@@ -404,7 +404,8 @@ def _asked(tmp_path, monkeypatch):
         return out
     prof = write_profile(tmp_path, "game", root, publish="none", review=False, checks="",
                          extra=LC.lifecycle_extra(continuations=0))
-    c = coordinator(tmp_path, [prof], {"game": by_task({"T1": script})})
+    c = coordinator(tmp_path, [prof], {"game": by_task({"T1": script,
+                                                        "T2": write_ok("src/c.txt")})})
     c.approve("game", "T1", [], "victor")
     c.tick()                                                    # makes the decisions table
     assert run_until(c, lambda: bool(c.store.q("SELECT 1 FROM decisions WHERE kind=?",

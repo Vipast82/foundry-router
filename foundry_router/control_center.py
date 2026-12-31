@@ -1592,7 +1592,8 @@ class ControlCenter:
                             "high", f"{tid} is BLOCKED", _s(o.get("blocker"), 600), ref))
         open_dec = {}
         for dcn in (o.get("decisions") or []):
-            if isinstance(dcn, dict) and dcn.get("status") == "open" and dcn.get("decision_id"):
+            if isinstance(dcn, dict) and dcn.get("status") == "open" and dcn.get("decision_id") \
+                    and dcn.get("asks") != "lead":
                 open_dec[_s(dcn["decision_id"], 120)] = dcn
         for did, dcn in open_dec.items():
             out.append(("raise", f"decision:{pid}:{tid}:{did}", "decision", "high",
@@ -2540,6 +2541,16 @@ class ControlCenter:
         return r
 
     _OB_DONE = ("verified", "waived", "superseded", "done", "waived_by_human")
+    @staticmethod
+    def _grants_view(v) -> dict:
+        """The bridge's `scope_grants` for the page: the files added to the sprint's list, newest first."""
+        v = v if isinstance(v, dict) else {}
+        files = [x for x in (v.get("files") if isinstance(v.get("files"), list) else [])[:40] if isinstance(x, dict)]
+        n = v.get("total")
+        return {"total": n if type(n) is int and 0 <= n < 10 ** 6 else len(files), "files": [
+            {**{k: _s(x.get(k), 300) for k in ("path", "reason", "rule", "actor")},
+             "ts": x["ts"] if type(x.get("ts")) in (int, float) and 0 < x["ts"] < 1e11 else None} for x in files]}
+
     CHECKS_FIRST_STAGES = ("writing", "revising", "agreed", "not_agreed", "skipped", "changing")
 
     @staticmethod
@@ -2639,6 +2650,7 @@ class ControlCenter:
                 "checks_first": self._checks_first_view(d.get("checks_first")),
                 # the worked example its sessions got (or would have got)
                 "work_example": self._example_view(d.get("work_example")),
+                "scope_grants": self._grants_view(d.get("scope_grants")),
                 # committed partial BUILD progress (not an attempt, not a decision)
                 "build": self._build_continuing(d, eff),
                 # the fast lane's gate / vision batches (v0.130): not Kilo sessions
@@ -3655,7 +3667,8 @@ class ControlCenter:
                         and x.get("decision_id") == did), None) if did else None
             if not dec:
                 raise ControlError(f"no decision {did!r} reported for {tid}", "unknown_decision", 404)
-            if dec.get("status") != "open":
+            again = dec.get("kind") == "commit_owner" and dec.get("status") == "answered"
+            if dec.get("status") != "open" and not again:    # (the owner may change whose commit it is)
                 raise ControlError(f"decision {did} is {dec.get('status')}, not open",
                                    "stale_decision", 409, current=dec.get("status"))
             # bound to the question the operator was shown: the page sends the
@@ -3688,7 +3701,7 @@ class ControlCenter:
                        "authority": DECISION_AUTHORITY, "actor": actor, "question_hash": qh,
                        "revision": _s(body.get("revision") or tdata.get("head_sha"), 64),
                        **({"via": "chat"} if body.get("chat") else {})}
-            expected.update(decision_id=did, decision_status="open", question_hash=qh)
+            expected.update(decision_id=did, decision_status=dec["status"], question_hash=qh)
         elif kind in LEAD_ACTIONS:
             payload = self._lead_payload(kind, body, tdata, scopes, tid)
             expected = {"case_id": payload["case_id"],
@@ -4730,6 +4743,8 @@ class ControlCenter:
                             and (x.get("answered_ts") or 0) >= week_ago):
                         lead_7d += 1
                     continue
+                if x.get("asks") == "lead":
+                    continue                                 # the Lead answers it first
                 row = {"project_id": t["project_id"], "task_id": t["task_id"],
                        "task_state": t["state"],
                        **{k: x.get(k) for k in ("decision_id", "kind", "question", "options",

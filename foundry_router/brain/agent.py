@@ -651,7 +651,12 @@ class AgentRunner:
         # dispatch remains the hard stop.
         meridian_note = "no Claude/subscription backend configured"
         from ..pool.internal import usable
+        from ..user_access import gate as access_gate
+        g = access_gate()                  # v0.181.426: only what this caller may use
+        shut = g.shut() if g is not None else set()
         for s in getattr(self.pool, "backends_of_type", lambda t: [])("anthropic-compatible"):
+            if s.config.name in shut:
+                continue
             if usable(s):
                 snap = await snapshot_of(self.meridian_usage, s.config)
                 meridian_note = (snap["note"] if snap["available"]

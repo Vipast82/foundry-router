@@ -1,3 +1,37 @@
+## v0.181.426 - What each user may use
+
+While users are on, a user who is not an admin reaches only the connections and models you give them, with agents at once and limits of their own (docs/USER_ACCESS.md). With users off, nothing changes.
+
+**Before you update, when users are on:** a user's keys and projects lose every connection that you did not give them, and every subscription. The Inbox names them once after the update. Give what they should have under Access → Users → *What each user may use*. Before users are switched on, the same card shows what would close, and which programs call without a key.
+
+**What you give** (Access → Users): one row for each connection, with its models, agents at once, and limits of calls, tokens and dollars.
+
+- **It holds on every way a call can take:** chat, Kilo and Cline, helpers, judges, pictures, retries, the next model of a persona's list, and the sprints of the user's projects, whichever key those use. The lists of models and personas show a user only what can answer them.
+- **Agents at once** holds by itself for one person: a sprint is one, its review included, and every other running call is one. A group made by hand under Agent assignments can only make it lower.
+- **A limit is counted before a call is sent,** so calls beside each other do not run past it. The longest answer is shortened to what is left. A call that breaks off keeps what was reserved. At a limit the next given model answers, or the refusal says when there is room again. Budgets need not be on.
+- **Paid per call:** only with a dollar limit, and only models with a known price. A picture there has no price that could be counted, so a limit of dollars or tokens keeps it closed.
+- **Try it** shows what would answer that person, without a call to a model.
+- **Giving more needs you signed in** with your name and password, and so does a new admin, or a user's key or project that goes to an admin. Taking away does not. The operator chat can read the card and take away.
+
+**A subscription belongs to one person or to the admins.** Choose a person, and it is closed to everybody else, your own sprints included. That person signs in to it on My account, and sees the week, the sign-in and a stop with its reason. Only an admin lets it go on after a stop. A connection with an API key cannot be made one person's own; give it with limits.
+
+**Calls without a key** use local models only while users are on, and only for the personas named under "Without a key". **A new key** needs an owner then. Keys that belong to nobody may use everything the admins may; the card lists them.
+
+**A restored backup** gives a user no more than both had, and what was used in the last 35 days stays used. Who was an admin then and is none now is named before you confirm, and comes back as an ordinary user unless you tick them; who is switched off or no user now is named too and comes back switched off. This holds with users off as well. A project that changed hands since stays with its owner of now, unless you tick to give it back. **Going back to v0.181.425:** it knows none of this. A connection that belongs to one person, and while users are on the users' keys, are then switched off. The update page names those connections before you confirm.
+
+**Sprints, and one message for one change:**
+
+- The coordinator recognizes its own commits of every sprint, also after a merge or when a sprint is opened again, and no longer parks one over them. What the records leave open goes to the Lead, and after it to the code review: the commit stays, and the review judges its change as part of the sprint. You find the answer and its reason on the sprint's page, under Decisions, and can change it there. You are asked only in a project without a code review, or about a file that only a person may give, such as keys and tool settings; that question has no time limit, and the next sprint goes on meanwhile.
+- Settling this takes a few git calls instead of dozens, so the coordinator is not held up by it.
+- A save that changes several connections sends one message that names them. A default that is only written down now sends none.
+- With `scope_unlisted_default = "approve"` a sprint that asks for a file outside its list gets it at once, without a question. The sprint's page lists these files under Decisions, with the reason, the time and who added them. A pattern for pictures or reports in a named folder, such as `docs/evidence/AB-1/*.png`, is given at once too. Any other pattern, or a whole folder, is still a question; secrets, git's own files, hooks and the agents' settings are never given, and keys, sign-in files, tool settings and build workflows are always a question. With `"deny"` you are asked, as before.
+
+Update the router first, then the PC.
+
+Tests: with made-up users, connections and accounts, and throwaway repositories; no real account was asked. What a user reaches on every way a call can take; agents at once; limits counted before a call, broken-off calls and pictures; a subscription of one person; calls without a key; the update, a restored backup, going back to v0.181.425 and the update script on Linux; whose commit a commit is, after a merge, a reopened sprint and a changed answer; files granted at once and those that stay a question. The pages were looked at in a real browser with made-up data. Not tried there: a real restore from the page, the light theme, and a sign-in with a code. v0.181.426
+Independent review: one reviewer read the whole change once and reported twelve points. Eleven are fixed, each with a test; one stays as it was decided. The fixes were read once more by the releasing session, without new points, and not by a second independent reviewer. v0.181.426
+Gate: Windows, the affected files (666 of 831) in six parts on 68ecc3d: 14297 passed, 129 skipped, 1 failed. Linux at GitHub, the whole suite in three parts on 68ecc3d: the same one failed and no other. That test sent the new field for a person's own subscription on a connection that is none, which the program refuses. It now sends it on a subscription; its file then ran again on Windows: 165 passed, none failed. It did not run again on Linux before the tag: it runs on Linux at GitHub before anything is signed. After 68ecc3d only this test file and the release notes changed. Gate venv C:/t/gvenv. v0.181.426
+
 ## v0.181.425 - Every Claude account by itself
 
 Several Claude subscriptions can work side by side, each with its own weekly figures, cutoff, stop and unlock (docs/USAGE_GUARD.md, "Several Claude accounts").

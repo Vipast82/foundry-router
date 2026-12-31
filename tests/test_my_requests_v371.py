@@ -15,6 +15,7 @@ from foundry_router import git_servers as GS
 from foundry_router import slot_pool as SP
 from tests.test_git_servers_v332 import _enrolled, probed  # noqa: F401
 from tests.test_training_usage_v326 import H, _login, env  # noqa: F401
+from tests.as_owner import signed_in_admin  # noqa: F401  (every owner change here is a signed-in admin's)
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "foundry_router" / "ui" / "static"

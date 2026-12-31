@@ -1374,6 +1374,9 @@ def decisions_view(rows: list) -> list:
                     **({"escalation_reason": _cap(reason, 200)}
                        if reason and r.get("kind") == "lead_escalation" else {}),
                     "status": r.get("status"), "question": _cap(r.get("question"), 1500),
+                    # the Lead answers this one first: no message to the owner yet
+                    **({"asks": "lead"} if isinstance(ev, dict) and ev.get("asks") == "lead"
+                       and r.get("status") == "open" else {}),
                     "evidence": [_cap(x, 600) for x in (ev if isinstance(ev, list) else
                                                         [ev] if ev else [])][:10],
                     "options": [_cap(x.get("label") if isinstance(x, dict) else x, 300)
@@ -2210,6 +2213,12 @@ class TelemetryBridge:
         cfv = _cf.view(t)
         if cfv:
             o["checks_first"] = cfv
+        from .scope import grants as _grants         # the files added to its list, and who added them
+        got = [g for g in _grants(t) if isinstance(g, dict)]
+        if got:
+            o["scope_grants"] = {"total": len(got), "files": [
+                {**{k: _cap(str(g.get(k) or ""), 300) for k in ("path", "reason", "rule", "actor")}, "ts": g.get("ts")}
+                for g in got[-40:][::-1]]}
         from . import work_cards as _wc              # the worked example its sessions got
         wcv = _wc.view(self.reader._q, P.id, t)
         if wcv:

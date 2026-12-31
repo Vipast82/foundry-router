@@ -166,7 +166,7 @@
       ${v.available && !working ? `<dl class="fru-facts">
         <dt>The router stops</dt><dd>for some minutes near the end. ${busy ? "It would interrupt:" + busy : "Nothing is running right now."}</dd>
         <dt>A copy first</dt><dd>${esc(gb(r.copy))}: ${esc(r.holds.join(", "))}. ${esc(gb(r.free))} are free. Not in it, and not touched: ${esc(r.left_out.join(", ") || "nothing")}.</dd>
-        <dt>If it does not start</dt><dd>the router goes back to v${esc(v.version)} by itself, with that copy.</dd>
+        <dt>If it does not start</dt><dd>the router goes back to v${esc(v.version)} by itself, with that copy.${(v.personal || []).length ? ` A connection that belongs to one person (${esc(v.personal.join(", "))}) is an ordinary one there when that copy, or the version, does not know it: it is then switched off, and nobody can use it until you switch it on.` : ""}</dd>
         <dt>Afterwards</dt><dd>unlock the secret store on Access, Secrets.${v.stops.length ? " A stop of Claude or ChatGPT stays." : ""}</dd></dl>` : ""}
       ${why}${who}${buttons}${byHand}${helper}
       ${v.available ? `<details ${working ? "" : "open"}><summary>What is new in v${esc(n.version)} (${esc(String(n.at || "").slice(0, 10))})</summary><div class="fru-notes">${U.notes(n.notes) || "<p>No notes.</p>"}</div></details>` : ""}</div>

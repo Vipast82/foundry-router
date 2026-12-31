@@ -168,7 +168,7 @@ class Services:
         self.brain.capture, self.brain.held = self.capture, self._brain_held
         self.research = ResearchAgent(
             cfg.registry.research, db, self.registry, self.mcp,
-            llm=self._research_llm, available_models=lambda: list(_all_models(self.pool)))
+            llm=self._research_llm, available_models=lambda: list(_all_models(self.pool, every=True)))
         self.agent = AgentRunner(self.brain, self.pool, self.tool_registry,
                                  self.registry, self.guardrails, self.meridian_usage,
                                  research=self.research)
@@ -215,6 +215,8 @@ class Services:
             self.meridian_usage.who = self.usage_guard.reading_of
         self.pool.account_order = self.usage_guard.order
         self.ledger.usage_hold = self.usage_guard.holds_call
+        from .user_limits import denial as user_denial
+        self.ledger.user_limits = user_denial                    # v0.181.426
         self.ledger.usage_take = self.usage_guard.take           # v0.181.419
         from .automation_store import AutomationStore
         self.automation = AutomationStore(db)
@@ -231,6 +233,9 @@ class Services:
         self.config_store.on_saved.append(self.usage_guard.saved)
         from . import connections                                # v0.181.406
         self.config_store.on_saved.append(connections.saved(self))
+        from . import access_kept, user_access                   # v0.181.426
+        self.config_store.on_saved.append(user_access.saved(self))
+        self.config_store.held_for_old = access_kept.holder(self)
         self.config_history.tell_connections()
         self.config_store.owner_cutoffs = self.usage_guard.owner_cutoffs
         self.config_store.own_limits = self.usage_guard.own_limits
@@ -475,7 +480,8 @@ class Services:
 
     def _brain_held(self, cfg) -> str:
         from .connections import router_model_held
-        return router_model_held(self.pool, cfg)
+        from .user_access import brain_shut
+        return router_model_held(self.pool, cfg) or brain_shut(self, cfg)
 
     def rebuild_brain(self) -> None:
         self.brain = BrainClient(self.config_store.config.agent_brain, self.http,
@@ -973,6 +979,11 @@ def create_app(config_path: Optional[Path] = None,
             config_store.save(lambda raw: raw.setdefault("usage_guard", {}).update(enabled=True))
         _usage_stop.keep_paid(config_store, _stops, _before["paid"])     # v0.181.406
         _self_update.after_restore(config_store, db, _before["by_itself"])
+        from . import access_kept as _access_kept    # v0.181.426: and what users were given
+        _prev = _data / "restore" / "previous"
+        _was = _access_kept.read(_prev / "data" / _file.name, _prev / "config" / Path(config_store.path).name)
+        _access_kept.note(_data, _was and {**_was, "keep_admins": _before["keep_admins"],
+                                          "keep_projects": _before["keep_projects"]})
     _backup.before_restore_done(_data)
     try:
         kept = _usage_stop.keep_limits(config_store, db, _data)  # v0.181.404: over an update
@@ -1099,11 +1110,22 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(dash_store_router)
     # Access → Agent assignments and the lease API (agent_leases.py; plan 8.3, v0.181.309)
     from .agent_leases import router as agent_leases_router
+    from .user_access_api import router as user_access_router
     app.include_router(agent_leases_router)
+    app.include_router(user_access_router)                       # v0.181.426
     # v0.181.310: the budget-rule backstop and the closed backends (agent_guard.py; nothing
     # acts while agent_leases.enforce is off)
     from .agent_guard import install as install_agent_guard
     install_agent_guard(services)
+    from . import access_kept as _access_kept                    # v0.181.426: over a restore, a way back
+    try:
+        _access_kept.apply(services, _data)
+    except Exception:                                            # noqa: BLE001 (it stays noted: tried again)
+        services.access_unsure = True                            # nothing is open to a user until then
+        logging.getLogger("foundry_router").exception("what users may use was not compared with before")
+    _access_kept.sync(services)
+    from .user_access import start as start_user_access
+    start_user_access(services)            # v0.181.426: whose connections, what closed at the update
     # Fleet → Setup → Recommended specs (machine_specs.py; plan 9.4, v0.181.312)
     from .machine_specs import router as machine_specs_router
     app.include_router(machine_specs_router)
@@ -1134,6 +1156,8 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(my_secrets_router)
     from .my_usage import router as my_usage_router                   # v0.181.326
     app.include_router(my_usage_router)
+    from .my_access import router as my_access_router                 # v0.181.426
+    app.include_router(my_access_router)
     from .new_game import router as new_game_router                   # v0.181.321
     app.include_router(new_game_router)
     from .fleet import router as fleet_router

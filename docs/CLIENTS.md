@@ -92,8 +92,8 @@ client_auth:
   that matches no client (a typo, a disabled client) is always refused.
 - **While users are on** (Access → Users), a call without a key is a caller of
   its own with only the rights set there (v0.181.371): the personas in "Without a
-  key" (none by default: it is refused), never a backend in an agent assignment
-  group while assignments are enforced, and pictures, speech and video only when
+  key" (none by default: it is refused), over local models only (v0.181.426),
+  never a backend in an agent assignment group, and pictures, speech and video only when
   "and media" is ticked. Its session headers name no other session. The page lists
   the programs that called without a key in the last week: give each one its own
   key before you turn users on.
@@ -115,6 +115,8 @@ client_auth:
 
 While users are on, a key an admin gives to a user who is not an admin has extra limits:
 
+- **Connections and models (v0.181.426).** It reaches only what an admin gave that user, with
+  limits of its own: [USER_ACCESS.md](USER_ACCESS.md).
 - **Personas.** The Users card has a personas field per user (empty = every persona). The
   user's keys reach only those personas; a key's own persona list still applies inside it
   (a key and user list with nothing in common reach nothing).

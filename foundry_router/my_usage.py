@@ -72,7 +72,9 @@ async def _shared(svc) -> str:
         return _SHARED["status"]
     try:
         from .ui.automation_routes import live_usage
-        st = shared_status(await live_usage(svc))
+        from .user_access import belongs              # v0.181.426: a person's own is not shared
+        own = {b.name for b in svc.config_store.config.backend_pool.internal.backends if belongs(svc, b)}
+        st = shared_status({k: v for k, v in (await live_usage(svc) or {}).items() if k not in own})
     except Exception:                                            # noqa: BLE001
         import logging
         logging.getLogger(__name__).exception("my usage: the shared status could not be read")
@@ -134,7 +136,8 @@ def _figures(svc, user: str) -> dict:
     for r in AL.live(db):
         if r["project"] in projects:
             held[r["grp"]] = held.get(r["grp"], 0) + 1
-    groups = {a.group for a in cfg.assignments if a.user == user} | set(held)
+    groups = {a.group for a in AL.by_hand(cfg.assignments) if a.user == user} | {
+        g for g in held if not g.startswith("conn.")}         # (a connection's own: my_access.py)
     out["agents"] = [{"group": g, "in_use": held.get(g, 0),
                       "given": next((int(a.count) for a in cfg.assignments
                                      if a.user == user and a.group == g), None)}

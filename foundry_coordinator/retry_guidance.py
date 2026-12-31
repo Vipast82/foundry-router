@@ -135,7 +135,7 @@ class RetryGuidance:
             return False
         # Guidance is optional paid work, never a required review/reserve bypass.
         try:
-            admission = P.foundry.helper_admission(cfg["persona"])
+            admission = P.foundry.helper_admission(cfg["persona"], project=P.id)
         except FoundryError as e:
             reason = str(e)[:400]
             transient = "429" in reason or "quota" in reason.lower()

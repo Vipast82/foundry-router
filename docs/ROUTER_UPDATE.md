@@ -59,6 +59,10 @@ It is made and put back by a container without network, as the user the router r
 
 An update never ends or loosens one, and neither does going back: a stop, a cutoff or a limit that was stricter just before is put back, with an alert that says so. After a change of version every backend with Claude or ChatGPT models is on trial again (USAGE_GUARD.md). While one of the two is stopped, nothing is installed by itself; you can.
 
+## What users were given stays
+
+Going back does not open anything (v0.181.426, [USER_ACCESS.md](USER_ACCESS.md)). A connection that became one person's own after the copy was made is switched off in the copy that comes back; the page names it before you confirm. What users had used is noted, and counts again after the next update.
+
 ## What an update interrupts
 
 The page names the sprints and calls that run. **Wait for a gap** installs the release as soon as none does; **Update anyway** interrupts them. Sprints go on by themselves when the router is back.

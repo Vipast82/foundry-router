@@ -452,6 +452,10 @@ def guard_save(old, new, kept: Optional[dict] = None, keys_open: bool = False,
     if what:
         who = who_may(old)
         raise UsageLimitRefused(f"{what} guards the subscriptions: {who['need']}", who["code"])
+    from .user_access import raised
+    if what := raised(old, new):                                           # v0.181.426
+        who = who_may(old)
+        raise UsageLimitRefused(f"{what}: {who['need']}", who["code"])
     a, b = getattr(old, "updates", None), getattr(new, "updates", None)     # v0.181.404
     if b is not None and b.auto and (a is None or not a.auto or a.auto_at != b.auto_at):
         who = who_may(old)

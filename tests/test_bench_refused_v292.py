@@ -160,7 +160,7 @@ async def test_both_call_paths_mark_a_refusal_in_the_ledger(tmp_path, monkeypatc
     b = p.backends["meridian"].protocol = Backend("meridian", [OPUS], SAFEGUARD)
     await p.check_all()
     seen: list = []
-    monkeypatch.setattr(p, "_settle", lambda eid, status, pt=0, ct=0, detail="", final=False:
+    monkeypatch.setattr(p, "_settle", lambda eid, status, pt=0, ct=0, detail="", final=False, **kw:
                         seen.append((status, detail)))
 
     async def both():

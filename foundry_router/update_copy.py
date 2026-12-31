@@ -317,6 +317,13 @@ def restore(data: Path, config: Path, keep: Path, version: str = "") -> dict:
     # what the version that failed had stopped or limited stays (read before its files go)
     now, had = limits_of(data, config), limits_of(keep / "data", keep / "config", m["version"])
     write_limits(data, _one_limit(merge(merge(had, now), read_limits(data)), m["version"]))
+    from . import access_kept                        # v0.181.426: and what users were given
+    if not (keep / "config" / "config.yaml").exists() or not _regular(data / MAIN):
+        given = None
+    else:
+        given = access_kept.read(data / MAIN, config / "config.yaml")
+        if not access_kept.noted(data):              # (broken off and run again: noted already)
+            access_kept.note(data, given and {**given, "went_back": True})
     for f in m["files"]:
         _put_back(keep / "data" / f["name"], data / f["name"], f)
     for f in m["config"]:
@@ -329,7 +336,9 @@ def restore(data: Path, config: Path, keep: Path, version: str = "") -> dict:
         _bytes(src, tmp)
         os.chmod(tmp, f["mode"])
         os.replace(tmp, dst)
-    return m
+    # a connection that became somebody's own since is an ordinary one for the version before: it is off
+    off = access_kept.off_in_file(config / "config.yaml", *access_kept.noted(data)[:1]) if given else []
+    return {**m, "off": off, **(access_kept.users_back(data / MAIN, *access_kept.noted(data)[:1]) if given else {"users": []})}
 
 
 def _short(m: dict) -> dict:

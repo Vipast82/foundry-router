@@ -94,6 +94,15 @@ class CallCtx:
     # ("" = unbound/manual traffic, which keeps the existing guardrails).
     purpose: str = ""
     est_tokens: int = 0
+    # v0.181.426 (user_limits.py), only for a user who is not an admin: whose call and which
+    # account, the prompt's plain estimate, the answer's length as asked and as it may be, its cost
+    user: str = ""
+    conn: str = ""
+    raw_tokens: int = 0
+    asked_out: int = 0
+    no_answer: bool = False
+    max_out: int = 0
+    est_usd: Optional[float] = None
     extra: dict = field(default_factory=dict)
 
     def key(self, dim: str) -> str:
@@ -123,7 +132,8 @@ def _row_ctx(r: dict) -> CallCtx:
                    request_id=r.get("request_id") or "",
                    project_id=r.get("project_id") or "", work_task_id=r.get("work_task_id") or "",
                    run_id=r.get("run_id") or "", role=r.get("role") or "",
-                   purpose=r.get("purpose") or "")
+                   purpose=r.get("purpose") or "", user=r.get("user") or "",
+                   conn=r.get("conn") or "")
 
 
 def _glob(value: str, pattern) -> bool:
@@ -174,13 +184,14 @@ def is_paid(backend_cfg) -> bool:
         not in _LOCAL_OPENAI_FLAVORS
 
 
-def context_for(model: str, backend_cfg, est_tokens: int = 0) -> CallCtx:
+def context_for(model: str, backend_cfg, est_tokens: int = 0, asked_out: int = 0,
+                no_answer: bool = False) -> CallCtx:
     """The call's identity from the request context (client key, correlation
     headers, persona from the route record)."""
     from . import client_auth, request_context
     c = client_auth.current()
     r = request_context.route()
-    return CallCtx(model=model, backend=backend_cfg.name, account=account_of(backend_cfg, model),
+    ctx = CallCtx(model=model, backend=backend_cfg.name, account=account_of(backend_cfg, model),
                    paid=is_paid(backend_cfg), persona=r.get("persona") or "",
                    client_id=c.get("client_id") or "anonymous",
                    # v0.181.338 (D46): a user's own session header with no binding
@@ -191,7 +202,11 @@ def context_for(model: str, backend_cfg, est_tokens: int = 0) -> CallCtx:
                    request_id=request_context.request_id() or "", est_tokens=est_tokens,
                    project_id=c.get("project_id") or "", work_task_id=c.get("work_task_id") or "",
                    run_id=c.get("run_id") or "", role=c.get("role") or "",
-                   purpose=c.get("purpose") or "")
+                   purpose=c.get("purpose") or "", raw_tokens=est_tokens, asked_out=asked_out,
+                   no_answer=no_answer)
+    from .user_limits import mark
+    mark(ctx)
+    return ctx
 
 
 def context_from_info(model: str, info: dict, est_tokens: int = 0) -> CallCtx:
@@ -233,6 +248,8 @@ class Ledger:
         self.usage_hold = None
         # ... and its line for a local server a stopped provider's work goes on with (usage_next.take)
         self.usage_take = None
+        # user_limits.denial: what a user may use of a connection (v0.181.426)
+        self.user_limits = None
         # finish anything a previous process left reserved
         db.execute("UPDATE usage_events SET status='error', detail='Foundry restarted during "
                    "the call', settled_ts=? WHERE status='reserved'", (time.time(),))
@@ -309,6 +326,10 @@ class Ledger:
         why = self.usage_hold(ctx) if self.usage_hold and not asks else ""
         if why:                          # a safeguard of its own: also with the budgets off
             return BudgetDenied(why, rule="usage_hold", code="usage_hold", reset_s=USAGE_HOLD_S)
+        if ctx.user and self.user_limits is not None:       # also with the budgets off
+            denied = self.user_limits(self, ctx, asks or not slots)
+            if denied is not None and (slots or denied.rule != "user_agents"):
+                return denied
         cfg = self.cfg
         if not cfg or not cfg.enabled:
             return None
@@ -514,6 +535,9 @@ class Ledger:
         # scales the wait limit (A x1, B x2, C x3, D x6 of the backend's queue timeout).
         from . import queue_class
         cls = queue_class.current()
+        if ctx.user and self.user_limits is not None:
+            from .user_limits import AGENT_WAIT_S
+            rule_wait = max(rule_wait, AGENT_WAIT_S)
         queue_wait = 0.0
         if self._helpers_allowed(ctx.backend) is not None:
             c = (self.get_backends() or {}).get(ctx.backend)
@@ -616,12 +640,18 @@ class Ledger:
         return out
 
     def settle(self, eid: Optional[int], status: str, input_tokens: int = 0,
-               output_tokens: int = 0, detail: str = "", final: bool = False) -> None:
+               output_tokens: int = 0, detail: str = "", final: bool = False,
+               cached: int = 0) -> None:
         """final: the call ended in a final answer, so its session frees its
         backend stream now instead of session_hold_seconds later."""
         if not eid:
             return
-        self._active.pop(eid, None)
+        ctx = self._active.pop(eid, None)
+        if ctx is not None and ctx.user and status == "settled":
+            from .user_limits import settled_cost
+            usd = settled_cost(ctx, input_tokens, output_tokens, cached)
+            if usd is not None:
+                self.db.execute("UPDATE usage_events SET usd=? WHERE id=? AND status='reserved'", (usd, eid))
         self.db.execute("UPDATE usage_events SET status=?, input_tokens=?, output_tokens=?, "
                         "detail=?, settled_ts=?, final=? WHERE id=? AND status='reserved'",
                         (status, int(input_tokens or 0), int(output_tokens or 0),
@@ -644,20 +674,24 @@ class Ledger:
         cur = self.db.execute(
             "INSERT INTO usage_events (ts, request_id, client_id, session_id, task_id, "
             "parent_task_id, persona, backend, model, account, paid, status, est_tokens, rule, "
-            "detail, project_id, work_task_id, run_id, role, purpose) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "detail, project_id, work_task_id, run_id, role, purpose, user, conn, max_out, est_usd) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (time.time(), ctx.request_id, ctx.client_id, ctx.session_id, ctx.task_id,
              ctx.parent_task_id, ctx.persona, ctx.backend, ctx.model, ctx.account,
              1 if ctx.paid else 0, status, ctx.est_tokens, rule, (detail or "")[:500],
-             ctx.project_id, ctx.work_task_id, ctx.run_id, ctx.role, ctx.purpose))
+             ctx.project_id, ctx.work_task_id, ctx.run_id, ctx.role, ctx.purpose, ctx.user or None,
+             ctx.conn or None, ctx.max_out or None, ctx.est_usd))
         return cur
 
     def prune(self) -> int:
         days = getattr(self.cfg, "retention_days", 90) or 0
         if days <= 0:
             return 0
-        return self.db.delete_in_steps("usage_events", "ts < ? AND status != 'reserved'",
-                                       (time.time() - days * 86400,))
+        from .user_limits import KEEP_S                       # a month's limit needs its month
+        now = time.time()
+        return self.db.delete_in_steps(
+            "usage_events", "ts < ? AND status != 'reserved' AND (user IS NULL OR ts < ?)",
+            (now - days * 86400, now - KEEP_S))
 
     def active(self) -> list[dict]:
         now = time.time()

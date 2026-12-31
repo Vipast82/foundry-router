@@ -76,11 +76,38 @@ def groups_of(cfg, backend: str) -> list[str]:
     return [g.name for g in cfg.groups if backend in (g.backends or [])]
 
 
+def with_user_groups(svc, cfg, owner: str):
+    """v0.181.426: the settings as the lease of a user's project reads them (users on, no admin's):
+    with the connections' own groups the person has a row in (Access → Users: "agents at once") and
+    the person's own connections, which nobody counts. A connection with a row of the person's own is
+    drawn from there first; a group made by hand that has it too holds beside it (_pick)."""
+    from types import SimpleNamespace
+    from .owners import nonadmin_user, users_on
+    from .user_access import CONN, belongs, group_of
+    if not owner or not users_on(svc) or not nonadmin_user(svc, owner):
+        return cfg
+    backends = svc.config_store.config.backend_pool.internal.backends
+    free = {group_of(b) for b in backends if belongs(svc, b) == owner}
+    names = {a.group for a in cfg.assignments if a.user == owner and a.group.startswith(CONN)} | free
+    own = [SimpleNamespace(name=g, backends=[b.name for b in backends if group_of(b) == g]) for g in sorted(names)]
+    return SimpleNamespace(groups=[*own, *cfg.groups], assignments=cfg.assignments, enforce=cfg.enforce,
+                           lease_seconds=cfg.lease_seconds, free=free) if own else cfg
+
+
+def _beside(cfg, group: str) -> list:
+    """The other groups that share a connection with this one, where one of the two is a
+    connection's own."""
+    here = next((set(g.backends or []) for g in cfg.groups if g.name == group), set())
+    return [g.name for g in cfg.groups if g.name != group and here & set(g.backends or [])
+            and (group.startswith("conn.") or g.name.startswith("conn."))]
+
+
 def chain_groups(cfg, routes: list) -> list[str]:
     """The groups of a persona's route chain [(backend, model)], first route first, each once."""
     out: list[str] = []
     for be, _m in routes:
-        for g in groups_of(cfg, str(be)):
+        here = groups_of(cfg, str(be))
+        for g in [g for g in here if g.startswith("conn.")] or here:
             if g not in out:
                 out.append(g)
     return out
@@ -262,6 +289,8 @@ async def lease(svc, body: dict, holder: str = "") -> dict:
     again = _same_session(db, cfg, project, session, now)
     if again:
         return again
+    from .user_access import ask_for
+    ask_for(project)                       # v0.181.426: the routes its owner may use, no others
     p = svc.personas.get(persona) if persona else None
     if persona and (p is None or not p.get("enabled")):
         if cfg.enforce:
@@ -273,6 +302,7 @@ async def lease(svc, body: dict, holder: str = "") -> dict:
     owner_of = owner_fn(svc, cfg, strict=bool(cfg.enforce))
     try:
         owner = owner_of(project)
+        cfg = with_user_groups(svc, cfg, owner)
     except Exception:                                            # noqa: BLE001
         return {"granted": False, "enforced": True, "wait": True, "holders": [],
                 "reason": "the project owners could not be read: wait"}
@@ -280,7 +310,8 @@ async def lease(svc, body: dict, holder: str = "") -> dict:
         groups = chain_groups(cfg, routes)
     else:
         # no persona named: every group the project has a row in (its own or its owner's)
-        groups = [g.name for g in cfg.groups if rows_for(cfg, project, g.name, owner)]
+        groups = [g.name for g in cfg.groups if rows_for(cfg, project, g.name, owner)
+                  or g.name in getattr(cfg, "free", ())]
     usage = await _usage(svc, routes) if cfg.enforce else {}
     now = time.time()
     # the await above may have let a retry of this same session in: look again
@@ -288,6 +319,21 @@ async def lease(svc, body: dict, holder: str = "") -> dict:
     if again:
         return again
     pick, waits = "", []
+    try:
+        # v0.181.426: a user's sprint starts when the person has a place, also with `enforce` off
+        from .owners import nonadmin_user, users_on
+        if owner and groups and users_on(svc) and nonadmin_user(svc, owner):
+            from .user_limits import room
+            place = f"{project}/{session.split(':')[0]}"
+            full = {g: room(svc, cfg, owner, g, place, owner_of) for g in groups}
+            free = [g for g in groups if full[g] == ""]
+            if not free and any(full.values()):
+                return {"granted": False, "enforced": bool(cfg.enforce), "wait": True, "holders": [],
+                        "reason": next(w for w in full.values() if w)}
+            groups = free or groups
+    except Exception:                                            # noqa: BLE001
+        return {"granted": False, "enforced": True, "wait": True, "holders": [],
+                "reason": "what the owner of this project may use could not be read: wait"}
     if cfg.enforce:
         try:
             pick, waits = _pick(db, cfg, project, groups, owner, owner_of, usage, now)
@@ -329,14 +375,24 @@ def _pick(db, cfg, project: str, groups: list, owner: str, owner_of, usage: dict
     """The first group with room in every row the project draws from, and the waits."""
     pick, waits = "", []
     for g in groups:
+        if g in getattr(cfg, "free", ()):
+            return g, waits                # the person's own connection
         if not open_in(cfg, project, g, owner):
             continue                       # no row, or a count of 0: no agents there
         gdef = next((x for x in cfg.groups if x.name == g), None)
         pct = used_pct(usage, list(gdef.backends if gdef else []))
         full = None
-        for a in rows_for(cfg, project, g, owner):   # its own row, then its owner's
+        beside = _beside(cfg, g)
+        rows = [(a, g) for a in rows_for(cfg, project, g, owner)]   # its own row, then its owner's
+        if g.startswith("conn."):           # v0.181.426: a group made by hand holds beside it
+            rows += [(a, h) for h in beside for a in rows_for(cfg, project, h, owner)]
+            if any(int(a.count) <= 0 for a, _h in rows):
+                continue
+        for a, h in rows:
             n, why = count_of(a, pct)
-            held = held_by(db, cfg, a, g, owner_of, now)
+            held = held_by(db, cfg, a, h, owner_of, now)
+            for other in ([] if h.startswith("conn.") else _beside(cfg, h)):
+                held += held_by(db, cfg, a, other, owner_of, now)
             if len(held) >= n:
                 full = (a, n, why, held)
                 break
@@ -416,6 +472,13 @@ def capacity(svc, group) -> Optional[int]:
     return total
 
 
+def by_hand(assignments) -> list:
+    """The rows of groups made by hand: those of a connection's own group are given under
+    Access → Users (user_access.py)."""
+    from .user_access import CONN
+    return [a for a in assignments if not a.group.startswith(CONN)]
+
+
 def warnings(svc, projects: Optional[list] = None) -> list[str]:
     cfg = _cfg(svc)
     out = []
@@ -432,7 +495,7 @@ def warnings(svc, projects: Optional[list] = None) -> list[str]:
                        f"{cap} at once")
     known = projects if projects is not None else _projects(svc)
     users = _user_names(svc) if has_user_rows(cfg) else set()
-    for a in cfg.assignments:
+    for a in by_hand(cfg.assignments):
         who = a.project or f"user {a.user}"
         if a.group not in names:
             out.append(f"{who}: no group named {a.group}")
@@ -463,7 +526,8 @@ def zero_free(svc, cfg, projects: list) -> list:
     out = []
     for p in projects:
         o = owner_of(p)
-        if any(open_in(cfg, p, g.name, o) for g in cfg.groups):
+        theirs = with_user_groups(svc, cfg, o)
+        if any(open_in(theirs, p, g.name, o) for g in theirs.groups) or getattr(theirs, "free", None):
             out.append(p)
         elif any(a.project == p and int(a.count) > 0 and not getattr(a, "share", False)
                  for a in cfg.assignments):
@@ -490,7 +554,7 @@ def view(svc) -> dict:
         "groups": [{**g.model_dump(), "capacity": capacity(svc, g)} for g in cfg.groups],
         "assignments": [{**a.model_dump(),
                          "active": len(held_by(db, cfg, a, a.group, owner_of, now))}
-                        for a in cfg.assignments],
+                        for a in by_hand(cfg.assignments)],
         "users": sorted(_user_names(svc)),
         "owners": owners,
         "leases": [{k: r[k] for k in ("id", "project", "role", "persona", "session", "grp",
@@ -499,7 +563,7 @@ def view(svc) -> dict:
         "backends": _backend_names(svc),
         "projects": projects,
         "warnings": warnings(svc, projects),
-        "rev": assignments_rev(cfg.assignments),
+        "rev": assignments_rev(by_hand(cfg.assignments)),
     }
 
 
@@ -653,6 +717,9 @@ async def set_agent_leases(request: Request):
     for k in ALLOWED:
         if k in body:
             cur[k] = body[k]
+    if isinstance(body.get("assignments"), list):      # v0.181.426: what Access → Users gives stays
+        cur["assignments"] = [a for a in body["assignments"] if not (
+            isinstance(a, dict) and str(a.get("group") or "").startswith("conn."))]
     try:
         new = AgentLeasesConfig.model_validate(cur)
     except Exception as e:                                       # noqa: BLE001
@@ -666,7 +733,7 @@ async def set_agent_leases(request: Request):
     if len(pairs) != len(set(pairs)):
         return JSONResponse({"error": "one assignment per project and group (and per user "
                                       "and group)", "code": "invalid"}, status_code=400)
-    missing = [a.group for a in new.assignments if a.group not in names]
+    missing = [a.group for a in by_hand(new.assignments) if a.group not in names]
     if missing:
         return JSONResponse({"error": f"no group named {', '.join(sorted(set(missing)))}",
                              "code": "invalid"}, status_code=400)
@@ -678,16 +745,18 @@ async def set_agent_leases(request: Request):
         return JSONResponse({"error": ("turning enforce on" if not old.enforce else "this save")
                                       + " gives these projects 0 agents: " + ", ".join(newly),
                              "code": "confirm_zero", "zero": newly}, status_code=409)
-    dumped = new.model_dump(exclude_defaults=True)
     rev = body.get("rev")
     if rev is not None and not isinstance(rev, str):
         return JSONResponse({"error": "rev is text", "code": "invalid"}, status_code=400)
 
     def mutate(raw):
+        # under the config store's write: the rows as they are now
+        now_rows = AgentLeasesConfig.model_validate(raw.get("agent_leases") or {}).assignments
+        mine = by_hand(new.assignments)
+        new.assignments = [*mine, *(a for a in now_rows if a not in by_hand(now_rows))]
+        dumped = new.model_dump(exclude_defaults=True)
         if rev and "assignments" in body:
-            # under the config store's write: the rows as they are now
-            now_rows = AgentLeasesConfig.model_validate(raw.get("agent_leases") or {}).assignments
-            if assignments_rev(now_rows) != rev:
+            if assignments_rev(by_hand(now_rows)) != rev:
                 raise LeaseError("the agent assignments changed meanwhile (a user's share or "
                                  "another admin): reload the page and save again",
                                  "changed", 409)
@@ -719,4 +788,4 @@ async def set_agent_leases(request: Request):
             return _err(e)
     return {"ok": True, "agent_leases": svc.config_store.config.agent_leases.model_dump(),
             "warnings": warnings(svc), "rev": assignments_rev(
-                svc.config_store.config.agent_leases.assignments)}
+                by_hand(svc.config_store.config.agent_leases.assignments))}

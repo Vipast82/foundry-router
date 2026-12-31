@@ -13,6 +13,7 @@ from foundry_router import training_prep
 from foundry_training.schema import Event
 from foundry_training.store import TrainingStore
 from tests.test_isolation_v317 import COORD, H, PW, env  # noqa: F401
+from tests.as_owner import signed_in_admin  # noqa: F401  (every owner change here is a signed-in admin's)
 
 ROOT = Path(__file__).resolve().parents[1]
 SYS = {"role": "system", "content": "You build Roblox games."}

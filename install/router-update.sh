@@ -521,7 +521,7 @@ after() {                                       # after REASON: an update that d
     esac
 }
 go_back() {
-    local why="$1" log out
+    local why="$1" log out users=""
     if [ "$STEP" = wait ]; then
         docker logs --tail 200 "$C" > "$ST/failed.log" 2>&1 || true
         step back "$why: going back to v$FROM" || true
@@ -533,11 +533,14 @@ go_back() {
         if [ "$COPIED" = 1 ] && ! out=$(tool "$NEW_IMG" restore "$FROM" 2>>"$ST/failed.log"); then
             stuck "$why, and the databases of before could not be put back: $(error_in "$out"). They are in $ST/keep"; return 1
         fi
+        # who was an admin in that copy and is none now is an ordinary user in it
+        names() { sed -n 's/.*"'"$1"'": \[\([^]]*\)\].*/\1/p' <<< "${out:-}" | tail -n 1 | tr -d '"'; }
+        users=$(names users); admins=$(names admins); shut=$(names shut)
         note again || true
     fi
     old_runs || { stuck "$why, and v$FROM did not start again either${NOT_OPEN:+ ($NOT_OPEN)}$([ "$COPIED" = 0 ] || echo ". Its databases are in $ST/keep")"; return 1; }
     rm -f -- "$ST/state"
-    if [ "$COPIED" = 1 ]; then why="$why. The router runs v$FROM again, with its databases and settings as they were"
+    if [ "$COPIED" = 1 ]; then why="$why. The router runs v$FROM again, with its databases and settings as they were${users:+. No admin any more, as before: $users}${admins:+. Admin again, for nobody else could sign in: $admins}${shut:+. Switched off, as before: $shut}"
     else why="$why. The router runs v$FROM again. No copy was made, so its databases are as v$V left them"; fi
     warn "$why"
     tell back wait "$why" "$log"

@@ -703,3 +703,40 @@ def test_checklist_shows_build_continuing_from_the_server_view(tmp_path, client,
     t = client.get("/control/api/overview").json()["tasks"][0]
     assert t["task_view"]["build"] is None and t["verification_view"]["build"] is None
     assert "data-build" not in _render(tmp_path, t, ["checklist"])["checklist"]
+
+
+@node
+def test_the_decisions_section_lists_the_files_added_to_the_sprint(tmp_path, client, cc):
+    lc = lifecycle()
+    task = _task_with_view(client, cc, **lc, scope_grants={"total": 3, "files": [
+        {"path": "src/b.txt", "reason": HOSTILE, "actor": "policy:scope_unlisted_default", "ts": 5},
+        {"path": "tests/x.lua", "reason": "", "actor": "policy:scope_auto_approve", "ts": 4}]})
+    out = _render(tmp_path, task, ["decisions"])["decisions"]
+    assert "3 file(s) added to this sprint" in out and "src/b.txt" in out and "TS5" in out
+    assert "by the project&#39;s setting" in out or "by the project's setting" in out
+    assert "by the allow-list" in out and "no reason given" in out and "1 older ones not shown" in out
+    assert "<script>" not in out and "<img" not in out and "&lt;script&gt;" in out
+
+
+@node
+def test_the_owner_can_change_whose_commit_it_is(tmp_path, client, cc):
+    lc = lifecycle()
+    lc["decisions"] = [{"decision_id": "d-1", "kind": "commit_owner", "status": "answered", "question": "Is this T-1's work?",
+                        "options": ["not this", "this", "park"], "answer": "judged in the review. It said: x", "actor": "reviewer:R",
+                        "authority": "delegated_policy"},
+                       {"decision_id": "d-2", "kind": "scope_request", "status": "answered", "question": "q", "options": ["a"]}]
+    task = _task_with_view(client, cc, **lc)
+    out = _render(tmp_path, task, ["decisions"])["decisions"]
+    assert out.count("<form") == 1 and "Change the answer" in out and 'data-decision="d-1"' in out
+    assert "It said: x" in out and "park" not in out.split("<form")[1].split("</form>")[0]
+    task["state"] = "COMPLETE"
+    assert "<form" not in _render(tmp_path, task, ["decisions"])["decisions"]
+    h = login(client)
+    qh = next(d for d in task["task_view"]["decisions"]["closed"] if d["decision_id"] == "d-1")["question_hash"]
+    body = {"kind": "decision_answer", "project_id": "proj", "task_id": "T-1", "decision_id": "d-1", "option": "this",
+            "question_hash": qh, "expected": {}, "idempotency_key": "change-1234567"}
+    r = client.post("/control/api/actions", headers=h, json=body)
+    assert r.status_code == 200, r.text
+    r = client.post("/control/api/actions", headers=h, json={**body, "decision_id": "d-2", "option": "a",
+                                                             "idempotency_key": "change-7654321"})
+    assert r.status_code == 409

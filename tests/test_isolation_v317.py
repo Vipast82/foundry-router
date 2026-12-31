@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from foundry_router import users as U
 from foundry_router.control_center import CONTRACT
+from tests.as_owner import signed_in_admin  # noqa: F401  (every owner change here is a signed-in admin's)
 
 PW = "correct horse battery"
 KEY = "fnd_admin_key_123456"

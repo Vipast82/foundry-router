@@ -342,7 +342,7 @@ Victor decided on 2026-10-21.
 | `helper_lane_misses` | `2` | Proactive mode: unused results in a row that turn a lane off for the task. |
 | `subagents_allowed` | `["explore"]` | Kilo `task` subagents a session may spawn; all others are denied (appended last). |
 | `scope_auto_approve` | GateRunner `EXPECTED_BOOT`/`MOUNTED_TESTS` rows, `docs/progress/{task}_gate.json`, `default.project.json` mappings for plan files | Harness lines the coordinator adds to a sprint's file list itself (`SCOPE_REQUEST` channel, `scope.py`). |
-| `scope_unlisted_default` | `"deny"` | Recommended answer of a `scope_request` decision for any other path. |
+| `scope_unlisted_default` | `"deny"` | Any other file: `"approve"` grants it at once, without a question; `"deny"` opens a `scope_request` decision with that default. So is a pattern in a named folder below the evidence or progress folder (`docs/evidence/AB-1/*.png`; also below `[roblox] evidence_folder`). Any other pattern, or a whole folder, is always a question; secrets, git's own files, hooks and the agents' settings are never granted. Keys, sign-in files, editor and tool settings and build workflows (`.claude/*`, `.mcp.json`, `.vscode/*`, `.github/workflows/*`, `*.pem`, `.npmrc` and the like) are always a question, with `"deny"` as its default. |
 | `decision_timeout_minutes` | `30` | A decision with a recommended option applies it after this (authority `timeout_default`, journaled, `operator_notice`). Defects never time out. |
 | `no_progress_sessions` | `2` | Sessions in a row with no commit, verified delta or plan step before a no-progress stop (infra sessions don't count; an operator resolution resets). |
 | `auto_heal_retries` | `2` | Deterministic retries of a tooling / infra stop (per head and class) before a lead case; the same class and signature is also capped at three times this in six hours whatever the head. A fault that can be seen (Studio with the TEST place, the router's `/health`) is not retried into: the task waits until it is back, checked every minute, with nothing restarted, counted or charged. |
@@ -422,6 +422,8 @@ Victor decided on 2026-10-21.
 | `memory_delta` | `true` | Memory blocks reach a session once, then only changed paragraphs. |
 | `transcript_poll_seconds` | `120` | Lane transcript ingest interval (an explicit `[lanes]` value wins). |
 | `generic_checks_cache` | `true` | Reuse the per-tick coordinator checks while HEAD / tree / inputs are unchanged. |
+
+**Whose commit it is.** A commit that names someone else, was made while the sprint's session had the checkout, and changes files outside the sprint's list needs an answer when no record says who made it. The Lead answers first. When it is off, gives the question back, or may have made the commit itself, the sprint's code review judges the change as part of the sprint: the commit stays, it is in the review packet with the sessions' git commands, and an unclear answer counts as the sprint's. In this one case the file list is weaker than elsewhere: the change passes the scope check and only the review decides about it. The answer and its reason are on the sprint's page under Decisions, where the owner can change it until the sprint is complete. The owner is asked only in a project without a code review, or about a file only a person may give (secrets, git's own files, hooks, keys, the agents' and tools' settings, build workflows). A changed answer after the last check sends the sprint through its checks once more.
 
 ### Standing orders and the watch log (`orders.py`, `watchlog.py`)
 

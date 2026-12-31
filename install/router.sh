@@ -382,13 +382,22 @@ if [ -n "$RESTORE" ]; then
     docker compose stop -t 30 >/dev/null 2>&1 || true
     install -d -m 750 -o 1000 -g 1000 "$DATA/restore"
     install -m 600 -o 1000 -g 1000 "$RESTORE" "$DATA/restore/upload.fbak"
-    printf '%s\n' "$PASS" | docker compose run --rm -T --no-deps foundry-router \
-        python -m foundry_router.backup restore /data/restore/upload.fbak \
+    SAID=$(printf '%s\n' "$PASS" | docker compose run --rm -T --no-deps foundry-router \
+        python -m foundry_router.backup restore /data/restore/upload.fbak) \
         || { rm -f "$DATA/restore/upload.fbak"
              [ -z "$WAS_UP" ] || docker compose start >/dev/null 2>&1 || true
              die "the restore was refused (above)${WAS_UP:+: the router was started again as it was}"; }
     PASS=""
     rm -f "$DATA/restore/upload.fbak"
+    printf '%s\n' "$SAID"
+    # former admins and projects with another owner are named before it is put in place
+    if [[ "$SAID" == *"Before it is put in place:"* ]] && [ "$HAVE_TTY" = 1 ]; then
+        YES=""; read -r -p "   Go on with the restore? (y/N) " YES < "$TTY" || true
+        case "$YES" in y|Y|yes|Yes) ;; *)
+            rm -rf -- "${DATA:?}/restore/pending"
+            [ -z "$WAS_UP" ] || docker compose start >/dev/null 2>&1 || true
+            die "the restore was cancelled${WAS_UP:+: the router was started again as it was}" ;; esac
+    fi
     ok "restore staged: it is put in place as the router starts"
 fi
 

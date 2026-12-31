@@ -238,6 +238,10 @@ BIND.start = m => {
     msg.textContent = `Backup made ${up.backup.created} on ${up.backup.host} (router v${up.backup.router_version}). Checking it…`;
     const r = await api("backup/restore", {method: "POST", body: {passphrase: $("#rs-pass", m).value}});
     $("#rs-pass", m).value = "";
+    const said = r.admins ? [r.admins.text, ...(r.admins.projects || []).map(x => x.text)].filter(Boolean).join("\n") : "";
+    if (said && !confirm(`${said}\n\nPut the backup in place? (To choose otherwise: Logs, Data.)`)) {
+      msg.textContent = "It waits: nothing is changed until the router restarts. Choose on Logs, Data, or cancel it there."; return;
+    }
     msg.textContent = `Checked: ${r.staged.files} files. Restarting to put them in place…`;
     await restartAndWait(msg);
   });

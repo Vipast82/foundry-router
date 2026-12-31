@@ -164,7 +164,7 @@ def reset_time(c, P, word: str) -> tuple:
         raise OrderError("this project has no router to ask for a reset time; give minutes")
     try:
         persona = P.profile.persona("implementer", "")
-        ans = P.foundry.helper_admission(persona)
+        ans = P.foundry.helper_admission(persona, project=P.id)
     except Exception as e:                                       # noqa: BLE001
         raise OrderError(f"the router did not answer for a reset time ({type(e).__name__}: "
                          f"{e}); give minutes instead"[:300]) from None

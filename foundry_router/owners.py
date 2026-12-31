@@ -347,7 +347,7 @@ def owned_by(svc, user: str) -> list:
     except Exception:                                            # noqa: BLE001
         pass
     try:                                   # v0.181.320: rows of Access -> Agent assignments
-        out += [f"agent assignment ({a.group})" for a in
+        out += [f"agent assignment ({a.connection or a.group})" for a in
                 svc.config_store.config.agent_leases.assignments if a.user == user]
     except Exception:                                            # noqa: BLE001
         pass
@@ -703,6 +703,23 @@ async def owners_view(request: Request):
     return await run_in_threadpool(view, request.app.state.services)
 
 
+def _may_take(svc, kind: str, name: str, owner: str) -> None:
+    """v0.181.426: a user's key or project that becomes an admin's or nobody's reaches what the
+    admins have from its next call: only an admin who signed in does that."""
+    from .user_access import needs_admin, out_of_a_user
+    if kind == "client":
+        c = next((c for c in svc.config_store.config.clients or [] if c.name == name), None)
+        was = str(getattr(c, "owner", "") or "")
+    elif kind == "project":
+        was = owner_of(svc, name)
+    else:
+        return
+    if out_of_a_user(svc, was, owner.strip().lower()):
+        no = needs_admin(svc, f"taking {name} from {was}")
+        if no:
+            raise OwnerError(no[0], no[1], 403)
+
+
 @router.post("/admin/api/owners")
 async def owners_set(request: Request):
     """{kind, name, owner}: say which user owns a key, machine or project (owner "" = nobody)."""
@@ -718,6 +735,8 @@ async def owners_set(request: Request):
         extra = sorted(set(b) - {"kind", "name", "owner"})
         if extra:
             raise OwnerError(f"unknown field(s): {', '.join(extra)}", "unknown_field")
+        await run_in_threadpool(_may_take, request.app.state.services, str(b.get("kind") or ""),
+                                str(b.get("name") or ""), str(b.get("owner") or ""))
         out = await run_in_threadpool(set_owner, request.app.state.services, str(b.get("kind") or ""),
                                       str(b.get("name") or ""), str(b.get("owner") or ""),
                                       str(actor.get("client_id") or ""))

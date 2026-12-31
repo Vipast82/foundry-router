@@ -189,6 +189,19 @@ async def create_client(request: Request):
         scopes = _clean_scopes(body.get("scopes") or ["inference"])
     except ValueError as e:
         return _err(str(e))
+    from ..owners import OwnerError, admin_key_owner_ok, owner_ok_for_user, users_on
+    try:
+        owner = owner_ok_for_user(svc, str(body.get("owner") or ""))
+        admin_key_owner_ok(svc, scopes, owner)
+    except OwnerError as e:
+        return _err(str(e), e.status)
+    if users_on(svc) and not owner and "admin" in scopes:      # the signed-in admin's own (setup page)
+        from ..client_auth import current
+        me = str(current().get("user") or "")
+        owner = me if any(u["name"] == me and u["role"] == "admin" for u in svc.db.query(
+            "SELECT name, role FROM users WHERE enabled=1")) else ""
+    if users_on(svc) and not owner:        # v0.181.426: a key of nobody may use all the admins may
+        return _err("whose key is this? Pick a user: while users are on every new key belongs to one")
     key = client_keys.generate_key()
     entry = {"name": name, "key_hash": client_keys.hash_key(key),
              "key_hint": client_keys.hint(key), "scopes": scopes,
@@ -198,6 +211,8 @@ async def create_client(request: Request):
              "slots": [str(p) for p in body.get("slots") or []],
              "note": str(body.get("note") or "")[:200],
              "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if owner:
+        entry["owner"] = owner
 
     class _Taken(Exception):
         pass
@@ -275,8 +290,10 @@ async def update_client(request: Request, name: str):
         from ..owners import OwnerError, owner_ok_for_user
         try:
             upd["owner"] = owner_ok_for_user(svc, body["owner"])
+            from ..owners import _may_take       # v0.181.426: a user's key back to the admins
+            _may_take(svc, "client", name, upd["owner"] or "")
         except OwnerError as e:
-            return _err(str(e))
+            return _err(str(e), e.status)
     if "enabled" in body:
         upd["enabled"] = bool(body["enabled"])
     if "route_footer" in body:

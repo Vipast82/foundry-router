@@ -148,6 +148,7 @@ class FakeFoundry:
 
     def helper_admission(self, persona, **need):
         # need: the helper's route requirements (vision, models, purpose), if any
+        self.admission_projects = getattr(self, "admission_projects", []) + [need.pop("project", "")]
         self.admission_asks = getattr(self, "admission_asks", []) + [(persona, need)]
         ans = (self.admission or {}).get(persona)
         if callable(ans):

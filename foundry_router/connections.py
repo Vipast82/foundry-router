@@ -289,8 +289,20 @@ def _backends(raw: Any) -> dict[str, dict]:
     return out
 
 
+def _meant(raw: dict) -> dict:
+    """A connection's settings as they apply: one that is not written has its default."""
+    from .config import BackendConfig
+    try:
+        return BackendConfig.model_validate(raw).model_dump(mode="json")
+    except ValueError:                                      # a proxy, or a ${NAME} in a number
+        plain = BackendConfig(name="x", type="ollama", url="http://x").model_dump(mode="json")
+        return {**{k: v for k, v in plain.items() if k not in ("name", "type", "url")},
+                **raw}
+
+
 def changes(before: Any, after: Any) -> list[tuple[str, str, list[str]]]:
-    """[(connection, "added" | "changed" | "removed", the settings by name)]"""
+    """[(connection, "added" | "changed" | "removed", the settings by name)]. A setting that is
+    now written with the default it had is no change."""
     from .config import BackendConfig
     fields = set(BackendConfig.model_fields)
     was, now, out = _backends(before), _backends(after), []
@@ -300,6 +312,9 @@ def changes(before: Any, after: Any) -> list[tuple[str, str, list[str]]]:
             out.append((n, "added" if a is None else "removed", []))
             continue
         what = [k for k in dict.fromkeys([*a, *b]) if a.get(k) != b.get(k) and k in fields]
+        if what:
+            old, new = _meant(a), _meant(b)
+            what = [k for k in what if old.get(k) != new.get(k)]
         if what:
             out.append((n, "changed", what))
     return out
@@ -315,8 +330,10 @@ def _who() -> str:
 
 
 def tell(svc, before: Any, after: Any, who: Optional[str] = None) -> int:
+    """One alert for a save, whatever number of connections it changed."""
     found = changes(before, after)
     by = who if who is not None else _who()
+    said, serious = [], False
     for n, how, what in found:
         b = _backends(after).get(n) or _backends(before).get(n) or {}
         paid = ""
@@ -330,9 +347,18 @@ def tell(svc, before: Any, after: Any, who: Optional[str] = None) -> int:
         if what:
             text += " Settings: " + ", ".join(
                 f"{k} (another key)" if k in _SECRET else k for k in what) + "."
+        serious = serious or bool(paid) or how != "changed"
+        said.append(text + paid)
+    if found:
+        names, hows = [n for n, _how, _what in found], {how for _n, how, _what in found}
+        one = len(found) == 1
         svc.control.raise_alert(
-            f"connection:{n}:{uuid.uuid4().hex}", "connection", "warning" if paid or how != "changed"
-            else "info", f"Connection {n} {how}", text + paid, {})
+            f"connection:{names[0] if one else 'several'}:{uuid.uuid4().hex}", "connection",
+            "warning" if serious else "info",
+            f"Connection {names[0]} {found[0][1]}" if one else
+            f"{len(found)} connections {hows.pop() if len(hows) == 1 else 'changed'}: "
+            f"{', '.join(names[:6])}{' ...' if len(names) > 6 else ''}",
+            said[0] if one else "\n".join(f"{n}: {t}" for n, t in zip(names, said)), {})
     return len(found)
 
 

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from foundry_router import agent_leases as AL
 from tests.test_new_game_v321 import _key, _user, g
+from tests.as_owner import as_owner
 from tests.test_new_game_v321 import env as ngenv  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,7 +17,8 @@ STATIC = ROOT / "foundry_router" / "ui" / "static"
 
 
 def _leases(svc, **kw):
-    svc.config_store.save(lambda raw: raw.setdefault("agent_leases", {}).update(kw))
+    with as_owner():
+        svc.config_store.save(lambda raw: raw.setdefault("agent_leases", {}).update(kw))
 
 
 def _persona(svc, name, enabled=1):

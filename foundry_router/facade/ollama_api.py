@@ -97,7 +97,17 @@ def _last_user_text(messages: list[dict]) -> str:
     return ""
 
 
+def _not_given(name: str) -> JSONResponse:
+    """v0.181.426: the running call has only what was given to it, and that cannot serve `name`."""
+    from ..user_access import refusal
+    return JSONResponse({"error": refusal(name), "code": "not_given", "category": "config"},
+                        status_code=403)
+
+
 def _model_not_found(name: str, svc) -> JSONResponse:
+    from ..user_access import held
+    if held():
+        return _not_given(name)
     if why := why_held(svc.pool, name):           # there is one, at a paid connection that stays out
         return JSONResponse({"error": f"model '{name}' is not served now{why}",
                              "code": "route_unavailable", "category": "route"}, status_code=503)
@@ -121,9 +131,11 @@ def _visible_personas(svc) -> list:
     """Chat personas this client may use (image personas are media policies,
     not chat models, so they're never listed as models)."""
     from .. import client_auth
+    from ..user_access import gate, persona_open
+    g = gate()                             # v0.181.426: one at least of its models was given
     return [p for p in svc.personas.list(enabled_only=True)
             if client_auth.persona_allowed(p["virtual_name"])
-            and (p.get("kind") or "chat") != "media"]
+            and (p.get("kind") or "chat") != "media" and persona_open(svc, p, g)]
 
 
 def _persona_gate(persona) -> "JSONResponse | None":
@@ -268,6 +280,10 @@ async def ps(request: Request) -> dict:
         detail = await svc.pool.loaded_models_detail()
     except Exception:
         detail = []
+    from ..user_access import held
+    if held():                             # v0.181.426: only what was given
+        mine = svc.pool.available_models()
+        detail = [{**d, "backend": ""} for d in detail if d.get("model") in mine]
     out = []
     for d in detail:
         name = d.get("model")
@@ -492,7 +508,8 @@ async def _raw_show(svc, name: str):
     if meta.get("context_length"):
         model_info["general.context_length"] = int(meta["context_length"])
         model_info[f"{arch}.context_length"] = int(meta["context_length"])
-    return {"modelfile": f"# served by backend {info.get('name')} ({arch})\n",
+    from ..user_access import plain
+    return {"modelfile": plain(f"# served by backend {info.get('name')} ({arch})") + "\n",
             "parameters": "", "template": "{{ .Prompt }}",
             "details": {"parent_model": "", "format": "", "family": arch,
                         "families": [arch], "parameter_size": "",
@@ -655,6 +672,9 @@ async def show(request: Request) -> JSONResponse:
     if persona is None:
         raw = await _raw_show(svc, name)
         return JSONResponse(raw) if raw is not None else _model_not_found(name, svc)
+    from ..user_access import persona_open
+    if not persona_open(svc, persona):
+        return _not_given(persona["virtual_name"])
     meta = persona_meta(svc, persona)
     think = None
     if "thinking" in (meta.get("capabilities") or []):
@@ -734,6 +754,9 @@ async def _chat_dispatch(svc, body: dict):
     gate = _persona_gate(persona)
     if gate is not None:
         return gate
+    from ..user_access import persona_open
+    if persona is not None and not persona_open(svc, persona):
+        return _not_given(persona["virtual_name"])
 
     if persona is None:
         if svc.pool.backend_info(model_name) is not None:
@@ -877,11 +900,11 @@ def _agent_backend_refusal(svc, agent_name: str):
     if caller:
         return (f"request came from agent {caller!r} (loop protection — an agent "
                 f"can't be served by an agent)")
-    from ..agent_guard import user_held
-    if user_held():
-        # v0.181.320 (D20): an agent's own model calls cannot be held to a user's agent
-        # assignments, so a user's key is not served by an agent while they are enforced
-        return "agents are not given to a user's keys while agent assignments are enforced"
+    from ..user_access import held
+    if held():
+        # v0.181.320 (D20), .426: an agent's own model calls cannot be held to what a user was
+        # given, so a user's call is not served by an agent
+        return "agents are not given to a user's keys"
     if svc.agents.get(agent_name) is None:
         return "agent is not configured or disabled"
     if svc.agents.healthy(agent_name) is False:
@@ -1188,8 +1211,9 @@ def strict_candidates(svc, persona, ignore_closed: bool = False) -> list[str]:
         if pinned_backend and pinned_backend != route_pin["backend"]:
             return []
         pinned_backend = route_pin["backend"]
-    from ..agent_guard import closed_now
-    closed = set() if ignore_closed else closed_now()   # v0.181.310: closed to this project
+    from ..user_access import gate
+    g = None if ignore_closed else gate()          # v0.181.310, .426: closed to this caller
+    closed = g.shut() if g is not None else set()
     if pinned_backend and pinned_backend in closed:
         return []
     if pinned_backend:
@@ -1202,7 +1226,8 @@ def strict_candidates(svc, persona, ignore_closed: bool = False) -> list[str]:
             return []
         held = getattr(svc.pool, "blocked", None)    # it is paid per use and stays out (connections.py)
         avail = {m for m in s.config.served([*s.models, *(s.config.models or [])])
-                 if not callable(held) or not held(s.config, m)}
+                 if (not callable(held) or not held(s.config, m))
+                 and (g is None or not g.why(s.config, m))}
     else:
         # a persona may name a lane's model (lanes.py); ranking never picks one
         from ..lanes import all_models as _all_models
@@ -1219,11 +1244,11 @@ def strict_candidates(svc, persona, ignore_closed: bool = False) -> list[str]:
         out.append(hit)
     if route_pin:
         out = [h for h in out if h == route_pin["model"]]
-    if closed and not pinned_backend and isinstance(getattr(svc.pool, "backends", None), dict):
+    if g is not None and not pinned_backend and isinstance(getattr(svc.pool, "backends", None), dict):
         # a model only closed backends serve leaves the chain (the pool skips them anyway);
         # one whose open backend is only down stays, as it would without the assignments
         out = [h for h in out if any(
-            st.config.name not in closed for st in (svc.pool.backends or {}).values()
+            not g.why(st.config, h) for st in (svc.pool.backends or {}).values()
             if h in st.models or h in (st.config.models or []))]
     return out
 
@@ -1241,6 +1266,8 @@ def strict_refusal(svc, persona, logger, code: str, detail: str, denials=None,
     from ..errors import denial_category
     body = {"error": msg, "code": code, "persona": name, "denials": denials or [],
             "category": denial_category(code)}
+    from ..user_access import plain_body
+    body = plain_body(body)
     headers = {}
     if retry_after:
         body["reset_seconds"] = int(retry_after)
@@ -1281,9 +1308,11 @@ def _list_refusal(svc, persona, logger, messages=None, denials=None, why: str = 
     logger.record_guardrail("no model of the persona's own list could answer")
     logger.finish("error", msg)
     persona_list.record(svc.db, persona, msg, denials)
-    return JSONResponse({"error": msg, "code": persona_list.CODE, "persona": persona["virtual_name"],
-                         "denials": list(denials or []), "category": denial_category(persona_list.CODE)},
-                        status_code=503)
+    from ..user_access import plain_body
+    return JSONResponse(plain_body({
+        "error": msg, "code": persona_list.CODE, "persona": persona["virtual_name"],
+        "denials": list(denials or []), "category": denial_category(persona_list.CODE)}),
+        status_code=503)
 
 
 async def _failover_list(svc, persona, first: str, user_text: str, eff,
@@ -2446,9 +2475,9 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                                   f"{_route_pin['backend']}/{_route_pin['model']}, which is not "
                                   f"a reachable route of this persona's chain (not re-routed)")
         if not cands:
-            from ..agent_guard import closed_now, refusal as _closed_refusal
+            from ..agent_guard import refusal as _closed_refusal
             why = (_closed_refusal(persona.get("virtual_name") or "")
-                   if closed_now() and strict_candidates(svc, persona, ignore_closed=True)
+                   if strict_candidates(svc, persona, ignore_closed=True)
                    else None)
             if why:
                 # v0.181.310 (D20): never a silent switch to a backend outside the assignment

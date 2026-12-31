@@ -178,7 +178,7 @@ def test_f2_a_failed_write_is_rolled_back(app, monkeypatch):
     store = app.state.services.config_store
     before = json.loads(json.dumps(store.raw))
 
-    def boom():
+    def boom(*_):
         raise PermissionError("held by another process")
     monkeypatch.setattr(store, "_write_raw", boom)
     with pytest.raises(PermissionError):

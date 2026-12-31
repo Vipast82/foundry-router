@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from foundry_router import agent_guard as AG
 from foundry_router import agent_leases as AL
 from foundry_router import client_auth
-from foundry_router.config import AgentLeasesConfig
+from foundry_router.config import AgentLeasesConfig, BackendConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 PW = "correct horse battery"
@@ -81,7 +81,18 @@ def _ask(env, project, session, headers=C):
         "session": session})
 
 
+CONNS = [{"name": "meridian", "type": "anthropic-compatible", "url": "http://192.0.2.1"},
+         {"name": "strata", "type": "openai-compatible", "url": "http://192.0.2.2",
+          "flavor": "llamacpp"}]
+
+
+def _conns(env):
+    env["svc"].config_store.save(lambda raw: raw["backend_pool"]["internal"].update(
+        backends=[dict(b) for b in CONNS]))
+
+
 def _users_on(env):
+    _conns(env)
     env["app"].state.tls = True
     assert env["c"].post("/admin/api/config/users_auth", json={"enabled": True},
                          headers=H).status_code == 200
@@ -202,7 +213,7 @@ def test_a_users_key_reaches_only_their_groups_and_projects(env):
         assert not AL._allowed("animaluprising", env["svc"])
         assert AG.current_user() == "son"
         assert AG.closed_now() == {"meridian"}
-        assert "son's keys" in AG.refusal("Foundry-Chat")
+        assert "given to son" in AG.refusal("Foundry-Chat")
     finally:
         client_auth._client.reset(tok)
     tok = client_auth._client.set({"client_id": "coord"})          # the admin's keys: unchanged
@@ -271,7 +282,9 @@ def test_project_rows_only_read_no_owner(env, monkeypatch):
         "assignments": [{"project": "crash", "group": "local"}]}))
     AG.install(env["svc"])
     monkeypatch.setattr(env["svc"].config_store, "config", SimpleNamespace(
-        agent_leases=cfg.agent_leases, clients=[], users_auth=None))
+        agent_leases=cfg.agent_leases, clients=[], users_auth=None,
+        backend_pool=SimpleNamespace(internal=SimpleNamespace(
+            backends=[BackendConfig(**b) for b in CONNS]))))
 
     def boom(*a, **k):
         raise AssertionError("owners read")
@@ -288,7 +301,7 @@ def test_image_jobs_keep_to_the_assignments(env, monkeypatch):
                                                 api_key="k", enabled=True))
     monkeypatch.setattr(media, "resolve_model", lambda m: ("gpt-image-1", None))
     monkeypatch.setattr(media, "resolve_backend", lambda m, p=None: (st, {"name": "meridian"}))
-    monkeypatch.setattr(AG, "closed_now", lambda: {"meridian"})
+    monkeypatch.setattr(AG, "closed_now", lambda m="": {"meridian"})
     monkeypatch.setattr(AG, "refusal", lambda n: f"no assigned backend can serve {n} for son's keys")
     import asyncio
     with pytest.raises(MediaError) as e:
@@ -307,9 +320,8 @@ def test_a_users_call_is_held_through_the_real_middleware(env, monkeypatch):
     _set(env, {"enforce": True, "groups": GROUPS, "confirm_zero": True, "assignments": [
         {"user": "son", "group": "local", "count": 1}]})
     AG.install(env["svc"])
-    from foundry_router.config import BackendConfig
-    st = lambda n, ms: SimpleNamespace(config=BackendConfig(name=n, type="anthropic-compatible",
-                                                            url="http://192.0.2.1", priority=0),
+    st = lambda n, ms: SimpleNamespace(config=BackendConfig(
+        **next(b for b in CONNS if b["name"] == n), priority=0),
                                        models=ms, healthy=True, cooldown_until=0,
                                        ever_checked=True)
     pool = object.__new__(InternalPool)

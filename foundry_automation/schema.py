@@ -1411,8 +1411,15 @@ _AUTO_DESC = {
                                  "tracks are not affected). Interleaving sprints in one checkout "
                                  "staled each other's captures, gates and scope checks.",
     "track_fixes_first": "On a track, a sprint sent back by review (changes required) goes before a new sprint of that track starts. Off: the next sprint may start while an earlier one waits for its fix round.",
-    "scope_unlisted_default": "Recommended answer of a scope decision for a path the "
-                              "allow-list doesn't cover.",
+    "scope_unlisted_default": "A sprint asks for a file that is not in its list and not on the allow-list. "
+                              "approve: it gets the file at once, without a question; the sprint's page "
+                              "lists it. deny: you are asked, and the answer is no when the time is up. "
+                              "Secrets, git's own files, hooks and the agents' settings are never given. "
+                              "Keys, sign-in files, editor and tool settings and build workflows are "
+                              "always a question, and the answer is no when the time is up. "
+                              "A pattern is given at once only for pictures and reports in a named folder "
+                              "below the evidence or progress folder; any other pattern, or a whole "
+                              "folder, is always a question.",
     "decision_timeout_minutes": "Product decisions apply their recommended option after this "
                                 "long (0 = wait for the operator).",
     "self_repair": "Automation decisions (tooling, budget, infra, repeated findings) self-repair "

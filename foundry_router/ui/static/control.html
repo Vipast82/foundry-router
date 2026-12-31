@@ -1861,13 +1861,14 @@ function decisionCard(t, d, withForm) {
   const id = d.decision_id;
   const dr = decisionDraft(id);
   const act = d.answer_action;
-  const opts = (d.options || []).map((o, i) => `<label style="display:block"><input type="radio" name="dopt-${esc(id)}" value="${esc(o)}" data-dopt="${esc(id)}" ${dr.option === o ? "checked" : ""}> ${esc(o)}${d.recommendation && d.recommendation === o ? ' <span class="pill info">recommended</span>' : ""}</label>`).join("");
-  const form = !withForm ? "" : act ? `<div class="dim">Answer ${esc(act.status)} by ${esc(act.by || "?")} ${esc(tsText(act.ts))}: waiting for the coordinator to apply it.</div>`
+  const again = d.kind === "commit_owner" && d.status === "answered" && t.state !== "COMPLETE";   // the owner may change it
+  const opts = (again ? (d.options || []).slice(0, 2) : d.options || []).map((o, i) => `<label style="display:block"><input type="radio" name="dopt-${esc(id)}" value="${esc(o)}" data-dopt="${esc(id)}" ${dr.option === o ? "checked" : ""}> ${esc(o)}${d.recommendation && d.recommendation === o ? ' <span class="pill info">recommended</span>' : ""}</label>`).join("");
+  const form = !(withForm || again) ? "" : act ? `<div class="dim">Answer ${esc(act.status)} by ${esc(act.by || "?")} ${esc(tsText(act.ts))}: waiting for the coordinator to apply it.</div>`
     : `<form class="dec-form" data-decision="${esc(id)}" data-dtask="${esc(taskKey(t.project_id, t.task_id))}" data-dqh="${esc(d.question_hash || "")}">
       ${opts ? `<div class="sub dim">Options</div>${opts}` : ""}
       <textarea data-danswer="${esc(id)}" rows="3" style="width:100%" placeholder="${opts ? "Answer or conditions (optional when an option is chosen)" : "Your answer"}">${esc(dr.answer)}</textarea>
       <input data-dnote="${esc(id)}" style="width:100%" placeholder="Note for the record (optional)" value="${esc(dr.note)}">
-      <div class="row"><button class="primary" data-dsubmit="${esc(id)}">Answer as operator</button>
+      <div class="row"><button class="primary" data-dsubmit="${esc(id)}">${again ? "Change the answer" : "Answer as operator"}</button>
       <span class="dim">Recorded with authority <b>operator</b> and your sign-in as the actor.</span></div></form>`;
   return `<div class="qcard" data-dec="${esc(id)}"><div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">${sprintPill(d.kind || "decision", "warn")}${sprintPill(d.status || "?", d.status === "open" ? "bad" : "")}<b>${esc(t.task_id)}</b><span class="dim">${esc(tsText(d.opened_ts, "datetime"))}</span></div>
     <div style="white-space:pre-wrap">${esc(d.question)}</div>
@@ -1949,6 +1950,15 @@ function buildContHtml(b) {
 // findings to list as findings: the engine's own progress marker is not one
 function realFindings(fs, b) { return (fs || []).filter(f => !(b && String(f).trim() === BUILD_MARKER)); }
 /*build-end*/
+// the files the coordinator added to the sprint's list (its scope.py); read only
+function grantsHtml(v) {
+  const g = (v && v.scope_grants) || {}, files = g.files || [];
+  if (!files.length) return "";
+  const who = a => a === "policy:scope_unlisted_default" ? "by the project's setting" : a === "policy:scope_auto_approve" ? "by the allow-list" : `by ${a || "?"}`;
+  return `<details data-prov="scope-grants"${(S.openProv || new Set()).has("scope-grants") ? " open" : ""}><summary class="dim">${esc(g.total)} file(s) added to this sprint's list</summary><ul class="list">${files.map(f =>
+    `<li><code>${esc(f.path)}</code> <span class="dim">${f.ts ? esc(fullTs(f.ts)) + ", " : ""}${esc(who(f.actor))}</span><div class="dim">${esc(f.reason || "no reason given")}</div></li>`).join("")}</ul>${
+    g.total > files.length ? `<div class="dim">${esc(g.total - files.length)} older ones not shown</div>` : ""}</details>`;
+}
 /*sprint-end*/
 /*lead-start*/
 /* ======================================================================== lead recovery (v0.123) */
@@ -2445,12 +2455,12 @@ const SECTION_RENDER = {
   },
   decisions(s) {
     const {t, v} = sprintView(s);
-    const nr = notReported(v, "decisions", "Decisions"); if (nr) return nr;
+    const nr = notReported(v, "decisions", "Decisions"); if (nr) return nr + grantsHtml(v);
     const dd = v.decisions || {}; const open = dd.open || [], closed = dd.closed || [];
-    if (!open.length && !closed.length) return `<p class="dim">No decisions for this task.</p>`;
+    if (!open.length && !closed.length) return `<p class="dim">No decisions for this task.</p>` + grantsHtml(v);
     return (open.length ? open.map(d => decisionCard(t, d, true)).join("") : `<p class="dim">No open decisions.</p>`)
       + (closed.length ? `<details data-prov="dec-closed"${(S.openProv || new Set()).has("dec-closed") ? " open" : ""}><summary class="dim">${esc(closed.length)} answered / superseded</summary>${closed.map(d => decisionCard(t, d, false)).join("")}</details>` : "")
-      + `<div class="src">An answer is delivered to the coordinator as a typed action; it applies it and records it. A model or a delegated policy never answers here.</div>`;
+      + grantsHtml(v) + `<div class="src">An answer is delivered to the coordinator as a typed action; it applies it and records it. A model or a delegated policy never answers here.</div>`;
   },
   /*sprint-render-end*/
   /*lead-render-start*/

@@ -24,8 +24,8 @@ equal.
                              `task_agents`); default ["explore"]
   scope_auto_approve         the scope allow-list (see scope.py): harness lines the
                              coordinator adds to a sprint's file list by itself
-  scope_unlisted_default     the recommended answer of a scope decision for a path
-                             the allow-list doesn't cover: "deny" | "approve"
+  scope_unlisted_default     a file the allow-list doesn't cover: "approve" grants it at
+                             once, without a question; "deny" asks, with that default
   decision_timeout_minutes   product decisions apply their recommended option after
                              this long (0 = wait for the operator)
   self_repair                an automation decision (tooling, budget, infra, repeated

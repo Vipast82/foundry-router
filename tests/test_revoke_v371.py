@@ -7,6 +7,7 @@ import pytest
 
 from tests.test_isolation_v317 import PW, env  # noqa: F401
 from tests.test_my_machines_v323 import H, _son, menv  # noqa: F401
+from tests.as_owner import signed_in_admin  # noqa: F401  (every owner change here is a signed-in admin's)
 
 PUB = "ssh-ed25519 " + "A" * 68
 

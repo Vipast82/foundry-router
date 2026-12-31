@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from foundry_router import agent_guard as AG
+from foundry_router import user_access as UA
 from foundry_router import agent_leases as AL
 from foundry_router.config import AgentLeasesConfig
 
@@ -112,6 +113,20 @@ def _state(name, models, priority=0):
                            models=list(models), healthy=True, cooldown_until=0, ever_checked=True)
 
 
+class _Shut:
+    """What user_access.gate says when these connections are closed to the call."""
+    held = False
+
+    def __init__(self, *names):
+        self.names = set(names)
+
+    def shut(self, model=""):
+        return set(self.names)
+
+    def why(self, b, model=""):
+        return "closed" if b.name in self.names else ""
+
+
 def test_the_pool_leaves_closed_backends_out(monkeypatch):
     from foundry_router.pool.internal import InternalPool
     pool = object.__new__(InternalPool)
@@ -119,7 +134,7 @@ def test_the_pool_leaves_closed_backends_out(monkeypatch):
     pool.backends = {"meridian": _state("meridian", ["sonnet"], 2),
                      "cliproxy": _state("cliproxy", ["sonnet"], 1)}
     assert [s.config.name for s in pool._candidates("sonnet")] == ["meridian", "cliproxy"]
-    monkeypatch.setattr(AG, "closed_now", lambda: {"meridian"})
+    monkeypatch.setattr(AG, "closed_now", lambda m="": {"meridian"})
     assert [s.config.name for s in pool._candidates("sonnet")] == ["cliproxy"]
 
 
@@ -134,7 +149,7 @@ def test_a_strict_chain_skips_models_only_closed_backends_serve(monkeypatch):
     monkeypatch.setattr("foundry_router.lanes.all_models", lambda p: ["sonnet", "qwen"])
     persona = {"model_allowlist": '["sonnet", "qwen"]', "pinned_models": '["sonnet", "qwen"]'}
     assert O.strict_candidates(svc, persona) == ["sonnet", "qwen"]
-    monkeypatch.setattr(AG, "closed_now", lambda: {"meridian"})
+    monkeypatch.setattr(UA, "gate", lambda: _Shut("meridian"))
     assert O.strict_candidates(svc, persona) == ["qwen"]
     assert O.strict_candidates(svc, {**persona, "backend": "meridian"}) == []
     monkeypatch.setattr(AG, "current_project", lambda: "crash")
@@ -209,7 +224,7 @@ def test_a_chain_whose_open_backend_is_only_down_is_not_called_closed(monkeypatc
     pool.backends = {"meridian": _state("meridian", ["sonnet"]), "strata": down}
     svc = SimpleNamespace(pool=pool, registry=SimpleNamespace(get=lambda m: {}))
     monkeypatch.setattr("foundry_router.lanes.all_models", lambda p: ["sonnet", "qwen"])
-    monkeypatch.setattr(AG, "closed_now", lambda: {"meridian"})
+    monkeypatch.setattr(UA, "gate", lambda: _Shut("meridian"))
     persona = {"model_allowlist": '["sonnet", "qwen"]'}
     # qwen stays in the chain (its open backend is down, as without the assignments)
     assert O.strict_candidates(svc, persona) == ["qwen"]

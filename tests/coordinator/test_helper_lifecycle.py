@@ -52,9 +52,9 @@ class SeqFoundry(FakeFoundry):
         self.seq, self.asked, self.crash_bind = seq, [], None
         self.reviewer = lambda packet: review_json(packet)
 
-    def helper_admission(self, persona):
+    def helper_admission(self, persona, **kw):
         self.asked.append(persona)
-        return super().helper_admission(persona)
+        return super().helper_admission(persona, **kw)
 
     def bind(self, session_id, *a, **kw):
         if self.crash_bind and self.crash_bind(session_id, kw):

@@ -1,6 +1,7 @@
 """Agent assignments, what holds a session to them (Roblox game factory plan 8.3; v0.181.310).
 
-Nothing here acts while `agent_leases.enforce` is off.
+The backstop and the closed groups act only while `agent_leases.enforce` is on. What a user may
+reach at all (v0.181.426, user_access.py) holds as soon as users are on.
 
 - **Session link.** A coordinator sends the lease id in the session's binding
   (meta.agent_lease). The lease is tied to that work session and freed when the session ends,
@@ -83,7 +84,9 @@ def counts(db, rule, key: str) -> bool:
         if len(_CACHE["lease_grp"]) > 2048:
             _CACHE["lease_grp"].clear()
         _CACHE["lease_grp"][lid] = hit
-    return not hit or hit == group
+    if hit.startswith("conn.") and not group.startswith("conn."):
+        return True                          # v0.181.426: leased on a connection's own row: it is
+    return not hit or hit == group           # at work on one of this group's connections
 
 
 def _in_flight(key: str) -> bool:
@@ -365,8 +368,17 @@ def current_project() -> str:
         return ""
 
 
-def closed_now() -> set:
-    """The backends closed to the current request (empty while enforce is off)."""
+def closed_now(model: str = "") -> set:
+    """The backends closed to the current request for `model` (without one: for every model):
+    user_access.gate says it."""
+    from .user_access import gate
+    g = gate()
+    return g.shut(model) if g is not None else set()
+
+
+def leased_closed() -> set:
+    """The backends the agent assignments close to a call that is not a user's (empty while
+    enforce is off)."""
     svc = _SVC
     if svc is None:
         return set()
@@ -381,12 +393,6 @@ def closed_now() -> set:
     if u is None:
         return _all_grouped(c)             # the key's owner could not be read: fail closed
     p = current_project()
-    if u:
-        # a user's own key: their own project's session, else the user's own groups (a
-        # session of a project they do not own is never used: client_auth drops it too)
-        if p and _owner_of(p) == u:
-            return closed_backends(app_cfg, p, u)
-        return user_closed(app_cfg, u)
     if p:
         return closed_backends(app_cfg, p, _owner_of(p) if _user_rows(c) else "")
     return set()
@@ -395,6 +401,9 @@ def closed_now() -> set:
 def refusal(persona_name: str) -> Optional[str]:
     """The plain reason when the current request's project, or the user whose key it carries,
     has nothing open in a chain."""
+    from .user_access import refusal as held_refusal
+    if why := held_refusal(persona_name):
+        return why
     u = current_user()
     p = current_project()
     if u is None:
