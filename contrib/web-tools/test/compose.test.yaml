@@ -1,0 +1,20 @@
+# Two made-up networks for test/smoke.py: one with a public address, one like a home network.
+# The names are what the test is about: "sneaky.test" looks harmless and points to the home one.
+services:
+  fence:
+    extra_hosts:
+      - "public.test:11.22.33.10"
+      - "sneaky.test:192.168.77.10"
+    networks: [default, public, home]
+  pages:
+    image: web-tools-scraper:local
+    command: ["/pages.py"]
+    volumes: ["./test/pages.py:/pages.py:ro"]
+    networks:
+      public: {ipv4_address: 11.22.33.10}
+      home: {ipv4_address: 192.168.77.10}
+networks:
+  public:
+    ipam: {config: [{subnet: 11.22.33.0/24}]}
+  home:
+    ipam: {config: [{subnet: 192.168.77.0/24}]}

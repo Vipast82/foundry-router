@@ -1,0 +1,10 @@
+{
+  "name": "web-tools-camoucat",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "camoucat": "0.5.13",
+    "playwright-core": "1.62.0"
+  }
+}
