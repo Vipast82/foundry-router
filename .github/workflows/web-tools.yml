@@ -1,0 +1,47 @@
+# The web tools stack (contrib/web-tools): builds it and calls every tool through the Router's own
+# MCP code, with the real browsers and one real site. Only when its files change, about 5 minutes.
+name: Web tools
+
+on:
+  workflow_dispatch: {}
+  pull_request:
+    paths:
+      - "contrib/web-tools/**"
+      - ".github/workflows/web-tools.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: contrib/web-tools
+    env:
+      COMPOSE_FILE: compose.yaml:test/compose.test.yaml
+      COMPOSE_PROFILES: crawl4ai
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: A token for this run
+        run: |
+          token="$(openssl rand -hex 32)"
+          echo "::add-mask::$token"
+          echo "WEB_TOOLS_TOKEN=$token" >> "$GITHUB_ENV"
+      - name: Router requirements
+        run: pip install -q -r ../../requirements.txt
+      - name: Build
+        run: docker compose --profile scraper build
+      - name: Start
+        run: docker compose up -d --wait --wait-timeout 180
+      - name: Scrapling, Camoucat and Crawl4AI
+        run: python test/smoke.py --internet
+      - name: Botasaurus
+        run: docker compose run --rm scraper jobs/example_books.py 1
+      - name: Logs
+        if: failure()
+        run: docker compose ps -a; docker compose logs --tail 60

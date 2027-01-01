@@ -1,0 +1,129 @@
+# Web tools for the AI: Scrapling, Camoucat, Crawl4AI and Botasaurus in one stack.
+# Written for general-ai (192.168.0.114). README.md has the steps; router-mcp-servers.yaml has
+# the matching entries for the Router.
+#
+#   docker compose up -d --build                        Scrapling (8981) and Camoucat (8982)
+#   COMPOSE_PROFILES=crawl4ai in .env adds a current Crawl4AI (8983)
+#   docker compose run --rm scraper jobs/example_books.py   one Botasaurus job, then it is gone
+#
+# Every tool runs inside the network of the "fence" container. The fence lets them reach the
+# public internet and refuses every private address, so a web page that talks a model into
+# opening http://192.168.0.x/ gets nowhere. The tools cannot change that rule: only the fence
+# has the right to.
+name: web-tools
+
+x-tool: &tool
+  network_mode: "service:fence"
+  depends_on:
+    fence:
+      condition: service_healthy
+      restart: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging: &logging
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  fence:
+    build: ./fence
+    image: web-tools-fence:local
+    cap_add: [NET_ADMIN]
+    # Public resolvers, because the fence also refuses the DNS server of the home network.
+    dns:
+      - ${DNS_1:-1.1.1.1}
+      - ${DNS_2:-9.9.9.9}
+    ports:
+      - "${BIND_ADDRESS:-0.0.0.0}:${SCRAPLING_PORT:-8981}:8981"
+      - "${BIND_ADDRESS:-0.0.0.0}:${CAMOUCAT_PORT:-8982}:8982"
+      - "${BIND_ADDRESS:-0.0.0.0}:${CRAWL4AI_PORT:-8983}:11235"
+    healthcheck:
+      test: ["CMD", "/fence.sh", "check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+      start_interval: 1s
+    restart: unless-stopped
+    logging: *logging
+
+  scrapling:
+    <<: *tool
+    # 0.5.4. The digest keeps the image from changing under you; README.md says how to update.
+    image: pyd4vinci/scrapling@sha256:b9e091781a12b543d31a101704a4cf0a22b5bf39547d0f66f77cbc04b31c7859
+    # Straight to the program: the image's own start command may reach for the network first.
+    entrypoint: ["/app/.venv/bin/scrapling"]
+    command: ["mcp", "--http", "--host", "0.0.0.0", "--port", "8981"]
+    environment:
+      SCRAPLING_MCP_AUTH_TOKEN: ${WEB_TOOLS_TOKEN:?put WEB_TOOLS_TOKEN in .env}
+      # Saved logins stay in memory and are gone after a restart
+      SCRAPLING_STATE_DIR: /tmp/scrapling-states
+    tmpfs: [/tmp]
+    shm_size: "1gb"
+    mem_limit: ${SCRAPLING_MEMORY:-3g}
+    pids_limit: 1024
+    init: true
+
+  camoucat:
+    <<: *tool
+    build: ./camoucat
+    image: web-tools-camoucat:local
+    environment:
+      WEB_TOOLS_TOKEN: ${WEB_TOOLS_TOKEN:?put WEB_TOOLS_TOKEN in .env}
+      PORT: "8982"
+      # Browsers a client left behind are closed after this many minutes without a call
+      IDLE_MINUTES: ${CAMOUCAT_IDLE_MINUTES:-15}
+      MAX_CLIENTS: ${CAMOUCAT_MAX_CLIENTS:-4}
+    shm_size: "1gb"
+    mem_limit: ${CAMOUCAT_MEMORY:-3g}
+    pids_limit: 1024
+    init: true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8982/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  crawl4ai:
+    <<: *tool
+    profiles: [crawl4ai]
+    # 0.9.7
+    image: unclecode/crawl4ai@sha256:4164cb5aa9e5541c9ed1ddc68e76080c6faf1224e0f3594fca1aedaaacf7be8c
+    environment:
+      CRAWL4AI_API_TOKEN: ${WEB_TOOLS_TOKEN:?put WEB_TOOLS_TOKEN in .env}
+      # Its own default listens on IPv6, which not every machine has
+      GUNICORN_BIND: 0.0.0.0:11235
+    user: appuser
+    # As in Crawl4AI's own compose file: nothing but these folders can be written
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/lib/redis:uid=999,gid=999,mode=0700
+      - /var/lib/crawl4ai/outputs:uid=999,gid=999,mode=0700
+      - /home/appuser/.crawl4ai:uid=999,gid=999,mode=0700
+      - /home/appuser/.cache/url_seeder:uid=999,gid=999,mode=0700
+      - /home/appuser/.gunicorn:uid=999,gid=999,mode=0700
+    shm_size: "1gb"
+    mem_limit: ${CRAWL4AI_MEMORY:-4g}
+    pids_limit: 512
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:11235/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  scraper:
+    <<: *tool
+    profiles: [scraper]
+    build: ./scraper
+    image: web-tools-scraper:local
+    restart: "no"
+    volumes:
+      - ./scraper/jobs:/work/jobs:ro
+      - ./scraper/output:/work/output
+    shm_size: "1gb"
+    mem_limit: ${SCRAPER_MEMORY:-2g}
+    pids_limit: 512
+    init: true

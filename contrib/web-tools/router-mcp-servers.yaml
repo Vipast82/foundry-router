@@ -1,0 +1,30 @@
+# The Router's entries for the web tools. Two ways to use them:
+#   - web UI, Tools & MCP: add each server by hand with these values, or
+#   - config.yaml: put the entries under your existing `mcp_servers:` list.
+# The token does not go in here: set it in the web UI for each server (header Authorization,
+# the value of WEB_TOOLS_TOKEN). The Router adds "Bearer " by itself.
+#
+# Data leaves the network through all three. They belong to the plan's `egress` tool class: not
+# for work chats, and not for the household, until the privacy gate (A1 to A3) is in the Router.
+# No persona gets them by being listed here; README.md has the grants.
+mcp_servers:
+  - name: scrapling
+    url: http://192.168.0.114:8981/mcp
+    transport: streamable-http
+    timeout_seconds: 180
+    pace_seconds: 1.0              # a second between calls, to be a polite visitor
+    pass_instructions: true        # its own notes: when to use HTTP, when a browser, close sessions
+
+  - name: camoucat
+    url: http://192.168.0.114:8982/mcp
+    transport: streamable-http
+    timeout_seconds: 180
+    pass_instructions: true        # its tools only make sense with its notes
+
+  # Only when you move from the Crawl4AI you run now to the one in this stack. It keeps the name
+  # `crawl4ai`, so this REPLACES the old entry, and the Research Agent (registry.research.fetch,
+  # tool `md`) goes on working unchanged.
+  - name: crawl4ai
+    url: http://192.168.0.114:8983/mcp/sse
+    transport: sse
+    timeout_seconds: 180
