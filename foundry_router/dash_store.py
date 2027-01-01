@@ -4,6 +4,11 @@ which every browser can show, and the settings that hold for all of them.
 A layout is names of panels, their widths and switches, nothing else; it is checked against the
 lists below before it is kept, and again when it is read. It lies in the database beside the
 header's logo (table kv). An older release does not know it and leaves it alone.
+
+v0.181.427: a layout has an arrangement for wide windows (panels, mini) and one for tall ones (tall:
+{panels, mini}, or null while nobody made one: the page works it out of the other). A height of 0
+means that the panel is as high as its content. Each layout is kept twice: `full`, and `layout` as
+the releases before know it, so that going back keeps them. Those replace both when they save.
 """
 from __future__ import annotations
 
@@ -20,10 +25,14 @@ log = logging.getLogger(__name__)
 LAYOUTS_KEY = "dash_layouts"
 SETTINGS_KEY = "dash_settings"
 MAX_LAYOUTS = 30
+MAX_ROWS = 24                   # the height of a panel set by hand; before v0.181.427 it was 9
 MAX_BODY = 16_000
 NAME = 40                       # characters in a layout's name
 PANELS = ("flow", "reqs", "tps", "models", "tools", "data", "usage", "health", "slots", "latency",
           "spend", "memory", "queue", "log")
+# heights for the releases before v0.181.427, which know no "as high as its content"
+OLD_ROWS = {"flow": 6, "reqs": 3, "tps": 3, "models": 3, "tools": 3, "data": 3}
+OLD_MOST = 9
 # parts of the top of the page that can be switched off one by one. Customize and Hide controls
 # are not in here: there is always a way back.
 PARTS = ("menu", "title", "speed", "motion", "chips", "min", "style", "mode", "tick",
@@ -55,39 +64,69 @@ def clean_name(v: Any) -> str:
     return name
 
 
-def clean_layout(v: Any) -> dict:
-    """The layout with known names and sizes only; BadLayout says what is wrong with it."""
-    if not isinstance(v, dict):
-        raise BadLayout("a layout is an object")
-    unknown = set(v) - {"panels", "mini", "gone", "off", "compact", "wall"}
-    if unknown:
-        raise BadLayout("not a part of a layout: " + _words(unknown))
+def _names(v: dict, key: str, known: tuple) -> list:
+    got = v.get(key) or []
+    if not isinstance(got, list) or any(not isinstance(x, str) or x not in known for x in got):
+        raise BadLayout(f"{key} names something this router does not know")
+    return [x for x in known if x in got]
 
-    def names(key: str, known: tuple) -> list:
-        got = v.get(key) or []
-        if not isinstance(got, list) or any(x not in known for x in got if isinstance(x, str)) or \
-                any(not isinstance(x, str) for x in got):
-            raise BadLayout(f"{key} names something this router does not know")
-        return [x for x in known if x in got]
-    panels = []
+
+def _panels(v: dict, least: int) -> list:
     if not isinstance(v.get("panels"), list) or len(v["panels"]) > len(PANELS):
         raise BadLayout("panels is a list of [name, width, height]")
+    panels = []
     for p in v["panels"]:
         if not isinstance(p, (list, tuple)) or len(p) != 3 or not isinstance(p[0], str) or \
                 p[0] not in PANELS or p[0] in [q[0] for q in panels]:
             raise BadLayout("panels names something this router does not know, or twice")
         w, h = p[1], p[2]
-        if type(w) is not int or type(h) is not int or not 3 <= w <= 12 or not 1 <= h <= 9:
-            raise BadLayout("a panel is 3 to 12 wide and 1 to 9 high")
+        if type(w) is not int or type(h) is not int or not 3 <= w <= 12 or not least <= h <= MAX_ROWS:
+            raise BadLayout(f"a panel is 3 to 12 wide and 1 to {MAX_ROWS} high, or 0 for as high as its content")
         panels.append([p[0], w, h])
+    return panels
+
+
+def clean_layout(v: Any) -> dict:
+    """The layout with known names and sizes only; BadLayout says what is wrong with it. One without
+    `tall` is from a release before v0.181.427: nobody could set a height there, so its panels
+    become as high as their content."""
+    if not isinstance(v, dict):
+        raise BadLayout("a layout is an object")
+    unknown = set(v) - {"panels", "mini", "tall", "gone", "off", "compact", "wall"}
+    if unknown:
+        raise BadLayout("not a part of a layout: " + _words(unknown))
+    tall = v.get("tall")
+    if tall is not None:
+        if not isinstance(tall, dict) or set(tall) - {"panels", "mini"}:
+            raise BadLayout("tall is {panels, mini}")
+        tall = {"panels": _panels(tall, 0), "mini": _names(tall, "mini", PANELS)}
+    panels = _panels(v, 0 if "tall" in v else 1)
+    if "tall" not in v:
+        panels = [[n, w, 0] for n, w, _ in panels]
     off = v.get("off") or []
     if not isinstance(off, list) or len(off) > MAX_OFF or \
             any(not isinstance(x, str) or not x.isprintable() or not 1 <= len(x) <= 90 or
                 not (x in ("m", "t", "r") or x.startswith("model:")) for x in off):
         raise BadLayout(f"off is a list of at most {MAX_OFF} layers and models")
-    return {"panels": panels, "mini": names("mini", PANELS), "gone": names("gone", PARTS),
-            "off": sorted(set(off)), "compact": v.get("compact") is True,
-            "wall": v.get("wall") is True}
+    return {"panels": panels, "mini": _names(v, "mini", PANELS), "tall": tall,
+            "gone": _names(v, "gone", PARTS), "off": sorted(set(off)),
+            "compact": v.get("compact") is True, "wall": v.get("wall") is True}
+
+
+def old_layout(v: dict) -> dict:
+    """A clean layout as the releases before v0.181.427 know it: the one for wide windows."""
+    return {**{k: x for k, x in v.items() if k != "tall"},
+            "panels": [[n, w, min(h or OLD_ROWS.get(n, 2), OLD_MOST)] for n, w, h in v["panels"]]}
+
+
+def _kept(v: Any) -> dict:
+    """What lies in the database, in the newest form of it that this release can read."""
+    if "full" in v:
+        try:
+            return clean_layout(v["full"])
+        except BadLayout:                       # a newer release wrote it
+            pass
+    return clean_layout(v.get("layout"))
 
 
 def _load(db, key: str) -> dict:
@@ -109,9 +148,8 @@ def layouts(db) -> list:
     out = []
     for name, v in _load(db, LAYOUTS_KEY).items():
         try:
-            out.append({"name": clean_name(name), "layout": clean_layout((v or {}).get("layout")),
-                        "at": (v or {}).get("at")})
-        except (BadLayout, AttributeError):
+            out.append({"name": clean_name(name), "layout": _kept(v), "at": v.get("at")})
+        except (BadLayout, AttributeError, TypeError):
             continue
     return sorted(out, key=lambda x: x["name"].casefold())
 
@@ -176,7 +214,7 @@ async def save_layout(request: Request):
         return _bad(f"{MAX_LAYOUTS} layouts are kept: delete one first", 409)
     if same is not None:
         del d[same]
-    d[name] = {"layout": layout, "at": round(time.time(), 1)}
+    d[name] = {"layout": old_layout(layout), "full": layout, "at": round(time.time(), 1)}
     db.kv_set(LAYOUTS_KEY, json.dumps(d, ensure_ascii=False))
     db.log_event("info", "admin", f"the dashboard layout {name} was saved")
     return _all(db)

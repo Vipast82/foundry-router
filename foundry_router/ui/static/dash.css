@@ -16,6 +16,7 @@
 .dash .num { font-family: var(--d-fn); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dash .dim { color: var(--d-dim); }
 .dash .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; unicode-bidi: isolate; }
+.dash .d-wrap { min-width: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
 .dash .big { font-size: 18px; }
 .dash .d-bad { color: var(--d-bad); font-weight: 700; }
 .dash h2, .dash h3, .dash p { margin: 0; }
@@ -48,7 +49,9 @@
 
 /* the top */
 .dash .d-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-bottom: 12px; }
-.dash .d-title { flex: 1 1 220px; min-width: 0; } .dash .d-title h2 { font: 600 24px/1.2 var(--d-fh); }
+.dash .d-title { flex: 1 1 220px; min-width: 0; }
+.dash.tall .d-title { flex-basis: 100%; } .dash.tall .d-btns { margin-left: auto; } .dash.tall:not(.wall) .d-speed .num { min-width: 0; }          /* the speed and the buttons: a row of their own */
+@media (max-width: 1300px) { .dash .d-title { flex-basis: 100%; } .dash .d-btns { margin-left: auto; } .dash:not(.wall) .d-speed .num { min-width: 0; } } .dash .d-title h2 { font: 600 24px/1.2 var(--d-fh); }
 .dash .d-speed { display: flex; align-items: center; gap: 8px; line-height: 1.2; }
 .dash .d-speed .num { font-size: 38px; line-height: 1; font-weight: 600; color: var(--d-hi); min-width: 74px; text-align: right; }
 .dash .d-btns, .dash .d-row, .dash .d-tray, .dash .d-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -66,13 +69,27 @@
   font: 600 14px var(--d-fh); cursor: pointer; text-align: left; }
 .dash .d-fold svg { flex: none; } .dash .d-fold[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .dash .d-choose { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 6px; }
-.dash .d-choose > div { display: flex; gap: 4px; min-width: 0; }
+.dash .d-choose > div { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .dash .d-name { display: inline-flex; align-items: center; gap: 7px; } .dash .d-name input { min-height: 36px; }
 
 /* the panels */
-.dash .d-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: var(--d-row); grid-auto-flow: row dense; gap: var(--d-gap); }
-.dash .d-pn { grid-column: span var(--w); grid-row: span var(--h); display: flex; flex-direction: column; min-width: 0; min-height: 0;
+/* no anchor: the browser would follow a panel that moved, and scroll the page while the panels are measured */
+.dash .d-grid { overflow-anchor: none; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: calc((var(--d-row) + var(--d-gap)) / 8); grid-auto-flow: row dense; gap: 0 var(--d-gap); }
+.dash .d-pn { grid-column: span var(--w); grid-row: span var(--h); position: relative; margin-bottom: var(--d-gap); display: flex; flex-direction: column; min-width: 0; min-height: 0;
   background: var(--d-pn); border: 1px solid var(--d-ln); border-radius: var(--d-rad); padding: var(--d-pad); }
+.dash .d-pn.set { grid-column: var(--x) / span var(--w); grid-row: var(--y) / span var(--h); } .dash .d-pn.fit { align-self: start; }      /* fit: while it is measured */
+.dash .d-foot { order: 3; margin-top: 5px; } .dash .d-foot.apart { position: absolute; } .dash .d-more { padding: 2px 0; border: 0; background: none; color: var(--d-dim); font: 600 12px/1.5 var(--d-fb); cursor: pointer; text-decoration: underline dotted 1px; text-underline-offset: 3px; }
+.dash .d-more:hover { color: var(--d-fg); } .dash span.d-more { cursor: auto; text-decoration: none; }
+/* the edges and the corner that change the size */
+.dash .d-sz { display: none; position: absolute; z-index: 3; } .dash.movable .d-sz { display: block; }
+.dash .d-sz[data-sz="e"] { top: 0; bottom: 20px; right: -7px; width: 12px; cursor: ew-resize; } .dash .d-sz[data-sz="s"] { left: 0; right: 20px; bottom: -7px; height: 12px; cursor: ns-resize; }
+.dash .d-sz[data-sz="se"] { right: -5px; bottom: -5px; width: 24px; height: 24px; cursor: nwse-resize; touch-action: none; }
+.dash .d-sz[data-sz="se"]::after { content: ""; position: absolute; right: 9px; bottom: 9px; width: 8px; height: 8px; border: solid var(--d-dim); border-width: 0 2px 2px 0; opacity: .7; }
+.dash .d-pn:hover > .d-sz[data-sz="se"]::after { opacity: 1; border-color: var(--d-ac); }
+.dash.sizing, .dash.sizing * { user-select: none; -webkit-user-select: none; } .dash.sizing .d-pn { opacity: .75; }
+.dash .d-frame { position: absolute; z-index: 30; box-sizing: border-box; border: 2px solid var(--d-m); border-radius: var(--d-rad); pointer-events: none; }
+@media (pointer: coarse) { .dash .d-sz:not([data-sz="se"]) { display: none !important; } .dash .d-sz[data-sz="se"] { width: 36px; height: 36px; } }
+.dash .d-size { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-bottom: 4px; }
 .dash.editing .d-pn { outline: 1px dashed var(--d-ln2); outline-offset: 2px; }
 .dash.movable .d-ph, .dash.editing .d-pn { cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .dash.moving, .dash.moving .d-ph, .dash.moving .d-pn, .dash.moving button { cursor: grabbing; }
@@ -87,11 +104,14 @@
 .dash .d-ghost[hidden], .dash .d-undo[hidden] { display: none; }
 .dash .d-ph { display: flex; align-items: center; gap: 6px; min-height: 24px; margin-bottom: 7px; }
 .dash .d-ph h3 { flex: 1; font: 600 14px/1.3 var(--d-fh); }
-.dash .d-pb { flex: 1; min-height: 0; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--d-ln2) transparent;
+.dash .d-pb { flex: 1; min-height: 0; overflow: hidden; scrollbar-width: thin; scrollbar-color: var(--d-ln2) transparent;
   display: flex; flex-direction: column; justify-content: space-between; gap: 6px; padding-bottom: 2px; }
+.dash .d-pb > * { flex-shrink: 0; }
 .dash .d-none, .dash .d-empty { color: var(--d-dim); margin: auto; text-align: center; }
 .dash .d-empty { font-size: 15px; padding: 30px 0; }
 .dash .d-map > .d-err { position: absolute; left: 0; top: 0; z-index: 2; background: var(--d-pn); }
+.dash .d-narrow { display: none; }
+@container dash (max-width: 640px) { .dash.movable .d-sz { display: none; } .dash .d-narrow { display: block; } .dash .d-choose .d-size { display: none; } }
 @media (max-width: 700px) { .dash .d-title h2 { font-size: 20px; } }
 .dash .d-err { color: var(--d-bad); font-size: 12px; }
 .dash .d-two { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
@@ -103,7 +123,7 @@
 .dash .d-steps .now { background: var(--d-m); } .dash .d-steps .now.s0 { background: var(--d-dim); }
 .dash .d-steps .now.s1 { background: linear-gradient(90deg, var(--d-t) var(--part, 100%), var(--d-tk) 0); }
 .dash .d-line { flex: 1 0 44px; display: flex; flex-direction: column; }
-.dash .d-line svg { display: block; width: 100%; flex: 1; min-height: 0; }
+.dash .d-line svg { display: block; width: 100%; height: 26px; flex: 1 1 26px; min-height: 0; }
 .dash .d-line svg path { fill: var(--d-m); fill-opacity: .2; stroke: none; }
 .dash .d-line polyline { fill: none; stroke: var(--d-m); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .dash .d-model { display: flex; gap: 12px; align-items: center; } .dash .d-model > div { flex: 1; min-width: 0; } .dash .d-model svg { flex: none; }
@@ -118,7 +138,8 @@
 .dash .d-ref { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 40px; gap: 10px; align-items: end; }
 .dash .d-ref > div { min-width: 0; } .dash .d-ref > :last-child { text-align: right; }
 .dash .d-ref .dim, .dash .d-model .dim { font-size: 12px; }
-.dash .d-tall { flex: 1; min-height: 34px; display: flex; } .dash .d-tall .d-cols { flex: 1; height: auto; }
+.dash .d-pb > .d-tall { flex: 1 1 60px; min-height: 34px; display: flex; } .dash .d-tall .d-cols { flex: 1; height: auto; }
+.dash .p-usage .d-pb { container: usage / inline-size; } @container usage (min-width: 560px) { .dash .d-gauges svg { max-width: 150px !important; } }
 .dash .d-gauges { display: grid; grid-template-columns: repeat(auto-fit, minmax(66px, 1fr)); gap: 8px; text-align: center; }
 .dash .d-gauges > div { min-width: 0; } .dash .d-gauges svg { display: block; width: 100%; max-width: 104px; margin: 0 auto; }
 .dash .d-gauges path { stroke: var(--d-tk); stroke-width: 8; } .dash .d-gauges path.on { stroke: var(--d-ac); } .dash .d-gauges path.hot { stroke: var(--d-bad); }
@@ -136,9 +157,7 @@
 
 .dash .d-ax span:nth-child(2) { text-align: center; } .dash .d-ax :is(span:first-child, span:last-child) { white-space: nowrap; }
 /* the map */
-.dash .p-flow .d-pb { overflow: auto hidden; }
-.dash .d-map { position: relative; flex: 1; min-height: 0; min-width: 600px; }
-.dash .d-map:has(> .d-none:not([hidden])) { min-width: 0; }
+.dash .d-pb > .d-map { position: relative; flex: 1; min-height: 0; min-width: 0; }
 .dash .d-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .dash .d-map > .d-none { position: absolute; inset: 0; display: grid; place-items: center; }
 .dash .d-styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 8px; margin-bottom: 14px; }
@@ -168,16 +187,9 @@
 body.dash-bare > header, body.dash-bare > nav, body.dash-bare > #side { display: none; }
 body.dash-bare.nav-side { display: block; }
 
-/* a map of half the width has no room for its columns there: it takes the whole row */
-@container dash (min-width: 1080.1px) and (max-width: 1270px) { .dash .p-flow[data-half="yes"] { grid-column: span 12; } }
-@container dash (max-width: 1080px) {
-  .dash .d-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .dash .d-pn { grid-column: span 3; } .dash .d-pn[data-w="wide"] { grid-column: span 6; }
-}
 @container dash (max-width: 640px) {
-  .dash .d-pn { grid-column: span 6; }
+  .dash .d-sz { display: none !important; }
   .dash .d-ph { flex-wrap: wrap; } .dash .d-ph h3 { flex-basis: 60%; } .dash .d-chips { order: 9; }
-  .dash .p-flow { grid-row: span 7; }
 }
 @media (prefers-reduced-motion: reduce) { .dash .d-nd { transition: none; } }
 
@@ -201,7 +213,7 @@ body.dash-bare.nav-side { display: block; }
 .dash .d-kw { grid-template-columns: minmax(0, 1.1fr) minmax(24px, 1fr) auto; }
 .dash .d-dial { flex: none; } .dash .d-dial path { stroke: var(--d-tk); stroke-width: 8; } .dash .d-dial path.on { stroke: var(--d-m); } .dash .d-dial path.us { stroke: var(--d-fg); stroke-width: 2.5; }
 .dash .d-dial .un { font: 500 10.5px var(--d-fn); fill: var(--d-dim); }
-.dash .d-chart { flex: 1; min-height: 70px; position: relative; display: flex; gap: 2px; align-items: stretch; padding-top: 18px; background: linear-gradient(var(--d-tk) 0 0) 0 100% / 100% 1px no-repeat; }
+.dash .d-chart { flex: 1; min-height: 190px; position: relative; display: flex; gap: 2px; align-items: stretch; padding-top: 18px; background: linear-gradient(var(--d-tk) 0 0) 0 100% / 100% 1px no-repeat; }
 .dash .d-chart > i { flex: 1; display: flex; align-items: flex-end; font-style: normal; } .dash .d-chart > i:hover { background: var(--d-tk); }
 .dash .d-chart u { display: block; width: 100%; background: var(--d-m); border-radius: min(4px, var(--d-rs)) min(4px, var(--d-rs)) 0 0; }
 .dash .d-chart b { display: none; position: absolute; top: 0; left: 0; right: 0; text-align: center; font-size: 12px; } .dash .d-chart > i:hover b { display: block; }
@@ -234,5 +246,5 @@ body.dash-bare.nav-side { display: block; }
 .dash .d-use { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; gap: 0 8px; padding: 2px 0; } .dash .d-why { grid-column: 2 / -1; font-size: 12px; }
 .dash .d-kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr)); gap: 10px; }
 @media (pointer: coarse) { .dash .d-step { min-height: 40px; } .dash .d-hours button { height: 40px; } }
-@container dash (max-width: 640px) { .dash .p-j-list { grid-row: span 4; } .dash .d-serv { grid-template-columns: minmax(56px, 90px) minmax(0, 1fr) 34px; gap: 6px; } .dash .d-serv > :nth-child(n+4) { display: none; }
-  .dash .d-step { grid-template-columns: minmax(70px, 96px) minmax(0, 1fr) 72px; } .dash .p-t-hours, .dash .p-t-who { grid-row: span 5; } }
+@container dash (max-width: 640px) { .dash .d-serv { grid-template-columns: minmax(56px, 90px) minmax(0, 1fr) 34px; gap: 6px; } .dash .d-serv > :nth-child(n+4) { display: none; }
+  .dash .d-step { grid-template-columns: minmax(70px, 96px) minmax(0, 1fr) 72px; } }

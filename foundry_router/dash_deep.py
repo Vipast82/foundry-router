@@ -25,9 +25,10 @@ from .dash import (DAY, REFS, ROUTER, _dump, _epoch, _median, _ms, _s, caller_no
 MAX_ENGINES = 60
 MAX_SAMPLES = 4000              # finished answers read for one chart
 MAX_LIST = 40                   # requests to choose from
-MAX_STEPS = 200                 # of one request
-MAX_SERVERS = 40
-MAX_CALLS = 60                  # of one tool server, newest first
+MAX_STEPS = 1000                # of one request
+MAX_LIVE = 200                  # ... of one that still runs
+MAX_SERVERS = 200
+MAX_CALLS = 200                 # of one tool server, newest first
 SPANS = {30: 60, 1440: 1800}    # minutes of a chart -> seconds of one point
 LOST_SECONDS = 180              # nothing of a request runs for so long: it will not end any more
 # what the pool writes when a call was given up from outside (pool/internal.py)
@@ -179,14 +180,23 @@ def journey(db, rid: str, live: dict, tools_now: list, now: float) -> Optional[d
     it. A program's own tool calls are not in it: the router does not see which chat they are for."""
     req = db.query_one("SELECT * FROM request_log WHERE request_id=? ORDER BY id DESC LIMIT 1",
                        (rid,))
+    running = [c for c in live["calls"] if c.get("request_id") == rid]
+    helping = [b for b in live["brain"] if b.get("request_id") == rid]
+    using = [t for t in tools_now if t.get("request_id") == rid]
+    # of one that runs the newest steps, and few of them: they are read again every second
+    runs = bool(running or helping or using)
+    way, most = ("DESC", MAX_LIVE) if runs else ("ASC", MAX_STEPS)
     samples = db.query(
         "SELECT ts, model, backend, prompt_tokens, completion_tokens, cached_tokens, "
         "reasoning_tokens, ttft_ms, wall_ms, load_ms, queue_ms, decode_tps, timing_src, "
         "finish_reason, arrived_at, sent_at, first_token_at FROM perf_samples WHERE request_id=? "
-        "ORDER BY id LIMIT ?", (rid, MAX_STEPS))
-    running = [c for c in live["calls"] if c.get("request_id") == rid]
-    helping = [b for b in live["brain"] if b.get("request_id") == rid]
-    using = [t for t in tools_now if t.get("request_id") == rid]
+        f"ORDER BY id {way} LIMIT ?", (rid, most))
+    left_out, began = 0, []
+    if len(samples) == most:
+        left_out = db.query_one("SELECT COUNT(*) AS n FROM perf_samples WHERE request_id=?", (rid,))["n"] - most
+    if left_out and runs:
+        first = db.query_one("SELECT ts, wall_ms, arrived_at FROM perf_samples WHERE request_id=? ORDER BY id LIMIT 1", (rid,))
+        began = [_epoch(first["arrived_at"]) if first["arrived_at"] else _epoch(first["ts"]) - (first["wall_ms"] or 0) / 1000]
     denied = db.query(
         "SELECT ts, settled_ts, backend, model, status, detail FROM usage_events WHERE "
         "request_id=? AND status IN ('error', 'denied', 'released') ORDER BY id LIMIT 40", (rid,))
@@ -206,7 +216,7 @@ def journey(db, rid: str, live: dict, tools_now: list, now: float) -> Optional[d
                       "ok": (r["outcome"] or "ok") == "ok"})
     done = req is not None and not running
     begin = [s["a"] for s in steps] + [now - c["seconds"] for c in (*running, *helping, *using)] + \
-        [_epoch(r["arrived_at"]) for r in samples if r["arrived_at"]]
+        [_epoch(r["arrived_at"]) for r in samples if r["arrived_at"]] + began
     if req is not None:
         end = _epoch(req["ts"])
         begin.append(end - (req["duration_ms"] or 0) / 1000)
@@ -214,10 +224,14 @@ def journey(db, rid: str, live: dict, tools_now: list, now: float) -> Optional[d
         end = now
     start = min(begin)
     # by time first: the log of the tool calls has no index on the request
-    for r in db.query("SELECT ts, server, tool, ok, duration_ms, attempts, timed_out, error, "
-                      "result_tokens FROM mcp_call_log WHERE ts >= ? AND ts <= ? AND request_id=? "
-                      "ORDER BY id LIMIT ?",
-                      (_iso(start - SLACK), _iso((end if done else now) + SLACK), rid, MAX_STEPS)):
+    span = (_iso(start - SLACK), _iso((end if done else now) + SLACK), rid)
+    tools = db.query("SELECT ts, server, tool, ok, duration_ms, attempts, timed_out, error, "
+                     "result_tokens FROM mcp_call_log WHERE ts >= ? AND ts <= ? AND request_id=? "
+                     f"ORDER BY id {way} LIMIT ?", (*span, most))
+    if len(tools) == most:
+        left_out += db.query_one("SELECT COUNT(*) AS n FROM mcp_call_log WHERE ts >= ? AND ts <= ? AND request_id=?",
+                                 span)["n"] - most
+    for r in tools:
         t = _epoch(r["ts"])
         steps.append({"k": "tool", "a": t - (r["duration_ms"] or 0) / 1000, "b": t,
                       "server": _s(r["server"], 60), "tool": _s(r["tool"], 60), "ok": bool(r["ok"]),
@@ -242,7 +256,10 @@ def journey(db, rid: str, live: dict, tools_now: list, now: float) -> Optional[d
     steps.sort(key=lambda s: (s["a"], s["b"]))
     notes = _notes(req)
     known = bool(steps)
-    if steps and steps[0]["a"] - start >= .001 or notes["rules"] or notes["past"]:
+    if runs and len(steps) > most:
+        left_out, steps = left_out + len(steps) - most, steps[-most:]
+    # (its preparation is long over when its first steps are not in here)
+    if not (runs and left_out) and (steps and steps[0]["a"] - start >= .001 or notes["rules"] or notes["past"]):
         steps.insert(0, {"k": "prep", "a": start, "b": max(start, steps[0]["a"]) if steps else start,
                          **notes})
     last = max([s["b"] for s in steps] or [start])
@@ -251,7 +268,9 @@ def journey(db, rid: str, live: dict, tools_now: list, now: float) -> Optional[d
     end = max(end, last) if done else last if lost else now
     if done and end - last >= .05:
         steps.append({"k": "end", "a": last, "b": end, "known": known})
-    for s in steps[:MAX_STEPS]:
+    if not runs:
+        left_out, steps = left_out + max(0, len(steps) - most), steps[:most]
+    for s in steps:
         for k in ("a", "b", "sent", "loaded", "word"):
             if s.get(k) is not None:
                 s[k] = round(min(max(s[k] - start, 0), end - start), 3)
@@ -263,7 +282,7 @@ def journey(db, rid: str, live: dict, tools_now: list, now: float) -> Optional[d
             "model": _s((req or {}).get("served_model") or one.get("model") or first.get("model")),
             "end": _s((req or {}).get("outcome") or (req or {}).get("status") or "", 20),
             "why": _s((req or {}).get("error"), 200),
-            "more": max(0, len(steps) - MAX_STEPS), "steps": steps[:MAX_STEPS]}
+            "more": 0 if runs else left_out, "before": left_out if runs else 0, "steps": steps}
 
 
 def _notes(req: Optional[dict]) -> dict:
@@ -341,7 +360,7 @@ def calls(db, server: str, hour: Optional[int], now: float, running: set = froze
     args = (server, _iso(a), _iso(a + 3600 if hour is not None else now + 60))
     where = "FROM mcp_call_log WHERE server=? AND ts >= ? AND ts < ?"
     sums = db.query("SELECT tool, COUNT(*) AS n, SUM(CASE WHEN ok THEN 0 ELSE 1 END) AS bad, "
-                    f"AVG(duration_ms) AS ms {where} GROUP BY tool ORDER BY n DESC LIMIT 30", args)
+                    f"AVG(duration_ms) AS ms {where} GROUP BY tool ORDER BY n DESC LIMIT 200", args)
     rows = db.query("SELECT ts, source, caller, client, tool, ok, duration_ms, timed_out, error, "
                     f"result_tokens, request_id {where} ORDER BY ts DESC LIMIT ?",
                     (*args, MAX_CALLS))

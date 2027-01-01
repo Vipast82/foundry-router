@@ -81,7 +81,7 @@ put({window: G, addEventListener: (...a) => win.addEventListener(...a), removeEv
   localStorage: {getItem: k => k in box ? box[k] : null, setItem: (k, v) => { box[k] = v; }}, getComputedStyle: e => { const day = e && e.dataset && e.dataset.mode === "light"; return {getPropertyValue: () => day ? "#ddeeff" : "#112233", colorScheme: day ? "light" : "dark"}; },
   getSelection: () => null, navigator: {}, innerHeight: 800, scrollBy: (x, y) => { page.rolled = (page.rolled || 0) + y; }, confirm: () => { page.asked = (page.asked || 0) + 1; return page.yes; }});
 const seen = {live: 0};
-for (const n of ["MutationObserver", "ResizeObserver"]) G[n] = class { observe() { if (!this.on) { this.on = 1; seen.live++; } } disconnect() { if (this.on) { this.on = 0; seen.live--; } } };
+for (const n of ["MutationObserver", "ResizeObserver"]) G[n] = class { observe() { if (!this.on) { this.on = 1; seen.live++; } } unobserve() {} disconnect() { if (this.on) { this.on = 0; seen.live--; } } };
 /* page.answer(path, opts) is the router; page.said what the toasts said. */
 const page = {yes: true, said: [], calls: [], win, mq, sun, box, seen, tick, turn, main: new El("main"), waiting: () => timers.length + frames.length,
   opts: {api: (p, o) => { page.calls.push([p, o || {}]); return Promise.resolve().then(() => page.answer(p, o || {})); }, toast: (t, bad) => page.said.push([t, !!bad]), busy: () => false},

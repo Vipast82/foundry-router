@@ -472,7 +472,7 @@ def _queue_rows(db) -> list:
     out = []
     for r in db.query("SELECT project_id, task_id, state, data, updated_ts FROM work_tasks "
                       "WHERE updated_ts >= ? ORDER BY updated_ts DESC LIMIT ?",
-                      (time.time() - 3 * DAY, MAX_ROWS)):
+                      (time.time() - 3 * DAY, MAX_ROWS * 5)):
         try:
             d = json.loads(r["data"] or "{}")
         except ValueError:
@@ -561,6 +561,9 @@ class Dash:
         out = {
             "ts": round(time.time(), 1),
             "requests": _requests(now),
+            # what is not in this answer, by the name of its list
+            "more": {"requests": max(0, len(now["calls"]) - MAX_ROWS),
+                     "queue": max(0, len(got["queue"] or []) - MAX_ROWS)},
             "tools_now": [{"server": _s(x["server"], 40), "tool": _s(x["tool"], 60),
                            "s": x["seconds"], "from": list(caller_node(
                                x.get("source") or "", x.get("caller") or "",
@@ -572,7 +575,7 @@ class Dash:
                 "requests": day["ok"] + day["fail"], "failed": day["fail"], "hours": day["hours"],
                 "tokens": [[_s(k), a, b] for k, a, b in day["tokens"][:12]],
                 "tokens_more": [sum(x[1] for x in day["tokens"][12:]),
-                                sum(x[2] for x in day["tokens"][12:])],
+                                sum(x[2] for x in day["tokens"][12:]), max(0, len(day["tokens"]) - 12)],
                 "tools": [[_s(a, 40), _s(b, 60), n, f, ms]
                           for a, b, n, f, ms in day["tools"][:MAX_ROWS]],
                 "tools_more": max(0, len(day["tools"]) - MAX_ROWS),
@@ -582,7 +585,8 @@ class Dash:
                           round(day["seen"].get(("ref", k), 0)) or None, day["talks"].get(k)]
                          for k, n in day["refs"].items()],
                 "wait": day["wait"]},
-            **{k: got[k] for k in ("usage", "slots", "queue", "engines", "disk", "events")},
+            **{k: got[k] for k in ("usage", "slots", "engines", "disk", "events")},
+            "queue": got["queue"] and got["queue"][:MAX_ROWS],
             "sources": {n: s.state() for n, s in self.sources.items()}}
         return out
 
@@ -613,6 +617,8 @@ def _shorten(out: dict) -> bool:
         return True
     for k in ("events", "queue", "tools_now", "requests"):
         if len(out.get(k) or []) > 5:
+            more = out.setdefault("more", {})
+            more[k] = more.get(k, 0) + len(out[k]) - len(out[k]) // 2
             out[k] = out[k][:len(out[k]) // 2]
             return True
     n = len(m["nodes"])

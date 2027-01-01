@@ -1,3 +1,24 @@
+## v0.181.427 - Dashboard cards of any size, without scroll bars
+
+You set the size of every card of the dashboard by hand, no card scrolls, and a tall window has an arrangement of its own (docs/DASHBOARD.md).
+
+- **Size:** drag a card's right edge, its lower edge or its corner, at any time, with the mouse or a finger. A frame shows the new size in columns and rows. Esc and *Undo* work as for moving, and a double click on an edge gives the height back to the content. Customize has the same steps as buttons, for the keyboard.
+- **No scroll bars:** a card is as high as its content, until you set a height. Cards beside each other end at the same line. A long list shows the rows that fit whole and then, for example, *9 more*, which opens the page with all of them. Where the card itself is the full list, as on Engines, Journey and Tools, *N more* opens it in place.
+- **Tall and wide windows:** every layout has an arrangement for each, and the shape of the window picks one. Changing one leaves the other alone. Your layouts stay as they are for a wide window. For a tall one, Live traffic stands across the top and the others fill the rows below, until you change it.
+- **A width you choose counts in every window where the card can still be read,** not only in large ones. On a phone every card has the whole width as before, and the map shows its boxes in lines below each other.
+- **The top of the page** in a tall or narrow window: the heading and the page tabs have the whole width, and the speed and the buttons stand in a row of their own below.
+- **Journey** lists up to 1,000 steps of a request (before: 200; while it runs, the last 200), **Tools** up to 200 servers (40), and the newest 200 calls of each (60).
+
+After the update the cards of your layouts are as high as their content. **Going back to v0.181.426** keeps the layouts for wide windows; the tall ones are not shown there. A layout that you save there counts from then on, also after you update again.
+
+**Also:** the client on Linux stops cleanly when the stop arrives while it is still starting, and ends what an earlier client had started.
+
+Update the router. The PC and the slots need this release only for the client's change on Linux.
+
+Tests: the pages in a stand-in for a browser, the router's answers with made-up data. Sizes by mouse, finger and keyboard, Esc and Undo; wide and tall arrangements, layouts from before, damaged ones; which rows are shown and how many are left out; lists that open in place; very long requests, running and ended. In a real browser with made-up data: 256 views (ten styles, four window sizes, little and much data, and the three detail pages). One view showed 3 pixels too few while its figures changed, and was clean in three repeats. Not tried: a real phone. v0.181.427
+Independent review: one reviewer read the whole change once and reported eleven points. All are fixed, with tests. The fixes were read once more by the releasing session, without new points, and not by a second independent reviewer. v0.181.427
+Gate: on 6fb2040. Linux at GitHub, the whole suite in three parts: 16516 passed, 359 skipped, none failed. Windows, the affected files and all of the client's (86 files) in two parts: 3124 passed, 9 skipped, none failed. After that only the release notes changed. Gate venv C:/t/gvenv. v0.181.427
+
 ## v0.181.426 - What each user may use
 
 While users are on, a user who is not an admin reaches only the connections and models you give them, with agents at once and limits of their own (docs/USER_ACCESS.md). With users off, nothing changes.

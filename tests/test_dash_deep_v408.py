@@ -193,12 +193,34 @@ def test_an_id_as_long_as_the_router_takes_it_leads_to_its_request(db):
     assert D._requests({"calls": [{"request_id": rid, "seconds": 1}]})[0]["id"] == rid
 
 
-def test_a_long_request_is_cut_and_says_so(db):
+def test_a_long_request_is_cut_and_says_so(db, monkeypatch):
+    monkeypatch.setattr(X, "MAX_STEPS", 200)
     _request(db, "r1", NOW - 10, s=1000)
     for i in range(X.MAX_STEPS + 10):
         _tool(db, "r1", NOW - 900 + i, s=.5)
     j = _journey(db, "r1")
     assert len(j["steps"]) == X.MAX_STEPS and j["more"] >= 1
+
+
+def test_a_long_request_counts_all_that_is_not_in_it(db, monkeypatch):
+    monkeypatch.setattr(X, "MAX_STEPS", 40)
+    _request(db, "r1", NOW - 10, s=900)
+    for i in range(70):
+        _tool(db, "r1", NOW - 900 + 10 * i, s=.5)
+        _answer(db, "r1", NOW - 895 + 10 * i, wall=4)
+    j = _journey(db, "r1")
+    assert len(j["steps"]) == 40 and j["steps"][0]["a"] < 20 and j["before"] == 0
+    assert j["more"] == 140 - 40 + 2                          # the preparation and the end are steps too
+
+
+def test_of_a_long_one_that_runs_the_newest_steps_are_sent_and_its_start_stays(db, monkeypatch):
+    monkeypatch.setattr(X, "MAX_LIVE", 20)
+    for i in range(50):
+        _answer(db, "r1", NOW - 600 + 10 * i, wall=4)
+        _tool(db, "r1", NOW - 594 + 10 * i, s=1)
+    j = _journey(db, "r1", live={"calls": [{"request_id": "r1", "seconds": 3, "model": "opus"}], "brain": []})
+    assert j["live"] and len(j["steps"]) == 20 and j["before"] == 100 + 1 - 20 and j["more"] == 0
+    assert j["steps"][-1]["live"] and j["steps"][0]["a"] > 400 and 603 < j["s"] < 605       # 604 s since its first answer began
 
 
 def test_the_requests_to_choose_from_are_the_newest_and_each_is_there_once(db):
@@ -284,6 +306,7 @@ def test_who_used_each_kind_of_reference_data_last(db):
 
 
 def test_the_calls_of_one_hour_add_up_to_its_square(db):
+    bad = len(range(0, X.MAX_CALLS + 10, 7))
     for i in range(X.MAX_CALLS + 10):
         _tool(db, "gone", NOW - 3000 + i, ok=int(i % 7 > 0), error="" if i % 7 else "too slow",
               late=int(not i % 7))
@@ -292,9 +315,9 @@ def test_the_calls_of_one_hour_add_up_to_its_square(db):
     r = db.reader()
     t = X.tools(r, [], NOW + 60)["servers"][0]
     c = X.calls(r, "searxng", int(NOW - 3600), NOW + 60)
-    assert (c["n"], c["bad"]) == (t["hours"][22], t["failed"][22]) == (X.MAX_CALLS + 10, 10)
+    assert (c["n"], c["bad"]) == (t["hours"][22], t["failed"][22]) == (X.MAX_CALLS + 10, bad)
     assert len(c["calls"]) == X.MAX_CALLS and c["calls"][0]["at"] == NOW - 3000 + X.MAX_CALLS + 9
-    assert c["tools"] == [["searxng_web_search", X.MAX_CALLS + 10, 10, 1000]]
+    assert c["tools"] == [["searxng_web_search", X.MAX_CALLS + 10, bad, 1000]]
     assert not any(x["req"] for x in c["calls"])               # its request left no line
     day = X.calls(r, "searxng", None, NOW + 60)
     assert day["n"] == t["n"] and day["calls"][0]["req"] == "r1"
@@ -429,11 +452,11 @@ const html = (view, at) => Object.fromEntries(D.VIEWS[view].panels.map(p => [p[0
 """ + body, data)
 
 
-def deep_page(tmp_path, body, data=None, at=()):
+def deep_page(tmp_path, body, data=None, at=(), got=None):
     """The detail pages on an open page, with an address bar."""
     return open_page(tmp_path, f"""
 require({json.dumps(str(DEEP))});
-const GOT = {json.dumps(GOT)}, before = P.answer; let bar = {json.dumps(list(at))}, went = [];
+const GOT = {json.dumps(got or GOT)}, before = P.answer; let bar = {json.dumps(list(at))}, went = [];
 P.answer = (p, o) => {{ const k = p.split("?")[0]; return GOT[k] ? JSON.parse(JSON.stringify(GOT[k])) : before(p, o); }};
 D.unmount();
 await D.mount(P.main, {{...P.opts, path: {{get: () => bar, set: (parts, step) => {{ bar = parts; went.push([parts.join("/"), step]); }}}}}}); await P.tick(200);

@@ -1,6 +1,7 @@
 """v0.181.413: buttons in an ntfy message that answer an open question (alert_buttons.py), and the
 alert for a reached goal. The phone is a client with a home address that sends what the message's
 own header tells it to; ntfy is a stand-in. Every address is a reserved example or a private one."""
+import datetime as dt
 import re
 import threading
 
@@ -170,8 +171,10 @@ def test_a_label_cannot_break_the_header(option, label):
     assert got == label and got.isascii() and not set(got) & set(",;\"'=\n")
 
 
-def test_what_waited_through_the_quiet_hours_with_others_comes_without_buttons(phone):
-    phone.c.put(URL, json={"quiet": True, "quiet_from": "00:00", "quiet_to": "23:59"})
+def test_what_waited_through_the_quiet_hours_with_others_comes_without_buttons(phone, monkeypatch):
+    # a clock that stands still: no quiet hours cover a whole day, so the real one can be outside
+    monkeypatch.setattr(phone.al, "localtime", lambda t: dt.datetime(2026, 12, 28, 12, 0))
+    phone.c.put(URL, json={"quiet": True, "quiet_from": "11:00", "quiet_to": "13:00"})
     phone.ask(dec("d1"), dec("d2", question="And T-2?"))
     assert phone.sent == []
     phone.c.put(URL, json={"quiet": False})
