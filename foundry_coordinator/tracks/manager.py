@@ -1053,7 +1053,14 @@ class TrackManager:
         new = SM.normalize_needs(needs)
         if not new:
             raise TrackError(f"no valid needs in {needs!r} (one of {', '.join(SM.NEEDS)})")
-        row = self.store.update_track(P.id, name, needs=new)
+        row = self.config_again(P, self.store.update_track(P.id, name, needs=new))
+        self.store.event(P.id, "", "track_needs_changed", detail={
+            "track": name, "needs": new, "kilo_config": row["data"]["kilo_config"], "actor": actor})
+        return row
+
+    def config_again(self, P, row: dict) -> dict:
+        """The track's agent config written again from the main one, for the needs it has."""
+        name = row["name"]
         kc = self._kilo_config(P, row)
         slot = str((row.get("data") or {}).get("slot") or "")
         if slot and kc:
@@ -1064,11 +1071,8 @@ class TrackManager:
         # Kilo caches each folder's config: the engine reloads this worktree's instance
         # before the track's next session (2026-11-01: set-needs only took effect after a
         # Kilo restart, which cut 4 running turns)
-        row = self.store.update_track(P.id, name, data={**(row.get("data") or {}),
-                                                        "kilo_config": kc, "kilo_reload": True})
-        self.store.event(P.id, "", "track_needs_changed", detail={
-            "track": name, "needs": new, "kilo_config": kc, "actor": actor})
-        return row
+        return self.store.update_track(P.id, name, data={**(row.get("data") or {}),
+                                                         "kilo_config": kc, "kilo_reload": True})
 
     def _refuse_workstation_only(self, P, sprints: list, slot: str) -> None:
         """[automation] workstation_only_sprints: a sprint whose Studio checks measure frames

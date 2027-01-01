@@ -1079,7 +1079,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 <script src="/ui/kit.js?v=126"></script>
 <script src="/ui/update.js?v=404"></script>
 <script src="/ui/stopbox.js?v=419"></script>
-<script src="/ui/owner_watch.js?v=418"></script>
+<script src="/ui/owner_watch.js?v=428"></script>
 <script src="/ui/dash.js?v=420"></script>
 <script src="/ui/dash_looks.js?v=402"></script>
 <script src="/ui/dash_deep.js?v=420"></script>
@@ -2575,7 +2575,7 @@ async function openClearDialog(pre) {
       if (r.samples != null) bits.push(`${r.samples} samples`);
       if (r.models_reset != null) bits.push(`${r.models_reset} model stat rows reset`);
       if (r.requests != null) bits.push(`${r.requests} requests`);
-      toast("Cleared: " + (bits.join(", ") || "done"));
+      toast("Cleared: " + (bits.join(", ") || "done") + (r.held ? ". Calls the history file does not have yet stayed: " + r.held : ""), !!r.held);
       closeModal(); render();
     } catch (e) { toast(e.message, true); }
   };
@@ -10788,6 +10788,7 @@ async function tabData() {
     api("config/versions").catch(() => ({versions: []})), api("snapshots").catch(() => ({snapshots: []}))]);
   const fmts = d.formats.map(f => `<option>${f}</option>`).join("");
   const days = d.retention.days || {};
+  const hf = await api("history").catch(e => ({error: e.message}));
   $("#main").innerHTML = `
     <h2 style="margin-top:0">Data</h2>
     <p class="hint">How full the disks are, and giving a database's free space back: <a href="#Storage">Storage</a>.</p>
@@ -10801,6 +10802,7 @@ async function tabData() {
       <button class="act" id="dx-save">Save retention</button>
       <button class="act" id="dx-prune">Prune now</button>
     </div>
+    ${historyCard(hf)}
     <div class="card"><h3 style="margin-top:0">Tables</h3><table><tr><th>table</th><th>rows</th><th>oldest</th><th>newest</th><th>keep days</th><th></th></tr>${
       d.tables.map(t => `<tr><td>${esc(t.table)}${t.log ? "" : ' <span class="hint">state</span>'}</td><td>${t.rows.toLocaleString()}</td>
         <td>${esc(_tsText(t.oldest))}</td><td>${esc(_tsText(t.newest))}</td>
@@ -10822,9 +10824,10 @@ async function tabData() {
     if (days === 0 && !confirm(`Delete ALL rows of ${b.dataset.t}? This cannot be undone.`)) return;
     try {
       const r = await api("data/clear", {method: "POST", body: {table: b.dataset.t, older_than_days: days}});
-      toast(`Deleted ${r.deleted} row(s)`); render();
+      toast(`Deleted ${r.deleted} row(s)${r.held ? ". Rows the history file does not have yet stayed: " + r.held : ""}`, !!r.held); render();
     } catch (e) { toast(e.message, true); }
   });
+  bindHistoryCard(hf);
   $("#dx-save").onclick = () => {
     const nd = {...days};
     document.querySelectorAll(".dx-days").forEach(i => { nd[i.dataset.t] = +i.value || 0; });
@@ -10839,6 +10842,35 @@ async function tabData() {
     try { const r = await api("data/prune", {method: "POST", body: {}});
           toast("Pruned: " + (Object.entries(r.pruned).map(([t, n]) => `${t} ${n}`).join(", ") || "nothing"));
           render(); } catch (e) { toast(e.message, true); }
+  };
+}
+
+// The history file (history.py, v0.181.428): the facts about every call, kept for good.
+function historyCard(h) {
+  if (h.keep_days == null) return `<div class="card"><h3 style="margin-top:0">History file</h3><p class="hint">${esc(h.error || "not available")}</p></div>`;
+  const state = !h.enabled ? '<span class="pill">off</span>' : h.late ? '<span class="pill bad">not being filled</span>'
+    : h.error ? '<span class="pill warn">waiting</span>' : h.last_copy ? '<span class="pill ok">up to date</span>' : '<span class="pill">starts a minute after the router</span>';
+  return `<div class="card" id="hf-card">
+    <h3 style="margin-top:0">History file ${state}</h3>
+    <p class="hint">The tables below forget: single calls after two weeks, the ledger after three months. This file keeps the facts about every call (when, which connection, model, persona, project and sprint, tokens, waiting time, how it ended), the readings of your subscriptions, and what may explain a change: versions, changed settings, usage stops, sprint states. It never holds a prompt, an answer, an error text or a key, and a person only as a number. Every backup of the router holds it.</p>
+    <p><b>${_sz(h.bytes)}</b> <span class="mono">${esc(h.file)}</span> · ${Number(h.calls || 0).toLocaleString()} calls${h.first_day ? ` from ${esc(h.first_day)} to ${esc(h.last_day)}` : ""}
+      · last copy ${h.last_copy ? esc(fleetAgo(h.last_copy)) : "none yet"}${h.waiting ? ` · ${Number(h.waiting).toLocaleString()} rows wait for the next one` : ""}</p>
+    ${h.error && h.enabled ? `<p style="color:var(--bad)">${esc(h.error)}. Until a copy works again the router deletes only calls that were copied before.</p>` : ""}
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+      <label><input type="checkbox" id="hf-on" ${h.enabled ? "checked" : ""}> Keep a history</label>
+      <label title="0 = for good. Otherwise at least ${h.min_keep_days}. The sums per day always stay.">Keep single calls <input id="hf-days" type="number" min="0" value="${h.keep_days}" style="width:75px"> days (0 = for good)</label>
+      <button class="act" id="hf-save">Save history settings</button>
+    </div>
+  </div>`;
+}
+function bindHistoryCard(h) {
+  if (!$("#hf-save")) return;
+  $("#hf-save").onclick = () => {
+    const on = $("#hf-on").checked, typed = $("#hf-days").value.trim(), keep = +typed;
+    if (!/^\d+$/.test(typed)) { toast("Days: a whole number, 0 = for good", true); return; }
+    if (h.enabled && !on && !confirm("Switch the history off?\n\nThe file stays as it is. From now on old calls are deleted without a copy: what is deleted while it is off can not be brought back.")) return;
+    if (keep && (!h.keep_days || keep < h.keep_days) && !confirm(`Keep single calls for ${keep} days only?\n\nOlder ones are deleted from the history file within the hour and can not be brought back. Their sums per day stay.`)) return;
+    run(api("config/history", {method: "POST", body: {enabled: on, keep_days: keep}}));
   };
 }
 
@@ -15120,7 +15152,7 @@ async function backupCard() {
         headers: {"Content-Type": "application/octet-stream", ..._authHeaders()}});
       const u = await up.json().catch(() => ({}));
       if (!up.ok) throw new Error((u.error || {}).message || u.error || `HTTP ${up.status}`);
-      if (!confirm(`Replace EVERYTHING on this router with the backup made ${u.backup.created} on ${u.backup.host} (router v${u.backup.router_version})?\n\nThe current files are kept in data/restore/previous. The router restarts.`)) {
+      if (!confirm(`Replace EVERYTHING on this router with the backup made ${u.backup.created} on ${u.backup.host} (router v${u.backup.router_version})?\n\nThis includes the history file: calls since that day are then only in the kept files.\n\nThe current files are kept in data/restore/previous. The router restarts.`)) {
         await api("backup/restore", {method: "DELETE"}); return;
       }
       const done = await api("backup/restore", {method: "POST", body: {passphrase: $("#bk-rpass").value}});

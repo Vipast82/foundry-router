@@ -386,6 +386,8 @@ Victor decided on 2026-10-21.
 | `picture_review_ends` | `false` | A picture review ends after two fix rounds; what is left goes to the owner with yes or no. |
 | `work_examples` | `"off"` | `off`, `record` or `on`: a worked example from an earlier sprint in a building session's first prompt (see "Worked examples"). |
 | `work_examples_personas` | `[]` | Only for sprints built by these personas. Empty: all. |
+| `memory_choice` | `"files"` | `files`, or `words_files`: how the notes of a session's first prompt are chosen (see "Notes and search"). |
+| `session_search` | `false` | Building sessions can search the project's worked examples and notes (see "Notes and search"). |
 | `checks_first` | `"off"` | `off`, `trial` or `on`. A code sprint's first session writes the sprint's checks; they are read once and recorded before the build (see "Checks first"). |
 | `checks_first_persona` | `""` | Who reads the checks. Empty: the project's reviewer. Never the persona that wrote them. |
 | `checks_first_files` | `[]` | Files that are a sprint's checks, as patterns (`{task}`, `{task_}`). Added to what the project's adapter knows itself. |
@@ -1387,6 +1389,41 @@ one* (an admin's button). A session that has the card in its prompt keeps it.
 `python -m foundry_coordinator work-cards <project>` counts the cards of the finished sprints that are graded.
 `--pairs 20` shows what the 20 newest would have got when they started, by their plan as it was then, `--sprint ID` one of
 them, `--out FILE` writes it to a file. Without `--write` the database is opened read-only.
+
+### Notes and search (`memory/choice.py`, `session_search.py`)
+
+**Which notes a session gets.** `[automation] memory_choice`: `files` (the default) or `words_files`.
+A session's first prompt holds the sprint's own notes, its track's, the newest decisions and, in the room that is
+left, notes that match. `files` counts the files and folders a note shares with the sprint. `words_files` looks at the words
+of title, goal and plan too: a word, a file or a sprint's name counts by how rare it is in all notes, a whole path
+more than a file's name and that more than its folder, a long note less, one under a heading "Resolved" half. Of equals the
+newer one wins, and notes that say much the same take one place. At most three places, a fifth of the
+room, go to notes about the files that many sprints change together. The budget is the same. A session keeps
+what it was given first: a later prompt adds only new notes of its own sprint and new decisions, and a change of
+the setting reaches new sessions only. When a note was written comes from one `git log` over `docs/memory`, read in a
+thread at the first use, and again at a start that finds notes without a day; until it is there the later note in a file
+counts as the newer. A note that comes while the coordinator runs, also one it writes itself, gets that moment.
+
+**Searching the past.** `[automation] session_search` (off as delivered) gives a session that builds, repairs or closes
+a sprint one tool, `foundry-past_find`: at most three hits of 600 characters from the worked examples and the notes, each with its
+source, its day, and which of its files changed since in the session's own checkout ("not checked" when git needs more than
+three seconds). A file is called "not there now" only when the commit of the note's day held it. Foundry writes the small server into the project's `kilo.jsonc` or `opencode.jsonc`, and the configs of its
+tracks on this computer, denies it to every agent there, and allows it in the new session's own rules; the project,
+the database and the folder are fixed in that command. It reads the database only, and ends with the agent server. A config that cannot
+be read, has another form, or would not read back as the same with only these entries added, is left as it is, and the
+Memory tab says why. The file is changed at once; the agent server is reloaded by Foundry Client at the next safe point. Until
+the client reports that, the Memory tab says what it waits for and no session may call the search; when the client gives up
+(after two hours without a safe point) it is asked again. With both Kilo and OpenCode each counts by itself. A server the client
+does not manage is asked for once; its sessions do not get the search, and the Memory tab says so. The Lead, reviewers, planners and helpers are denied it in their own
+session too. Lanes on another computer do not have it. Switched off, the config gets its old text back and the server is gone
+after the next reload: a session that had the tool and is used again after that pays once for its whole conversation, because
+its list of tools has changed. The same answer by hand:
+`python -m foundry_coordinator find PROJECT some words --files src/a.lua`.
+
+**Notes to look at.** The Memory tab's "Check the notes" (admins), or `python -m foundry_coordinator memory check PROJECT`,
+lists notes that say the same with the same numbers and names, notes of which every file they name was deleted, and on the page the
+approved lessons whose range fits the name of no unfinished sprint, each with what could be done. Only names are compared
+there; at work the range is looked for in the request's text, so a listed lesson may still be given. It changes nothing.
 
 ### Testing the testers (`broken_lines.py`, `picture_labels.py`)
 

@@ -324,6 +324,10 @@ class Tool:
                 "args": self.args, "required": list(self.required)}
 
 
+# alerts about what the shared subscriptions have used or cost
+USAGE_ALERTS = ("usage", "usage_over", "money", "owner_watch")
+
+
 @dataclass
 class Ctx:
     engine: "ChatEngine"
@@ -339,6 +343,7 @@ class Ctx:
     fill: dict = field(default_factory=dict)     # what the admin typed on the card, one call
     reveals: list = field(default_factory=list)  # answers shown once to the admin, never stored
     draft_etag: str = ""                      # v0.181.399: the draft a confirmed deploy is for
+    plain: bool = False                       # v0.181.428: only what belongs to `projects` (a user's own page)
 
     @property
     def svc(self):
@@ -784,7 +789,9 @@ class ChatEngine:
                             "external_service", 409)
         return row["component"], row
 
-    def _block_pending(self, projects: list) -> dict:
+    def _block_pending(self, projects: list, plain: bool = False) -> dict:
+        """`plain` (v0.181.428): the alerts of these projects only, as a user's own page lists them, and
+        none of those about what the subscriptions have used."""
         cc = self.svc.control
         ov = cc.overview(projects, hours=24 * 30)
         decisions = []
@@ -804,7 +811,10 @@ class ChatEngine:
                                     for q in ((p.get("data") or {}).get("questions") or [])][:4]}
                      for p in (ov.get("pending") or [])[:10]]
         alerts = [{"kind": a.get("kind"), "severity": a.get("severity"),
-                   "title": _s(a.get("title"), 120)} for a in cc.alerts(projects, "open", 6)]
+                   "title": _s(a.get("title"), 120)}
+                  for a in (cc.alerts(projects, "open", 6) if not plain else
+                            [a for a in cc.alerts(projects, "open", 100, own_only=True)
+                             if a.get("kind") not in USAGE_ALERTS][:6])]
         return {"decisions": decisions[:10], "questions": questions, "alerts": alerts}
 
     async def context_blocks(self, projects: list) -> dict:
@@ -1576,7 +1586,7 @@ class ChatEngine:
         @self._add("list_pending", "What waits on the operator: open decisions (with ids, question, "
                    "options, recommended default), open Kilo questions, open alerts.", "read")
         async def list_pending(ctx: Ctx, a: dict):
-            return eng._block_pending(ctx.projects)
+            return eng._block_pending(ctx.projects, plain=ctx.plain)
 
         @self._add("get_usage", "Live subscription usage per backend (5-hour and weekly percent "
                    "used), the cutoff in force and the headline Claude/GPT cutoffs.", "read")

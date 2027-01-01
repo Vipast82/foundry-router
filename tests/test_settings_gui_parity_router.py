@@ -283,6 +283,8 @@ OWNERS = [
     Owner("data_retention", ("POST", "/admin/api/config/data_retention"), [
         Region(I, '$("#st-save").onclick', "// Logs -> Storage (v0.181.411"),
         Region(I, '$("#dx-save").onclick', "bindOpsCards();")]),
+    Owner("history", ("POST", "/admin/api/config/history"), [
+        Region(I, '$("#hf-save").onclick', "// Configuration operations (configops.py)")]),
     Owner("storage", ("POST", "/admin/api/config/storage"), [
         # two save buttons: the clean-ups' (v0.181.414), and the alerts and limits'
         Region(I, '$("#ds-psave").onclick = () => {', '$("#ds-save").onclick = () => {'),
@@ -504,6 +506,7 @@ def _values(ctx: dict) -> dict:
         "turn_assist.fix_rules": [{"pattern": "x", "replace": "y"}],
         "turn_assist.error_patterns": ["Traceback"],
         "data_retention.days": {"interventions": 181, "assist_turns": 91},
+        "history.keep_days": 90,
         "storage.free_limit_gb": {"pc:desk": 50},
         "storage.item_limits_gb": {"pc:desk|kilo/db": 12},
         "mcp_aggregator.advertise_url": "http://192.0.2.1:11435",

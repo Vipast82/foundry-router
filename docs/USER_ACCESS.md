@@ -9,6 +9,7 @@ admin gave them. With users off, nothing on this page acts.
 |---|---|
 | with a key of a user who is not an admin | what that user was given |
 | of a session of a project that belongs to such a user, whatever key it has (a coordinator's too) | what that user was given |
+| of the watching Owner, when it looks by itself at a project of such a user | what that user was given |
 | without a key | local models only, and only for the personas named under "Without a key" (Access → Clients & Keys). None of a group made by hand under Agent assignments |
 | anything else, the router's own work included | everything except connections that belong to one person |
 

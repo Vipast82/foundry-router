@@ -227,7 +227,7 @@ ACTION_KINDS = ("answer_question", "reply_permission", "approve_review", "reject
                 "build_rerun",
                 "order_add", "order_cancel", "extend_time",
                 "studio_edits_answer", "kit_status", "kit_upgrade", "replay", "grade_work",
-                "example_hide")
+                "example_hide", "memory_check")
 # v0.181.368: what a caller who is not an admin may send for their own project: {kind: fields},
 # None = every field the kind has. Being the project's owner says which project, not what an
 # action may hold: what runs a command, reads a path of the coordinator's machine, or changes
@@ -252,7 +252,7 @@ USER_ACTIONS: dict = {
 }
 ADMIN_ACTIONS = ("client_restart", "client_reload_kilo_config", "client_service_enable",
                  "playbook_add", "playbook_edit", "set_max_agents", "replay", "grade_work",
-                 "example_hide")
+                 "example_hide", "memory_check")
 USER_PREP_KINDS = ("patch", "branch")
 USER_AFTER_ACTIONS = ("kilo_config_apply",)
 USER_AFTER_PREFIX = ("resume:", "release_hold:")
@@ -331,6 +331,9 @@ GRADE_OPS = ("count", "write", "stop")
 # admin's: it changes the prompts of every later sprint of the project
 EXAMPLE_ACTIONS = ("example_hide",)
 EXAMPLE_FEATURE = "work_examples"
+# v0.181.428: memory_check {}: the coordinator lists double notes and notes about files that are
+# gone (foundry_coordinator/memory/care.py); the list comes with the memory snapshot
+CARE_ACTIONS = ("memory_check",)
 PREP_LIMITED_FEATURE = "prep_limited"
 ORDER_KINDS = ("keep_going", "pause_all", "claude_agents")
 ORDER_ID_RE = re.compile(r"^so-[0-9a-f]{10}$")
@@ -496,6 +499,7 @@ FEATURE_GATED_ACTIONS = {"decision_answer": "decision_answer", "project_pause": 
                          **{k: REPLAY_FEATURE for k in REPLAY_ACTIONS},
                          **{k: GRADE_FEATURE for k in GRADE_ACTIONS},
                          **{k: EXAMPLE_FEATURE for k in EXAMPLE_ACTIONS},
+                         **{k: k for k in CARE_ACTIONS},
                          # build replay R4: re-run a journal entry on a slot
                          "build_rerun": "build_rerun"}
 # observation types that only make sense inside a project: an empty project_id
@@ -1469,6 +1473,19 @@ class ControlCenter:
                 "enabled": bool(o.get("enabled", True)),
                 "fingerprint": _s(o.get("fingerprint"), 40),
                 "files": files, "entries": ents, "slices": sl, "notes": notes}
+        if isinstance(o.get("search_tool"), dict):      # v0.181.428: the sessions' own search
+            data["search_tool"] = {"on": bool(o["search_tool"].get("on")),
+                                   "why": _s(o["search_tool"].get("why"), 300)}
+        if isinstance(o.get("care"), dict):             # v0.181.428: notes to look at (memory/care.py)
+            care, note = o["care"], lambda x: {k: _s((x if isinstance(x, dict) else {}).get(k), 300)
+                                               for k in ("file", "heading", "text")}
+            data["care"] = {
+                "ts": _f(care.get("ts")), "error": _s(care.get("error"), 300), "notes": int(care.get("notes") or 0),
+                "doubles_total": int(care.get("doubles_total") or 0), "gone_total": int(care.get("gone_total") or 0),
+                "doubles": [{"drop": note(x.get("drop")), "keep": note(x.get("keep")), "why": _s(x.get("why"), 80)}
+                            for x in (care.get("doubles") or [])[:100] if isinstance(x, dict)],
+                "gone": [{"note": note(x.get("note")), "files": [_s(f, 200) for f in (x.get("files") or [])[:5]]}
+                         for x in (care.get("gone") or [])[:100] if isinstance(x, dict)]}
         if o.get("candidates") is not None:
             # the playbook snapshot (project @playbook): promotion candidates
             data["candidates"] = [
@@ -3504,8 +3521,11 @@ class ControlCenter:
         if kind in EXAMPLE_ACTIONS and pid and not self.coordinator_online(pid, EXAMPLE_FEATURE):
             raise ControlError(f"{pid}'s coordinator does not run, or is older than v0.181.422 and has "
                                "no worked examples", "no_example_feature", 409)
+        if kind in CARE_ACTIONS and pid and not self.coordinator_online(pid, kind):
+            raise ControlError(f"{pid}'s coordinator does not run, or is older than v0.181.428 and "
+                               "cannot check its notes", "no_care_feature", 409)
         if kind in PREP_ACTIONS or kind in KIT_ACTIONS or kind in REPLAY_ACTIONS or \
-                kind in GRADE_ACTIONS or kind in EXAMPLE_ACTIONS:
+                kind in GRADE_ACTIONS or kind in EXAMPLE_ACTIONS or kind in CARE_ACTIONS:
             return self._create_prep_action(actor, projects, body, scopes, kind, idem, pid,
                                             limited)
         if kind in ORDER_ACTIONS:
@@ -4013,7 +4033,7 @@ class ControlCenter:
     def _prep_payload(kind: str, body: dict) -> dict:
         """The validated payload of a prep_* action (the coordinator checks again:
         files, task ids, after-action syntax); ControlError otherwise."""
-        if kind == "prep_run_now" or kind in KIT_ACTIONS:
+        if kind == "prep_run_now" or kind in KIT_ACTIONS or kind in CARE_ACTIONS:
             return {}
         if kind in EXAMPLE_ACTIONS:
             card = _s(body.get("card"), 160).strip()
@@ -5212,6 +5232,8 @@ class ControlCenter:
             return {"count": "count what became of the sessions of the finished sprints",
                     "write": "grade the sessions of the finished sprints",
                     "stop": "stop grading the finished sprints"}.get(p.get("op"), "grades") + f" ({tid})"
+        if kind == "memory_check":
+            return f"look the notes through ({tid})"
         if kind == "example_hide":
             return (f"never show {p.get('card')} as a worked example" if p.get("hidden") else
                     f"{p.get('card')} may be shown as a worked example again") + f" ({tid})"

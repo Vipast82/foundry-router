@@ -11,6 +11,7 @@ import asyncio
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from . import owner_chat_api
 from . import owner_watch as OW
 from .chat_api import _admin_of, _eng, _guard
 from .chat_engine import ChatError
@@ -18,6 +19,7 @@ from .control_api import _body, _op
 from .control_center import ControlError
 
 router = APIRouter()
+router.include_router(owner_chat_api.router)       # v0.181.428: the chat with it
 P = "/control/api/owner-watch"
 
 
@@ -60,8 +62,9 @@ async def older(request: Request, project: str = "", before: float = 0):
     """The log rows before a time, newest first."""
     s = _op(request)
     pid = await asyncio.to_thread(_project, request, s, project)
-    svc = _eng(request).svc
-    return {"log": await asyncio.to_thread(OW.rows, svc.db, pid, svc.control.clock(), 40, before, _limited(s))}
+    svc, plain = _eng(request).svc, _limited(s)
+    return {"log": await asyncio.to_thread(lambda: OW.rows(svc.db, pid, svc.control.clock(), 40, before, plain,
+                                                           OW.known(svc, pid) if plain else None))}
 
 
 async def _overview(request: Request, projects: list, limited: bool) -> JSONResponse:

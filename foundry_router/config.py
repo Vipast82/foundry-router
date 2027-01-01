@@ -838,6 +838,20 @@ class DataRetentionConfig(BaseModel):
     prune_without_archive: bool = False
 
 
+class HistoryConfig(BaseModel):
+    """v0.181.428, Logs -> Data (history.py): the facts about every call, kept in a file of their own."""
+    enabled: bool = True
+    # single calls older than this go, their sums per day stay; 0 = all are kept
+    keep_days: int = Field(default=0, ge=0, le=36_500)
+
+    @field_validator("keep_days")
+    @classmethod
+    def _enough(cls, v: int) -> int:
+        if 0 < v < 30:
+            raise ValueError("keep_days: 0 (keep all) or at least 30")
+        return v
+
+
 class StorageConfig(BaseModel):
     """v0.181.411, Logs -> Storage (disks.py): every machine's disk, and an alert before one is full.
     It looks and warns; what can remove something is off as delivered. A machine is named as the page names it: router,
@@ -2105,6 +2119,7 @@ class AppConfig(BaseModel):
     semantic_cache: SemanticCacheConfig = Field(default_factory=SemanticCacheConfig)
     turn_assist: TurnAssistConfig = Field(default_factory=TurnAssistConfig)
     data_retention: DataRetentionConfig = Field(default_factory=DataRetentionConfig)
+    history: HistoryConfig = Field(default_factory=HistoryConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     mcp_aggregator: MCPAggregatorConfig = Field(default_factory=MCPAggregatorConfig)
     agents: list[AgentConfig] = Field(default_factory=list)

@@ -121,6 +121,8 @@ REPLAY_FEATURE = "replay_set"
 # v0.181.421 (session_grades.py): grade_work {op: count | write | stop}: the counted report on every
 # finished sprint, or the grades of those that finished before. An admin's, from the Training page
 GRADE_KINDS = SG.KINDS
+# v0.181.428: the list of double notes and of notes about files that are gone (memory/care.py)
+CARE_KINDS = ("memory_check",)
 # v0.181.422 (work_cards.py): example_hide {card, hidden}: that sprint is never shown as a worked
 # example again, or may be. An admin's, from the page of a sprint that got it
 EXAMPLE_KINDS = WC.KINDS
@@ -322,7 +324,7 @@ class ControlChannel:
                                            *PROJECT_KINDS, *ASSISTANT_KINDS,
                                            *TRACK_KINDS, *QUEUE_KINDS, *PREP_KINDS,
                                            *ORDER_KINDS, *SP.KINDS, *EDITS_KINDS, *KIT_KINDS, *REPLAY_KINDS, *GRADE_KINDS,
-                                           *EXAMPLE_KINDS,
+                                           *EXAMPLE_KINDS, *CARE_KINDS,
                                            *(LEAD_KINDS if lead_on else ()),
                                            *(MEMORY_KINDS if mem_on else ()),
                                            *(PLAYBOOK_KINDS if pb_on else ())]}},
@@ -336,7 +338,7 @@ class ControlChannel:
                              ["decision_answer"] if lead_on else [])
                 + ["project_pause", "tracks", TRACK_LANES_FEATURE, "queue", "prep_queue",
                    "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE, SP.ASK_FEATURE,
-                   "studio_edits", KIT_FEATURE, REPLAY_FEATURE, SG.FEATURE, WC.FEATURE, PREP_LIMITED_FEATURE, SP.STUDIO_RESET_FEATURE,
+                   "studio_edits", KIT_FEATURE, REPLAY_FEATURE, SG.FEATURE, WC.FEATURE, *CARE_KINDS, PREP_LIMITED_FEATURE, SP.STUDIO_RESET_FEATURE,
                    # v0.181.354 (D62): a Windows slot's change of user resets both profiles
                    # (the router moves a Windows slot to another user only with it)
                    SP.PROFILE_RESET_FEATURE]
@@ -477,6 +479,8 @@ class ControlChannel:
             return self._grade_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in EXAMPLE_KINDS:
             return self._example_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in CARE_KINDS:
+            return self._care_action(a)
         t = self.store.task(pid, tid)
         if not t:
             return self._report(a, "rejected", f"{pid}/{tid} is not on this coordinator's queue")
@@ -931,6 +935,16 @@ class ControlChannel:
         except ValueError as e:
             return self._report(a, "rejected", str(e)[:500])
         return self._report(a, "applied", said)
+
+    def _care_action(self, a):
+        """memory_check: looks the notes through in a thread and changes none."""
+        from .memory import care
+        P = self.c.projects.get(a.get("project_id") or "")
+        if P is None:
+            return self._report(a, "rejected", "unknown project")
+        if not self.c.memory.enabled(P):
+            return self._report(a, "rejected", "this project has no memory (docs/memory), or it is off")
+        return self._report(a, "applied", care.start(self.c, P))
 
     def _edits_action(self, a, actor):
         """studio_edits_answer {id, choice accept|merge|discard, confirm: [paths]}

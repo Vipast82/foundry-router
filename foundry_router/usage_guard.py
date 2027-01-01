@@ -247,6 +247,10 @@ class UsageGuard(StopRules, NextRules, AccountRules):
         self._failed: dict = {}          # step of check() -> how often in a row it failed
         for sql in SCHEMA + STOP_SCHEMA + NEXT_SCHEMA + SEATS_SCHEMA:
             self.db.execute(sql)
+        have = {r["name"] for r in self.db.query("PRAGMA table_info(ug_weekly)")}
+        for c in ("five", "five_resets_at"):     # v0.181.428: the 5-hour window, for the history file
+            if c not in have:
+                self.db.execute(f"ALTER TABLE ug_weekly ADD COLUMN {c} REAL")
         try:                             # its calls are looked up before each call while on trial
             self.db.execute("CREATE INDEX IF NOT EXISTS ix_perf_backend_ts ON perf_samples "
                             "(backend, ts)")
@@ -520,11 +524,12 @@ class UsageGuard(StopRules, NextRules, AccountRules):
         for name, c, k, who in late:
             a = self.account_of(name)
             if name not in blind and asked[k][0] is not None and asked[k][0] >= best.get(a, (0,))[0]:
-                best[a] = asked[k][:2]
-        for a, (used, resets_at) in best.items():
-            n += self._keep(a, now, used, resets_at)
+                best[a] = asked[k][:2] + asked[k][3:]
+        for a, (used, resets_at, five) in best.items():
+            n += self._keep(a, now, used, resets_at, five)
         self._tried = True
-        self.db.execute("DELETE FROM ug_weekly WHERE ts < ?", (now - KEEP_READINGS_S,))
+        until, h = now - KEEP_READINGS_S, getattr(self.db, "history", None)
+        self.db.execute("DELETE FROM ug_weekly WHERE ts < ?", (h.readings_until(until) if h else until,))
         return n
 
     def _compare_now(self, now: float, figs: dict) -> None:
@@ -595,6 +600,9 @@ class UsageGuard(StopRules, NextRules, AccountRules):
             seen = _parse_ts(a.get("observed_at"))
             if seen is None and not a.get("windows"):
                 new.add(account_provider(f":{a['provider']}"))
+            five = next(({"used": float(w["used"]), "resets_at": now + w["resets_in_s"] if w.get("resets_in_s") else None}
+                         for w in a.get("windows") or [] if w.get("kind") == "session" and not w.get("scope")
+                         and w.get("used") is not None and not w.get("rolled_over")), None)
             for w in a.get("windows") or []:
                 if w.get("kind") == "weekly" and not w.get("scope") and w.get("used") is not None:
                     left = w.get("resets_in_s")
@@ -602,16 +610,20 @@ class UsageGuard(StopRules, NextRules, AccountRules):
                     full[p] = max(full.get(p, 0.0), float(w["used"]))
                     if not w.get("rolled_over"):     # (a week that ended since: no reading of it)
                         n += self._keep(f"{name}:{a['provider']}#{i}", min(seen or now, now),
-                                        float(w["used"]), now + left if left else None)
+                                        float(w["used"]), now + left if left else None, five)
                     break
         has = {account_provider(f":{a['provider']}") for a in snap.get("accounts") or []
                if not a.get("disabled")}
         return n, full, "", tuple(p for p in PROVIDERS if p not in has), tuple(
             new - set(full))
 
-    def _keep(self, account: str, now: float, used: float, resets_at: Optional[float]) -> int:
-        self.db.execute("INSERT OR REPLACE INTO ug_weekly (account, ts, used, resets_at) "
-                        "VALUES (?,?,?,?)", (account, now, round(used, 2), resets_at))
+    def _keep(self, account: str, now: float, used: float, resets_at: Optional[float],
+              five: Optional[dict] = None) -> int:
+        """`five` = the 5-hour window {used, resets_at}: only for the history file, no rule reads it here."""
+        five = five or {}
+        self.db.execute("INSERT OR REPLACE INTO ug_weekly (account, ts, used, resets_at, five, five_resets_at) "
+                        "VALUES (?,?,?,?,?,?)", (account, now, round(used, 2), resets_at, five.get("used"),
+                                                 five.get("resets_at")))
         return 1
 
     def pace(self, cfg: Any = None) -> dict:

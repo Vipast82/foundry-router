@@ -85,6 +85,7 @@ from foundry_platform import keys as KEYS
 
 from . import session_grades
 from . import work_cards
+from . import session_search
 from . import states as S
 from .adapters import build_project
 from .engine import Coordinator
@@ -1128,6 +1129,7 @@ def main(argv=None, clients=None, foundry=None) -> int:
     sub.add_parser("tick")
     session_grades.add_parser(sub)
     work_cards.add_parser(sub)
+    session_search.add_parser(sub)
     r = sub.add_parser("run"); r.add_argument("--poll", type=float, default=5)
     r.add_argument("--max-ticks", type=int); r.add_argument("--until-settled", action="store_true")
     r.add_argument("--force", action="store_true")
@@ -1263,6 +1265,9 @@ def main(argv=None, clients=None, foundry=None) -> int:
     x = ms.add_parser("reindex", help="re-parse every memory file into the index")
     x.add_argument("project")
     x = ms.add_parser("status", help="files, entry counts, settings")
+    x.add_argument("project")
+    x = ms.add_parser("check", help="list double notes and notes about files that are gone, each with what "
+                                    "could be done; changes nothing")
     x.add_argument("project")
     x = ms.add_parser("search", help="full-text search of the index")
     x.add_argument("project"); x.add_argument("query", nargs="+")
@@ -1400,6 +1405,8 @@ def main(argv=None, clients=None, foundry=None) -> int:
         return newgame.main(a)
     if a.cmd == "kit" and not getattr(a, "queue", ""):
         return kit_upgrade.run(a)          # no coordinator either (only --queue needs it)
+    if a.cmd == "find" and a.serve:        # an agent server started it: no check, no word on stdout
+        return session_search.command(a, _state_dir(a))
     why = version_guard(a)
     if why:
         print(f"error: {why}", file=sys.stderr)
@@ -1408,6 +1415,8 @@ def main(argv=None, clients=None, foundry=None) -> int:
         return session_grades.command(a, _state_dir(a))
     if a.cmd == "work-cards":
         return work_cards.command(a, _state_dir(a))
+    if a.cmd == "find":                    # v0.181.428: what a session's own search answers
+        return session_search.command(a, _state_dir(a))
     from .plan_reading import Unreadable
     try:
         c = build(a, clients=clients, foundry=foundry)
@@ -1564,6 +1573,10 @@ def _memory_cmd(c: Coordinator, a) -> int:
         out = mem.reindex(P, force=True)
     elif a.mcmd == "status":
         out = mem.status(P)
+    elif a.mcmd == "check":
+        from .memory import care
+        mem.reindex(P)
+        out = care.check(c.store.q, P.id, session_grades.Git(P.profile.workspace, timeout=600))
     elif a.mcmd == "search":
         mem.reindex(P)
         out = [{k: e[k] for k in ("file", "heading", "text")} for e in

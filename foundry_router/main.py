@@ -47,6 +47,7 @@ from .tools.mcp_client import MCPManager
 from .agents import AgentManager
 from .facade.mcp_aggregator import MCPAggregator
 from .tools.sync import ToolRegistry
+from . import history as _history
 from . import self_update as _self_update
 from .ui import router as ui_router
 from .cliproxy_usage import CliproxyUsage
@@ -209,6 +210,11 @@ class Services:
                                    password=lambda way: password_of(self, way))
         from .spend_alerts import SpendAlerts
         self.spend_alerts = SpendAlerts(self)
+        from .history import History, NAME                       # v0.181.428
+        where = str(getattr(db, "path", "") or ":memory:")
+        self.history = History(db, ":memory:" if where.startswith((":memory:", "file:")) else Path(where).parent / NAME,
+                               lambda: self.config_store.config.history, version=__version__,
+                               keys=lambda: {c.name: c.owner for c in self.config_store.config.clients or []})
         from .usage_guard import UsageGuard                      # v0.181.403
         self.usage_guard = UsageGuard(self)
         if getattr(self, "meridian_usage", None) is not None:    # v0.181.425: whose usage is asked
@@ -537,6 +543,7 @@ class Services:
             asyncio.create_task(self._control_watchdog_loop()),
             asyncio.create_task(self.health.loop()),
             asyncio.create_task(_self_update.loop(self)),
+            asyncio.create_task(_history.loop(self)),
         ]
         # The slow, network-bound start-up work (agent probes, MCP handshakes,
         # context lengths) must not hold the port closed: it runs after the app
@@ -941,6 +948,7 @@ class Services:
             pass
         await self.pool.stop()
         await self.http.aclose()
+        await asyncio.to_thread(self.history.close)
         self.db.close()
 
 

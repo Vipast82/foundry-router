@@ -1,6 +1,6 @@
 /* The Owner that watches one project (v0.181.418, owner_watch.py, docs/OWNER_WATCH.md): its card on
-   Automation -> Status, and its drawer with the log and the settings. It only shows what the server
-   says; the Owner itself changes nothing, and there is no button here that carries out what it says. */
+   Automation -> Status, its drawer with the log and the settings, and (v0.181.428, owner_chat.py) the
+   chat with it. It only shows what the server says; the Owner itself changes nothing, and there is no button here that carries out what it says. */
 (function () {
   "use strict";
   const W = window.OwnerWatch = {};
@@ -10,13 +10,15 @@
   .ow { margin:12px 0; padding:10px 14px; border:1px solid var(--line); border-radius:6px; background:var(--panel); overflow-wrap:anywhere; }
   .ow h2 { margin:0; } .ow p { margin:6px 0; } .ow .ow-say { font-size:15px; }
   .ow-small { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap:12px; margin:0 0 18px; }
-  .ow-small .ow { margin:0; min-width:0; } .ow-small .ov-more { margin-left:auto; } .ow-one { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .ow-line .act { margin-left:8px; }
+  .ow-small .ow { margin:0; min-width:0; } .ow-small .ov-more { margin-left:auto; } .ow-small .ov-more + .ov-more { margin-left:0; } .ow-one { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .ow-line .act { margin-left:8px; }
   .ow-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
   .ow-list { margin:6px 0; padding:0; list-style:none; } .ow-list > li { padding:8px 0; border-top:1px solid var(--line); }
   .ow-list ul { margin:4px 0; padding-left:18px; } #drawer .ow-list { overflow-wrap:anywhere; }
   #drawer label.ow-f { display:grid; gap:3px; margin:8px 0; } #drawer label.ow-f input, #drawer label.ow-f select { width:100%; box-sizing:border-box; min-height:32px; }
   #ow-form label.sw { display:flex; margin:7px 0; } #drawer .ow-pick { display:flex; gap:6px; align-items:center; margin:4px 0; } #drawer .ow-pick span { flex:1; overflow-wrap:anywhere; }
-  @media (max-width:600px) { .ow .row .act { min-height:44px; } #drawer label.ow-f input, #drawer label.ow-f select { min-height:44px; font-size:16px; } }`;
+  #ow-msgs { max-height:55vh; overflow-y:auto; overscroll-behavior:contain; } #ow-msgs p { margin:4px 0; } #ow-msgs .ow-text { white-space:pre-wrap; } #ow-msgs li.ow-me { padding-left:10px; border-left:3px solid var(--line-2); }
+  #ow-write textarea, #ow-mem textarea { width:100%; box-sizing:border-box; min-height:72px; resize:vertical; font:inherit; }
+  @media (max-width:600px) { #ow-write textarea, #ow-mem textarea { font-size:16px; } #ow-chat .act { min-height:44px; } .ow .row .act { min-height:44px; } #drawer label.ow-f input, #drawer label.ow-f select { min-height:44px; font-size:16px; } }`;
   if (typeof document !== "undefined" && document.head) { const s = document.createElement("style"); s.textContent = css; document.head.append(s); }
 
   const num = n => Number(n || 0).toLocaleString("en-US");
@@ -64,6 +66,7 @@
     const off = c.running || !c.on ? "disabled" : "";
     return `<section class="ow" aria-labelledby="ow-h"><div class="row"><h2 id="ow-h">Watching Owner</h2> <span class="pill ${c.on ? "ok" : ""}">${c.on ? "on" : "off"}</span><span class="grow"></span>
         ${v.admin ? `<button class="act" type="button" data-ow="look" ${off} title="One look now, with the picked model">Look now</button>` : ""}
+        ${c.on ? `<button class="act" type="button" data-ow="chat" title="Write to it, and read what it said">Chat</button>` : ""}
         <button class="act" type="button" data-ow="open">${v.admin ? "Log and settings" : "Log"}</button></div>
       <p role="status">${esc(W.standing(c))}</p>${facts.length ? `<p class="hint">${esc(facts.join(" · "))}</p>` : ""}
       ${(c.missing || []).length && c.on ? `<p class="hint">Not reported by this coordinator: ${esc(c.missing.map(k => ({seat: "free seats", merge: "merges"})[k]).join(", "))}.</p>` : ""}
@@ -74,13 +77,14 @@
 
   // ---- the Overview's small cards; `hidden`: the one line for "nothing is watched" was hidden here
   W.smallHtml = (v, hidden) => {
+    const chatAt = p => `/ui/automation?project=${encodeURIComponent(p)}&owner=chat#status`;
     const to = p => `/ui/automation${p ? "?project=" + encodeURIComponent(p) : ""}#status`;
     if (!v) return "";
     if (!v.projects.length) return hidden ? "" : v.signed_in
       ? `<p class="hint ow-line">Watching Owner: off for every project. <a href="${to()}">Switch it on under Automation, Status</a> <button class="act" type="button" data-ow-hide>Hide</button></p>`
       : `<p class="hint ow-line">Watching Owner: <a href="${to()}">sign in on Automation</a> to see it here. <button class="act" type="button" data-ow-hide>Hide</button></p>`;
     return `<div class="ow-small">${v.projects.map(c => { const n = c.newest, a = c.asks || [];
-      return `<section class="ow" aria-label="Watching Owner: ${esc(c.project)}"><div class="row"><h2>${esc(c.project)}</h2> <span class="hint" style="margin:0">Watching Owner</span><a class="ov-more" href="${esc(to(c.project))}">Open<span class="ow-sr"> the watching Owner of ${esc(c.project)}</span></a></div>
+      return `<section class="ow" aria-label="Watching Owner: ${esc(c.project)}"><div class="row"><h2>${esc(c.project)}</h2> <span class="hint" style="margin:0">Watching Owner</span><a class="ov-more" href="${esc(to(c.project))}">Open<span class="ow-sr"> the watching Owner of ${esc(c.project)}</span></a> <a class="ov-more" href="${esc(chatAt(c.project))}">Chat<span class="ow-sr"> with the watching Owner of ${esc(c.project)}</span></a></div>
         <p>${esc(W.standing(c))}</p>
         <p class="ow-one" title="${esc(n ? n.text : "")}">${n ? `<b>${esc(when(n.ts))}</b> It would: ${esc(n.text || "do nothing")}` : "It has said nothing yet."}</p>
         ${c.asks === null ? `<p class="hint">What waits for you could not be read.</p>` : a.length ? `<p class="ow-one" title="${esc(a[0].text)}"><span class="pill warn">${a.length >= 20 ? "20 or more" : a.length} for you</span> ${esc([a[0].task, a[0].text].filter(Boolean).join(": "))}</p>` : `<p class="hint">Nothing waits for you.</p>`}</section>`; }).join("")}</div>`;
@@ -136,9 +140,129 @@
     return out;
   };
 
-  let seq = 0, timer = 0;
+  // ---- the chat: one conversation for each project, the same on every screen
+  const FAILED = {failed: "no answer", cut_off: "cut off", gave_way: "gave way"};
+  const NOT_SHOWN = `<p class="hint">Not shown here: it can name figures of the subscriptions.</p>`;
+  W.advice = r => (r.would || []).length ? `<ul>${r.would.map(w => `<li>${r.role === "wake" ? "It would: " : ""}<b>${esc(w.says)}</b>${w.target ? `: <span class="mono">${esc(w.target)}</span>` : ""}${w.detail ? `. ${esc(w.detail)}` : ""}${w.why ? ` <span class="hint" style="margin:0">Why: ${esc(w.why)}</span>` : ""}</li>`).join("")}</ul>` : "";
+  W.msgHtml = (r, again) => {
+    const at = `<span class="mono hint" style="margin:0">${esc(when(r.ts))}</span>`;
+    const meta = [r.model, r.tokens ? num(r.tokens) + " tokens" : "", r.paid ? "paid" : ""].filter(Boolean).map(esc).join(" · ");
+    if (r.role === "person") return `<li class="ow-me">${at} <b>${esc(String(r.by || "Somebody").replace(/^user:/, ""))}</b><p class="ow-text">${esc(r.text)}</p>
+      <button class="act" type="button" data-ow-keep="${esc(r.id)}" title="Put this text in the memory field below">Remember</button>${again === r.id ? ` <button class="act" type="button" data-ow-again="${esc(r.id)}">Ask again</button>` : ""}</li>`;
+    if (r.state === "running") return `<li>${at} <b>The Owner</b> <span class="pill info">it is answering</span>${r.note ? `<p class="hint">${esc(r.note)}</p>` : ""}</li>`;
+    const who = r.role === "owner" ? "The Owner" : "The Owner looked";
+    return `<li>${at} <b>${who}</b>${FAILED[r.state] ? ` <span class="pill ${r.state === "failed" ? "bad" : "info"}">${esc(FAILED[r.state])}</span>` : ""}
+      ${r.hidden ? NOT_SHOWN : r.text ? `<p class="ow-text">${esc(r.text)}</p>` : ""}${W.advice(r)}${r.note ? `<p class="hint">${esc(upper(r.note))}.</p>` : ""}${meta ? `<p class="hint">${meta}</p>` : ""}</li>`;
+  };
+  W.memoryHtml = v => (v.memory || []).map(m => `<li>${m.on ? "" : `<span class="pill">off</span> `}${esc(m.text)}
+      <div class="row">${m.on ? `<button class="act" type="button" data-ow-edit="${esc(m.id)}">Change</button>` : ""}<button class="act" type="button" data-ow-turn="${esc(m.id)}">${m.on ? "Switch off" : "Switch on"}</button></div></li>`).join("") || `<li class="hint">Nothing is remembered yet.</li>`;
+  W.chatHtml = (v, project) => `<button class="ic x" type="button" data-ow="close" aria-label="Close">✕</button><h3 id="drawer-h">Chat with the Owner: ${esc(project)}</h3><div id="ow-chat">
+    <p class="hint">It reads this project and answers. It changes nothing, also when you ask for it. Everybody who may see this project sees what you write.</p>
+    <button class="act" type="button" data-ow-older hidden>Older</button>
+    <ul class="ow-list" id="ow-msgs" role="log" aria-label="Messages" tabindex="0"></ul>
+    <form id="ow-write"><label class="ow-f"><span>Your message</span><textarea id="ow-text" maxlength="${esc(v.limits.text)}" required></textarea></label>
+      <div class="row"><span class="hint" style="margin:0" id="ow-used"></span><span class="grow"></span><button class="act primary" type="submit">Send</button></div></form>
+    <details id="ow-mem"><summary><b>Memory</b></summary><p class="hint">What it should always know about this project. Only people write here. It goes along with every answer and every wake. At most ${esc(v.limits.entries)} entries of ${esc(v.limits.entry)} characters.</p>
+      <ul class="ow-list" id="ow-entries" tabindex="-1"></ul>
+      <form id="ow-keep"><label class="ow-f"><span id="ow-keep-h">Remember</span><textarea id="ow-entry" maxlength="${esc(v.limits.entry)}" required></textarea></label>
+        <div class="row"><span class="grow"></span><button class="act" type="button" data-ow-stop hidden>Cancel</button><button class="act primary" type="submit">Save</button></div></form></details></div>`;
+
+  // what was typed and not sent yet, for each project: it is there again when the chat is opened again
+  const drafts = {};
+  // new content in a list while somebody is in it with the keyboard: the same button has the focus again
+  const keepFocus = (box, change) => {
+    const a = document.activeElement, at = a && a !== box && box.contains(a) && [...a.attributes].find(x => x.name.startsWith("data-ow-"));
+    change();
+    if (at && !box.contains(a)) (box.querySelector(`[${at.name}="${at.value}"]`) || box.querySelector(`[data-ow-turn="${at.value}"]`) || box).focus({preventScroll: true});
+  };
+  W.chat = async (project, ctx) => {
+    const fail = e => ctx.toast(e.message, true), q = "?project=" + encodeURIComponent(project);
+    let v; try { v = await ctx.api(CHAT + q); } catch (e) { return fail(e); }
+    if (!v.on) return ctx.toast("The watching Owner is switched off for this project.", true);
+    const d = ctx.drawer; ctx.opened();
+    d.innerHTML = W.chatHtml(v, project); d.hidden = false;
+    const root = d.querySelector("#ow-chat"), $ = s => d.querySelector(s), live = () => document.contains(root) && !d.hidden;
+    const mine = drafts[project] = drafts[project] || {text: "", entry: null, keep: ""};
+    let older = [], drawn = [], listed = "", tick = 0, entry = null, more = v.more, newest = v.msgs, lost = false;
+    $('[data-ow="close"]').onclick = ctx.close;
+    const text = m => [...older, ...newest].find(r => String(r.id) === m);
+    const send = async (path, method, body) => { const next = await ctx.api(CHAT + path, {method, body: {project, ...body}}); if (live()) draw(next); };
+    const field = (id, value) => {                       // the memory field: a new entry, or one that is changed
+      entry = mine.entry = id; $("#ow-entry").value = mine.keep = value; $("#ow-keep-h").textContent = id === null ? "Remember" : "Change this entry";
+      $("[data-ow-stop]").hidden = id === null; if (value) { $("#ow-mem").open = true; $("#ow-entry").focus(); }
+    };
+    const take = (id, value) => {                        // only when nothing that was typed there is lost
+      const now = $("#ow-entry").value, was = entry === null ? "" : ((v.memory || []).find(m => m.id === entry) || {}).text;
+      if (now.trim() && now !== was) { $("#ow-mem").open = true; $("#ow-entry").focus(); return ctx.toast("Save or cancel what stands in the memory field first.", true); }
+      field(id, value);
+    };
+    const draw = next => {
+      v = next; clearTimeout(tick); if (!live()) return;
+      if (!v.on) { ctx.toast("The watching Owner was switched off.", true); return ctx.close(); }
+      // rows that left the newest page stay on the screen, in their place
+      if (newest.length && v.msgs.length) older.push(...newest.filter(r => r.id < v.msgs[0].id));
+      newest = v.msgs;
+      const box = $("#ow-msgs"), rows = [...older, ...newest].map(r => W.msgHtml(r, v.again));
+      if (!rows.length) rows.push(`<li class="hint">Nothing was said yet.</li>`);
+      if (rows.join("") !== drawn.join("")) {
+        const end = !drawn.length || box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+        keepFocus(box, () => {                           // only the rows that changed: a screen reader says what is new
+          if (!drawn.length) box.innerHTML = rows.join("");
+          else {
+            rows.forEach((h, i) => { if (i >= drawn.length) box.insertAdjacentHTML("beforeend", h); else if (h !== drawn[i]) box.children[i].outerHTML = h; });
+            for (let i = drawn.length; i > rows.length; i--) box.children[i - 1].remove();
+          }
+        });
+        drawn = rows; if (end) box.scrollTop = box.scrollHeight;
+      }
+      const entries = W.memoryHtml(v);
+      if (entries !== listed) keepFocus($("#ow-entries"), () => { $("#ow-entries").innerHTML = listed = entries; });
+      $("#ow-write button").disabled = v.running;
+      $("#ow-used").textContent = v.tokens_day === undefined ? "" : `${num(v.tokens_day)} tokens for answers in 24 hours`;
+      $("[data-ow-older]").hidden = !more;
+      tick = setTimeout(again, v.running ? 2000 : 20000);
+    };
+    const again = async () => {
+      if (!live()) return;
+      if (!document.hidden) { try { const next = await ctx.api(CHAT + q); lost = false; return draw(next); } catch (e) { if (!lost) fail(e); lost = true; } }
+      clearTimeout(tick); tick = setTimeout(again, 20000);
+    };
+    $("#ow-msgs").onclick = async ev => {
+      const keep = ev.target.closest("[data-ow-keep]"), ask = ev.target.closest("[data-ow-again]");
+      if (keep) take(null, text(keep.getAttribute("data-ow-keep")).text.slice(0, v.limits.entry));
+      if (ask) { ask.disabled = true; try { await send("/again", "POST", {id: Number(ask.getAttribute("data-ow-again"))}); } catch (e) { fail(e); ask.disabled = false; } }
+    };
+    $("#ow-entries").onclick = async ev => {
+      const b = ev.target.closest("[data-ow-edit], [data-ow-turn]"); if (!b) return;
+      const turn = b.getAttribute("data-ow-turn"), m = v.memory.find(x => String(x.id) === (turn || b.getAttribute("data-ow-edit")));
+      if (!turn) return take(m.id, m.text);
+      try { await send("/memory", "PUT", {id: m.id, on: !m.on}); } catch (e) { fail(e); }
+    };
+    $("#ow-text").oninput = () => { mine.text = $("#ow-text").value; };
+    $("#ow-entry").oninput = () => { mine.keep = $("#ow-entry").value; };
+    $("[data-ow-older]").onclick = async () => {
+      const first = older[0] || newest[0]; if (!first) return;
+      try { const p = await ctx.api(CHAT + q + "&before=" + first.id); if (!live()) return; older = [...(p.msgs || []), ...older]; more = !!p.more; draw(v); $("#ow-msgs").scrollTop = 0; } catch (e) { fail(e); }
+    };
+    $("#ow-write").onsubmit = async ev => {
+      ev.preventDefault(); const b = $("#ow-write button"), t = $("#ow-text"), sent = t.value; b.disabled = true;
+      // (what was typed while it was sent stays)
+      try { await send("", "POST", {text: sent}); if (mine.text === sent) mine.text = ""; if (t.value === sent) t.value = ""; } catch (e) { fail(e); b.disabled = false; }
+    };
+    $("[data-ow-stop]").onclick = () => field(null, "");
+    $("#ow-keep").onsubmit = async ev => {
+      ev.preventDefault(); const b = $('#ow-keep button[type="submit"]'), t = $("#ow-entry").value; b.disabled = true;
+      try { await send("/memory", entry === null ? "POST" : "PUT", entry === null ? {text: t} : {id: entry, text: t}); if (mine.keep === t) mine.keep = "", mine.entry = null; if ($("#ow-entry").value === t) field(null, ""); ctx.toast("It will remember that."); } catch (e) { fail(e); }
+      b.disabled = false;
+    };
+    $("#ow-text").value = mine.text;
+    if (mine.keep) field(mine.entry, mine.keep);
+    draw(v); $("#ow-text").focus();
+  };
+
+  let seq = 0, timer = 0, linked = false;
   const last_ = {};                          // project -> what was shown last: the board draws itself anew all the time
-  const URL_ = "owner-watch";
+  const URL_ = "owner-watch", CHAT = URL_ + "/chat";
   W.mount = async (el, project, ctx) => {
     clearTimeout(timer);
     if (!el || !project) return;
@@ -153,8 +277,8 @@
       if (html !== drawn) {
         const at = document.activeElement && el.contains(document.activeElement) ? document.activeElement.getAttribute("data-ow") : "";
         el.innerHTML = drawn = html;
-        for (const b of el.querySelectorAll("[data-ow]")) b.onclick = b.getAttribute("data-ow") === "look" ? look : open;
-        if (ctx.back && ctx.drawer && !ctx.drawer.hidden && ctx.drawer.querySelector("#ow-log")) ctx.back(el.querySelector('[data-ow="open"]'));
+        for (const b of el.querySelectorAll("[data-ow]")) b.onclick = {look, chat: () => W.chat(project, ctx)}[b.getAttribute("data-ow")] || open;
+        if (ctx.back && ctx.drawer && !ctx.drawer.hidden && ctx.drawer.querySelector("#ow-log, #ow-chat")) ctx.back(el.querySelector(ctx.drawer.querySelector("#ow-log") ? '[data-ow="open"]' : '[data-ow="chat"]') || el.querySelector('[data-ow="open"]'));
         const back = at && el.querySelector(`[data-ow="${at}"]`); if (back) back.focus();
       }
       clearTimeout(timer); timer = setTimeout(again, v.card.running ? 5000 : 60000);
@@ -208,7 +332,9 @@
       };
     };
     if (last_[project]) draw(last_[project]);
-    try { draw(await ctx.api(URL_ + q)); }
-    catch (e) { delete last_[project]; clearTimeout(timer); if (live()) el.innerHTML = e.status === 404 ? "" : `<p class="hint">The watching Owner cannot be read: ${esc(e.message)}</p>`; }
+    try {
+      draw(await ctx.api(URL_ + q));
+      if (!linked && live() && v.card.on && new URLSearchParams(location.search).get("owner") === "chat") { linked = true; W.chat(project, ctx); }   // the Overview's link
+    } catch (e) { delete last_[project]; clearTimeout(timer); if (live()) el.innerHTML = e.status === 404 ? "" : `<p class="hint">The watching Owner cannot be read: ${esc(e.message)}</p>`; }
   };
 })();

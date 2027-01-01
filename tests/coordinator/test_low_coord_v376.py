@@ -373,7 +373,7 @@ def test_every_command_says_whether_it_writes(monkeypatch):
                ("history", None), ("reviews", None), ("events", None), ("log", None),
                ("new-game", None), ("queue", "show"), ("tracks", "analyze"), ("tracks", "status"),
                ("tracks", "plans"),
-               ("memory", "status"), ("memory", "search"), ("memory", "slice"),
+               ("memory", "status"), ("memory", "search"), ("memory", "slice"), ("memory", "check"), ("find", None),
                ("playbook", "status"), ("playbook", "search"), ("orders", "list"),
                ("prep", "list"), ("prep", "status"), ("kit", "status"), ("frontier", "status"),
                ("slot-keep", "status"),

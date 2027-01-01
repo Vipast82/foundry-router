@@ -210,6 +210,7 @@ WRITE_ALLOW = """
 /admin/api/config/evals
 /admin/api/config/guardrails
 /admin/api/config/health
+/admin/api/config/history
 /admin/api/config/lessons
 /admin/api/config/logging
 /admin/api/config/machine_specs

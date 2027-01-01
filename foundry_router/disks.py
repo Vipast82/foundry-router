@@ -25,7 +25,7 @@ import time
 from statistics import median
 from typing import Optional
 
-from . import host_box, storage
+from . import history, host_box, storage
 
 log = logging.getLogger(__name__)
 
@@ -536,7 +536,9 @@ def judge(svc, rows: list, open_: frozenset = frozenset()) -> dict:
                 f"{name}: {_g(r['free'])} free",
                 f"The disk of {name} has {_g(r['free'])} free" + (f", under its limit of {limit:g} GB" if limit and
                                                                    r["free"] < limit * GB else "")
-                + ". Logs -> Storage shows what takes the room.")
+                + ". Logs -> Storage shows what takes the room."
+                + (f" The history file goes on being filled until only {history.STOP_FREE / GB:g} GB are free."
+                   if r["id"] == "router" and getattr(getattr(svc, "history", None), "on", False) else ""))
         f = r.get("forecast") or {}
         if warn and f.get("state") == "grows" and f["days"] < warn + (2 if f"storage:full:{r['id']}" in open_ else 0):
             out[f"storage:full:{r['id']}"] = (

@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from .db import Database
+from .history import TABLES
 
 log = logging.getLogger(__name__)
 
@@ -228,6 +229,8 @@ def clear(db: Database, table: str, older_than_days: float = 0) -> int:
     _check(db, table)
     if table not in LOG_TABLES:
         raise ValueError(f"{table} holds configuration/state, not logs — not clearable here")
+    if table in TABLES and db.history is not None:
+        db.history.catch_up()                # v0.181.428: what it does not have yet stays
     ts = ts_column(db, table)
     if older_than_days and ts:
         # log tables only grow at the new end: stop at the first slice with nothing old

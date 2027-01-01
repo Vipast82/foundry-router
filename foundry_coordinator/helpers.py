@@ -33,6 +33,7 @@ import time
 import uuid
 from typing import Callable, Optional
 
+from . import session_search_config
 from . import states as S
 from .adapters.foundry import FoundryError, admitted_routes, pinned_meta
 from .adapters.clientset import for_role, worker_client_of
@@ -808,7 +809,8 @@ class HelperManager:
                 metadata={"project": pid, "task": tid, "run": t["run_id"], "role": "helper",
                           "purpose": u["kind"], "unit": u["unit_id"],
                           **lane_host_meta(P)},
-                permissions=P.adapter.helper_permissions(spec))
+                permissions=[*P.adapter.helper_permissions(spec),
+                             *session_search_config.rules(self.c, P, "helper", False)])
             res = {"session_id": sid}
             self.store.op_update(key, "started", res)
             self.store.add_session(sid, pid, tid, t["run_id"], "helper", "helper", t["attempt"],

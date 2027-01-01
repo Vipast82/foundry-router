@@ -37,6 +37,7 @@ Hard rules enforced here (docs/LEAD_SPRINT_MANAGER.md, the v0.123 contract):
 
 from __future__ import annotations
 from . import second_look
+from . import session_search_config
 from .adapters.laneclient import lane_host_meta
 
 import fnmatch
@@ -2344,7 +2345,7 @@ class LeadManager:
                                            "run": t.get("run_id") or "", "role": "lead",
                                            "case": case["case_id"], "op": key,
                                            **lane_host_meta(P)},
-                    permissions=permissions)
+                    permissions=[*(permissions or []), *session_search_config.rules(self.c, P, "lead", False)])
             except Exception as e:                               # noqa: BLE001
                 self._upd(key, status="failed", result=f"session start failed: {e}")
                 self._release_locks(P, key)

@@ -379,6 +379,23 @@ _REAL_APPDATA = os.environ.get("APPDATA")
 _REAL_XDG = os.environ.get("XDG_CONFIG_HOME")
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _nobody_is_asking_any_more():
+    """v0.181.428. The router's access check (agent_guard, user_access) knows one router per
+    process, and who is asking stands in context variables. A file that started a router of its own
+    or set one of them leaves it to the next file in the same worker: a pool with no router around
+    it was then asked for a caller that is long gone. After each file all of it is as at the start."""
+    yield
+    guard = sys.modules.get("foundry_router.agent_guard")
+    if guard is not None:
+        guard.install(None)
+    for mod, var, empty in (("client_auth", "_client", None), ("request_context", "_backend_pin", None),
+                            ("user_access", "_ASKED", "")):
+        m = sys.modules.get("foundry_router." + mod)
+        if m is not None:
+            getattr(m, var).set(empty)
+
+
 @pytest.fixture(autouse=True)
 def _no_live_foundry_client(tmp_path_factory, monkeypatch):
     """No test may reach the Foundry Client running on this machine (0.145.0: its

@@ -242,6 +242,7 @@ BUDGET_MODES = ("normal", "save_claude", "save_all")
 PLAN_CHECK_MODES = ("warn", "block", "off")
 CHECKS_FIRST_MODES = ("off", "trial", "on")
 WORK_EXAMPLE_MODES = ("off", "record", "on")
+MEMORY_CHOICES = ("files", "words_files")
 DEFAULT_SCOPE_RULES = [
     {"name": "gate_runner_boot_and_mounted_rows", "path": "tests/GateRunner.lua",
      "blocks": ["EXPECTED_BOOT", "MOUNTED_TESTS"]},
@@ -454,6 +455,10 @@ AUTOMATION_DEFAULTS: dict = {
     "project_memory": True,
     "memory_slice_tokens": 3000,
     "memory_decisions": 8,
+    # v0.181.428: which notes fit a task (memory/choice.py), and a search over the worked examples
+    # and the notes for building sessions (session_search.py)
+    "memory_choice": "files",
+    "session_search": False,
     "memory_note_max_chars": 400,          # 2026-10-28 audit: long notes bloat every resume read
     # A1 playbook (2026-10-23): the cross-project knowledge base; both keys are
     # inert until the coordinator is started with a playbook path
@@ -627,6 +632,9 @@ def automation_table(path: str, raw) -> dict:
     if out["work_examples"] not in WORK_EXAMPLE_MODES:
         raise SettingsError(f"{path}: automation.work_examples must be one of "
                             f"{WORK_EXAMPLE_MODES}", "automation.work_examples")
+    if out["memory_choice"] not in MEMORY_CHOICES:
+        raise SettingsError(f"{path}: automation.memory_choice must be one of {MEMORY_CHOICES}",
+                            "automation.memory_choice")
     for pat in out["checks_first_files"]:
         p = str(pat).replace("\\", "/")
         if not p.strip() or p.startswith("/") or ":" in p or ".." in p.split("/") \
@@ -1220,7 +1228,7 @@ _AUTO_ENUMS = {"helpers": HELPER_MODES, "scope_unlisted_default": SCOPE_DEFAULTS
                "ref_views_images": ("ask", "allow"), "budget_mode": BUDGET_MODES,
                "media_gen_3d": ("allow", "all", "deny"),
                "plan_check": PLAN_CHECK_MODES, "checks_first": CHECKS_FIRST_MODES,
-               "work_examples": WORK_EXAMPLE_MODES}
+               "work_examples": WORK_EXAMPLE_MODES, "memory_choice": MEMORY_CHOICES}
 _AUTO_DESC = {
     "helpers": "on_demand: proactive helper lanes are off; a helper starts only when the "
                "primary asks for one and that primary consumes it. proactive: [lanes] apply.",
@@ -1601,6 +1609,17 @@ _AUTO_DESC = {
     "memory_slice_tokens": "Token budget of the memory slice an implementer prompt gets (lead and "
                            "review prompts get half).",
     "memory_decisions": "Most recent DECISIONS.md entries every slice includes.",
+    "memory_choice": "How the notes for a session's first prompt are chosen, beside the sprint's own "
+                     "notes and the newest decisions. files: by the files the sprint may change, as "
+                     "before. words_files: by the words of the sprint's title, goal and plan too, a "
+                     "rare word or file counting more than a common one, and of equals the newer note. "
+                     "The prompt does not get longer. A session keeps the notes it was given first.",
+    "session_search": "A building, repairing or closing session can search this project's worked "
+                      "examples and notes itself: at most three short answers with their source, and "
+                      "whether their files changed since. Foundry writes the search into the project's "
+                      "Kilo or OpenCode config and denies it to every other agent there; it works from "
+                      "the next reload on, for new sessions on this computer (not for lanes on another "
+                      "one). The Memory page shows whether it is in place. Off: taken out again.",
     "memory_note_max_chars": "Longest MEMORY_NOTE text a session may record.",
     "playbook": "Cross-project playbook slices in this project's prompts (inert without a "
                 "configured playbook path: --playbook / $FOUNDRY_PLAYBOOK).",

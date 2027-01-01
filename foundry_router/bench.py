@@ -3102,6 +3102,8 @@ def delete_runs(svc, run_ids: list, drop_samples: bool = True) -> dict:
         return out
     live = {int(x) for x in running_run_ids()}     # every slot's (v0.181.287)
     db = svc.db
+    if drop_samples and db.history is not None:
+        db.history.catch_up()                    # v0.181.428: what it does not have yet stays
     for rid in ids:
         if rid in live:
             out["refused"].append(rid)
@@ -3121,8 +3123,8 @@ def delete_runs(svc, run_ids: list, drop_samples: bool = True) -> dict:
             s = db.query_one("SELECT COUNT(*) AS n FROM perf_samples WHERE run_label=?",
                              (lbl,)) or {}
             if int(s.get("n") or 0):
-                db.execute("DELETE FROM perf_samples WHERE run_label=?", (lbl,))
-                out["samples"] += int(s.get("n") or 0)
+                # (one that the history file does not have yet stays: it goes with its age)
+                out["samples"] += db.delete_in_steps("perf_samples", "run_label=?", (lbl,))
         db.execute("DELETE FROM bench_runs WHERE id=?", (rid,))
         out["deleted"] += 1
     if out["deleted"]:

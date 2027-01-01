@@ -431,7 +431,7 @@
 <!-- data-no-sort: rows on this page are in a deliberate order (drag to reorder) -->
 <script src="/ui/kit.js?v=126" data-no-sort="1" data-no-tools="1"></script>
 <script src="/ui/update.js?v=404"></script>
-<script src="/ui/owner_watch.js?v=418"></script>
+<script src="/ui/owner_watch.js?v=428"></script>
 <script>
 "use strict";
 // v0.181.319: a signed-in user (users on) gets a My account link
@@ -3700,9 +3700,24 @@ async function renderMemory() {
         ${memSlicesHtml(d)}
         <h3>Recent notes</h3>
         ${memNotesHtml(d)}
+        ${pb ? "" : memCareHtml(d)}
       </section>
     </div>`;
   memCount();
+}
+/* v0.181.428: notes to look at (memory/care.py, note_care.py), and the sessions' own search */
+function memCareHtml(d) {
+  const tool = d && d.search_tool, care = d && d.care, les = S.mem.lessons, admin = (S.me || {}).role !== "user";
+  const src = n => `<code>${esc(n.file)}</code> ${esc(n.heading)}`;
+  const more = (shown, all) => all > shown ? `<p class="hint">${all - shown} more are not shown.</p>` : "";
+  const list = (title, rows, all, none) => `<h4>${title}${rows.length ? ` (${all})` : ""}</h4>` + (rows.length ? `<ul class="mem-list">${rows.join("")}</ul>${more(rows.length, all)}` : `<p class="hint">${none}</p>`);
+  return `${tool ? `<h3>The sessions' own search</h3><p class="hint" id="mem-search-tool" style="margin-top:0">${tool.on ? "In place: new building sessions can search the worked examples and these notes." + (tool.why ? ` But ${esc(tool.why)}.` : "") : "Not in place" + (tool.why ? `: ${esc(tool.why)}` : " yet.")}</p>` : ""}
+    ${admin ? `<h3>Notes to look at</h3>
+    <p class="hint" style="margin-top:0">Notes that say the same twice, notes about files that are gone, and approved lessons whose range fits the name of no sprint now in work or waiting. This only lists them: change a note with Edit above, a lesson on the Training page.</p>
+    <div class="row" style="margin:0 0 8px"><button class="act" type="button" data-act="m-care" ${!d || S.mem.busy ? "disabled" : ""}>Check the notes</button><span class="hint" id="mem-care-msg" style="margin:0">${care && care.ts ? `Last checked ${esc(when(care.ts))}${care.error ? `; it failed: ${esc(care.error)}` : `, ${care.notes} notes`}.` : "Not checked yet."}</span></div>
+    ${care && !care.error ? list("The same twice", (care.doubles || []).map(x => `<li><b>Take out:</b> ${src(x.drop)}: ${esc(x.drop.text)}<br><b>Keep:</b> ${src(x.keep)}: ${esc(x.keep.text)} <span class="hint" style="margin:0">${esc(x.why)}</span></li>`), care.doubles_total, "No note is there twice.")
+      + list("About files that are gone", (care.gone || []).map(x => `<li>${src(x.note)}: ${esc(x.note.text)}<br><span class="hint" style="margin:0">Deleted: ${esc((x.files || []).join(", "))}. Take the note out, or name the file that took over.</span></li>`), care.gone_total, "No note is only about files that are gone.") : ""}
+    ${les ? list("Lessons whose range fits no open sprint's name", les.lessons.map(x => `<li>${esc(x.rule)}<br><span class="hint" style="margin:0">Only for: ${esc(x.scope)}. Proposal: ${esc(x.proposal)}.</span></li>`), les.total, "Every approved lesson fits an open sprint's name, or holds for all.") : ""}` : ""}`;
 }
 function memCandidatesHtml(d) {
   const cds = (d && d.candidates) || [];
@@ -3744,6 +3759,11 @@ $("#v-memory").addEventListener("click", async e => {
   else if (a === "m-file") { S.mem.file = b.dataset.file || ""; S.mem.edit = null; renderMemory(); }
   else if (a === "m-edit") { S.mem.edit = b.dataset.file + "\n" + b.dataset.heading; const box = $("#mem-entries"); box.innerHTML = memEntriesHtml(); const t = $(".mem-editform textarea", box); if (t) t.focus(); }
   else if (a === "m-edit-cancel") { S.mem.edit = null; $("#mem-entries").innerHTML = memEntriesHtml(); }
+  else if (a === "m-care") {
+    // the lessons are of all projects: not for a sign-in to some of them
+    if (!((S.me || {}).projects || []).length) try { S.mem.lessons = await api("memory/lessons"); } catch (x) { toast(x.message, true); }
+    await memAction("memory_check", "", "", "", $("#mem-care-msg"));
+  }
   else if (a === "m-slice") { S.mem.open[b.dataset.sid] = !S.mem.open[b.dataset.sid]; renderMemory(); }
 });
 $("#v-memory").addEventListener("change", e => {

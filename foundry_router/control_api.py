@@ -412,6 +412,18 @@ async def memory(request: Request, project: str):
                 "coordinator is offline)")}
 
 
+@router.get("/control/api/memory/lessons")
+@_guard
+async def memory_lessons(request: Request):
+    """v0.181.428: approved lessons whose range fits no open sprint's name."""
+    s = _op(request)
+    _not_for_users(s, "the lessons")
+    if s["projects"]:                              # they are of all projects, and name their sprints
+        raise ControlError("the lessons are for a sign-in to all projects", "admin_only", 403)
+    from .note_care import unmatched
+    return unmatched(_cc(request).db)
+
+
 @router.get("/control/api/memory/search")
 @_guard
 async def memory_search(request: Request, project: str, q: str = "", file: str = "",

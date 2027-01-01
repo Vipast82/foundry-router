@@ -1,3 +1,49 @@
+## v0.181.428 - The history file, a chat with the Owner, and search in past work
+
+Three parts. The history file fills by itself from the first start on. The chat is there where the Owner watches a project. Search and the new choice of notes are off until you switch them on.
+
+### The history file
+
+The router keeps the facts about every model call for good, in a file of their own (docs/HISTORY.md).
+
+- **What it holds:** for each call when it ran, its connection, model, persona, project and sprint, its tokens, its waiting time and how it ended; also the calls that failed or were refused. Each reading of your subscriptions. And what may explain a change: a new version, a changed setting, a usage stop and its end, a sprint's new state. Sums per day and group are worked out from it.
+- **What it never holds:** a prompt, an answer, the arguments of a tool, an error text, a key, an address, a user's name. A person is a number, and deleting the user deletes what the number stands for.
+- **The first start** takes over all that the router's database still has, and from the request records what was before that.
+- **Nothing is deleted before it is copied.** The router forgets single calls after two weeks and its ledger after three months, as before, but only what the history file has. This holds for every clean-up, by itself or by hand.
+- **Logs → Data, History file:** how large it is, from which day to which, when it was last filled. Two settings: keep a history (on), and delete single calls after a number of days (0 = never; the sums per day stay).
+- **An alert** when nothing was copied for an hour. Copying goes on when the disk is under its limit and stops below 2 GB free.
+
+Every backup of the router holds the file, and restoring one puts the file back to that day as well. A page to ask it comes with a later release.
+
+### A chat with the watching Owner
+
+Each project that the Owner looks at has a chat with it: **Chat** on its card (Automation → Status), or the small card on the Overview. Every screen shows the same conversation (docs/OWNER_WATCH.md).
+
+- **You write, and the model you picked for that project answers.** It never leaves that list. It reads the queue, open questions, recent actions, tracks and the project's memory, and changes nothing, also when you ask for it.
+- **Every look it makes by itself** writes into the chat what it said and what it would do.
+- **Memory:** lines it should always know about this project. Only people write them, and each project has its own.
+- **After a restart** the conversation is complete. An answer that was cut off is marked, and *Ask again* asks it again.
+- **Usage stop:** a stopped provider is not asked. The next model on the list answers; when there is none, your message stays with the reason.
+- **Local model beside a sprint:** your message waits for a pause of the sprint, 5 minutes at most as delivered. A working sprint seldom makes one; then the next model on the list is asked. An answer beside a sprint costs that sprint 4 to 6 minutes, and the chat says so.
+- **Users** write in their own projects, with the models you gave them and on their own limits, and do not see what can name your subscriptions' figures. While users are on, the Owner's looks in a user's project reach only what was given to that user.
+- **Kept** as many days as the Owner's log, at most 400 rows for each project, and 30 memory lines.
+
+There is no extra switch: where the Owner is off there is no chat.
+
+### Search in past work, and notes that fit the task
+
+- **Notes that fit** (`memory_choice` = `words_files`, as delivered `files`): the notes in a session's first prompt are chosen by the words of the sprint's title, goal and plan as well as by its files. A rare word or file counts more, and of equals the newer note wins. The prompt does not get longer.
+- **Sessions can search** (`session_search`, as delivered off): a session that builds, repairs or closes a sprint gets one search over its own project's worked examples and notes. It answers with at most three short hits, each with its source and date and whether its files changed since. Reviewers, planners, helpers, the Lead, and sessions on another computer's lanes do not get it. Foundry writes it into the project's Kilo or OpenCode config and asks Foundry Client for a reload at the next quiet moment; new sessions have it after that. By hand: `python -m foundry_coordinator find PROJECT some words`.
+- **Notes to look at:** Automation, Memory, *Check the notes* lists notes that say the same twice, notes about deleted files, and approved lessons whose range fits no open sprint's name, each with what could be done. It changes nothing.
+
+**Going back to v0.181.427:** it does not know the history file and the chat and leaves both alone. What it deletes meanwhile is missing in the history later. Before you go back, set `memory_choice` and `session_search` back to their default with the arrow beside them, if you changed them, and deploy. Then the search is taken out of the project's config, and the older version can read the project's settings.
+
+Update the router, and this PC for the search and the notes. The slots do not need this release.
+
+Tests: the history file with made-up calls: what it takes over, what it never holds, a stop in the middle, a full or nearly full disk, every clean-up, backup and restore; three million calls, each ready question under one second. The chat through the page's own addresses with a stand-in model: rights, usage stop, model list, restart. Search and notes on throwaway projects, also the config files it writes and takes back. The update from v0.181.427 and back with made-up data: no setting and no row lost. The new cards in a real browser with made-up data, in three window sizes, dark and light. Not tried: a real model in the chat, and the search with a real Kilo or OpenCode. v0.181.428
+Independent review: one reviewer for each of the three parts, and one for all three together. Their findings are fixed, with tests. The search was looked at a second time by its reviewer; the last fixes after that were read by two releasing sessions, not by an independent reviewer. v0.181.428
+Gate: on 5ac3ba1. Linux at GitHub, the whole suite: 16730 passed, 359 skipped, none failed. Windows, the whole suite in four parts, the first two on 65ad4b2 (8188 passed), the other two on 5ac3ba1 (4705 and 4187 passed), and again on 5ac3ba1 the 63 files of the first two that use what changed since (1466 passed). Two tests failed once: one in the third part, because another test file had left a name behind in the same process, and one among the 63 files, which allows one second for setting up two tracks and had more on the busy computer. Each passes alone. After that only the release notes changed. Gate venv C:/t/gvenv. v0.181.428
+
 ## v0.181.427 - Dashboard cards of any size, without scroll bars
 
 You set the size of every card of the dashboard by hand, no card scrolls, and a tall window has an arrangement of its own (docs/DASHBOARD.md).

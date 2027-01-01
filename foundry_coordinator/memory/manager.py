@@ -29,7 +29,8 @@ import uuid
 from typing import Optional
 
 from ..adapters.git import GitError
-from . import layout, slices
+from . import care, choice, layout, slices
+from .dates import Dates, of as dates_of
 from .index import MemoryIndex, tokens
 from .notes import MAX_NOTES_PER_REPORT, find_secret, parse_notes, validate
 from .notes import Written, append_to_section, read_file, replace_section
@@ -51,6 +52,7 @@ class MemoryManager:
         self.log = getattr(coordinator, "log", None) or (lambda m: None)
         self.index = MemoryIndex(self.store)
         self._published: dict[str, str] = {}
+        self.dates = Dates(self.store, self.log, self.clock)
 
     # ------------------------------------------------------------------ settings
 
@@ -61,7 +63,9 @@ class MemoryManager:
         return {"enabled": bool(s.get("project_memory", True)),
                 "budget": int(s.get("memory_slice_tokens", slices.DEFAULT_BUDGET) or 0),
                 "decisions": int(s.get("memory_decisions", slices.DEFAULT_DECISIONS) or 0),
-                "note_max": int(s.get("memory_note_max_chars", 400) or 400)}
+                "note_max": int(s.get("memory_note_max_chars", 400) or 400),
+                "choice": str(s.get("memory_choice") or "files"),
+                "search": bool(s.get("session_search", False))}
 
     @staticmethod
     def workspace(P, workspace: str = "") -> str:
@@ -102,6 +106,14 @@ class MemoryManager:
             self.store.event(P.id, "", "memory_indexed", detail={
                 "changed": res["changed"][:40], "removed": res["removed"][:40],
                 "entries": res["entries"]})
+        st = self.settings(P)
+        if st["choice"] == "words_files" or st["search"]:
+            # when each note was written; read once, in a thread (memory/dates.py)
+            try:
+                from ..session_grades import Git
+                self.dates.tick(P.id, Git(P.profile.workspace, timeout=600))
+            except Exception as e:                                # noqa: BLE001
+                self.log(f"{P.id}: the dates of the notes: {type(e).__name__}: {e}")
 
     def reindex(self, P, force: bool = False) -> dict:
         return self.index.reindex(P.id, P.profile.workspace, force=force)
@@ -118,10 +130,12 @@ class MemoryManager:
     # ------------------------------------------------------------------ slices
 
     def slice(self, P, spec, track: str = "", budget_tokens: Optional[int] = None,
-              role: str = "implementer", needs=()) -> dict:
+              role: str = "implementer", needs=(), how: str = "", stored: Optional[list] = None) -> dict:
         """The slice for one sprint (tl-tracks: pass the track's name; a track
         session reads the same index). {"entries", "text", "tokens", "budget",
-        "hash", "dropped", "query"}; empty when memory is off or empty."""
+        "hash", "dropped", "query"}; empty when memory is off or empty.
+        `how`: the choice of notes ([automation] memory_choice when ""); `stored`: [(entry id, score)]
+        this session was given first, which stay its choice."""
         st = self.settings(P)
         if not st["enabled"]:
             return {"entries": [], "text": "", "tokens": 0, "budget": 0, "hash": "", "dropped": 0,
@@ -129,12 +143,53 @@ class MemoryManager:
         budget = int(budget_tokens or st["budget"] or slices.DEFAULT_BUDGET)
         if role in ("reviewer", "lead"):
             budget = max(300, budget // 2)
-        sel = slices.select(self.entries(P), spec, track or "", budget, st["decisions"], needs)
+        if (how or st["choice"]) == "words_files":
+            sel = self._select(P, spec, track or "", budget, st["decisions"], stored)
+        else:
+            sel = slices.select(self.entries(P), spec, track or "", budget, st["decisions"], needs)
         title = f"{getattr(spec, 'task_id', '')}" + (f", track {track}" if track else "") \
             + (f", {role}" if role != "implementer" else "")
         text = slices.render(sel["entries"], title.strip(", "))
         return {**sel, "text": text, "hash": slices.slice_hash(sel["entries"]),
                 "tokens": max(sel["tokens"], tokens(text)) if text else 0}
+
+    def _select(self, P, spec, track: str, budget: int, decisions: int, stored: Optional[list]) -> dict:
+        """slices.select with the notes chosen by words and files (choice.py)."""
+        tid = getattr(spec, "task_id", "") or ""
+        want: list = []
+
+        def pick(skip, room, cost):
+            if stored is not None:
+                out = []
+                for i, s in stored:
+                    e = self.store.q("SELECT * FROM memory_entries WHERE project_id=? AND entry_id=?", (P.id, i))
+                    if e and i not in skip:
+                        out.append((s, {**e[0], "tags": (e[0]["tags"] or "").split()}))
+                return out
+            from ..work_cards import goal_of
+            w = choice.want_of(spec, goal_of(getattr(spec, "spec", "") or "", tid), track)
+            want.extend(w.words)
+            return choice.choose(choice.table_for(self.store.q, P.id) if self.index.fts
+                                 else choice.Plain(self.store.q, P.id),
+                                 w, dates_of(self.store.q, P.id), skip, room, cost)
+        always = [e for f in dict.fromkeys([f"sprints/{tid}.md" if tid else "", f"tracks/{track}.md" if track else "",
+                                            "DECISIONS.md"]) if f for e in self.entries(P, f)]
+        return {**slices.select(always, spec, track, budget, decisions, pick=pick), "query": sorted(want), "ids": True}
+
+    def _begun(self, session_id: str) -> tuple:
+        """(how this session's notes were chosen, the ids of the matching ones); ("", None) for one
+        that had none yet. A session keeps its first choice: what it was sent stays as it was."""
+        row = self.store.q("SELECT entries FROM memory_slices WHERE session_id=?", (session_id,)) if session_id else []
+        try:
+            had = json.loads(row[0]["entries"] or "[]") if row else []
+        except ValueError:
+            had = []
+        if not had:
+            return "", None
+        if not all(e.get("id") for e in had):
+            return "files", None
+        return "words_files", [(e["id"], float(e["why"].split()[1])) for e in had
+                               if str(e.get("why") or "").startswith("match ")]
 
     def prompt_block(self, P, task_id: str, session_id: str, spec=None, track: Optional[str] = None,
                      role: str = "implementer") -> str:
@@ -152,20 +207,24 @@ class MemoryManager:
         if track is None:
             t = self.store.task(P.id, task_id) or {}
             track = str((t.get("data") or {}).get("track") or "")
-        sl = self.slice(P, spec, track, role=role)
+        how, stored = self._begun(session_id)
+        sl = self.slice(P, spec, track, role=role, how=how, stored=stored)
         if session_id:
             self._record_slice(P, task_id, session_id, role, track, sl)
         return sl["text"]
 
     def _record_slice(self, P, task_id: str, session_id: str, role: str, track: str,
                       sl: dict) -> None:
+        # (the ids are written only for the new choice: `_begun` knows it by them)
+        ids = {"id"} if "ids" in sl else set()
         prev = self.store.q("SELECT prompts FROM memory_slices WHERE session_id=?", (session_id,))
         n = int(prev[0]["prompts"] or 0) + 1 if prev else 1
         self.store.x("INSERT OR REPLACE INTO memory_slices (session_id, project_id, task_id, role, "
                      "track, ts, prompts, tokens, entries, budget, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                      (session_id, P.id, task_id, role, track or "", self.clock(), n, sl["tokens"],
                       json.dumps([{"file": e["file"], "heading": e["heading"], "hash": e["hash"],
-                                   "why": e.get("why", "")} for e in sl["entries"]]),
+                                   "why": e.get("why", ""), **{k: e["entry_id"] for k in ids}}
+                                  for e in sl["entries"]]),
                       sl["budget"], sl["hash"]))
 
     def slices(self, P, limit: int = 50) -> list[dict]:
@@ -373,7 +432,16 @@ class MemoryManager:
         """What the router stores as the project's `memory` snapshot: the files,
         every entry (text capped), the per-session slices and the recent notes."""
         ents = self.entries(P)[:SNAPSHOT_MAX_ENTRIES]
-        return {"type": "memory", "project_id": P.id, "scope": "workspace",
+        more: dict = {}
+        found = care.last(self.store, P.id)
+        if found:
+            more["care"] = found                      # a check of the notes was asked for (care.py)
+        from .. import session_search_config as SSC
+        st = SSC.status(self.c, P)
+        if SSC.enabled(P) or st.get("why"):
+            more["search_tool"] = {"on": bool(st.get("on")), "why": str(st.get("why") or "") + (
+                f" ({st['waits']})" if st.get("waits") else "")}
+        return {**more, "type": "memory", "project_id": P.id, "scope": "workspace",
                 "observed_ts": self.clock(), "dir": layout.MEMORY_DIR,
                 "enabled": self.enabled(P), "fingerprint": self.index.fingerprint(P.id),
                 "files": self.files(P),
@@ -398,7 +466,8 @@ class MemoryManager:
             snap = self.snapshot(P)
             key = _h(snap["fingerprint"], json.dumps([(s["session_id"], s["hash"], s["prompts"])
                                                      for s in snap["slices"]]),
-                     json.dumps([(n["sha"], n["status"]) for n in snap["notes"]]))
+                     json.dumps([(n["sha"], n["status"]) for n in snap["notes"]]),
+                     *[json.dumps(snap[k], sort_keys=True) for k in ("care", "search_tool") if k in snap])
             if self._published.get(pid) == key:
                 continue
             from ..telemetry import CONTRACT

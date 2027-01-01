@@ -41,6 +41,9 @@ use a picked paid model without that.
 
 A usage stop stands above all of this: a stopped provider is not asked, by *Look now* neither.
 
+While users are on, a look in a project of a user who is not an admin reaches only the models that were
+given to that user, and counts on that user's limits (docs/USER_ACCESS.md).
+
 ## The sprints come first
 
 A local model looks only while no sprint, in any project, has a session open on a local model. When a
@@ -62,6 +65,41 @@ It may then ask for more, with tools that only read and only about this project:
 approvals, recent actions, tracks and the project's memory. Four answers a look at most.
 
 Text from sprints, logs and reports is given to it as data, never as an order.
+
+## The chat
+
+*Since v0.181.428.* Each watched project has one conversation with its Owner: **Chat** on the card, or on the
+Overview's small card. It is the same on every screen. There is no switch of its own: while the project's
+Owner is off there is no chat, and what was said is there again when it is switched on. A project that is given
+to another user takes its chat and its memory along.
+
+**It changes nothing here either.** It reads with the same tools as in a look, and answers. It cannot write
+its memory.
+
+- **Who answers:** the models picked under *Who answers*, in their order, and no other. A model whose
+  provider is held by a usage stop is left out, also when the stop begins while the message waits for its
+  turn. When none can answer, the message stays with the reason and *Ask again*.
+- **A message is a person's call,** not background work. It goes before background work, and does not count
+  against the limits below. The chat shows the tokens of its answers in the last 24 hours. A paid model that
+  is picked may answer without tokens for waking by itself.
+- **A local model that a sprint uses:** when its connection serves one session at a time, the message waits for
+  a pause of the sprint (a minute without a call), at most the connection's own waiting time (5 minutes as
+  delivered). A working sprint seldom makes one. Then the next model of the list is asked, or the message stays
+  with *Ask again*. The chat says that it waits; that the answer costs the sprint 4 to 6 minutes it says once the
+  answer has really begun. Where the connection serves more sessions, the message goes in beside the sprint. A
+  look that runs on the same server gives way.
+- **Every look writes one row into the chat.** Looks without an answer share one line.
+- **Memory:** up to 30 lines (300 characters each, 4,000 together) that go along with every look and every
+  answer. People write them, under *Memory* or with *Remember* on a message. A line can be changed or switched
+  off; the newest 30 that are off are kept.
+- **What an answer starts from:** the same first part as a look (rules, memory, standing orders), the record
+  described above, the last 8 messages in at most 2,400 characters, and the new message. Never the whole
+  conversation.
+- **After a restart** nothing is lost. An answer that was cut off is marked. It is not asked again by itself. When
+  the router died without warning, this shows after two minutes.
+- **What goes:** rows older than *Days the log is kept*, also while the Owner is off, and the oldest above 400 for
+  each project.
+- **Switched off while it answers:** the chat keeps the message and a line that it was stopped, not the answer.
 
 ## Limits
 
@@ -104,6 +142,13 @@ The cards and the log follow the sign-in's projects. Settings and *Look now* are
 sign-in limited to projects, does not see the figures of your subscriptions, nor the reasons it gave,
 because they can name them. The operator chat and the Owner door cannot change its settings, and
 restoring an older configuration leaves them as they are.
+
+Who sees a project's card reads its chat and can write in it, a user in their own projects only. Such a
+sign-in does not see the words of a look, nor of an answer to an admin, only that there was one and what it
+would do with which sprint or track of the project. Answers to what it wrote are made without the figures, also
+when an admin presses *Ask again*, and so are the looks in a user's project or where such a sign-in wrote in the
+memory or one of the last messages. Its answers read of the alerts only the project's own. When a user is deleted, their name goes from what they
+wrote. When a new game is removed before its first deploy, its chat, memory, log and these settings go too.
 
 ## When something is away
 

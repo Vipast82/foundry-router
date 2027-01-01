@@ -64,6 +64,8 @@ CHANGES_S = 48 * 3600
 CHECK_KEEP_S = 24 * 3600         # a passed check is good this long, for the same settings
 UNATTENDED: contextvars.ContextVar = contextvars.ContextVar(     # a run nobody waits for
     "foundry_unattended", default=False)
+# a person's call that keeps to a stop all the same (owner_chat.py). It only ever adds to what is held
+KEEPS_TO_STOP: contextvars.ContextVar = contextvars.ContextVar("usage_keeps_to_stop", default=False)
 _CHECKING: contextvars.ContextVar = contextvars.ContextVar("usage_check", default=False)
 # {backend: cutoff} while budget_caps.py puts cutoffs in force: a saving mode that ends gives
 # back what the owner had set, and no more
@@ -554,7 +556,7 @@ class StopRules:
         """Why the ledger refuses this call ("" = it does not). The last gate, for every way a
         call can take; nothing has been sent yet."""
         p, name = provider(ctx.model), getattr(ctx, "backend", "") or ""
-        if not p or not self.cfg.enabled or _CHECKING.get() or not automated(ctx):
+        if not p or not self.cfg.enabled or _CHECKING.get() or not (automated(ctx) or KEEPS_TO_STOP.get()):
             return ""
         if getattr(ctx, "paid", True) is False:
             s = (getattr(self.svc.pool, "backends", None) or {}).get(name)

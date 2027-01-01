@@ -543,7 +543,11 @@ class Users:
             from .user_access import user_gone
             user_gone(self.db, name)       # v0.181.426: their own connections: closed to all
             self.db.execute("DELETE FROM users WHERE name=?", (name,))
+            from .history import forget_person
+            forget_person(self.db, name)
             self.end_sessions(name)
+            from .owner_chat import user_gone as chat_gone
+            chat_gone(self.db, name)       # v0.181.428: their name on what they wrote to an Owner
         _clear_owner_cache()
 
     # --- tries

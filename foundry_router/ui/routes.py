@@ -1077,6 +1077,7 @@ async def perf_clear(request: Request):
     if want["samples"]:
         out["samples"] = await asyncio.to_thread(ph.clear_samples, svc.db, model=model,
                                                  backend=backend, run_label=run_label)
+        out["held"] = _held(svc, "perf_samples")
     if want["live"] or want["truncations"] or want["benchmarks"]:
         out["models_reset"] = svc.registry.reset_perf_stats(
             model, speed=want["live"], truncations=want["truncations"],
@@ -3125,7 +3126,42 @@ async def data_clear(request: Request):
                                     days)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
-    return {"ok": True, "deleted": n}
+    return {"ok": True, "deleted": n, "held": _held(_svc(request), body.get("table"))}
+
+
+def _held(svc, table) -> str:
+    """Why rows of this table stayed: the history file does not have them yet."""
+    from ..history import TABLES
+    return svc.history.error if table in TABLES and svc.history.on else ""
+
+
+@router.get("/admin/api/history")
+async def history_view(request: Request):
+    """The history file (history.py, v0.181.428): its size, its last copy and its settings."""
+    return await asyncio.to_thread(_svc(request).history.view)
+
+
+@router.post("/admin/api/config/history")
+async def set_history(request: Request):
+    from ..config import HistoryConfig
+    from ..errors import describe_exception
+    svc = _svc(request)
+    body = await request.json()
+    keys = tuple(HistoryConfig.model_fields)
+    if not isinstance(body, dict) or not body or any(k not in keys for k in body):
+        return JSONResponse({"error": "only these can be set: " + ", ".join(keys)}, status_code=400)
+    try:
+        new = HistoryConfig.model_validate({**svc.config_store.config.history.model_dump(), **body})
+    except ValueError as e:
+        return JSONResponse({"error": describe_exception(e)}, status_code=400)
+
+    def mutate(raw):
+        raw["history"] = new.model_dump()
+    try:
+        cfg = svc.config_store.save(mutate)
+    except Exception as e:                                        # noqa: BLE001
+        return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    return {"ok": True, "history": cfg.history.model_dump()}
 
 
 @router.post("/admin/api/data/prune")

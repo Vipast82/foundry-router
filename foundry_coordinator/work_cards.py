@@ -1226,7 +1226,8 @@ def cards(q: Callable, project: str) -> list:
 
 def tick(c, P) -> None:
     """Once a minute, and only while the setting is not off: a card for each graded sprint, in a thread."""
-    if mode(P) == "off":
+    from .automation import get
+    if mode(P) == "off" and not get(P, "session_search"):        # the sessions' search looks in them too
         return
     st = c.__dict__.setdefault("_work_cards", {"at": {}, "live": {}, "bad": {}, "said": {}})
     now = time.time()

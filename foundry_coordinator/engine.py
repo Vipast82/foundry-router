@@ -31,6 +31,7 @@ from . import selfheal
 from . import studio_reserve  # noqa: F401  (registers the studio_reserve hold owner)
 from . import crashguard
 from . import build_journal, checks_first, checks_lock, packet_tokens, pictures, quality, work_cards
+from . import session_search_config
 from . import skills_install, slot_clean
 from .adapters import Project
 from .adapters.clientset import worker_client_of
@@ -546,6 +547,10 @@ class Coordinator:
                 work_cards.tick(self, P)          # a card for each graded sprint (in a thread)
             except Exception as e:                                # noqa: BLE001
                 self.log(f"{pid}: worked examples failed: {type(e).__name__}: {e}")
+            try:
+                session_search_config.tick(self, P)      # the sessions' own search, when it is on
+            except Exception as e:                                # noqa: BLE001
+                self.log(f"{pid}: the search for sessions failed: {type(e).__name__}: {e}")
             # Foundry-shipped Kilo skills into the game's local skill folder (gap 7; off
             # while [skills] install is empty; never raises)
             skills_install.tick(self, P)
@@ -1664,7 +1669,7 @@ class Coordinator:
             pend = ((self.store.task(P.id, spec.task_id) or {}).get("data") or {}).get("pending_start") or {}
             rules = checks_first.rules(self, P, spec, rules,
                                        checks_first.session_patterns(pend.get(checks_first.KEY) or {}))
-        return rules
+        return rules + session_search_config.rules(self, P, role, phase != checks_first.PHASE)
 
     def _images_allowed(self, P: Project, spec, role: str) -> bool:
         """May this session generate 2D images? Only an implementer of a sprint that
