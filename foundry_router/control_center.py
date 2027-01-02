@@ -554,8 +554,9 @@ def key_fp(token: str, key_ref: str) -> str:
                     hashlib.sha256).hexdigest()[:24]
 
 
-# alerts with the owner's own words: not for a sign-in or key that is limited to projects
-OWNER_ALERTS = ("goal",)
+# alerts with the owner's own words or the names of other projects: not for a sign-in or key that
+# is limited to projects
+OWNER_ALERTS = ("goal", "key_projects")
 
 
 class ControlError(ValueError):

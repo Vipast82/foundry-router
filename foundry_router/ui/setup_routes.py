@@ -18,7 +18,7 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from .. import client_auth, client_keys, proxy_trust
+from .. import client_auth, client_keys, key_projects, proxy_trust
 from ..kilo_roles import CANONICAL, COORDINATOR_DIRECT_ROLES, coordinator_role_gaps
 
 router = APIRouter()
@@ -131,6 +131,7 @@ async def list_clients(request: Request):
     return {"auth": cfg.client_auth.model_dump(),
             "retired_names": client_keys.retired_names(svc.db),     # v0.181.339
             "clients": [_view(c, usage, act["seen"], live) for c in cfg.clients],
+            "lacks": key_projects.missing(svc),        # projects a coordinator runs beside its key's list
             "anonymous": usage.get("anonymous") or {},
             "rejected": act["rejected"],
             "presets": PRESETS, "scopes": list(SCOPES),
@@ -376,6 +377,16 @@ async def update_client(request: Request, name: str):
         from ..secrets_api import new_access_alert
         new_access_alert(svc, name, "given access")
     return {"ok": True, "warnings": tool_warnings}
+
+
+@router.post("/admin/api/setup/clients/{name}/keep-to-list")
+async def keep_client_to_list(request: Request, name: str):
+    """The list of this coordinator's key is right as it is: the projects it lacks end for the key."""
+    svc = _svc(request)
+    if not _find(svc.config_store.config, name):
+        return _err(f"no client named {name!r}", 404)
+    from starlette.concurrency import run_in_threadpool
+    return {"ok": True, "without": await run_in_threadpool(key_projects.confirm, svc, name)}
 
 
 @router.delete("/admin/api/setup/retired-names/{name}")

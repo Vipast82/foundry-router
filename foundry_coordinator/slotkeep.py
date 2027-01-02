@@ -834,6 +834,8 @@ def _work(slot: dict, jobs: dict, box: dict) -> None:
             box["lease"] = lease(slot, bool(jobs["busy"]), str(jobs.get("why") or ""),
                                  str(jobs.get("owner") or ""))
         box["disk"] = read_disk(slot)
+        if SL.key_refused(box["disk"].get("error")):
+            return                      # its host does not let this PC in: nothing else to ask
         if jobs.get("status"):
             sts = read_status(slot)                 # v0.181.349: an idle Windows slot's
             # v0.181.351: its lanes account's check rides on the same read
@@ -1922,6 +1924,9 @@ def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
         return out
     disk, fnd, push = box.get("disk") or {}, box.get("foundry") or {}, box.get("push")
     _keep_reading(st, disk, fnd, now, str(box.get("error") or ""))
+    from . import slot_pool as SP
+    if SP.host_waits(c.store, pid, sid, SL.key_refused(disk.get("error"))):
+        st["at"] = now - CHECK_EVERY_S + 60         # let in within 5 minutes: asked again soon
     if isinstance(box.get("lane_keys"), dict):
         out += _lane_keys_collect(c, P, sid, box["lane_keys"])     # v0.181.354 (D62)
     if "specs" in box:

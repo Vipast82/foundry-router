@@ -20,8 +20,10 @@ BUTTONS = [(".dx-clear", "Clear…", "data/clear", {"table": "events", "older_th
            ("[onclick^=restoreConfigVersion]", "restore", "config/versions/1/restore", {}),
            ("[onclick^=restoreSnapshot]", "restore", "snapshots/1/restore", {}),
            ("[onclick^=takeSnapshot]", "Take a snapshot now", "snapshots", {"reason": "made up"})]
+# one file about the whole router: it only reads, and is closed for that key all the same
+WHOLE = "[onclick*=diagnostics]"
 # what only reads stays usable: what the button does, and the address it asks
-READS = [("showConfigVersion", "config/versions"), ("location.href", "diagnostics")]
+READS = [("showConfigVersion", "config/versions")]
 
 
 def _function(name):
@@ -40,6 +42,8 @@ def test_each_of_them_is_refused_for_that_key_and_for_no_other(env):     # noqa:
         assert r.status_code != 403, (address, r.text)
     for _, address in READS:
         assert env["c"].get(A + address, headers=H("limited")).status_code == 200, address
+    assert _held(env["c"].get(A + "diagnostics", headers=H("limited")))
+    assert env["c"].get(A + "diagnostics", headers=H("full")).status_code == 200
     # the card asks this address, and its answer is the title of the buttons
     assert _held(env["c"].get(A + "backup", headers=H("limited")))
     assert env["c"].get(A + "backup", headers=H("full")).status_code == 200
@@ -62,7 +66,7 @@ const document = {createElement: () => ({}), querySelectorAll: q => q.split(",")
     out.push(buttons);
   }
   console.log(JSON.stringify(out));
-})();""" % (json.dumps([b[0] for b in BUTTONS]), _function("backupCard"))
+})();""" % (json.dumps([b[0] for b in BUTTONS] + [WHOLE]), _function("backupCard"))
     r = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr
     held, other = json.loads(r.stdout)
@@ -75,6 +79,7 @@ def test_the_page_draws_those_buttons_as_they_are_looked_for():
     grey = re.search(r'querySelectorAll\(("#dx-all.*?)\)\.forEach', _function("backupCard"), re.S).group(1)
     names = re.findall(r"\[onclick\^=(\w+)\]", grey)
     assert names == ["restoreConfigVersion", "restoreSnapshot", "takeSnapshot"]
+    assert WHOLE in grey and re.findall(r'<button[^>]*onclick="[^"]*diagnostics[^"]*"[^>]*>([^<]*)<', HTML) == ["Download diagnostic bundle"]
     for name in names:
         assert f'<button class="act" onclick="{name}(' in HTML and f"window.{name} = async" in HTML
     for name, _ in READS:
@@ -83,4 +88,4 @@ def test_the_page_draws_those_buttons_as_they_are_looked_for():
 
 
 def test_the_card_comes_after_the_page_is_drawn():
-    assert re.search(r'"Data":\s+async \(\) => \{ await tabData\(\); await backupCard\(\); \}', HTML)
+    assert re.search(r'"Data":\s+async \(\) => \{ await tabData\(\); await backupCard\(\);', HTML)

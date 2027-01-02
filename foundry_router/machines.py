@@ -1922,7 +1922,7 @@ async def enroll(request: Request):
             "ssh_user": _ssh_user(m),
             "settings": slot_settings(svc, m["project"], m["slot"]),
             "vnc": _vnc_view(svc, m, slot_settings(svc, m["project"], m["slot"])),
-            "ssh_authorized_keys": authorized_keys(svc),
+            "ssh_authorized_keys": authorized_keys(svc, m),
             "tls": _tls(request), "specs": _specs(svc),
             "release_sources": _release_sources(svc, request)}               # v0.181.357 (R1)
     if (m.get("os") or "linux") != "windows":        # v0.181.375: the host's own, root's on it
@@ -2109,10 +2109,59 @@ def note_slot_switches(db, project: str, before: Optional[dict], after: dict, ac
 # (POST /v1/foundry/secrets/host-keys), which the coordinator gets back to check each slot
 # strictly (foundry_coordinator/slot_ssh.py) instead of trusting on first use.
 
-def authorized_keys(svc) -> list[str]:
-    """What slot hosts allow: the registered workstation keys + the extra keys on Machines."""
+def enrolled_workstation(svc, client: str) -> bool:
+    """Is this the coordinator's key of a workstation that enrolled (WS_KEYS, the first)?"""
+    m = svc.machines.get(client) if client else None
+    return bool(m and m["kind"] == "workstation" and m.get("enrolled_ts"))
+
+
+def workstation_projects(svc, client: str) -> list[str]:
+    """The projects whose slot hosts let in the workstation that registered with this key: the list
+    of a key made by hand, what the same PC runs with other keys (a PC may have a key for each
+    project), and what it goes on with for now (key_projects). [] = every slot host (a key without a
+    list, an enrolled workstation's)."""
+    from .key_projects import noted
+    c = next((c for c in svc.config_store.config.clients or [] if c.name == client), None)
+    if c is None or not c.projects or enrolled_workstation(svc, client):
+        return []
+    return list(dict.fromkeys([*c.projects, *pc_projects(svc, client), *noted(svc, client)]))
+
+
+def pc_projects(svc, client: str) -> list[str]:
+    """What the PC that registered its ssh key with this key asked to run with its other keys in the
+    last week (workstation_active, which refuses a project its key does not name): made by hand, or
+    from its enrolment, as a PC has one ssh key. Not with a user's key: that has one of its own."""
+    from .project_limits import owner_limited
+    rows = svc.machines.db.query(
+        "SELECT DISTINCT x.project, x.client FROM workstation_claims x JOIN workstation_keys k ON k.name=x.name AND "
+        "k.addr=x.addr WHERE k.client=? AND x.client != ? AND x.addr != '' AND x.last_ts >= ? ORDER BY x.project",
+        (client, client, svc.machines.clock() - 7 * 86400))
+    users = {n for n in {r["client"] for r in rows} if owner_limited(svc, {"client_id": n})}
+    return list(dict.fromkeys(r["project"] for r in rows if r["client"] not in users))
+
+
+def host_projects(svc, m: dict) -> set:
+    """The projects of every slot on the host of slot `m` (its slots share one authorized_keys): the
+    same address, or an ssh host key both reported after they enrolled from the same address."""
+    def at(x):
+        return str(x.get("host") or "").split("@")[-1].strip().lower()
+    mine = set(svc.machines.host_keys(m["name"]))
+    return {x["project"] for x in svc.machines.list() if x["kind"] == "slot" and x.get("project") and (
+        x["name"] == m["name"] or (at(x) and at(x) == at(m)) or (
+            m.get("enrolled_addr") and x.get("enrolled_addr") == m["enrolled_addr"]
+            and mine & set(svc.machines.host_keys(x["name"]))))}
+
+
+def authorized_keys(svc, m: Optional[dict] = None) -> list[str]:
+    """What slot hosts allow: the registered workstation keys + the extra keys on Machines. With the
+    slot `m`: what its host allows, without the workstations kept to other projects."""
     out = []
-    for k in [w["public_key"] for w in svc.machines.workstations()] + \
+    here = host_projects(svc, m) if m else set()
+
+    def lets_in(w) -> bool:
+        only = workstation_projects(svc, w["client"]) if m else []
+        return not only or bool(here & set(only))
+    for k in [w["public_key"] for w in svc.machines.workstations() if lets_in(w)] + \
             list(svc.config_store.config.machines.slot_ssh_keys or []):
         if k and k not in out:
             out.append(k)
@@ -2128,15 +2177,39 @@ def _slot_caller(svc) -> dict:
     return m
 
 
-def slot_hosts(svc) -> list[dict]:
-    """Every slot's ssh address and reported host keys (for the coordinator's known_hosts)."""
+def slot_hosts(svc, only: Optional[list] = None) -> list[dict]:
+    """Every slot's ssh address and reported host keys (for the coordinator's known_hosts). `only`:
+    the slots on hosts that hold one of these projects."""
     out = []
     for m in svc.machines.list():
         if m["kind"] != "slot" or not m.get("host"):
             continue
+        if only and not host_projects(svc, m) & set(only):
+            continue
         out.append({"machine": m["name"], "project": m["project"], "slot": m["slot"],
                     "host": m["host"].split("@")[-1], "host_keys": svc.machines.host_keys(m["name"])})
     return out
+
+
+def _others_workstation(svc, name: str, key: str, client: str) -> str:
+    """For a key with a list: the other key this workstation registered with already ("" = none): with
+    this very ssh key, and it stays as it is. Raises when only the name or only the ssh key is the same."""
+    from . import slot_access
+    known = {c.name for c in svc.config_store.config.clients or []}
+    data = key.split()[:2]
+    for w in svc.machines.workstations():
+        same = w["public_key"].split()[:2] == data
+        if w["client"] == client or w["client"] not in known or not (same or w["name"] == name):
+            continue
+        if same and w["name"] == name:
+            return w["client"]
+        raise MachineError(f"another key registered {'this ssh key' if same else f'a workstation named {name}'}"
+                           " already: remove it on Access → Machines → Workstations first", "name_taken", 409)
+    slot_access.ensure(svc.machines.db)
+    if svc.machines.db.query_one("SELECT 1 FROM user_ssh_keys WHERE public_key=?", (" ".join(data),)):
+        raise MachineError("this ssh key is a user's already: remove that user's PC on Access → Machines first, "
+                           "or enroll this PC there", "key_taken", 409)
+    return ""
 
 
 @router.post("/v1/foundry/control/workstation-ssh")
@@ -2151,6 +2224,7 @@ async def workstation_ssh(request: Request):
     refused = None if user else refuse_users_key(svc, "registering a key every slot host trusts")
     if refused is not None:            # v0.181.322
         return refused
+    from . import key_projects
     from .project_limits import held_admin
     if held_admin():                   # v0.181.429
         return _err(MachineError("registering a key every slot host trusts needs a coordinator's key, or "
@@ -2168,9 +2242,12 @@ async def workstation_ssh(request: Request):
                                    f"{fingerprint(key)} of {user}")
             return JSONResponse({"ok": True, "status": status, "fingerprint": fingerprint(key), "limited": True,
                                  "slots": slot_access.slots_of(svc, client)}, headers={"Cache-Control": "no-store"})
+        only = workstation_projects(svc, client)
+        there = _others_workstation(svc, name, key, client) if only else ""
     except MachineError as e:
         return _err(e)
-    status = svc.machines.register_workstation(name, key, client, _addr())
+    status = "seen" if there else svc.machines.register_workstation(name, key, client, _addr())
+    only = only and workstation_projects(svc, client)            # (its other keys count from now on)
     if status != "seen":
         fp = fingerprint(key)
         svc.machines.event(name, "workstation_key_" + status, _addr(), f"{fp} via {client}")
@@ -2179,12 +2256,26 @@ async def workstation_ssh(request: Request):
                 f"workstation_key:{name}:{fp}", "workstation_key", "info",
                 f"Workstation {name} registered its ssh key",
                 f"{name} ({_addr() or '?'}, client {client}) registered ssh key {fp}. Studio slots "
+                + (f"of {', '.join(only)} " if only else "") +
                 "allow it within a few minutes. If this is not your PC, remove it on Access → "
                 "Machines → Workstations.", {})
         except Exception:                                        # noqa: BLE001
             pass
+    beside = key_projects.noted(svc, client) if only else []
+    listed = [p for p in only if p not in beside]
+    held = {"held": f"this key is limited to {', '.join(listed)}"
+                    + (f" ({', '.join(beside)} goes on for now)" if beside else "")
+                    + ": only the hosts of their slots let this "
+                    "workstation in, the host of a new slot within 5 minutes. For another project add it to "
+                    "the key on Access → Clients & Keys, or enroll this PC on Access → Machines"} if only else {}
+    if there:                          # a PC with a key for each project, or one that is enrolled as well
+        held = {} if not workstation_projects(svc, there) else {"held": f"this PC registered its ssh key with the key {there}: the slot hosts go by that key's "
+                        "projects, and by those this PC asked to run with its other keys in the last week (a host "
+                        "lets it in within 5 minutes after that). One key that names every project is simpler"}
+    if held and (why := key_projects.ended_for(svc, client)):
+        held = {"held": f"{held['held']}. {why}"}
     return JSONResponse({"ok": True, "status": status, "fingerprint": fingerprint(key),
-                         "slots": slot_hosts(svc)}, headers={"Cache-Control": "no-store"})
+                         "slots": slot_hosts(svc, only), **held}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/v1/foundry/control/workstation-active")
@@ -2275,7 +2366,7 @@ async def slot_enrollment(request: Request):
                          "slot": m["slot"], "os": m.get("os") or "linux",
                          "ssh_user": _ssh_user(m),            # v0.181.351, as at enrolment
                          "router_version": __version__, "settings": s,
-                         "vnc": _vnc_view(svc, m, s), "ssh_authorized_keys": authorized_keys(svc),
+                         "vnc": _vnc_view(svc, m, s), "ssh_authorized_keys": authorized_keys(svc, m),
                          "tls": _tls(request), "repair": True, "specs": _specs(svc),
                          "release_sources": _release_sources(svc, request)},  # v0.181.357 (R1)
                         headers={"Cache-Control": "no-store"})
@@ -2316,7 +2407,7 @@ async def slot_authorized_keys(request: Request):
     # users' own keys (v0.181.375): only for the host itself, never for its container
     limited = slot_access.answer(svc, m) if slot_access.from_host(request, svc, m["name"]) else None
     # the host settings the timer applies live (docker update): never anything secret
-    return JSONResponse({"keys": authorized_keys(svc), **({"limited": limited} if limited else {}),
+    return JSONResponse({"keys": authorized_keys(svc, m), **({"limited": limited} if limited else {}),
                          "host": {"cpu_limit": int(s.get("cpu_limit") or 0),
                                   "container": str(s.get("container") or "studio-slot")}},
                         headers={"Cache-Control": "no-store"})

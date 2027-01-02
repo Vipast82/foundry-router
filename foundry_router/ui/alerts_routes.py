@@ -103,6 +103,19 @@ def may_have_place(svc, client: dict) -> bool:
     return c is None or not (c.slots or is_lanes_key(c))
 
 
+PLACE_WHY = ("this key is limited to projects, so the router does not give it its phone service: give this PC "
+             "a key of its own with the operator scope and without that list (Access → Clients & Keys) as "
+             "FOUNDRY_CLIENT_KEY, or enroll it on Access → Machines")
+
+
+def place_held(svc, client: dict) -> bool:
+    """A key made by hand with a list of projects: a client that reports with it keeps the phone
+    service's token it has and gets no new one. An enrolled workstation's two keys do."""
+    from ..machines import enrolled_workstation
+    name = str(client.get("client_id") or "")
+    return bool(client.get("projects")) and not enrolled_workstation(svc, name.removesuffix("-relay"))
+
+
 def client_place(svc, watch: dict) -> dict | None:
     """What a Foundry Client's heartbeat is answered: this router's ntfy with the client's own
     write token, {"same": True} when it holds just that, {} without one; None for a client that
@@ -147,7 +160,10 @@ def view(svc) -> dict:
     if client_auth.held_to():                # who knows the topic may write to the phone
         found = {k: v for k, v in found.items() if k == "router_token"}
         ntfy.pop("topic", None)
-    return {"settings": svc.alerts.settings_view(), "classes": list(ALERT_CLASSES),
+    settings = svc.alerts.settings_view()
+    if client_auth.held_to():                # titles of every project's alerts: its own are on the control center
+        settings.update(outbox=[], unread=[])
+    return {"settings": settings, "classes": list(ALERT_CLASSES),
             # what is ticked in a place that is added
             "first": {k: {c: AlertWay(kind=k).class_on(c) for c in ALERT_CLASSES} for k in ("ntfy", "json", "email")},
             "client": _client_view(svc), "labels": CLASS_LABELS, "rev": _rev(svc),

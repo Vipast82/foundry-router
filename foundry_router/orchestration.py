@@ -261,7 +261,7 @@ class WorkRegistry:
     # -- views ---------------------------------------------------------------------
 
     def usage(self, project_id: str = "", task_id: str = "", run_id: str = "",
-              session_id: str = "") -> dict:
+              session_id: str = "", only: Optional[list] = None) -> dict:
         """Measured usage (Foundry's ledger) for a project / task / run /
         session: calls, tokens, denials, by persona and backend. These are
         locally measured figures, not provider-reported allowance."""
@@ -271,6 +271,9 @@ class WorkRegistry:
             if v:
                 where.append(f"{col}=?")
                 args.append(v)
+        if only:                       # a key limited to projects
+            where.append(f"project_id IN ({','.join('?' * len(only))})")
+            args += only
         rows = self.db.query("SELECT persona, backend, model, account, paid, status, "
                              "COALESCE(input_tokens,0) AS i, COALESCE(output_tokens,0) AS o "
                              "FROM usage_events WHERE " + " AND ".join(where), tuple(args))
@@ -291,12 +294,13 @@ class WorkRegistry:
             b["tokens"] += r["i"] + r["o"]
         return out
 
-    def view(self, project_id: str = "", hours: float = 72) -> dict:
+    def view(self, project_id: str = "", hours: float = 72, only: Optional[list] = None) -> dict:
         # v0.181.131: on the second connection (it runs on a worker thread; its 300-row
         # read held the request path's lock for 1.2 s)
         db = self.db.reader() if hasattr(self.db, "reader") else self.db
         since = time.time() - hours * 3600
-        pw, pa = ("AND project_id=?", (project_id,)) if project_id else ("", ())
+        only = [project_id] if project_id else only or []
+        pw, pa = (f"AND project_id IN ({','.join('?' * len(only))})", tuple(only)) if only else ("", ())
         tasks = []
         for r in db.query(f"SELECT * FROM work_tasks WHERE updated_ts >= ? {pw} "
                                "ORDER BY updated_ts DESC LIMIT 200", (since, *pa)):

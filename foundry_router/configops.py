@@ -95,13 +95,14 @@ def _no_login(text: str) -> str:
 
 # -- what an admin key that is limited to projects is shown (client_auth.held_to) --------
 
-def _for_limited(obj: Any) -> Any:
+def _for_limited(obj: Any, empty: tuple = ()) -> Any:
     if isinstance(obj, dict):
-        return {k: REDACTED if k == "key_hash" and isinstance(v, str) and v and not v.endswith("***")
-                else _place(v) if k == "webhook_url" and isinstance(v, str) else _for_limited(v)
+        return {k: "" if k in empty and isinstance(v, str)
+                else REDACTED if k == "key_hash" and isinstance(v, str) and v and not v.endswith("***")
+                else _place(v) if k == "webhook_url" and isinstance(v, str) else _for_limited(v, empty)
                 for k, v in obj.items()}
     if isinstance(obj, list):
-        return [_for_limited(v) for v in obj]
+        return [_for_limited(v, empty) for v in obj]
     return _no_login(obj) if isinstance(obj, str) else obj
 
 
@@ -111,9 +112,10 @@ def _place(url: str) -> str:
     return f"{m[1]}{m[2]}/{REDACTED}" if m else _no_login(url)
 
 
-def without_logins(send):
+def without_logins(send, empty: tuple = ()):
     """An answer's `send` that cuts a user and password out of every address in a JSON or text
-    answer, hides the hash of a client's key, and shows only the host of an alert's address."""
+    answer, hides the hash of a client's key, and shows only the host of an alert's address. The text
+    fields named in `empty` are left empty."""
     held: dict = {}
 
     async def out(message):
@@ -129,7 +131,7 @@ def without_logins(send):
             if message.get("more_body"):
                 return None
             start, old = held.pop("start"), held.pop("body")
-            new = _clean_body(old)
+            new = _clean_body(old, empty)
             if new != old:
                 start = {**start, "headers": [(k, v) for k, v in start["headers"]
                                               if k.lower() != b"content-length"]
@@ -140,14 +142,14 @@ def without_logins(send):
     return out
 
 
-def _clean_body(body: bytes) -> bytes:
-    if not any(x in body for x in (b"://", b"key_hash", b"webhook_url")):
+def _clean_body(body: bytes, empty: tuple = ()) -> bytes:
+    if not any(x in body for x in (b"://", b"key_hash", b"webhook_url", *(k.encode() for k in empty))):
         return body
     try:
         obj = json.loads(body)
     except ValueError:
         return _no_login(body.decode("utf-8", "replace")).encode()
-    clean = _for_limited(obj)
+    clean = _for_limited(obj, empty)
     return body if clean == obj else json.dumps(clean, ensure_ascii=False).encode()
 
 

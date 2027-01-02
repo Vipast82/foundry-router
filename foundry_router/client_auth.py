@@ -196,7 +196,15 @@ NOT_FOR_LIMITED = (
     "users", "config/users_auth", "owners", "user-access", "config/user_access",
     "secrets", "provider-keys", "backup", "export", "import", "data/export", "data/export-all",
     "mcp-aggregator", "machines/*/studio-password",
+    "media",                                    # a job's prompt and picture: a job names no project
+    "devlog", "lessons", "alerts/digests", "insights", "diagnostics",   # one text or file for all projects
 )
+# An error line may quote what was asked for, and these list every project's: left empty for such a key
+ERROR_LINES = {
+    "activity": ("last_error",), "status": ("last_error",), "setup/wizard": ("last_error",),
+    "agent-runs": ("error",), "brain/metrics": ("reason",), "dash": ("note",), "dash/calls": ("why",),
+    "health/functional": ("detail", "reachable_error", "last_error"), "mcp_servers": ("last_error",),
+}
 # It changes nothing but this, each address as a whole; a new one is refused until it stands here.
 # Beside it automation/projects/<one of its own>/...: see limited_refusal
 CHANGED_BY_LIMITED = (
@@ -617,7 +625,8 @@ class ClientAuthMiddleware:
             info["held_to_projects"] = True    # held_to()
             if not _own_settings(client, path):
                 from .configops import without_logins
-                send = without_logins(send)
+                named = "/".join(p.strip() for p in path.split("/") if p.strip())
+                send = without_logins(send, ERROR_LINES.get(named.removeprefix("admin/api/"), ()))
         if users_on:
             info["users_on"] = True            # request_context.data_scope
         if keyless:

@@ -169,10 +169,12 @@ def add_grades(db, body: dict, source: str = "") -> dict:
     return {"sessions": len(want), "recorded": len(new)}
 
 
-def grades_after(db, after_id: int, limit: int) -> list[dict]:
-    """Grades in the order they were taken in, for a training pipeline on another machine."""
+def grades_after(db, after_id: int, limit: int, only: Optional[list] = None) -> list[dict]:
+    """Grades in the order they were taken in, for a training pipeline on another machine. `only`:
+    these projects'."""
+    mine = f" AND project_id IN ({','.join('?' * len(only))})" if only else ""
     out = db.query("SELECT id, ts, project_id, session_id, task_id, grade, why, detail FROM "
-                   "session_grades WHERE id > ? ORDER BY id LIMIT ?", (after_id, limit))
+                   f"session_grades WHERE id > ?{mine} ORDER BY id LIMIT ?", (after_id, *(only or []), limit))
     for r in out:
         r["detail"] = json.loads(r["detail"] or "{}")
     return out

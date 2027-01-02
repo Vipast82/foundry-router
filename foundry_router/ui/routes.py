@@ -1105,6 +1105,9 @@ async def perf_clear(request: Request):
 def _mcp_whose(svc, owner: str) -> tuple:
     """(the users to filter by, the row mark, the filter) for the MCP metrics (v0.181.371)."""
     from .. import owners as O
+    from ..client_auth import held_to
+    if only := held_to():                    # a key limited to projects: their calls
+        return [], None, (f"project_id IN ({','.join('?' * len(only))})", only, 1)
     names = O.filter_names(svc)
     if not names:
         return [], None, (("0", [], owner) if owner else None)
@@ -1668,14 +1671,22 @@ async def compare_clients(request: Request, hours: float = 168, group: str = "cl
 async def work_view(request: Request, project: str = "", hours: float = 72):
     """Coordinator tasks, bound sessions with their measured usage, and
     lifecycle events (orchestration.py)."""
+    from ..project_limits import asked_projects
+    only, refused = asked_projects(project)
+    if refused is not None:
+        return refused
     return await asyncio.to_thread(_svc(request).work.view, project,
-                                   hours=max(1.0, min(2160.0, hours)))
+                                   hours=max(1.0, min(2160.0, hours)), only=only)
 
 
 @router.get("/admin/api/work/usage")
 async def work_usage(request: Request, project: str = "", task: str = "", run: str = "",
                      session: str = ""):
-    return _svc(request).work.usage(project, task, run, session)
+    from ..project_limits import asked_projects
+    only, refused = asked_projects(project)
+    if refused is not None:
+        return refused
+    return _svc(request).work.usage(project, task, run, session, only=only)
 
 
 @router.get("/admin/api/work/scorecard")
@@ -1689,9 +1700,14 @@ async def work_scorecard(request: Request, project: str = "", task: str = "",
     # thread on the second connection, and the answer is kept for a minute. Callers that
     # ask while it is being built wait for that one build.
     import time as _time
+
+    from ..project_limits import asked_projects
     svc = _svc(request)
+    only, refused = asked_projects(project)
+    if refused is not None:
+        return refused
     hours = max(0.0, min(float(hours), 24 * 365))
-    key = (project, task, hours, int(limit))
+    key = (project, task, hours, int(limit), tuple(only))
     cache = svc.__dict__.setdefault("_scorecard_cache", {})
     hit = cache.get(key)
     if hit and hit[1] is not None and _time.monotonic() - hit[0] < SCORECARD_KEEP_SECONDS:
@@ -1701,7 +1717,7 @@ async def work_scorecard(request: Request, project: str = "", task: str = "",
 
     async def build():
         out = await asyncio.to_thread(scorecard.build, svc.db.reader(), project, task,
-                                      hours=hours, limit=limit)
+                                      hours=hours, limit=limit, only=only)
         cache[key] = (_time.monotonic(), out, None)
         for k in [k for k, v in cache.items() if _time.monotonic() - v[0] > 600]:
             cache.pop(k, None)
@@ -1733,20 +1749,24 @@ async def training_view(request: Request, project: str = "", status: str = "",
     pipeline reported (counts, gaps, datasets, episode summaries)."""
     from ..jsonfit import loads_or
     from .. import owners as O
+    from ..client_auth import held_to
     svc = _svc(request)
+    held = held_to()                     # a key limited to projects sees their rows only
     # v0.181.371: whose project a row is of, and only one user's rows when asked. Training rows
     # name a project, never a key, so a row with no project is left out by an owner filter
     names = await asyncio.to_thread(O.filter_names, svc)
     whose = await asyncio.to_thread(O.row_owner_fn, svc) if names else (lambda r: "")
 
     def mine(pid) -> bool:
+        if held and pid not in held:
+            return False
         return not owner or (bool(pid) and whose({"project_id": pid}) == owner)
     pipes = []
     for r in svc.db.query("SELECT * FROM training_status ORDER BY updated_ts DESC"):
         d = loads_or(r["data"], None)
         if not isinstance(d, dict):              # one bad row must not blank the whole tab
             d = {"error": "stored status does not parse; it is replaced on the next push"}
-        if owner:
+        if owner or held:
             pr = d.get("projects")
             d = {**d, "projects": {k: v for k, v in (pr if isinstance(pr, dict) else {}).items()
                                    if mine(k)},
@@ -1755,6 +1775,9 @@ async def training_view(request: Request, project: str = "", status: str = "",
                                        for part in ("gaps", "datasets")}}
         pipes.append({**d, "pipeline_id": r["pipeline_id"], "updated_ts": r["updated_ts"]})
     q, args = "SELECT * FROM training_episodes WHERE 1=1", []
+    if held:
+        q += f" AND project_id IN ({','.join('?' * len(held))})"
+        args += held
     if project:
         q += " AND project_id=?"
         args.append(project)
@@ -1793,6 +1816,8 @@ async def training_view(request: Request, project: str = "", status: str = "",
     if names and cap.get("counts") is not None:
         cap["counts"] = [{**r, "row_owner": whose(r) if r.get("project_id") else ""}
                          for r in cap["counts"] if mine(r.get("project_id"))]
+    if held and not names and cap.get("counts") is not None:
+        cap["counts"] = [r for r in cap["counts"] if mine(r.get("project_id"))]
     from .. import clean_again
     return {"capture": cap, "pipelines": pipes, "owners": names,
             "clean_again": await asyncio.to_thread(clean_again.line, svc),      # v0.181.430
@@ -2055,8 +2080,13 @@ async def training_prep_file(request: Request, name: str):
     from fastapi.responses import FileResponse
 
     from .. import training_prep
+    from ..client_auth import held_to
     if name not in training_prep.FILES:
         return JSONResponse({"error": "unknown file"}, status_code=400)
+    if held_to():
+        return JSONResponse({"error": "this key is limited to projects, and the prepared dataset is one file for "
+                                      "all projects: download captured calls instead, or use an admin key "
+                                      "that is not limited to projects", "code": "limited_to_projects"}, status_code=403)
     f = training_prep.dataset_dir(_svc(request)) / name
     if not f.is_file():
         return JSONResponse({"error": "not prepared yet"}, status_code=404)
@@ -2123,6 +2153,8 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
     from .. import training_quality as tq
     svc = _svc(request)
     cap = svc.capture
+    from ..client_auth import held_to
+    only = held_to() or None                  # a key limited to projects gets their calls only
     if quality not in ("", "ok", "verified", "accepted"):
         return JSONResponse({"error": "quality must be ok, verified or accepted"}, status_code=400)
     if format not in ("chatml", "raw"):
@@ -2156,7 +2188,7 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
         after, sent = 0, 0
         while sent < limit:
             rows = cap.records(after, 500, project, backend=backend, persona=persona,
-                               kind="backend_call", since=since, db=svc.db)
+                               kind="backend_call", since=since, db=svc.db, projects=only)
             if not rows:
                 return
             after = rows[-1]["id"]
@@ -2195,6 +2227,10 @@ async def training_datasets(request: Request, project: str = "", owner: str = ""
     from .. import owners as O
     svc = _svc(request)
     q, args = "SELECT * FROM training_datasets WHERE 1=1", []
+    from ..client_auth import held_to
+    if (held := held_to()):
+        q += f" AND project_id IN ({','.join('?' * len(held))})"
+        args += held
     if project:
         q += " AND project_id=?"
         args.append(project)
@@ -2229,8 +2265,11 @@ async def training_dataset_file(request: Request, dataset_id: str, name: str):
     import os
     if name not in ("data.jsonl", "manifest.json"):
         return JSONResponse({"error": "file must be data.jsonl or manifest.json"}, status_code=400)
-    r = _svc(request).db.query_one("SELECT path FROM training_datasets WHERE dataset_id=?",
+    from ..client_auth import held_to
+    r = _svc(request).db.query_one("SELECT path, project_id FROM training_datasets WHERE dataset_id=?",
                                    (dataset_id,))
+    if r and held_to() and r["project_id"] not in held_to():
+        r = None
     if not r or not os.path.isfile(os.path.join(r["path"], name)):
         return JSONResponse({"error": "unknown dataset"}, status_code=404)
     return FileResponse(os.path.join(r["path"], name),
@@ -2242,7 +2281,8 @@ async def training_dataset_file(request: Request, dataset_id: str, name: str):
 async def training_episode(request: Request, episode_id: str):
     rows = _svc(request).db.query("SELECT * FROM training_episodes WHERE episode_id=?",
                                   (episode_id,))
-    if not rows:
+    from ..client_auth import held_to
+    if not rows or (held_to() and rows[0]["project_id"] not in held_to()):
         return JSONResponse({"error": "unknown episode"}, status_code=404)
     return _episode_card(rows[0])
 
@@ -2306,8 +2346,12 @@ async def live_calls(request: Request):
 @router.get("/admin/api/routes/edge")
 async def routes_edge(request: Request, kind: str, src: str, dst: str, hours: float = 24):
     from .. import routes_view
+    from ..client_auth import held_to
+    from ..project_limits import own_request
+    svc, only = _svc(request), held_to()
     try:
-        return {"requests": routes_view.edge_requests(_svc(request), kind, src, dst, hours)}
+        return {"requests": [r for r in routes_view.edge_requests(svc, kind, src, dst, hours)
+                             if not only or own_request(svc.db, str(r.get("request_id") or ""), only)]}
     except (KeyError, ValueError):
         return JSONResponse({"error": "unknown edge"}, status_code=400)
 
@@ -2315,7 +2359,12 @@ async def routes_edge(request: Request, kind: str, src: str, dst: str, hours: fl
 @router.get("/admin/api/requests/{request_id}/trace")
 async def request_trace(request: Request, request_id: str):
     from .. import routes_view
+    from ..client_auth import held_to
+    from ..project_limits import own_request
     t = routes_view.trace(_svc(request), request_id)
+    if t and (only := held_to()) and not own_request(_svc(request).db, request_id, only):
+        return JSONResponse({"error": "nothing recorded for that request id among the projects of this key"},
+                            status_code=404)
     if not t:
         return JSONResponse({"error": "nothing recorded for that request id"}, status_code=404)
     return t
@@ -3019,12 +3068,18 @@ async def scoreboard(request: Request, hours: float = 168, persona: str = ""):
 async def list_interventions(request: Request, hours: float = 24, limit: int = 200,
                              conversation: str = ""):
     from datetime import datetime, timedelta, timezone
+    from ..client_auth import held_to
+    from ..project_limits import own_requests_sql
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     q, args = "SELECT * FROM interventions WHERE ts >= ?", [since]
+    if only := held_to():                    # a key limited to projects: their requests only
+        own, more = own_requests_sql(only, "request_id")
+        q, args = q + " AND " + own, args + more
     if conversation:
         q += " AND conversation_key = ?"
         args.append(conversation)
-    rows = _svc(request).db.query(q + " ORDER BY id DESC LIMIT ?", (*args, max(1, min(int(limit), 2000))))
+    q, args = q + " ORDER BY id DESC LIMIT ?", (*args, max(1, min(int(limit), 2000)))
+    rows = await asyncio.to_thread(_svc(request).db.reader().query, q, args) if only else _svc(request).db.query(q, args)
     return {"interventions": rows}
 
 
@@ -3033,8 +3088,9 @@ async def export_interventions(request: Request, hours: float = 24 * 30, kinds: 
     """JSONL fine-tuning material: trigger → intervention (→ what came next)."""
     from fastapi.responses import PlainTextResponse
     from .. import interventions
+    from ..client_auth import held_to
     body = interventions.export_jsonl(_svc(request).db, hours=hours,
-                                      kinds=[k for k in kinds.split(",") if k] or None)
+                                      kinds=[k for k in kinds.split(",") if k] or None, only=held_to())
     return PlainTextResponse(body, media_type="application/x-ndjson", headers={
         "Content-Disposition": "attachment; filename=foundry-interventions.jsonl"})
 
@@ -4099,13 +4155,19 @@ async def _owned_rows(svc, table: str, who: str, limit: int, *, where: str = "",
                       **has) -> tuple:
     """(the newest rows of a log table, the users the page can filter by). v0.181.371 (plan
     10.4, D14): with two users or more each row says whose it is (`row_owner`), and `who`
-    leaves only that user's rows, read from the table and not only hidden on the page."""
+    leaves only that user's rows, read from the table and not only hidden on the page. A key that
+    is limited to projects gets their rows, and no users to filter by."""
     from .. import owners as O
+    from ..client_auth import held_to
+    only = held_to()
 
     def read():
-        names = O.filter_names(svc)
+        names = [] if only else O.filter_names(svc)
         w = [where] if where else []
         cols, pre, args = "*", [], []
+        if only:
+            w.append(f"project_id IN ({','.join('?' * len(only))})")
+            args = list(only)
         if names:
             sql, a = O.row_sql(svc, **has)
             cols, pre = f"*, ({sql}) AS row_owner", list(a)

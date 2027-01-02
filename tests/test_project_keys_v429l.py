@@ -102,6 +102,8 @@ def _routes(app):
 READ_AND_CHANGED = ["setup/clients", "users", "owners", "user-access", "secrets", "secrets/pulls",
                     "provider-keys", "backup", "export", "data/export", "data/export-all",
                     "mcp-aggregator", "machines/s1/studio-password", "user-access/try",
+                    "devlog", "lessons", "alerts/digests", "insights", "diagnostics",
+                    "media", "media/artifacts/j1/0", "media/webhook",
                     "backup/download/x", f"automation/projects/{OTHER}/draft"]
 CHANGED = [("POST", "setup/clients"), ("POST", "setup/clients/full/rotate"),
            ("PATCH", "setup/clients/limited"), ("DELETE", "setup/clients/full"),
@@ -792,14 +794,14 @@ def test_a_heartbeat_hands_it_no_token_of_the_phone_service(env, monkeypatch):
     from foundry_router.control_center import CONTRACT
     from foundry_router.ui import alerts_routes as AR
     monkeypatch.setattr(AR, "client_place", lambda svc, watch: {"url": "u", "token": "t"})
-    for scopes, gets in ((("admin",), False), (("operator",), True), (("orchestration",), True)):
+    for scopes in (("admin",), ("operator",), ("orchestration",)):
         _scopes(env, *scopes)
         for kind in ("limited", "full"):
             r = env["c"].post("/v1/foundry/telemetry/heartbeat", headers=H(kind), json={
                 "contract": CONTRACT, "source": {"id": "client:pc", "kind": "client"}, "sent_ts": time.time(),
                 "router_watch": {"on": True}})
             assert r.status_code == 200, (scopes, kind, r.text)
-            assert ("alert_place" in r.json()) == (gets or kind == "full"), (scopes, kind)
+            assert ("alert_place" in r.json()) == (kind == "full"), (scopes, kind)
 
 
 def test_an_answer_is_cut_as_a_whole():

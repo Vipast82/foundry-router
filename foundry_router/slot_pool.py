@@ -1323,17 +1323,22 @@ def settle(svc, mv: Optional[dict]) -> Optional[dict]:
     return _move_view(svc.machines.db, mv["id"])
 
 
-def _asker(svc, skip: str, first: str) -> str:
-    """A project whose coordinator (an admin's, online) can ask a slot's host: `first`, else any
-    other; never `skip`, whose coordinator is the one that is offline."""
+def _asker(svc, m: dict, first: str, but: tuple = ()) -> str:
+    """A project whose coordinator (an admin's, online, whose ssh key the host lets in) can ask the
+    host of the slot `m`: `first`, else any other; never the slot's own project, whose coordinator is
+    the one that is offline, and not the coordinators `but` (source ids)."""
     from .control_center import SLOT_ASK_FEATURE
+    from .machines import host_projects, workstation_projects
+    skip, here = str(m.get("project") or ""), host_projects(svc, m)
     for p in [first] + [x for x in _projects(svc) if x != first]:
         if not p or p == skip:
             continue
         for x in svc.control.sources([p]):
             d = x.get("detail") or {}
             if x.get("kind") == "coordinator" and x.get("fresh") and not d.get("user_key") \
-                    and SLOT_ASK_FEATURE in (d.get("features") or []):
+                    and x.get("source_id") not in but \
+                    and SLOT_ASK_FEATURE in (d.get("features") or []) \
+                    and here & set(workstation_projects(svc, str(x.get("client_id") or "")) or here):
                 return p
     return ""
 
@@ -1355,7 +1360,14 @@ def ask_host(svc, name: str, to_project: str, actor: str) -> dict:
     if svc.control.coordinator_online(a):
         raise SlotPoolError(f"{a}'s coordinator is online: move the slot without force, so it "
                             "releases the slot itself", "online", 409)
-    who, aid, why = _asker(svc, a, str(to_project or "").strip()), "", ""
+    to = str(to_project or "").strip()
+    who, aid, why = _asker(svc, m, to), "", ""
+    last = db.query_one("SELECT asked, action_id FROM slot_asks WHERE machine=? AND from_project=?", (name, a))
+    if who and last and last["action_id"] and ((svc.control.action_view(last["action_id"], with_log=False) or {}).get(
+            "result") or {}).get("refused"):
+        # the host does not let that one's PC in (yet): another one asks, when there is one
+        who = _asker(svc, m, to, tuple(x.get("source_id") for x in svc.control.sources([last["asked"]])
+                                       if x.get("kind") == "coordinator")) or who
     if who:
         aid = svc.control.slot_action(actor, "slot_ask", who, {"slot": {
             "id": slot, **{k: str(s.get(k) or "") for k in ("host", "container", "os",

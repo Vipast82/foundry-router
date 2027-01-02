@@ -419,7 +419,11 @@ async def dash_requests(request: Request):
 @router.get("/admin/api/dash/journey")
 async def dash_journey(request: Request, id: str = ""):
     from . import observability
+    from .client_auth import held_to
+    from .project_limits import own_request
     svc = request.app.state.services
+    if (only := held_to()) and not await asyncio.to_thread(own_request, svc.db.reader(), id[:200], only):
+        return _no("The router has no record of this request among the projects of your key.", 404)
     live = observability.live(svc)
     try:
         now_used = svc.mcp.active_calls()

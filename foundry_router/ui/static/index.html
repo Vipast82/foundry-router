@@ -5712,9 +5712,15 @@ async function tabClients() {
   const when = ts => ts ? esc(_tsText(ts)) : "";
   const pill = (t, cls = "") => `<span class="pill ${cls}">${esc(t)}</span>`;
   const presetOf = c => Object.keys(d.presets).find(p => c.name.toLowerCase().startsWith(p)) || "";
+  const lacks = c => {            // projects its coordinator runs that the key's list lacks (key_projects.py)
+    const m = (d.lacks || {})[c.name];
+    return !m ? "" : `<div class="hint" style="white-space:normal;max-width:320px"><span class="pill warn">list of projects</span> its coordinator also runs ${[
+      m.noted.length ? `<b>${esc(m.noted.join(", "))}</b> (goes on for now)` : "", m.others.length ? `<b>${esc(m.others.join(", "))}</b> (not let through)` : ""].filter(Boolean).join(" and ")}.${m.ended ? ` ${esc(m.ended)}.` : ""}
+      <div><button class="act" data-list-add="${esc(c.name)}">Add to the list</button> <button class="act" data-list-keep="${esc(c.name)}">Keep to the list</button></div></div>`;
+  };
   const rows = d.clients.map(c => {
     const s = c.seen || {}, u = c.usage || {};
-    return `<tr><td class="nw"><b>${esc(c.name)}</b>${c.name === d.you ? ' <span class="hint">(this browser)</span>' : ""}<div class="hint">${esc(c.note || "")}</div></td>
+    return `<tr><td class="nw"><b>${esc(c.name)}</b>${c.name === d.you ? ' <span class="hint">(this browser)</span>' : ""}<div class="hint">${esc(c.note || "")}</div>${lacks(c)}</td>
       <td class="nw">${c.scopes.map(x => pill(x, x === "admin" ? "warn" : "")).join(" ")}</td>
       <td class="hint" style="white-space:normal;min-width:150px">${c.personas.length > 3
           ? `<details><summary class="nw">${c.personas.length} personas</summary>${esc(c.personas.join(", "))}</details>`
@@ -5813,6 +5819,16 @@ async function tabClients() {
     const n = b.dataset.del;
     if (!confirm(`Delete client ${n}? Its key stops working immediately.`)) return;
     run(api(`setup/clients/${encodeURIComponent(n)}`, {method: "DELETE"}), "Client deleted");
+  });
+  document.querySelectorAll("[data-list-add]").forEach(b => b.onclick = () => {
+    const c = d.clients.find(x => x.name === b.dataset.listAdd), m = d.lacks[c.name], more = [...m.noted, ...m.others];
+    if (!confirm(`Let the key ${c.name} act on ${more.join(", ")} too?`)) return;
+    run(api(`setup/clients/${encodeURIComponent(c.name)}`, {method: "PATCH", body: {projects: [...c.projects, ...more]}}), "Added to its list");
+  });
+  document.querySelectorAll("[data-list-keep]").forEach(b => b.onclick = () => {
+    const n = b.dataset.listKeep, m = d.lacks[n];
+    if (!confirm(`Keep ${n} to its list? ${[...m.noted, ...m.others].join(", ")} will not be let through with this key.`)) return;
+    run(api(`setup/clients/${encodeURIComponent(n)}/keep-to-list`, {method: "POST"}), "The list stays as it is");
   });
   document.querySelectorAll("[data-connect]").forEach(b => b.onclick = () =>
     openModal(`Connect ${b.dataset.connect}`, _connectHelp(b.dataset.preset, b.dataset.connect, "", d.endpoints) +
@@ -8098,7 +8114,7 @@ function alertWaysBody() {
 }
 
 async function tabAlerts(again) {
-  const [d, g, ug] = await Promise.all([api("alerts/settings"), api("alerts/digests?limit=7"), api("usage-guard")]);
+  const [d, g, ug] = await Promise.all([api("alerts/settings"), api("alerts/digests?limit=7").catch(e => { if (e.status === 403) return {digests: [], no: e.message}; throw e; }), api("usage-guard")]);
   const s = d.settings, co = s.coordinator || {};
   if (again !== true || !_alWays) { _alWays = JSON.parse(JSON.stringify(s.ways || [])); _alRev = d.rev; }
   // drawn again: what is typed stays, what the router says about a place is the newest
@@ -8119,7 +8135,7 @@ async function tabAlerts(again) {
     ${alertSettingsCard(s, d.money || {})}
     ${usageGuardCard(ug)}
     <div class="card"><div class="card-h">Sent</div>${outbox ? `<div class="tscroll"><table><tr><th>when</th><th>to</th><th>class</th><th>title</th><th>status</th><th>last error</th></tr>${outbox}</table></div>` : '<p class="hint">Nothing sent yet.</p>'}</div>
-    <div class="card"><div class="card-h">Last 7 digests</div>${digests || '<p class="hint">No digest yet.</p>'}</div>`;
+    <div class="card"><div class="card-h">Last 7 digests</div>${digests || `<p class="hint">${esc(g.no || "No digest yet.")}</p>`}</div>`;
   usageGuardWire();
   for (const [id, value, checked] of typed) { const i = document.getElementById(id); if (i) { i.value = value; i.checked = checked; } }
   document.querySelectorAll('[data-way-f="secret"]').forEach(i => { i.value = (_alWays[+i.dataset.way] || {}).secret || ""; });
@@ -15120,7 +15136,7 @@ async function backupCard() {
   if (no) {        // a key limited to projects: no backup, no download and no change on this page either
     card.innerHTML = `<h3 style="margin-top:0">Backup &amp; restore</h3><p class="hint">${esc(no)}</p>`;
     document.querySelectorAll("#dx-all, .dx-exp, #ex-btn, #im-go, .dx-clear, #dx-prune, #dx-save, #hf-save, " +
-      "[onclick^=restoreConfigVersion], [onclick^=restoreSnapshot], [onclick^=takeSnapshot]").forEach(b => { b.disabled = true; b.title = no; });
+      "[onclick^=restoreConfigVersion], [onclick^=restoreSnapshot], [onclick^=takeSnapshot], [onclick*=diagnostics]").forEach(b => { b.disabled = true; b.title = no; });
     $("#main").appendChild(card);
     return;
   }

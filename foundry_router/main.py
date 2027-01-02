@@ -252,6 +252,9 @@ class Services:
         # the slot pool (plan 8.2): Assign to finishes a move on the coordinator's slot_release
         from .slot_pool import install as install_slot_pool
         install_slot_pool(self)
+        from . import key_projects                               # before anything is served
+        key_projects.first_start(self)
+        self.config_store.on_saved.append(key_projects.saved(self))
         # operator chat (W3): threads, tool catalog, confirm cards; its model
         # calls go through this app's own /v1/chat/completions (app set in create_app)
         from .chat_engine import ChatEngine
@@ -639,6 +642,11 @@ class Services:
                         await asyncio.to_thread(slot_pool.check_waits, self)
                     except Exception:
                         log.exception("slot move checks failed")
+                    try:
+                        from . import key_projects                # a coordinator's key that lacks a project
+                        await asyncio.to_thread(key_projects.check, self)
+                    except Exception:
+                        log.exception("the coordinators' keys could not be compared with their projects")
                 # hourly; the first one five minutes after a start (v0.181.131: at the
                 # start it read old rows off the disk while clients were reconnecting)
                 if n % 240 == FIRST_PRUNE_SECONDS // 15:

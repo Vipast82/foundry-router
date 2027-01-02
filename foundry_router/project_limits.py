@@ -89,6 +89,14 @@ def held_admin(cur: Optional[dict] = None) -> bool:
     return client_auth.limited_admin(cur) and "orchestration" not in cur["scopes"]
 
 
+def held_coordinator(cur: Optional[dict] = None) -> bool:
+    """A key made by hand with both scopes, admin and orchestration, and a list of projects: it may run
+    a coordinator, and on the work and training routes it keeps to its list. (A coordinator's key
+    from the enrolment has no admin scope.)"""
+    cur = _cur(cur)
+    return client_auth.limited_admin(cur) and "orchestration" in cur["scopes"]
+
+
 def refuse_users_key(svc, what: str) -> Optional[JSONResponse]:
     """A 403 for a key given to a user who is not an admin, on a route that acts on the
     whole router; None otherwise."""
@@ -96,6 +104,34 @@ def refuse_users_key(svc, what: str) -> Optional[JSONResponse]:
         return forbidden(f"{what} is not for a user's key: it acts on the whole router",
                          "router_wide")
     return None
+
+
+def own_request(db, request_id: str, only: list) -> bool:
+    """Is everything recorded for this request id of these projects? (A client may send the id, so one
+    row of them is not enough.)"""
+    rows = db.query("SELECT project_id AS p FROM request_log WHERE request_id=? UNION "
+                    "SELECT project_id FROM usage_events WHERE request_id=?", (request_id, request_id))
+    return bool(rows) and all(r["p"] in only for r in rows)
+
+
+def own_requests_sql(only: list, column: str) -> tuple[str, list]:
+    """The same as a condition on a table's request id `column`."""
+    marks = ",".join("?" * len(only))
+    return (f"({column} IN (SELECT request_id FROM request_log WHERE project_id IN ({marks})) AND {column} NOT IN "
+            f"(SELECT request_id FROM request_log WHERE request_id IS NOT NULL AND COALESCE(project_id,'') "
+            f"NOT IN ({marks})))", [*only, *only])
+
+
+def asked_projects(project: str) -> tuple[list, Optional[JSONResponse]]:
+    """For an admin address that shows every project, or the one that is asked for: ([the projects it
+    shows, [] = all], why not). A key limited to projects gets its own."""
+    held = client_auth.held_to()
+    if not project or not held:
+        return ([project] if project else held), None
+    if project not in held:
+        return [], forbidden(f"this key is limited to projects, and {project[:80]} is not one of them: it needs an "
+                             "admin's sign-in, or an admin key that is not limited to projects", "limited_to_projects")
+    return [project], None
 
 
 def project_of_session(db, session_id: str) -> Optional[str]:

@@ -1,3 +1,31 @@
+## v0.181.431 - Keys with a list of projects, and slots that wait for their host
+
+**A key with a list of projects keeps to it in more places.** There is nothing to switch on. The keys an enrolled workstation got (Access → Machines), and keys without a list, work as before.
+
+**Look before updating,** if you made a key by hand and gave it a list of projects (Access → Clients & Keys):
+- A coordinator's key (scope orchestration): the list must name every project that PC runs. The PC's ssh key opens only the hosts of those projects' Studio slots from now on.
+- What the PC ran with that key in the last week before the update, and the list lacks, goes on for now. (A PC that was off for longer has nothing that goes on: add its projects first.) The router names it beside the key and in an alert, with two buttons: Add to the list, or Keep to the list. A project the PC only reports later is named there too, but not let in. The alert comes back until you answered. Add the projects before you change that key: a new key, off and on, other scopes or another name end what goes on for now, and the router then says so in a new alert.
+- A PC with a key for each project: its ssh key counts for the projects of the key that registered it, and for those it asked to run with its other keys in the last week. One key that names them all is simpler.
+- The Foundry Client gets no phone-service token with a key that has a list. A token it already has keeps working. Give the client a key of its own with the operator scope and without a list as FOUNDRY_CLIENT_KEY.
+- An admin and coordinator key with a list reads and posts only its projects' work and training data, and the training mirror needs a key without a list.
+- Or take the list off the key, or enroll the PC on Access → Machines: then nothing changes for it.
+
+Where such a key gets less than before, the answer says what to change. The coordinator and the client write it in their log once, when that PC is updated too.
+
+**A slot that moved waits for its host.** A slot's host learns every 5 minutes which PCs may come in. A coordinator whose slot is not ready for it yet waits and tries again every 5 minutes, for up to 15 minutes. A gate waits up to 7 minutes at its start. Before a forced move the router asks through another coordinator when the first one was not let in.
+
+**An admin key limited to projects** sees only its projects' rows: captured conversations, datasets and episodes, requests, interventions, tool calls, MCP calls and events, the Work page, and one request's record. The prepared dataset, the app log, the lessons, the insights, the daily digests and the diagnostic bundle are one for all projects, and media jobs name no project, so they need an admin key without a list. Where a page lists the calls of all projects, their error lines stay empty for such a key.
+
+**A report's datasets** of such a key are stored with each report.
+
+**Going back to v0.181.429 or v0.181.430:** nothing to do.
+
+Update the router and this PC. The slots do not need this release.
+
+Tests: the update from v0.181.429 and from v0.181.430, back, and up again, with two made-up keys with a list, in one process: what a PC ran goes on and is named, the older release runs as before with the list untouched, and a key that was changed meanwhile is named in a new alert. Not tried: a real PC with its own key, a real slot host, and a running router. v0.181.431
+Independent review: one reviewer, three looks at the keys and at the slots that wait. All findings are fixed, with tests. What the third look found was fixed after it; the session that builds the release read that last part, the reviewer did not look again. v0.181.431
+Gate: the whole suite on Linux (17,774 passed, 359 skipped, none failed) and on Windows in eight pieces (18,125 passed, 225 skipped, none failed), both on the same code; after it only these lines of the release notes were filled in. v0.181.431
+
 ## v0.181.430 - Cleaner training data, and a command that counts
 
 Passwords and keys are taken out of what Foundry keeps for training. This release does it by more rules, and once more for what the router still holds. There is nothing to switch on.

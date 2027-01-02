@@ -252,12 +252,14 @@ def scoreboard(db: Database, hours: float = 168, persona: str = "") -> dict:
             "interventions": {r["kind"]: r["n"] for r in totals}}
 
 
-def export_jsonl(db: Database, hours: float = 24 * 30, kinds: Optional[list] = None) -> str:
+def export_jsonl(db: Database, hours: float = 24 * 30, kinds: Optional[list] = None, only: Optional[list] = None) -> str:
     """Interventions as JSONL fine-tuning material: trigger excerpt → the
     router's intervention, plus the next intervention in the same conversation
-    (shows whether the model recovered or needed more help)."""
-    rows = db.query("SELECT * FROM interventions WHERE ts >= ? ORDER BY conversation_key, id",
-                    (_since(hours),))
+    (shows whether the model recovered or needed more help). `only`: these projects' requests."""
+    from .project_limits import own_requests_sql
+    own, args = own_requests_sql(only, "request_id") if only else ("1", [])
+    rows = db.query(f"SELECT * FROM interventions WHERE ts >= ? AND {own} ORDER BY conversation_key, id",
+                    (_since(hours), *args))
     out = []
     for i, r in enumerate(rows):
         if kinds and r["kind"] not in kinds:

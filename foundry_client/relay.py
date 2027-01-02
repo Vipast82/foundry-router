@@ -183,6 +183,10 @@ class Relay:
         if hasattr(self.mgr, "router_watch"):
             try:                         # (orders are fetched after this, whatever comes of it)
                 self.mgr.router_watch.take(out.get("alert_place"))
+                why = str(out.get("alert_place_why") or "")[:400]
+                if why and why != getattr(self, "_place_why", ""):
+                    self.log(f"relay: no alerts when the router is down: {why}")
+                self._place_why = why
             except Exception as e:                               # noqa: BLE001
                 self.log(f"relay: the router's ntfy was not stored: {type(e).__name__}")
         return out
