@@ -418,7 +418,10 @@ back and matched. `foundry_router/training_vault.py` has the details.
 <archive>/MANIFEST.jsonl                              one line per verified object (path, sha256, bytes, rows)
 <archive>/datasets/router/all-sessions/<yyyy-mm-dd>/  each dataset version, copied once
 <archive>/prepared/<yyyy-mm-dd>/                      a dated snapshot of the prepared store
-<archive>/capture/capture.sqlite                      rolling copy of the capture store (as before)
+<archive>/capture/capture.sqlite                      rolling copy of the capture store
+<archive>/capture/CAPTURE.json                        what that copy is: sha256, bytes, rows, of which store, when it was made
+<archive>/capture/capture.new.<store>.sqlite          only while a new copy takes its place
+<archive>/capture/capture.<yyyy-mm-dd>.<id>.sqlite    a copy that was set aside: only you remove it
 ```
 
 - **Initialise the archive first.** Copies go only to a destination with
@@ -433,6 +436,28 @@ back and matched. `foundry_router/training_vault.py` has the details.
   renamed to a final name that must not exist yet. Foundry never overwrites or
   deletes an archived object. A dataset file that changed is written beside the
   old one under a dated name.
+- **The rolling copy of the capture store** is the one file that is replaced, each time the
+  archive runs, in steps (`foundry_router/archive_rolling.py`). The new copy is written
+  under a name of its own and read back whole: on a share against the checksum of what was
+  sent, in a folder by SQLite's own check. Its rows are counted against the store.
+  `CAPTURE.json` then names it, the copy before is moved out of the way, the new one gets its
+  name, and only then the one before is removed. So at each moment one whole copy is there:
+  `capture.sqlite`, or where that is missing the file that `CAPTURE.json` names. A run that
+  broke off is finished by the next one. This needs room for two copies on the archive, and
+  over the network each run reads the copy back once (a store of 20 GB is sent once and read once).
+- **A dated copy, `capture/capture.<yyyy-mm-dd>.<id>.sqlite`**, is a copy that Foundry did not
+  replace. Each capture store has an id of its own, which `CAPTURE.json` says. When the copy
+  on the archive is of another store (a new router, a store that was lost), or your store has
+  gone back behind it (an older backup was put back, or it has not half as many records as the
+  copy), the copy gets this dated name and stays whole. It may be the only one of its records.
+  An alert says so once, and the page names the file. **Only you remove it: Foundry never does.**
+  Look whether you need it first. It counts as it was made: what the cleaning took out later is
+  still in it. A second copy is not set aside within 30 days: the run ends with an error and an
+  alert then, and nothing is pruned from the capture store until it is settled. Only when the
+  router's disk is low (Logs -> Storage) the prune goes on, for what was read back from the
+  archive, and an event says so. If two routers use
+  the same archive folder, give each a folder of its own. If not, remove the dated copy or move it
+  out of the folder, and press *Copy now*.
 - What goes through this gate: the capture prune (`retention_days`), the capture
   clean-up of unused message text, media jobs and their files (age and the
   tool-output size cap; while held an alert names the disk use), the router log

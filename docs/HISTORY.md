@@ -13,7 +13,41 @@ Since v0.181.428. The router's own database forgets: single calls after two week
 
 **Never in it:** a prompt, an answer, the arguments of a tool, an error text, a key, an e-mail address, a network address, a user's name. A person is a number there, also in the names that Foundry makes for a user's own keys and machines. Only the router's own database knows whose it is, and forgets it when you delete the user. Other names that you gave yourself are kept as they are: of connections, personas, projects, and the ids of your programs' keys.
 
-Only an admin can see the page, and there is no way to the file for anybody else. Reading it on a page of its own comes with a later release.
+Only an admin can see the page, and there is no way to the file for anybody else.
+
+## Asking it: Monitor → History
+
+Since v0.181.432. Five ready questions, each for a period (the last days, or from one day to another) and per connection, model, persona, program, project, sprint or role:
+
+| Question | Shows |
+|---|---|
+| Does the cache work? | the part of the tokens read that came from the cache, per day; days more than 20 points under a group's middle day are listed |
+| What used up the week? | new tokens (read and not from the cache, and written), and beside them the week's percent of each subscription |
+| What did a sprint cost? | sessions, calls, tokens, model hours, and what the tokens would cost at list prices |
+| Is a model getting slower? | the wait for the first token and the writing speed: the middle value and the slowest tenth |
+| What fails? | failed and refused calls |
+
+**Before and after:** put a second period beside any of them, or click "7 days before and after" at a change in the list. The dashed lines in the charts are these changes. A click on a name shows only that one. A day you type counts when you press Enter or leave the field. The page's address holds the question, so it can be a bookmark. Two downloads: the table, and its lines for each single day.
+
+**What is not known is never a 0.** It is a gap in a chart, "not known" in the table, an empty field in the download, and a line under "What to know about these figures":
+
+- the time before the first day of the history, and days without any call (the router, or the history, may have been off);
+- calls without token figures: they count as calls, and their tokens are missing in the sums;
+- a connection that never reported a token from a cache: it has none, or does not say so. From the first day on that it reports one, a 0 is a 0;
+- single calls that were deleted ("Keep single calls"): their sums stay, middle values do not. How many sessions a sprint had is not known when its first calls are among them, and of its first call only the day;
+- prices are an estimate from today's price list (Monitor → Cost), and wherever a price stands it says for what part of the tokens there is one. When that part differs by more than 5 points between two periods, the change column says "other tokens priced".
+
+These lines are about both periods when two stand side by side. A group that made no call in a period that is known has a 0 there for calls, tokens and failures. Of a sprint that made calls before the period too, the page says that only a part is counted.
+
+The sums are always of all calls. Middle values come from the single calls; above 80,000 calls in a period a sample of them is read, and the page says so. A group with fewer than 30 calls in the sample is marked "few calls".
+
+Days are whole days on the router's clock. A question may take 15 seconds and reads on a connection that cannot write, one question at a time, so requests do not wait for it. With three million calls each question took under three seconds on a desktop PC once the file was in memory; the first one after a start can take longer. After three seconds the page says that it is still working. Another question, or leaving the page, ends the one that runs, on the router too. When the 15 seconds are over, the page says so and offers shorter periods.
+
+**On the dashboard** the panel *Cached share, 30 days* shows the first question (docs/DASHBOARD.md). You add it under Customize.
+
+**In the admin chat** the tool `history` answers the same questions, shortened to the first lines; it says how many lines and changes were left out. It answers an admin's sign-in only. An operator's chat, a user who is no admin, a sign-in or key limited to projects, a coordinator's key and the Owner agent get nothing.
+
+For programs: `GET /admin/api/history/ask?q=cache|tokens|sprint|speed|errors&days=30` (or `from=`, `to=`), `by=`, `compare=before` (or `before_from=`, `before_to=`), `bench=1`, and one name per filter (`conn`, `model`, `persona`, `client`, `project`, `sprint`, `role`). `GET /admin/api/history/ask.csv` with `what=table` or `what=days` is the download.
 
 ## How it is filled
 

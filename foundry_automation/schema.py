@@ -2681,6 +2681,82 @@ FIELDS.extend(
       min=1 if isinstance(v, int) and not isinstance(v, bool) else None)
     for k, v in PREP_QUEUE_DEFAULTS.items())
 
+# --------------------------------------------------------------------------- not a game (v0.181.432)
+
+# [software]: a project that is not a game (project_kind.py reads and checks it). The settings
+# page draws this table only for a project that has it.
+SOFTWARE_CHOICES = {"kind": ("python", "blank"), "env": ("none", "python"),
+                    "git_hooks": ("run", "off"), "acceptance": ("off", "report", "require")}
+SOFTWARE_BOUNDS = {"setup_timeout_seconds": (1, 86400), "output_max_kb": (16, 65536)}
+SOFTWARE_DEFAULTS = {
+    "kind": "python", "env": "none", "setup_command": [], "setup_files": [],
+    "setup_timeout_seconds": 900, "check_env": [], "git_hooks": "run", "fresh_copy": True,
+    "locked_files": [
+        # Python
+        "conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini",
+        "setup.cfg", "setup.py", "sitecustomize.py", "usercustomize.py", "noxfile.py", "mypy.ini",
+        ".mypy.ini", "ruff.toml", ".ruff.toml", ".flake8", ".coveragerc", "pyproject.toml",
+        # JavaScript
+        "package.json", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "pnpm-workspace.yaml",
+        "bunfig.toml", "deno.json", "deno.jsonc", "tsconfig*.json", "jest.config.*", "jest.setup.*",
+        "vitest.config.*", "vitest.workspace.*", "vite.config.*", "playwright.config.*",
+        "cypress.config.*", "karma.conf.*", ".mocharc.*", "ava.config.*", "eslint.config.*", ".eslintrc*",
+        "node_modules/",
+        # everything else
+        "Makefile", "GNUmakefile", "*.mk", "justfile", ".justfile", "Taskfile.y*ml", "Rakefile",
+        ".rspec", "CMakeLists.txt", "Cargo.toml", ".cargo/", "build.gradle*", "settings.gradle*",
+        "gradle.properties", "pom.xml", "composer.json", "phpunit.xml*"],
+    "acceptance": "report", "acceptance_dir": "tests/acceptance", "output_max_kb": 1024,
+    "try_text": "",
+}
+_SW_DESC = {
+    "kind": "What kind of project this is: python, or blank (you name the commands). Set when the "
+            "project is made; it stays.",
+    "env": "python: every run of the checks gets a Python environment, in the coordinator's folder, "
+           "and {python} in a check is that Python. none: {python} is the coordinator's.",
+    "setup_command": "Runs before the checks, one word per line (e.g. {python}, -m, pip, install, "
+                     "-r, requirements.txt). With env = python: once per new environment. Otherwise "
+                     "before every run of the checks. Empty: nothing.",
+    "setup_files": "The files the setup reads (e.g. requirements.txt). When one of them changes, a "
+                   "new environment is made.",
+    "setup_timeout_seconds": "The longest the setup may take.",
+    "check_env": "More variables a check may see, by name. A check sees only the few every program "
+                 "needs; names that look like a key are refused.",
+    "git_hooks": "run: the coordinator's commits run the repository's git hooks, as for games. A "
+                 "hook is code a sprint can write, and it runs with the coordinator's access. off: "
+                 "the coordinator's own git commands run none.",
+    "fresh_copy": "The checks run on a copy of exactly the commit, in the coordinator's folder: "
+                  "files that are ignored or not committed cannot change a result. Off: they run "
+                  "in the working folder.",
+    "locked_files": "Files that decide what the checks do: a sprint that changes, removes or adds "
+                    "one is sent back, unless its entry in the task file named it under "
+                    "changes_checks when it was approved. A name without a folder means that file in "
+                    "any folder; a folder ends with /. Of package.json, pyproject.toml, "
+                    "composer.json and Cargo.toml only the parts that can change a check count. "
+                    "A program or settings file that a check's command names is always one of them. "
+                    "Package lists and lock files are not: the review is told what changed there.",
+    "acceptance": "A sprint's own tests in the acceptance folder, under its id. report: the review "
+                  "is told when there are none. require: a sprint without them is sent back. off: "
+                  "not looked at.",
+    "acceptance_dir": "The folder with a folder of acceptance tests per sprint. Tests that are "
+                      "there when a sprint starts cannot be changed by it.",
+    "output_max_kb": "How much of a check's output is kept; the middle of a longer one is left out.",
+    "try_text": "How to try the result, in your own words.",
+}
+TABLES.append(Table("software", "Project that is not a game", "identity",
+                    "How the coordinator runs this project's own checks. The commands themselves "
+                    "are under Verification checks.", strict=True))
+TABLES_BY_NAME["software"] = TABLES[-1]
+FIELDS.extend(
+    Field(f"software.{k}", "enum" if k in SOFTWARE_CHOICES else
+          {bool: "bool", int: "int", str: "str", list: "list"}[type(v)], v,
+          _SW_DESC[k], "identity", "coordinator.software_adapter",
+          enum=list(SOFTWARE_CHOICES[k]) if k in SOFTWARE_CHOICES else None,
+          item_type="str" if isinstance(v, list) else None,
+          min=SOFTWARE_BOUNDS.get(k, (None, None))[0], max=SOFTWARE_BOUNDS.get(k, (None, None))[1],
+          locked=k == "kind", since="0.181.432")
+    for k, v in SOFTWARE_DEFAULTS.items())
+
 # --------------------------------------------------------------------------- admin-only (D17)
 
 # Plan 6 / D17: a project's owner who is not an admin changes only these fields: the game's

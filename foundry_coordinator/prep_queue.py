@@ -46,7 +46,7 @@ import uuid
 from typing import Optional
 
 from . import states as S
-from .adapters.git import z_names
+from .adapters.git import hooks_env, z_names
 from .procjob import run_tree
 
 KINDS = ("patch", "branch", "script", "merge")   # merge: v0.181.327 (Studio hand edits)
@@ -478,7 +478,8 @@ def release_hold(c, project_id: str, task_id: str, owner: str) -> str:
 
 def _git(ws: str, *args, env: Optional[dict] = None, timeout: int = 300,
          stdin: Optional[str] = None) -> subprocess.CompletedProcess:
-    e = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", **(env or {}))
+    e = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never",
+             **{**(env or {}), **hooks_env(ws)})
     try:
         return run_tree(["git", "-C", ws, *args], text=True,
                               encoding="utf-8", errors="replace", timeout=timeout, env=e,

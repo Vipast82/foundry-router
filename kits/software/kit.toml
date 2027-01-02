@@ -1,0 +1,6 @@
+# The starter files of a project that is not a game. `new-project` writes common/ and then the
+# folder of the chosen kit. {{NAME}}, {{ID}} and {{PACKAGE}} are filled in, and a folder called
+# _package_ gets the package's name.
+[kit]
+name = "software"
+version = "1.0.0"

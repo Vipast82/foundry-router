@@ -112,6 +112,11 @@ INDEX = [
 ]
 
 
+def _hide(dest, text) -> str:
+    from .training_archive import no_address
+    return no_address(dest, text)
+
+
 class VaultError(RuntimeError):
     """A copy could not be written or did not read back the same; nothing is deleted."""
 
@@ -399,7 +404,7 @@ class Vault:
             rsha, rn, rlines = read_back(self.dest, part, gz=gz_lines is not None or got is not None, inner=got)
         except Exception as e:                                    # noqa: BLE001
             self.dest.remove(part)
-            raise VaultError(f"{rel}: {type(e).__name__}: {str(e)[:200]}") from e
+            raise VaultError(f"{rel}: {type(e).__name__}: {_hide(self.dest, e)[:200]}") from e
         if (rsha, rn) != (sha, n) or (gz_lines is not None and rlines != gz_lines):
             self.dest.remove(part)
             raise VaultError(f"{rel}: the copy read back from the archive differs "
@@ -412,7 +417,7 @@ class Vault:
             self.dest.rename_new(part, rel)
         except Exception as e:                                    # noqa: BLE001
             self.dest.remove(part)
-            raise VaultError(f"{rel}: could not be put in place: {type(e).__name__}: {e}") from e
+            raise VaultError(f"{rel}: could not be put in place: {type(e).__name__}: {_hide(self.dest, e)}") from e
         if self.dest.size(rel) != n:
             raise VaultError(f"{rel}: not found at its final name after the rename")
         return {"path": rel, "sha256": sha, "bytes": n}
@@ -429,7 +434,7 @@ class Vault:
                     line = "\n" + line
                 self.dest.append_text(MANIFEST, line)
         except Exception as e:                                    # noqa: BLE001
-            raise VaultError(f"{MANIFEST}: {type(e).__name__}: {str(e)[:200]}") from e
+            raise VaultError(f"{MANIFEST}: {type(e).__name__}: {_hide(self.dest, e)[:200]}") from e
         extra = {k: v for k, v in entry.items() if k not in (
             "path", "kind", "sha256", "bytes", "rows", "id_lo", "id_hi", "created", "verified_at",
             "archive_id")}
@@ -625,7 +630,7 @@ class Gate:
         self.ungated: dict = {}
         self.media_cap: Optional[dict] = None
         self.vault: Optional[Vault] = None
-        self.archive = self.waits = ""
+        self.archive = self.waits = self._low = ""
         cfg = svc.config_store.config
         self.unsafe_ok = bool(getattr(getattr(cfg, "data_retention", None), "prune_without_archive",
                                       False))
@@ -663,7 +668,8 @@ class Gate:
         # v0.181.430: what only waits is never deleted without a copy, whatever is switched on
         self.mode = "archive" if not reason else (
             "unsafe" if self.unsafe_ok and not self.waits else "hold")
-        self.reason = reason
+        self.dest = dest
+        self.reason = reason = _hide(dest, reason)
         self.not_initialised = "not initialised" in reason
 
     # bookkeeping ----------------------------------------------------------------------------
@@ -671,9 +677,9 @@ class Gate:
         self.held[kind] = self.held.get(kind, 0) + 1
 
     def _fail(self, kind: str, e: BaseException) -> None:
-        self.failed[kind] = f"{type(e).__name__}: {e}"[:500] if not isinstance(e, VaultError) \
-            else str(e)[:500]
-        log.warning("training archive: %s kept, its copy failed: %s", kind, e)
+        text = _hide(self.dest, e)
+        self.failed[kind] = f"{type(e).__name__}: {text}"[:500] if not isinstance(e, VaultError) else text[:500]
+        log.warning("training archive: %s kept, its copy failed: %s", kind, text)
 
     def _ok(self, kind: str, n: int = 0) -> None:
         self.ok[kind] = self.ok.get(kind, 0) + int(n or 0)
@@ -803,6 +809,14 @@ class Gate:
                                       f"({','.join('?' * len(same))})", tuple(same))
         return n
 
+    def _copy_waits(self) -> str:
+        """Why the archive gets no new copy of the capture store until the owner has done something. Not on a
+        low disk: what is pruned was read back from the archive first, so it goes on, and _log() says so."""
+        from . import archive_rolling, storage
+        why = archive_rolling.waits(self.svc.db, self.archive)
+        self._low = storage.low_now(self.svc) if why else ""
+        return "" if self._low else why
+
     # capture ----------------------------------------------------------------------------------
     def capture(self, store, days: int) -> int:
         """The capture prune: records older than `days`, after their copy is verified.
@@ -818,7 +832,7 @@ class Gate:
                 n = store.prune(days)
                 self._unsafe(kind, n)
                 return n
-            if self.mode != "archive":
+            if self.mode != "archive" or self._copy_waits():
                 if store.ro_query("SELECT 1 AS x FROM capture_records WHERE ts < ? LIMIT 1", (cut,)):
                     self._hold(kind)
                 return 0
@@ -891,6 +905,7 @@ class Gate:
             self.vault.write_segment("capture-blobs", (line_of(self._redact({"sha": s, "text": t}))
                                                        for s, t in pairs))
         except Exception as e:                                    # noqa: BLE001
+            e = _hide(self.dest, e)
             log.warning("training archive: unused message text kept, its copy failed: %s", e)
             training_alerts.raise_(self.svc, key, "high",
                                    "Capture clean-up paused: archive copy failed",
@@ -905,6 +920,10 @@ class Gate:
 
     def sweep(self, store) -> dict:
         """Start the blob clean-up the way this gate allows (its own thread)."""
+        why = self._copy_waits() if self.mode == "archive" else ""
+        if why:
+            self._hold("capture-blobs")
+            return {"state": "held", "error": f"kept: the archive's copy of the capture store waits ({why})"}
         if self.mode == "archive":
             return store.sweep_start(only_archived=True, archive_orphans=self.archive_blobs)
         if self.mode == "unsafe":
@@ -984,6 +1003,10 @@ class Gate:
         if done:
             db.log_event("info", "retention", "archived and pruned " + ", ".join(
                 f"{k}: {v}" for k, v in sorted(done.items())))
+        if self._low and done.get("capture"):
+            db.log_event("warning", "training", (
+                "the archive's copy of the capture store waits for you (Logs -> Training -> Archive), and retention went on all "
+                f"the same, with what was read back from the archive, because the disk is low: {self._low}")[:300])
         if self.mode == "unsafe" and self.unsafe:
             db.log_event("warning", "training", (
                 "pruned WITHOUT an archive copy (data_retention.prune_without_archive is on; "
@@ -1082,6 +1105,7 @@ def holding(svc, reason: str, owner: bool = True) -> Gate:
     g = Gate.__new__(Gate)
     g.svc, g.held, g.failed, g.ok, g.unsafe, g.ungated, g.vault = svc, {}, {}, {}, {}, {}, None
     g.unsafe_ok, g.mode, g.reason, g.owner, g.archive = False, "hold", reason, owner, ""
+    g.dest, g._low = None, ""
     g.media_cap, g.not_initialised, g.waits = None, False, reason     # nor do the tables that need no copy
     return g
 

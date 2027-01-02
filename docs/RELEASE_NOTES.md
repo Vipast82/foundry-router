@@ -1,3 +1,59 @@
+## v0.181.432 - The History page, projects that are not games, and a way back
+
+Four parts. Nothing new here starts by itself.
+
+### Look back at weeks and months: Monitor, History
+
+The history file keeps the facts about every model call. Now you can ask it (docs/HISTORY.md).
+
+- **Five ready questions:** Does the cache work? What used up the week? What did a sprint cost? Is a model getting slower? What fails?
+- **Choose** the period (7 days to all there is, or your own days) and how to group: connection, model, persona, program, project, sprint, role. A click on a name shows only that one.
+- **Before and after:** put a second period beside any question. In the list of changes (a new version, a changed setting, a usage stop), one click compares the seven days from there with the seven days before.
+- **Each answer** has charts, a table and two downloads: the table, and the same per day. For the cache, days far below the usual are listed by themselves. The page's address holds the question, so you can keep it as a bookmark.
+- **What is not known is said, never shown as 0:** days before the history began, calls without token figures, a connection that never reports its cache, deleted single calls. Prices are an estimate at today's list prices, and the page says what part of the tokens has a price.
+- **The admin chat** answers the same questions. Ask it, for example: "What used up the week, and what was different from the week before?"
+- Only an admin who is not limited to projects sees the answers.
+
+Reading does not hold up requests: one question at a time, on a connection that can only read, 15 seconds at most. When the time is up, the page offers shorter periods, or you ask again.
+
+**A new panel for the dashboard: Cached share, 30 days.** One line per connection, how much came from the cache on each day, with gaps where nothing is known, and a count of low days. It is in no layout until you add it: Dashboard, Customize, Panels.
+
+### Projects that are not games
+
+Foundry can build a project that is not a game: a Python tool, or any repository for which you name the commands (docs/OTHER_PROJECTS.md). Games are unchanged.
+
+- **Start one** with `python -m foundry_coordinator new-project --kit python`, or with `--kit blank --check "test=npm test"`. It writes starter files, the first commit and a settings draft. Nothing is active until you rename the draft and restart the coordinator.
+- **A sprint is done** when the project's own checks pass and the review approves. The checks run on a copy of exactly the commit, in the coordinator's folder. They get none of Foundry's keys or variables and have a time limit, and what they started ends with them.
+- **A sprint that changes its own checks is sent back:** the settings files of the test programs, the scripts in package.json, a program a check starts, or acceptance tests that were there before. A sprint that has to change one says so in its entry (`changes_checks`) before you approve it, and the review is told what changed.
+- **Such a change is never installed or run,** also not by a later sprint that finds it in the history.
+- **Packages are ordinary work:** a sprint may add one or raise a version, and the review is always told. A package from a folder, an archive, git or an address needs `changes_checks`, in package lists and in lock files.
+- **This is not a locked box:** the checks run code a model wrote, as your Windows user and with the network.
+- `remove-project` takes such a project out of Foundry. Its folder and its history stay as they are.
+- The settings are on Automation, Settings, in a card only these projects have.
+
+### The training archive's nightly copy of the captured calls
+
+- **In steps:** the new copy is written under a name of its own, read back whole, and only then takes the place of the copy before. One whole copy is on the archive at every moment. A copy that broke off is finished the next time. It needs room for two copies there, and over the network it takes longer, because each copy is read back once.
+- **Another store's copy stays.** If the copy on the archive belongs to another capture store, or holds clearly more than yours does now, it stays there whole under a name with the date, and an alert tells you once. Only you remove it.
+- **A second one within 30 days stops the nightly copy** until you have looked, and the alert and the page say what to do: two routers need a folder each. Meanwhile nothing is pruned from the capture store, except on a low disk, where records go that were read back from the archive.
+
+### Back to the previous release, and a scan before publishing
+
+- **The Updates card of the Foundry Client shows "Back to v..."** when the client itself put the installed release there and the one before it is signed. It asks first and says what changes and what stays. It works like an update: the same checks, the same wait for a quiet moment, and it undoes itself when a step fails.
+- **Before anything changes,** the older release reads your settings, also those of the router's Automation page, and says whether it knows the database and can run every project. If not, nothing is changed and the card says why. A setting the older release does not know has to go back to its default first (the round arrow beside it) and be deployed; switching it off is not enough.
+- Settings, projects and the database stay. Automatic updates leave out the release you left. It works for releases installed from v0.181.372 on.
+- **A scan before publishing,** for whoever publishes this project: `python -m foundry_selfbuild scan <last public release> <new version>` looks through every commit that would become public for keys, passwords, the words of a private list, and addresses. It ends with an error when it finds something and shows where, not what (docs/SELFBUILD.md).
+
+**Nothing else to switch on.** The History page works as soon as the history file is filled (on since v0.181.428; Logs, Data, History file).
+
+**Going back to v0.181.431 or an older release:** a project that is not a game does not run there; the way back says so and stops. A saved layout with the new panel is shown without it, in the sizes of v0.181.426 and without the arrangement for tall windows.
+
+Update the router, and this PC. The slots do not need this release.
+
+Tests: the update from v0.181.431, back, and up again with made-up data: a project that is not a game keeps its settings, the saved layout is shown without the new panel and has it again after, no row is lost, and the way back names that project and stops. The new pages in a real browser with made-up data, dark, light and in phone size. Not tried: a sprint of such a project with a real model, a real archive on a share, and a history of many months. v0.181.432
+Independent review: one reviewer for each part, and one look at how the parts go together. The findings are fixed, with tests, and the parts were looked at again. The last small points about the nightly copy were fixed after that; the reviewer did not look at them again. v0.181.432
+Gate: the whole suite on Linux (18,376 passed, 360 skipped, none failed) and on Windows in eight pieces (18,726 passed, 227 skipped, none failed), both on the same code; after it only these lines of the release notes and the sentence about going back were changed. v0.181.432
+
 ## v0.181.431 - Keys with a list of projects, and slots that wait for their host
 
 **A key with a list of projects keeps to it in more places.** There is nothing to switch on. The keys an enrolled workstation got (Access → Machines), and keys without a list, work as before.

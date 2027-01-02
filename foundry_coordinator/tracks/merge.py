@@ -1003,6 +1003,9 @@ class MergeManager:
 
     def _spec(self, P, row: dict):
         last = row["sprints"][-1]
+        whole = getattr(P.adapter, "merge_spec", None)    # v0.181.432: an adapter that judges a merge by
+        if callable(whole):                               # all its sprints (projects/software)
+            return whole(list(row["sprints"]))
         return P.adapter.describe(last)
 
     def _studio_gate(self, P, row: dict) -> bool:

@@ -1676,8 +1676,9 @@ class ChatEngine:
         async def search_settings(ctx: Ctx, a: dict):
             words = [w for w in re.split(r"\W+", a["text"].lower()) if w]
             hits = []
+            others = eng.svc.automation.software_projects()     # [software]: only where it is used
             for f in SCH.FIELDS:
-                if f.scope == "local":
+                if f.scope == "local" or (f.table == "software" and not others):
                     continue
                 hay = f"{f.key} {f.description} {f.label}".lower()
                 score = sum(1 for w in words if w in hay)

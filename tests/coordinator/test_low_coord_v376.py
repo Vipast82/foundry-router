@@ -376,7 +376,7 @@ def test_every_command_says_whether_it_writes(monkeypatch):
                ("memory", "status"), ("memory", "search"), ("memory", "slice"), ("memory", "check"), ("find", None),
                ("playbook", "status"), ("playbook", "search"), ("orders", "list"),
                ("prep", "list"), ("prep", "status"), ("kit", "status"), ("frontier", "status"),
-               ("slot-keep", "status"),
+               ("slot-keep", "status"), ("new-project", None),
                # (--apply writes the game's own file, and the installers run it from the deploy
                # folder while an older coordinator may still be up)
                ("kilo-config", None), ("agent-config", None),

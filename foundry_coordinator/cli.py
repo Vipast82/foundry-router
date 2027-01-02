@@ -397,6 +397,7 @@ _WRITING = {("unblock", None), ("extend-time", None), ("approve", None), ("rejec
             ("pause-project", None), ("resume-project", None), ("queue", "approve"),
             ("queue", "set-deps"),
             ("studio-reserve", None), ("studio-release", None),
+            ("remove-project", None),          # v0.181.432
             ("tracks", "start"), ("tracks", "stop"), ("tracks", "merge"),
             ("tracks", "plan"), ("tracks", "unplan"),
             ("tracks", "set-max-agents"), ("frontier", "request"), ("frontier", "return"),
@@ -1397,12 +1398,16 @@ def main(argv=None, clients=None, foundry=None) -> int:
     x.add_argument("project", nargs="?", default="")
     from . import newgame                  # v0.181.305: seed a new Roblox game (no state)
     newgame.add_parser(sub)
+    from . import newproject               # v0.181.432: a project that is not a game
+    newproject.add_parser(sub)
     from . import kit_upgrade              # v0.181.334: kit upkeep (status / upgrade)
     kit_upgrade.add_parser(sub)
     _add_force(ap)
     a = ap.parse_args(argv)
     if a.cmd == "new-game":                # needs no coordinator: never opens the state store
         return newgame.main(a)
+    if a.cmd == "new-project":             # the same
+        return newproject.main(a, _state_dir(a), _profile_paths(a))
     if a.cmd == "kit" and not getattr(a, "queue", ""):
         return kit_upgrade.run(a)          # no coordinator either (only --queue needs it)
     if a.cmd == "find" and a.serve:        # an agent server started it: no check, no word on stdout
@@ -1411,6 +1416,8 @@ def main(argv=None, clients=None, foundry=None) -> int:
     if why:
         print(f"error: {why}", file=sys.stderr)
         return 2
+    if a.cmd == "remove-project":          # reads the store itself: it must work while no project loads
+        return newproject.main(a, _state_dir(a), _profile_paths(a))
     if a.cmd == "grade-work":              # needs no profile: it reads the store and the game's git
         return session_grades.command(a, _state_dir(a))
     if a.cmd == "work-cards":

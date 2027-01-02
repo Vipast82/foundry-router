@@ -235,6 +235,20 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
         out = mgr.updater.start(str((body or {}).get("tag") or ""))
         return JSONResponse(out, status_code=409) if out.get("error") else out
 
+    # v0.181.432: back to the release before the installed one (goback.py). {tag} is the one the
+    # page asked with; only the button sends this
+    @app.post("/api/update/back")
+    async def update_back(request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        tag = body.get("tag") if isinstance(body, dict) else None
+        if not isinstance(tag, str) or not tag.strip():
+            return JSONResponse({"error": "name the release to go back to: {\"tag\": \"v...\"}"}, status_code=400)
+        out = mgr.updater.back(tag)
+        return JSONResponse(out, status_code=409) if out.get("error") else out
+
     @app.post("/api/update/cancel")
     def update_cancel():
         out = mgr.updater.cancel()

@@ -869,7 +869,7 @@ function renderDraftBar() {
     : !S.deployedRevision ? `<span class="pill info">draft</span> ready to deploy as revision 1 (${n} values)${errs ? ` · <span style="color:var(--bad)">${errs} problem${errs === 1 ? "" : "s"}</span>` : ""}`
     : `<span class="pill info">draft</span> <b>${n}</b> change${n === 1 ? "" : "s"} not deployed${errs ? ` · <span style="color:var(--bad)">${errs} problem${errs === 1 ? "" : "s"}</span>` : ""}`;
   const pj = (S.projects || []).length > 1 ? `<label class="sr-only" for="cfg-project">Project</label><select id="cfg-project">${S.projects.map(p => `<option ${p === S.cfgProject ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>` : S.cfgProject ? `<span class="hint mono" style="margin:0">${esc(S.cfgProject)}</span>` : "";
-  $("#draft-state").innerHTML = `${pj} ${live} <span aria-hidden="true">·</span> ${dr}`;
+  $("#draft-state").innerHTML = `${pj}${kindPill()} ${live} <span aria-hidden="true">·</span> ${dr}`;
   const ps = $("#cfg-project");
   if (ps) ps.onchange = async () => {
     const to = ps.value;
@@ -1642,11 +1642,16 @@ function placeNotesHtml() {
   const n = S.placeNotes || [];
   return n.length ? `<div class="banner warn" role="status"><b>Check this game's place ids:</b><ul style="margin:4px 0 0;padding-left:18px">${n.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
 }
+// v0.181.432: a project that is not a game has a [software] table. Its settings are drawn for such a project only, and its
+// kind is named beside the project; a game's page shows neither
+function software() { const t = ((doc() || {}).settings || {}).software; return t && typeof t === "object" ? t : null; }
+function ofThisKind(f) { return f.table !== "software" || !!software(); }
+function kindPill() { const t = software(); return t ? ` <span class="pill" title="This project is not a game: the coordinator runs its own checks">${t.kind === "blank" ? "own commands" : esc(t.kind || "python")}</span>` : ""; }
 async function renderSettings() {
   const el = $("#v-settings");
   if (!S.schema) { el.innerHTML = `<p class="hint">Loading the settings schema…</p>`; try { await ensureSchema(); } catch (e) { el.innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; } renderNotes(); }
   const q = (S.setFilter || "").toLowerCase();
-  const fields = schemaFields().filter(f => !q || `${f.key} ${f.label} ${f.description || ""}`.toLowerCase().includes(q));
+  const fields = schemaFields().filter(ofThisKind).filter(f => !q || `${f.key} ${f.label} ${f.description || ""}`.toLowerCase().includes(q));
   const tables = Object.fromEntries(((S.schema.tables) || []).map(t => [t.table, t]));
   const groups = ((S.schema.groups) || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0));
   const local = ((S.schema.fields) || []).filter(f => f.scope === "local").length;

@@ -83,6 +83,13 @@ other, at most three in each. On the pages Engines, Journey and Tools the panel 
 place, and *Show fewer* shuts it. Of a request that still runs the last steps are seen, and *N earlier* opens the others (at most the
 last 200 until it ends). A row that has the keyboard's focus, and the request or step you chose, stay in sight.
 
+**Cached share, 30 days** (since v0.181.432) is in no layout until you add it: Customize, Panels. *Show everything* leaves it out too. It asks the
+history file the first question of Monitor, History: for each connection how much of what it read came from the cache, all 30 days together
+and the last day, with a line from 0 to 100% by the day. A day without a figure is a gap, and a day that stands alone a dot. *2 low days* are days more than 20
+points under the connection's middle day. Under it stand the connections that never reported a cache. With the history switched off, or with nothing in it yet, the
+panel says so. It asks when it is shown and then every half hour, five minutes after an answer that failed, and not at all while it is off, minimized or the page is
+left. A release before v0.181.432 shows a saved layout without this panel, and with the sizes of v0.181.426.
+
 **Wide and tall windows.** A layout has two arrangements: one for a window that is wider than high, one for a window that is higher
 than wide. Order, sizes, and which panels are on or minimized belong to the one that is shown; changing it leaves the other alone. Until
 somebody changes the tall one, the page works it out of the wide one: the map across the top, the others in rows that fill the width.

@@ -91,7 +91,7 @@ def test_live_and_performance_are_laid_out_for_reading():
                                      'id="perf-advisor"', 'id="perf-sec-servers"',
                                      'id="perf-sec-settings"', 'id="perf-label"', 'id="perf-sec-detail"')]
     assert order == sorted(order)
-    chart = html[html.index("function lineChart("):html.index("function lineChart(") + 6000]
+    chart = html[html.index("function lineChart("):html.index("function scatterChart(")]
     assert "p98 * 3" in chart and "Math.min(v, hi)" in chart and "above the scale" in chart
     assert "${paths}${ends}${hits}" in chart
     assert html.count("function queueChipsHtml(q)") == 1

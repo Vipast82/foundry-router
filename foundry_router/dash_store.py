@@ -29,7 +29,8 @@ MAX_ROWS = 24                   # the height of a panel set by hand; before v0.1
 MAX_BODY = 16_000
 NAME = 40                       # characters in a layout's name
 PANELS = ("flow", "reqs", "tps", "models", "tools", "data", "usage", "health", "slots", "latency",
-          "spend", "memory", "queue", "log")
+          "spend", "memory", "queue", "log", "cache")
+NEW_PANELS = ("cache",)         # the releases before v0.181.432 know nothing of these
 # heights for the releases before v0.181.427, which know no "as high as its content"
 OLD_ROWS = {"flow": 6, "reqs": 3, "tps": 3, "models": 3, "tools": 3, "data": 3}
 OLD_MOST = 9
@@ -116,7 +117,8 @@ def clean_layout(v: Any) -> dict:
 def old_layout(v: dict) -> dict:
     """A clean layout as the releases before v0.181.427 know it: the one for wide windows."""
     return {**{k: x for k, x in v.items() if k != "tall"},
-            "panels": [[n, w, min(h or OLD_ROWS.get(n, 2), OLD_MOST)] for n, w, h in v["panels"]]}
+            "mini": [n for n in v["mini"] if n not in NEW_PANELS],
+            "panels": [[n, w, min(h or OLD_ROWS.get(n, 2), OLD_MOST)] for n, w, h in v["panels"] if n not in NEW_PANELS]}
 
 
 def _kept(v: Any) -> dict:

@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from foundry_platform import keys as KEYS
+from foundry_automation import project_kind
 from foundry_automation.profile_checks import (allowed_dirs, approval_rules, client_tables,
                                                plain_tables, verify_checks)
 from foundry_automation.schema import (  # noqa: F401  (re-exported; the shared schema)
@@ -341,6 +342,11 @@ def from_raw(raw: dict, path: str, digest: str = "") -> Profile:
         client_tables(path, raw)
         roles = roles_table(path, raw.get("roles"))
         role_overrides_table(path, raw.get("role_overrides"))
+        # a project that is not a game (v0.181.432): its table, and the adapter that reads it
+        project_kind.validate(path, raw)
+        why = project_kind.pair_problem(raw)
+        if why:
+            raise SettingsError(f"{path}: {why}", project_kind.TABLE)
     except SettingsError as e:
         raise ProfileError(str(e)) from None
     if raw.get("role_rules") is not None:

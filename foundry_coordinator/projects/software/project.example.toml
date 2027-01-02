@@ -1,0 +1,98 @@
+# A project that is not a game: a git repository with code and tests of its own (a command-line
+# tool, a service, a library). docs/OTHER_PROJECTS.md explains it.
+#
+# `python -m foundry_coordinator new-project` writes a new project's first settings from this file.
+# By hand: copy it to projects/<id>/project.toml and change the lines marked EDIT.
+#
+# Secrets are never stored here: only environment-variable NAMES (key_env, password_env).
+schema_version = 1
+id = "my-tool"                               # EDIT: lower-case letters, digits, . _ -
+name = "My tool"
+version = "1"
+
+[workspace]
+path = "/srv/foundry/projects/my-tool"       # EDIT: the repository's folder
+# where sessions may write at all; each sprint's own list is always narrower. A file is named whole
+allowed_dirs = ["src", "tests", "docs", "pyproject.toml", "requirements.txt", "README.md"]
+branch = "main"
+remote = "origin"
+
+[adapter]
+module = "foundry_coordinator.projects.software.adapter:SoftwareAdapter"
+
+[software]
+kind = "python"                              # python | blank (you name the commands)
+env = "python"                               # the coordinator keeps a Python environment for the checks
+setup_command = ["{python}", "-m", "pip", "install", "--disable-pip-version-check", "-r", "requirements.txt"]
+setup_files = ["requirements.txt"]
+fresh_copy = true                            # checks run on a copy of exactly the commit
+git_hooks = "run"                            # run | off: hooks of the repository on the coordinator's commits
+acceptance = "report"                        # off | report | require
+try_text = ""
+
+[tasks]
+source = "json"
+file = "foundry/tasks.json"                  # [{id, title, spec_file, scope, deps}]
+
+# What "done" means. One word per entry; {python} is the environment's Python. -I and -c keep files
+# in the repository's top folder from changing how the tests run.
+[[verify.checks]]
+name = "tests"
+command = ["{python}", "-I", "-m", "pytest", "-c", "pytest.ini", "-q", "tests"]
+pass_regex = "^[^\\n]*\\b[1-9][0-9]* passed\\b"
+timeout_seconds = 900
+
+[client]
+kind = "opencode"                            # or kilo: url http://127.0.0.1:4096, KILO_SERVER_PASSWORD, agent "code"
+url = "http://127.0.0.1:4120"                # EDIT: this machine's OpenCode server port
+password_env = "OPENCODE_SERVER_PASSWORD"
+provider = "foundry"
+agent = "build"
+api = "auto"
+session_timeout_minutes = 120
+
+[roles]
+# Foundry persona ids (the router's Routing -> Personas). EDIT to the personas you have.
+implementer = "Foundry-Kilo-Implementer"
+reviewer = "Foundry-Kilo-Review"
+
+# Plain agent names, and no Studio tools: this project has no Studio (the adapter refuses them too).
+[role_rules.implementer.permissions]
+studio_read = "deny"
+studio_write = "deny"
+[role_rules.lead.permissions]
+studio_read = "deny"
+studio_write = "deny"
+[role_rules.reviewer]
+agent = "review"
+[role_rules.deep_reviewer]
+agent = "deep-review"
+[role_rules.visual_reviewer]
+agent = "visual-review"
+[role_rules.planner]
+agent = "planner"
+[role_rules.researcher]
+agent = "research"
+[role_rules.helper]
+agent = "helper"
+
+[foundry]
+url = "http://127.0.0.1:11435"               # EDIT: your Foundry router
+key_env = "FOUNDRY_COORDINATOR_KEY"          # a clients: key with scopes [inference, orchestration]
+require_binding = true
+
+[review]
+required = true
+
+[publish]
+mode = "none"                                # none | push: nothing leaves this PC until you say so
+
+[closeout]
+mode = "none"
+
+[limits]
+max_attempts = 3
+max_sessions_per_task = 8
+
+[automation]
+media_gen_3d = "deny"

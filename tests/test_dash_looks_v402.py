@@ -314,7 +314,7 @@ out(Object.keys(D.LOOKS).filter(l => at(l, d) !== at(l, e)));
 @node
 def test_every_look_is_offered_with_its_picture_and_has_a_whole_order(tmp_path):
     out = run(tmp_path, """
-const S = D.state({styles: true}), h = D.stylesHtml(S), full = Object.keys(D.PANELS).sort().join();
+const S = D.state({styles: true}), h = D.stylesHtml(S), full = D.FULL.map(p => p[0]).sort().join();
 out({keys: Object.keys(D.LOOKS), offered: [...h.matchAll(/data-do="look:(\\w*)"/g)].map(m => m[1]), pictures: (h.match(/<svg /g) || []).length,
   named: Object.values(D.LOOKS).every(l => h.includes(">" + l.name + "<") && h.includes(l.say)), std: [...D.customHtml(D.state({edit: true}), [], null, {}).matchAll(/data-do="std:(\\w+)"/g)].map(m => m[1]),
   order: Object.keys(D.LOOKS).filter(l => D.READY.Everything(l).panels.map(p => p[0]).sort().join() !== full),

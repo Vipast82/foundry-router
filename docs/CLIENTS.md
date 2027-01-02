@@ -36,8 +36,8 @@ Give every client its own Foundry key so requests, budgets and the logs know
   the lessons, the insights, the daily digests and the diagnostic bundle are one for all projects, and
   media jobs name no project: they need an admin key without a list. Where a page lists the calls of
   all projects, their error lines are empty for it.
-  Every other change, and a look at keys, users, secrets and backups, needs an admin's sign-in or an
-  admin key without that list. While the web UI is protected, the last admin key without one cannot be limited, turned off or deleted here. When a
+  Every other change, a look at keys, users, secrets and backups, and the questions to the history file
+  (Monitor, History) need an admin's sign-in or an admin key without that list. While the web UI is protected, the last admin key without one cannot be limited, turned off or deleted here. When a
   router without users has only a limited one left, take `projects` off that key in config.yaml on
   the router's machine and restart it; `usage_go_on --new-key` does not help there.
 - **A coordinator's key made by hand with a `projects` list** (scope orchestration, with or without

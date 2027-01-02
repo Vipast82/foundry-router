@@ -15,7 +15,8 @@ from typing import Optional
 REF = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/~^-]{0,199}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)\Z")
-READS = ("rev-parse", "ls-tree", "show", "merge-base", "tag")        # the only commands used
+# the only commands used
+READS = ("rev-parse", "ls-tree", "show", "merge-base", "tag", "rev-list", "cat-file")
 _DROPPED = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
 _NOT_THERE = ("does not exist in", "exists on disk, but not in")
@@ -38,11 +39,12 @@ def _env() -> dict:
     return env
 
 
-def _git(repo: str, *args: str):
+def _git(repo: str, *args: str, data: Optional[bytes] = None):
     assert args and args[0] in READS, args[:1]
     try:
         return subprocess.run(["git", "--no-replace-objects", "-C", repo, *args], capture_output=True,
-                              timeout=120, env=_env(), stdin=subprocess.DEVNULL)
+                              timeout=120, env=_env(),
+                              **({"stdin": subprocess.DEVNULL} if data is None else {"input": data}))
     except (OSError, subprocess.TimeoutExpired) as e:
         raise GitError(f"git {args[0]}: {type(e).__name__}") from e
 
@@ -120,3 +122,91 @@ def release_tags(repo: str) -> list:
 def version(tag: str) -> tuple:
     m = TAG.match(tag if tag.startswith("v") else "v" + tag)
     return tuple(int(x) for x in m.groups()) if m else ()
+
+
+# ------------------------------------------------------------------ for the scan (scan.py)
+
+def folders(repo: str) -> list:
+    """Where the repository lies: this checkout, git's own folder and the main checkout."""
+    out = []
+    for what in ("--show-toplevel", "--git-common-dir"):
+        r = _git(repo, "rev-parse", what)
+        at = r.stdout.decode("utf-8", "replace").strip()
+        if r.returncode == 0 and at:
+            out.append(os.path.join(repo, at))              # (an absolute path stays as it is)
+            if os.path.basename(at) == ".git":
+                out.append(os.path.dirname(os.path.abspath(out[-1])))
+    if not out:
+        raise GitError("not a git repository")
+    return out
+
+
+def is_shallow(repo: str) -> bool:
+    return run(repo, "rev-parse", "--is-shallow-repository").strip() != "false"
+
+
+def between(repo: str, base: str, head: str) -> list:
+    """[(commit, [parents])] of every commit `head` has and `base` has not, oldest first."""
+    out = run(repo, "rev-list", "--topo-order", "--reverse", "--parents", commit(repo, head), "^" + commit(repo, base))
+    return [(row.split()[0], row.split()[1:]) for row in out.splitlines() if row.strip()]
+
+
+def people(repo: str, at: str) -> set:
+    """Every author and committer, as `name <mail>`, of a commit and all before it."""
+    out = run(repo, "rev-list", "--format=%an <%ae>%n%cn <%ce>", commit(repo, at))
+    return {x for x in out.splitlines() if not re.match(r"commit [0-9a-f]{40}\Z", x)}
+
+
+def objects(repo: str, ids: list) -> dict:
+    """{id: (type, bytes)}. One that is not there is an error, never an empty one."""
+    ids, out = list(dict.fromkeys(ids)), {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        r = _git(repo, "cat-file", "--batch", data=("\n".join(part) + "\n").encode())
+        raw, pos = r.stdout, 0
+        for name in part:
+            end = raw.find(b"\n", pos)
+            head = raw[pos:end].decode("utf-8", "replace").split() if end >= 0 else []
+            if r.returncode or len(head) != 3 or not head[2].isdigit():
+                raise GitError(f"git could not read {name[:60]}")
+            size = int(head[2])
+            out[name] = (head[1], raw[end + 1:end + 1 + size])
+            if len(out[name][1]) != size:
+                raise GitError(f"git could not read {name[:60]}")
+            pos = end + 2 + size
+    return out
+
+
+def parts(raw: str) -> tuple:
+    """A commit as git keeps it: ([(author or committer, "name <mail>")], what it says). The
+    other header lines that carry text (a merged tag's) count as said; a signature does not."""
+    head, _, said = raw.partition("\n\n")
+    who, extra, skip = [], [], False
+    for row in head.split("\n"):
+        key, _, val = row.partition(" ")
+        if row.startswith(" "):
+            if not skip:
+                extra.append(val)
+            continue
+        skip = key.startswith("gpgsig")
+        if key in ("author", "committer", "tagger"):
+            who.append((key, val.rsplit(">", 1)[0] + ">"))
+        elif key not in ("tree", "parent", "encoding", "object", "type", "tag") and not skip:
+            extra.append(val)
+    return who, "\n".join([said, *extra])
+
+
+def tags_between(repo: str, base: str, head: str) -> list:
+    """[(tag, its object's bytes, b"" when it has none of its own)] of every tag v... on a commit
+    `head` has and `base` has not."""
+    was, now = (run(repo, "tag", "--list", "v*", "--merged", commit(repo, x)).split() for x in (base, head))
+    tags = [t for t in now if t not in set(was)]
+    got = objects(repo, ["refs/tags/" + t for t in tags]) if tags else {}
+    return [(t, got["refs/tags/" + t][1] if got["refs/tags/" + t][0] == "tag" else b"") for t in tags]
+
+
+def on_a_remote(repo: str, at: str) -> Optional[bool]:
+    """Is the commit on a remote's branch, as last fetched? None when no such branch is known here."""
+    if not run(repo, "rev-parse", "--remotes").strip():
+        return None
+    return not run(repo, "rev-list", "--max-count=1", commit(repo, at), "--not", "--remotes").strip()

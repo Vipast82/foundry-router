@@ -240,6 +240,28 @@ class AutomationStore:
             doc.setdefault("role_rules", RR.all_defaults())
         return doc
 
+    @staticmethod
+    def _same_kind(project: str, was: Any, now: Any) -> None:
+        """A project keeps its kind (v0.181.432): a game's settings never get [software], and a
+        project that has it never loses it."""
+        from foundry_automation import project_kind as PK
+        why = "" if project == ROUTER_DOC else PK.change_problem(
+            (was or {}).get("settings"), (now or {}).get("settings") or {})
+        if why:
+            raise StoreError(why, "project_kind", 422, validation={
+                "ok": False, "errors": [{"path": PK.TABLE, "message": why, "code": "project_kind"}],
+                "warnings": []})
+
+    def software_projects(self) -> list[str]:
+        """The projects that are not games (v0.181.432), by their deployed settings or their draft."""
+        from foundry_automation.project_kind import is_software
+        out = []
+        for p in self.projects():
+            dep, row = self._latest(p["project"]), self._draft_row(p["project"])
+            if any(is_software(((x or {}).get("doc") or {}).get("settings") or {}) for x in (dep, row)):
+                out.append(p["project"])
+        return out
+
     def save_draft(self, project: str, doc: Any, etag: str, actor: str, guard=None) -> dict:
         """guard(before, after), when given, runs under the store's lock once the etag
         matched and may raise to refuse the save (v0.181.318: a project owner's limits)."""
@@ -255,6 +277,7 @@ class AutomationStore:
             if not etag or etag != cur["etag"]:
                 raise StoreError("the draft changed since you loaded it", "etag_mismatch", 409,
                                  current_etag=cur["etag"])
+            self._same_kind(project, cur["doc"], doc)
             if guard is not None:
                 guard(cur["doc"], doc)
             _refuse_marks(cur["doc"], doc)
@@ -318,6 +341,8 @@ class AutomationStore:
             raise StoreError("the profile has secrets in it", "invalid", 422,
                              validation={"ok": False, "errors": hard, "warnings": []})
         with self._lock:
+            live = self._latest(project)
+            self._same_kind(project, live["doc"] if live else None, doc)
             cur = self._draft_row(project)
             if guard is not None:
                 guard(self.draft(project, actor)["doc"], doc)
@@ -372,6 +397,7 @@ class AutomationStore:
                             {"errors": val["errors"][:20]})
                 raise StoreError("the draft does not validate", "invalid", 422, validation=val)
             dep = self._latest(project)
+            self._same_kind(project, dep["doc"] if dep else None, cur["doc"])
             if dep and D.canonical(dep["doc"]) == D.canonical(cur["doc"]):
                 return {"rev": dep["rev"], "hash": dep["hash"], "ts": dep["ts"],
                         "unchanged": True}

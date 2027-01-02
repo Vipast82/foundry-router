@@ -27,7 +27,7 @@ from typing import Any, Optional
 
 from .chat_engine import AUTO_CLASSES, CONFIRM_CLASSES, OWNER_DOOR as DOOR, ChatError, Ctx, _s, _uj
 
-LEFT_OUT = ("ask_operator", "admin_call")
+LEFT_OUT = ("ask_operator", "admin_call", "history")
 SCOPE = "owner"                        # what a key needs here
 BESIDE = ("inference", "media")        # ... and what it may have beside that
 # what a read, a draft or a preview runs with: the coordinator's planner takes an operator's word

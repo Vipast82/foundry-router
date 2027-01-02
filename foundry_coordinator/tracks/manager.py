@@ -56,9 +56,9 @@ WORKTREE_ADD_TIMEOUT_S = 3600
 
 
 def _git(cwd: str, *args, check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess:
-    from ..adapters.git import git_env
+    from ..adapters.git import git_env, hooks_env
     # track worktrees sit one level under the workspace: core.longpaths (see git_env)
-    env = git_env(None, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
+    env = git_env(None, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", **hooks_env(cwd))
     r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, env=env,
                        encoding="utf-8", errors="replace", timeout=timeout)
     if check and r.returncode != 0:
@@ -362,6 +362,7 @@ class TrackManager:
             raise TrackError(f"track {row['name']}: adapter for the worktree: {e}") from None
         TP = Project(profile=tp, adapter=adapter, client=P.client, foundry=P.foundry,
                      ws=self._workspace(P, row))
+        self.c.tell_approvals(TP)
         self._projects[key] = TP
         return TP
 

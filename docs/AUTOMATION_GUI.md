@@ -71,6 +71,7 @@ config.yaml changes are also a version in Config history) and is audited.
 | anything else | `list_admin_endpoints` (generated from the app), `admin_get` (any GET, secrets scrubbed), `admin_call` (any other admin write). Users, client keys, secrets, machines, MCP connections, git servers, addresses a stored key is sent to and a router restart need **Full admin** (below). Deletes and clears always need the card, even on auto. | read / admin |
 | "research the new models" | `research_status`, `research_models` | read / admin |
 | "how is performance?" | `performance_report` (requests and errors per persona, speed per model, backend health, tool failures, round-cap hits, the perf advisor, brain metrics when recorded) | read |
+| "what used up the week?", "does the cache work?", "is a model slower than last month?" | `history` (the questions of Monitor → History, over weeks and months; for an admin's sign-in only; docs/HISTORY.md) | read |
 | the chat's own model | `get_chat_backend` / `set_chat_backend`, or **Settings… → Chat model** | router_config |
 
 ### Full admin (v0.181.360)

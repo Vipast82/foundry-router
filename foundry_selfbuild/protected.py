@@ -37,7 +37,7 @@ GROUPS = (
         "foundry_platform/sshsig.py")),
     ("install", "Installs or limits live parts", (
         "install/**", "contrib/studio-slot/**", "foundry_coordinator/supervisor.py",
-        "foundry_client/selfupdate.py", "foundry_client/resources.py",
+        "foundry_client/selfupdate.py", "foundry_client/goback.py", "foundry_client/resources.py",
         # every process of the router and of the coordinator runs these two files first; a
         # change in them beyond the version line is more than a version (see report())
         "foundry_router/__init__.py", "foundry_coordinator/__init__.py")),
@@ -47,6 +47,7 @@ GROUPS = (
         "foundry_coordinator/procjob.py", "foundry_coordinator/review.py",
         "foundry_coordinator/profile.py", "foundry_coordinator/adapters/verify_cmd.py",
         "foundry_coordinator/adapters/project.py", "foundry_coordinator/projects/foundry/**",
+        "foundry_coordinator/projects/software/**", "foundry_automation/project_kind.py",
         "foundry_automation/role_rules.py", "foundry_automation/schema.py",
         "foundry_automation/owner_agent.py",
         "foundry_router/owner_door.py", "foundry_router/chat_engine.py", "foundry_router/chat_api.py",

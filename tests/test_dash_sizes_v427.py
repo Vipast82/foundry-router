@@ -64,7 +64,7 @@ def test_the_tall_one_is_checked_like_the_other(client, change):
 
 def test_the_page_and_the_router_have_the_same_usual_heights(tmp_path):
     out = run(tmp_path, "out([D.FULL.map(p => [p[0], p[2]]), D.before(D.state().lay)]);")
-    assert {k: v for k, v in out[0]} == {p: store.OLD_ROWS.get(p, 2) for p in store.PANELS}
+    assert {k: v for k, v in out[0]} == {p: store.OLD_ROWS.get(p, 2) for p in store.PANELS if p not in store.NEW_PANELS}
     release_before(out[1])
 
 

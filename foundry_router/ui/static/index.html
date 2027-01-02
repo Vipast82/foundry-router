@@ -833,7 +833,8 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   .lc .hit { fill:transparent; }
   .lc .hit:hover { fill:var(--accent); fill-opacity:.10; }
   .jump { font-size:12.5px; color:var(--dim); margin:2px 0 6px; }
-  .jump a { color:var(--accent); }
+  .jump a, #hist-out td a { color:var(--accent); }
+  #hist-out th { white-space:normal; vertical-align:bottom; }   /* the widest table fits a tall screen */
   h2[id] { scroll-margin-top:96px; }
   .chart-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 520px), 1fr)); gap:0 12px; }
   /* -- Responsive: PC / tablet / phone ---------------------------------------- */
@@ -2592,6 +2593,7 @@ const TABS = {
   "Active Use":     tabActiveUse,
   "Performance":    tabPerformance,
   "Cost":           tabCost,
+  "History":        tabHistory,
   "Scoreboard":     tabScoreboard,
   "Compare":        tabCompare,
   "Work":           tabWork,
@@ -2632,7 +2634,7 @@ const TABS = {
 const GROUPS = [
   ["Overview",    ["Overview", "Update"]],
   ["Dashboard",   ["Dashboard"]],
-  ["Monitor",     ["Live", "Active Use", "Performance", "Cost", "Scoreboard", "Compare", "Work", "Alerts & digest"]],
+  ["Monitor",     ["Live", "Active Use", "Performance", "Cost", "History", "Scoreboard", "Compare", "Work", "Alerts & digest"]],
   ["Backends",    ["Pool", "OpenRouter", "Model Registry", "Host Admin"]],
   ["Routing",     ["Personas", "Guardrails", "Routes"]],
   // its own page (operator sign-in, drafts, deploy): the group button opens it
@@ -2670,6 +2672,7 @@ const TAB_HELP = {
   "Active Use": "Who is using the router: each client key (or untracked IP), what it runs right now and its traffic over time.",
   Performance: "Speed, latency and context history per call, with charts.",
   Cost: "What the tokens would cost on paid APIs vs self-hosting.",
+  History: "Ready questions over weeks and months: the cache, what used up the week, what a sprint cost, slower models, what fails.",
   Scoreboard: "Which models win on quality and speed.", Compare: "Side-by-side model comparison.",
   Work: "Coordinator tasks and sessions. Opens the control center for live control.",
   "Alerts & digest": "What reaches your phone or mailbox, when and how often, the usage safeguards, and the daily digest.",
@@ -2763,6 +2766,7 @@ function goTab(leaf) { if (leaf === current && location.hash.includes("/")) hist
 function render() {
   if (window.StopBox) StopBox.look();        // what is stopped, on every page
   if (window.Dash && current !== "Dashboard") Dash.unmount();
+  histEnd();                                 // a question to the history that still runs (Monitor, History)
   const nav = $("#nav");
   // v0.181.301 (UIUX-12): the nav is rebuilt on every change; focus goes back to the
   // button for the page now open instead of falling to the top of the document
@@ -3637,6 +3641,8 @@ function _chartW(cols) {
 }
 function lineChart(rows, seriesDefs, opts) {
   opts = opts || {};
+  // v0.181.432: how a time and a value are written, and {row number: [texts]} of what happened there
+  const label = opts.label || _tsLabel, num = opts.num || (v => _num(v, opts.yUnit)), marks = opts.marks || {};
   const W = opts.w || _chartW(2), H = 230, padL = 50, padR = 54, padT = 12, padB = 28;
   if (!rows || rows.length < 2)
     return '<div class="hint" style="padding:18px 0">Not enough data in this window yet.</div>';
@@ -3664,13 +3670,13 @@ function lineChart(rows, seriesDefs, opts) {
   for (let k = 0; k <= 4; k++) {
     const v = lo + (hi - lo) * k / 4, yy = y(v);
     g += `<line x1="${padL}" y1="${yy.toFixed(1)}" x2="${W - padR}" y2="${yy.toFixed(1)}" stroke="${grid}" stroke-width="0.5"/>`;
-    g += `<text x="${padL - 5}" y="${(yy + 3).toFixed(1)}" text-anchor="end" font-size="11" fill="${dim}">${_num(v, opts.yUnit)}</text>`;
+    g += `<text x="${padL - 5}" y="${(yy + 3).toFixed(1)}" text-anchor="end" font-size="11" fill="${dim}">${num(v)}</text>`;
   }
   // x labels: first / middle / last timestamps
   const xi = W >= 640 && n >= 9 ? [0, Math.floor((n - 1) / 4), Math.floor((n - 1) / 2), Math.floor(3 * (n - 1) / 4), n - 1]
                                : [0, Math.floor((n - 1) / 2), n - 1];
   const xl = xi.map(i =>
-    `<text x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="${i === 0 ? "start" : i === n - 1 ? "end" : "middle"}" font-size="11" fill="${dim}">${_tsLabel(rows[i].ts)}</text>`).join("");
+    `<text x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="${i === 0 ? "start" : i === n - 1 ? "end" : "middle"}" font-size="11" fill="${dim}">${label(rows[i].ts)}</text>`).join("");
   // one polyline per series, split on null gaps; a single series also gets a
   // faint area under it so its level reads at a glance
   let paths = "";
@@ -3704,8 +3710,9 @@ function lineChart(rows, seriesDefs, opts) {
     placed.forEach(t => { if (Math.abs(t - ty) < 13) ty = t + (ty >= t ? 13 : -13); });
     placed.push(ty);
     ends += `<circle cx="${x(j).toFixed(1)}" cy="${cy.toFixed(1)}" r="3" fill="${sd.color}"/>`
-      + `<text x="${W - padR + 6}" y="${(ty + 4).toFixed(1)}" font-size="11.5" font-weight="600" fill="${sd.color}">${_num(rows[j][sd.key], opts.yUnit)}</text>`;
+      + `<text x="${W - padR + 6}" y="${(ty + 4).toFixed(1)}" font-size="11.5" font-weight="600" fill="${sd.color}">${num(rows[j][sd.key])}</text>`;
   });
+  Object.keys(marks).forEach(k => { paths += `<line x1="${x(+k).toFixed(1)}" y1="${padT}" x2="${x(+k).toFixed(1)}" y2="${H - padB}" stroke="${dim}" stroke-width="1" stroke-dasharray="2 4"/>`; });
   // hover columns: each shows its time and every series' value (styled #tip)
   const step = Math.max(1, Math.ceil(n / 160));
   let hits = "";
@@ -3713,9 +3720,10 @@ function lineChart(rows, seriesDefs, opts) {
     const j = Math.min(n - 1, i + step - 1);
     const x0 = i === 0 ? padL : (x(i - 1) + x(i)) / 2, x1 = j === n - 1 ? W - padR : (x(j) + x(j + 1)) / 2;
     const r = rows[j];
-    const vals = seriesDefs.map(sd => `${sd.label}: ${r[sd.key] == null ? "not reported" : _num(r[sd.key], opts.yUnit)}`).join("\n");
+    const vals = seriesDefs.map(sd => `${sd.label}: ${r[sd.key] == null ? "not reported" : num(r[sd.key])}`).join("\n");
+    const said = Object.keys(marks).filter(k => +k >= i && +k <= j).map(k => "\n" + marks[k].slice(0, 6).join("\n")).join("");
     const who = r.model ? `\n${r.model}${r.backend ? " on " + r.backend : ""}` : "";
-    hits += `<rect class="hit" x="${x0.toFixed(1)}" y="${padT}" width="${Math.max(1, x1 - x0).toFixed(1)}" height="${H - padT - padB}" data-tip="${esc(_tsLabel(r.ts) + "\n" + vals + who)}"/>`;
+    hits += `<rect class="hit" x="${x0.toFixed(1)}" y="${padT}" width="${Math.max(1, x1 - x0).toFixed(1)}" height="${H - padT - padB}" data-tip="${esc(label(r.ts) + "\n" + vals + who + said)}"/>`;
   }
   const legend = seriesDefs.map(s =>
     `<span style="margin-right:14px;white-space:nowrap"><span style="display:inline-block;width:10px;height:10px;background:${s.color};border-radius:2px;vertical-align:middle;margin-right:4px"></span>${esc(s.label)}</span>`).join("");
@@ -3756,6 +3764,199 @@ function scatterChart(rows, xKey, yKey, opts) {
   return `<div class="hint" style="margin:2px 0 4px">${esc(opts.xlabel || xKey)} → ${esc(opts.ylabel || yKey)} <span style="opacity:.6">· ${pts.length} calls · brighter = more recent</span></div>`
     + `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block"><rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}" fill="none" stroke="${grid}" stroke-width="0.5"/>${g}${xl}${dots}</svg>`;
 }
+
+/*history-page-start*/
+// Monitor → History (history_ask.py, v0.181.432): fixed questions to the history file. The address holds the whole
+// question (#History/q=cache&days=30…), so it can be kept as a bookmark and "back" goes to the one before. Every
+// control only changes the address; what is missing in the file is a gap or "not known", never a 0.
+const HIST_Q = [["cache", "Does the cache work?", "conn", 30], ["tokens", "What used up the week?", "sprint", 7], ["sprint", "What did a sprint cost?", "sprint", 30],
+                ["speed", "Is a model getting slower?", "route", 30], ["errors", "What fails?", "route", 30]];
+const HIST_BY = [["conn", "connection"], ["model", "model"], ["route", "model and connection"], ["persona", "persona"], ["client", "program"],
+                 ["project", "project"], ["sprint", "sprint"], ["role", "role"]];
+const HIST_ONLY = ["conn", "model", "persona", "client", "project", "sprint", "role"];
+const HIST_DAYS = [["7", "7 days"], ["14", "14 days"], ["30", "30 days"], ["90", "90 days"], ["365", "a year"], ["0", "all there is"]];
+const HIST_KEYS = ["q", "by", "days", "from", "to", "compare", "before_from", "before_to", "bench", ...HIST_ONLY];
+function histParse(hash) {
+  const at = String(hash || "").indexOf("/"), given = new URLSearchParams(at < 0 ? "" : hash.slice(at + 1)), s = {};
+  for (const k of HIST_KEYS) if (given.get(k)) s[k] = given.get(k);
+  const q = HIST_Q.find(x => x[0] === s.q) || HIST_Q[0];
+  s.q = q[0];
+  s.by = q[0] === "sprint" ? "sprint" : HIST_BY.some(x => x[0] === s.by) ? s.by : q[2];
+  if (!s.from && !s.to && s.days == null) s.days = String(q[3]);
+  return s;
+}
+const histQuery = s => new URLSearchParams(HIST_KEYS.filter(k => s[k]).map(k => [k, s[k]])).toString();
+const histPath = s => "#History/" + histQuery(s);
+// another question: its own period and group, the same filters and comparison
+const histOther = (s, q) => histPath({...s, q, by: "", days: s.from || s.to ? "" : s.days === String((HIST_Q.find(x => x[0] === s.q) || [])[3]) ? "" : s.days});
+const _histDay = (d, n) => { const t = new Date(d + "T12:00:00Z"); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
+const _histShort = (v, big) => v == null ? "—" : Math.abs(v) >= 1e9 ? (v / 1e9).toFixed(1) + "B" : Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(big && Math.abs(v) >= 1e7 ? 0 : 1) + "M"
+  : Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(big && Math.abs(v) >= 1e4 ? 0 : 1) + "k" : String(Math.round(v * 10) / 10);
+function histText(v, unit) {
+  if (v == null) return "not known";
+  return unit === "tok" ? _histShort(v) : unit === "n" ? Number(v).toLocaleString() : unit === "pct" ? (Math.round(v * 10) / 10) + "%"
+    : unit === "ms" ? _num(v, "ms") : unit === "tps" ? (Math.round(v * 10) / 10) + "/s" : unit === "h" ? (Math.round(v * 10) / 10) + " h"
+    : unit === "usd" ? (v ? _money(v) : "$0") : unit === "ts" ? new Date(v * 1000).toLocaleString(undefined, {dateStyle: "short", timeStyle: "short"}) : String(v);
+}
+// r = the line, or its figures of the period before: a price for a part of the tokens and a middle value out of few calls say so
+function _histCell(r, c) {
+  const v = r[c.key], small = (t, tip) => ` <span class="hint" style="margin:0" title="${esc(tip)}">${esc(t)}</span>`;
+  if (c.key === "first" && v == null && r.first_day) return `<td class="nw">${esc(r.first_day)}${small("only the day", "Its first single calls are deleted")}</td>`;
+  const few = r.few != null && /^(wait|speed)_/.test(c.key) ? small("few calls", r.few ? `From only ${r.few} calls of the sample` : "None of its calls is in the sample") : "";
+  if (v == null) return `<td class="nw hint" style="margin:0">not known${few}</td>`;
+  return `<td class="nw">${esc(histText(v, c.unit))}${few}${c.key === "price" && _histPart(r) ? small(_histPart(r), "Models without a list price are not in it") : ""}</td>`;
+}
+const _histPart = r => r.price != null && r.price_of < 99.5 ? `for ${Math.floor(r.price_of)}% of the tokens` : "";
+// a price of other models than before is no change of the cost
+const _histDiff = (r, c) => c.key === "price" && r.price_of != null && r.before.price_of != null && Math.abs(r.price_of - r.before.price_of) > 5
+  ? "other tokens priced" : histChange(r.before[c.key], r[c.key], c.unit);
+// how much the later value differs: points for a part, percent for everything else
+function histChange(before, now, unit) {
+  if (before == null || now == null) return "";
+  if (unit === "pct") return (now >= before ? "+" : "−") + Math.abs(Math.round((now - before) * 10) / 10) + " points";
+  if (!before) return now ? "new" : "same";
+  const p = Math.round((now - before) / before * 1000) / 10;
+  return p ? (p > 0 ? "+" : "−") + Math.abs(p) + "%" : "same";
+}
+function histChart(c, days, marks) {
+  const light = document.documentElement.dataset.theme === "light";
+  const cols = light ? ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"] : ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23"];
+  const rows = days.map((d, i) => ({ts: d, ...Object.fromEntries(c.series.map((x, n) => ["s" + n, x.values[i]]))}));
+  const at = {};
+  marks.forEach(m => { const i = days.indexOf(m.day); if (i >= 0) (at[i] = at[i] || []).push(m.text); });
+  const short = n => n.length > 44 ? n.slice(0, 43) + "…" : n;
+  return lineChart(rows, c.series.map((x, n) => ({key: "s" + n, color: cols[n], label: short(x.name)})),
+    {yMax: c.max || undefined, label: t => t, num: v => c.unit === "tok" ? _histShort(v, true) : histText(v, c.unit), marks: at, w: _chartW(1)});
+}
+function histTable(a, s) {
+  const two = a.compared.length > 0, by = Object.fromEntries(a.columns.map(c => [c.key, c]));
+  const name = r => r.only ? `<a href="${esc(histPath({...s, ...r.only}))}" title="Only this one">${esc(r.name)}</a>` : esc(r.name);
+  const head = two ? a.compared.map(k => `<th title="${esc(by[k].tip)}">${esc(by[k].label)}, before</th><th title="${esc(by[k].tip)}">now</th><th>change</th>`).join("")
+    : a.columns.map(c => `<th title="${esc(c.tip)}">${esc(c.label)}</th>`).join("");
+  const cells = r => two ? a.compared.map(k => _histCell(r.before, by[k]) + _histCell(r, by[k]) + `<td class="nw">${esc(_histDiff(r, by[k]))}</td>`).join("")
+    : a.columns.map(c => _histCell(r, c)).join("");
+  return `<table><tr><th>${esc(a.by_label)}</th>${head}</tr>${a.rows.map(r => `<tr><td style="overflow-wrap:anywhere;min-width:110px">${name(r)}</td>${cells(r)}</tr>`).join("")}</table>`;
+}
+function _histLine(a, r) {                   // all together, and what is not in the table, as one sentence
+  const by = Object.fromEntries(a.columns.map(c => [c.key, c]));
+  const t = (k, x) => histText(x[k], by[k].unit) + (k === "price" && _histPart(x) ? " " + _histPart(x) : "");
+  return a.compared.length ? a.compared.filter(k => r[k] != null || r.before[k] != null).map(k => `${by[k].label} ${t(k, r)}, before ${t(k, r.before)}`).join(" · ")
+    : a.columns.filter(c => r[c.key] != null && c.key !== "part").map(c => `${c.label} ${t(c.key, r)}`).join(" · ");
+}
+function histAnswer(a, s) {
+  const to = '<button class="act" onclick="goTab(\'Data\')">Open Logs, Data</button>';
+  if (a.state !== "ok") return `<div class="card"><h3 style="margin-top:0">No history yet</h3><p>${a.enabled
+      ? "The history is switched on, and nothing is in it yet. It is filled every few minutes, for the first time a minute after the router's start."
+      : "The history is switched off. To switch it on: Logs, Data, History file, tick <b>Keep a history</b> and save. It then begins with what the router still has."}</p>${to}</div>`;
+  const notes = a.notes.length ? `<div class="card" id="hist-notes"><div class="card-h">What to know about these figures</div><ul style="margin:0;padding-left:18px">${a.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>${a.enabled ? "" : to}</div>` : "";
+  if (!a.rows.length) return `<div class="card"><p style="margin:0">No calls in this period${Object.keys(a.only).length || !a.bench ? " with this choice" : ""}.</p></div>${notes}`;
+  const marks = a.marks.concat(a.low.map(l => ({day: l.day, text: `${l.name}: ${histText(l.share, "pct")} from the cache, usually ${histText(l.usual, "pct")}`})));
+  const top = Math.max(1, ...a.rows.map(r => r.new || 0));
+  const bars = ["tokens", "sprint"].includes(a.q) ? `<div class="card"><div class="card-h">The largest <span class="hint">new tokens</span></div>${a.rows.filter(r => r.new).slice(0, 12).map(r =>
+      `<div class="cbar" title="${esc(r.name)}: ${esc(histText(r.new, "tok"))}"><span>${esc(r.name)}</span><span class="ov-bt"><i style="width:${Math.max(1, r.new / top * 100).toFixed(1)}%"></i></span><b>${esc(histText(r.new, "tok"))}</b></div>`).join("")}</div>` : "";
+  const charts = a.charts.map(c => `<div class="card"><div class="card-h">${esc(c.title)}</div>${histChart(c, a.days, marks)}</div>`).join("");
+  const low = a.low.length ? `<div class="card"><div class="card-h">Days far below the usual <span class="hint">more than 20 points under the middle day</span></div>
+    <table><tr><th>day</th><th>${esc(a.by_label)}</th><th>from the cache</th><th>usually</th></tr>${a.low.map(l => `<tr><td class="nw">${esc(l.day)}</td><td>${esc(l.name)}</td><td class="nw"><span class="pill warn">${esc(histText(l.share, "pct"))}</span></td><td class="nw">${esc(histText(l.usual, "pct"))}</td></tr>`).join("")}</table></div>` : "";
+  const around = d => histPath({...s, days: "", compare: "", from: d, to: _histDay(d, 6), before_from: _histDay(d, -7), before_to: _histDay(d, -1)});
+  const mk = a.marks.length ? `<div class="card"><div class="card-h">What may explain a change <span class="hint">the dashed lines in the charts</span></div>
+    <table><tr><th>when</th><th>what</th><th>before and after</th></tr>${a.marks.map(m => `<tr><td class="nw">${esc(histText(m.ts, "ts"))}</td><td style="overflow-wrap:anywhere">${esc(m.text)}</td><td class="nw"><a href="${esc(around(m.day))}" title="The seven days from this day on, beside the seven days before it">7 days before and after</a></td></tr>`).join("")}</table></div>` : "";
+  return `<p class="hint" id="hist-when">${esc(a.from)} to ${esc(a.to)}${a.before ? `, beside ${esc(a.before[0])} to ${esc(a.before[1])}` : ""} · per ${esc(a.by_label)} · the history begins on ${esc(a.first_day)}${a.last_copy ? ` · last filled ${esc(fleetAgo(a.last_copy))}` : ""}</p>
+    ${notes}${charts}${bars}
+    <div class="card"><div class="card-h">The figures <span class="hint">a click on a name shows only that one</span></div>
+      ${_histLine(a, a.total) ? `<p style="margin:0 0 6px"><b>All together:</b> ${esc(_histLine(a, a.total))}</p>` : ""}${histTable(a, s)}
+      ${a.rest ? `<p class="hint">${esc(a.rest.name)}: ${esc(_histLine(a, a.rest))}</p>` : ""}</div>
+    ${low}${mk}`;
+}
+function histControls(s) {
+  const opt = (list, v) => list.map(([k, l]) => `<option value="${k}"${k === v ? " selected" : ""}>${l}</option>`).join("");
+  const own = !!(s.from || s.to), cmp = s.before_from || s.before_to ? "own" : s.compare ? "before" : "";
+  const days = HIST_DAYS.some(x => x[0] === s.days) || own ? HIST_DAYS : [...HIST_DAYS, [s.days, s.days + " days"]];
+  const day = (id, v, l) => `<label>${l} <input type="date" id="${id}" value="${esc(v || "")}"></label>`;
+  const only = HIST_ONLY.filter(k => s[k]).map(k => `<a class="act" href="${esc(histPath({...s, [k]: ""}))}" title="Show all again" style="text-decoration:none">${esc((HIST_BY.find(x => x[0] === k) || [0, k])[1])}: <b>${esc(s[k])}</b> ✕</a>`);
+  return `<div class="seg" role="group" aria-label="Question" style="margin:0 0 12px">${HIST_Q.map(([k, l]) => `<button type="button" data-hq="${k}" class="${k === s.q ? "on" : ""}" aria-pressed="${k === s.q}">${l}</button>`).join("")}</div>
+    <div class="pickbar">
+      <label>Period <select id="hist-days">${opt([...days.map(([k, l]) => [esc(k), esc(l)]), ["own", "own days"]], own ? "own" : s.days)}</select></label>
+      ${own ? day("hist-from", s.from, "from") + day("hist-to", s.to, "to") : ""}
+      ${s.q === "sprint" ? "" : `<label>Group by <select id="hist-by">${opt(HIST_BY, s.by)}</select></label>`}
+      <label>Beside it <select id="hist-cmp">${opt([["", "nothing"], ...(s.days === "0" && !own ? [] : [["before", "the same number of days before"]]), ["own", "own days"]], cmp)}</select></label>
+      ${cmp === "own" ? day("hist-bf", s.before_from, "from") + day("hist-bt", s.before_to, "to") : ""}
+      <label title="Calls that a benchmark made"><input type="checkbox" id="hist-bench" ${s.bench ? "checked" : ""}> with benchmarks</label>
+      <button type="button" class="act" data-hcsv="table" title="The table as a CSV file">Download table</button>
+      <button type="button" class="act" data-hcsv="days" title="The same lines for each single day, as a CSV file">Download per day</button>
+    </div>${only.length ? `<div class="pickbar"><span class="hint">Only</span>${only.join("")}</div>` : ""}`;
+}
+// no answer: what the router says, and a shorter period when the time was up
+function histNone(e, s) {
+  const long = (e.body || {}).code === "too_long", left = s.from || s.to ? Math.round((new Date(s.to || Date.now()) - new Date(s.from || 0)) / 864e5) + 1 : +s.days || Infinity;
+  const says = String(e.message || "no answer").replace(/ \(HTTP \d+\)$/, ""), less = long ? HIST_DAYS.filter(x => +x[0] && +x[0] < left).reverse() : [];
+  const to = d => histPath({...s, days: d, from: "", to: "", before_from: "", before_to: "", compare: s.compare || s.before_from ? "before" : ""});
+  return `<div class="card" id="hist-none"><p style="margin:0 0 8px">${esc(says[0].toUpperCase() + says.slice(1))}.</p>${long ? `<p>Nothing of it is running any more. A second try is often faster, because the file was read once.${less.length ? " Or ask for a shorter period:" : ""}</p>` : ""}
+    <div class="pickbar" style="margin:0">${(e.body || {}).code === "bad_question" ? "" : '<button type="button" class="act" data-hagain>Try again</button>'}${less.map(([d, l]) => `<a class="act" href="${esc(to(d))}" style="text-decoration:none">${l}</a>`).join("")}</div></div>`;
+}
+const HIST_SLOW = 3000;
+let _histSeq = 0, _histAsk = null, _histAt = "";
+// another question, or another page: the one that runs ends, here and on the router
+function histEnd() { _histSeq++; _histAt = ""; if (_histAsk) _histAsk.abort(); _histAsk = null; }
+const _histGo = s => { if (histPath(s) === location.hash) return; location.hash = histPath(s); };      // (hashchange draws it)
+async function histLoad() {
+  histEnd();
+  const s = histParse(location.hash), seq = _histSeq, ctl = _histAsk = new AbortController(), top = $("#hist-top"), out = $("#hist-out");
+  if (!top) return;
+  _histAt = location.hash;
+  const wait = {}, go = x => _histGo({...s, ...wait, ...x});      // wait: a day that is being typed
+  const had = document.activeElement && top.contains(document.activeElement) ? document.activeElement : null;
+  const back = had && (had.id ? "#" + had.id : had.dataset.hq ? `[data-hq="${had.dataset.hq}"]` : "");
+  top.innerHTML = histControls(s);
+  if (back && top.querySelector(back)) top.querySelector(back).focus();
+  top.querySelectorAll("[data-hq]").forEach(b => { b.onclick = () => _histGo(histParse(histOther({...s, ...wait}, b.dataset.hq))); });
+  top.querySelectorAll("[data-hcsv]").forEach(b => { b.onclick = () => _downloadAdmin(`history/ask.csv?what=${b.dataset.hcsv}&${histQuery({...s, ...wait})}`, `foundry-history-${s.q}${b.dataset.hcsv === "days" ? "-days" : ""}.csv`); });
+  const on = (id, f) => { const e = $(id); if (e) e.onchange = () => go(f(e.value, e)); };
+  // A browser says "change" after every key that makes a whole day: 2026 comes by way of the years 2, 20 and 202. So a typed day
+  // counts with Enter or when the field is left, one that was picked in the calendar at once. No day, or one before 2000: as it was.
+  const day = (id, k) => {
+    const e = $(id), good = () => e.value.length === 10 && e.value >= "2000";
+    let typed = false;
+    if (!e) return;
+    const take = () => { typed = false; if (good()) go({[k]: e.value}); else { delete wait[k]; e.value = s[k] || ""; } };
+    e.onkeydown = x => { if (x.key === "Enter") take(); else if (x.key !== "Tab") typed = true; };
+    e.onchange = () => { if (!typed) return take(); if (good()) wait[k] = e.value; else delete wait[k]; };
+    // (a moment later: the click that leaves the field must still meet its button)
+    e.onblur = () => { if (typed) setTimeout(() => { if (typed && e.isConnected && document.activeElement !== e) take(); }, 250); };
+  };
+  const today = _histDay(new Date().toLocaleDateString("sv"), 0);
+  on("#hist-days", v => v === "own" ? {days: "", from: _histDay(today, 1 - (+s.days || 30)), to: today} : {days: v, from: "", to: "", ...(v === "0" && s.compare ? {compare: ""} : {})});
+  day("#hist-from", "from"); day("#hist-to", "to");
+  on("#hist-by", v => ({by: v}));
+  on("#hist-cmp", v => {
+    const from = s.from || _histDay(today, 1 - (+s.days || 30)), long = Math.round((new Date(s.to || today) - new Date(from)) / 864e5) + 1;
+    return v === "own" ? {compare: "", before_from: _histDay(from, -Math.max(1, long)), before_to: _histDay(from, -1)} : {compare: v, before_from: "", before_to: ""};
+  });
+  day("#hist-bf", "before_from"); day("#hist-bt", "before_to");
+  on("#hist-bench", (v, e) => ({bench: e.checked ? "1" : ""}));
+  out.setAttribute("aria-busy", "true"); out.style.opacity = ".55";
+  const busy = $("#hist-busy"), slow = setTimeout(() => { if (seq === _histSeq) busy.textContent = "Still working on it. The first question after a while takes longest, because the file is read from the disk. "
+    + "You can leave this page or ask something else: this question then ends."; }, HIST_SLOW);
+  busy.textContent = "";
+  let html;
+  try { html = histAnswer(await api("history/ask?" + histQuery(s), {signal: ctl.signal}), s); }
+  catch (e) { if (e.stale || ctl.signal.aborted) return; html = histNone(e, s); }
+  finally { clearTimeout(slow); }
+  if (seq !== _histSeq || !$("#hist-out")) return;
+  _histAsk = null; busy.textContent = "";
+  out.innerHTML = html;
+  const again = out.querySelector("[data-hagain]"); if (again) again.onclick = () => histLoad();
+  out.style.opacity = ""; out.removeAttribute("aria-busy");
+  wrapTables();
+}
+async function tabHistory() {
+  $("#main").innerHTML = `<h2 style="margin-top:0">History</h2>
+    <p class="hint">Looks back over weeks, months and years, in the history file. The address of this page holds the question, so it can be kept as a bookmark. The admin chat answers the same questions.</p>
+    <div id="hist-top"></div><p class="hint" id="hist-busy" role="status"></p><div id="hist-out" aria-live="polite"><p class="hint">loading…</p></div>`;
+  await histLoad();
+}
+// (coming from another page the whole page was drawn for this same address, and has asked already)
+window.addEventListener("hashchange", () => { if (current === "History" && _hashTab() === "History" && $("#hist-top") && location.hash !== _histAt) histLoad(); });
+/*history-page-end*/
 
 async function tabPerformance() {
   const winOpts = [[1, "1h"], [6, "6h"], [24, "24h"], [72, "3d"], [168, "7d"], [336, "14d"]];
@@ -5288,6 +5489,8 @@ async function tabTraining() {
           <button class="act" id="arc-init" ${a.on ? "" : "disabled"} title="Marks this share or folder as the training archive (writes .foundry-archive.json with a new id). Copies, and the prunes that rely on them, use only an initialised archive, so an unmounted mount point (an empty local folder) never receives data that is then trusted.">${a.initialised === false ? "Initialise this archive" : "Initialise / check archive"}</button>
           ${a.on && a.initialised === false ? '<span class="pill bad" title="Nothing is copied and retention keeps everything until this archive is initialised.">archive not initialised</span>' : ""}
           <span class="hint" id="arc-msg">${a.on ? esc(a.where || "") : ""}${a.free_bytes != null ? ` · free: ${gb(a.free_bytes)}` : ""}${l.finished ? ` · last copy ${when(l.finished)}${l.capture ? (l.capture.waits ? ", the captured calls wait" : ", capture " + gb(l.capture.bytes)) : ""}${l.datasets ? ", " + l.datasets.files + " dataset file(s)" + (l.datasets.not_packed ? " (not packed: " + esc(l.datasets.not_packed) + ")" : "") : ""}` : ""}${(l.errors || []).length ? ` · <span style="color:var(--bad)">${esc(l.errors.join("; "))}</span>` : ""}</span>
+          ${((l.beside || {}).aside || []).length ? `<span class="hint" style="flex-basis:100%"><span class="pill warn">set aside</span> ${esc(l.beside.aside.map(x => "capture/" + x).join(", "))}: a copy of another capture store, or one with more records than this router's store had. Foundry never removes it. When you do not need it, remove it; else move it out of this folder. Two routers with one archive need a folder each.</span>` : ""}
+          ${((l.beside || {}).unknown || []).length ? `<span class="hint" style="flex-basis:100%">Not known to this router, and left alone: ${esc(l.beside.unknown.map(x => "capture/" + x).join(", "))}. A file that ends with .part or .old is left from a copy that broke off, or belongs to another router.</span>` : ""}
           <span class="hint" style="flex-basis:100%" title="What retention removed from the router was written here first, read back and matched (raw/ on the archive, listed in MANIFEST.jsonl). Without a reachable archive nothing is removed.">What goes to the archive is cleaned first. What it already holds is not written again; the command that counts can look through it; a dataset is cleaned by every rule when it is built. ${(() => {
             const sg = a.segments || {}, ks = Object.keys(sg).sort();
             if (!ks.length) return "kept for good on the archive: nothing yet";
@@ -10882,6 +11085,7 @@ function historyCard(h) {
       <label><input type="checkbox" id="hf-on" ${h.enabled ? "checked" : ""}> Keep a history</label>
       <label title="0 = for good. Otherwise at least ${h.min_keep_days}. The sums per day always stay.">Keep single calls <input id="hf-days" type="number" min="0" value="${h.keep_days}" style="width:75px"> days (0 = for good)</label>
       <button class="act" id="hf-save">Save history settings</button>
+      <button class="act" onclick="goTab('History')">Ask it on Monitor, History</button>
     </div>
   </div>`;
 }

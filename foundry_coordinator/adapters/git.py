@@ -84,6 +84,25 @@ def git_env(base: Optional[dict] = None, **extra) -> dict:
     return env
 
 
+# v0.181.432: checkouts whose owner switched the repository's hooks off for the coordinator's git
+# commands ([software] git_hooks): {folder: a function that says whether they are off now}. A game
+# is never in it, so its commands get nothing added.
+HOOKS_OFF: dict = {}
+
+
+def hooks_env(path: str) -> dict:
+    """{} or the variable that gives git an empty hooks folder, for a checkout in HOOKS_OFF and
+    everything below it (its tracks)."""
+    if not HOOKS_OFF:
+        return {}
+    here = os.path.normcase(os.path.abspath(str(path)))
+    for root, off in list(HOOKS_OFF.items()):
+        if (here == root or here.startswith(root + os.sep)) and off():
+            have = os.environ.get("GIT_CONFIG_PARAMETERS", "")
+            return {"GIT_CONFIG_PARAMETERS": f"{have} 'core.hooksPath'='/dev/null'".strip()}
+    return {}
+
+
 # v0.181.371: the last push of each workspace by this coordinator. The heartbeat names it, and
 # the router asks the LAN git server to sync its copy at once (git_repos.after_push)
 PUSHES: dict = {}
@@ -99,7 +118,8 @@ class Workspace:
 
     def run(self, *args, check: bool = True, timeout: int = 120,
             env: Optional[dict] = None) -> str:
-        env = git_env(None, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", **(env or {}))
+        env = git_env(None, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", **(env or {}),
+                      **hooks_env(self.path))
         try:
             from ..crashguard import note_command
             note_command(["git", "-C", self.path, *args])

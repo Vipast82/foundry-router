@@ -146,11 +146,12 @@ function renderStatus() {
   const upd = `<div class="card c-${job ? "warn" : last && last.status !== "done" && last.status !== "cancelled" ? "fail" : "ok"}"><h3><span class="dot"></span>Updates</h3>
       <div>Installed ${esc(su.installed || "?")}${u.latest ? ` <span class="dim">· newest release ${esc(u.latest)}</span>` : ""} <span class="dim">· automatic updates ${su.auto_update ? "on" : "off"}</span></div>
       ${u.source === "local" ? '<div class="dim">read from the LAN copy</div>' : ""}${u.note ? `<div class="dim">${esc(u.note)}</div>` : ""}
-      ${job ? `<div><b>Updating to ${esc(job.tag)}:</b> ${esc(PH[job.phase] || job.phase)}${job.waiting_for && job.phase === "making_gap" ? ` <span class="dim">(${esc(job.waiting_for)})</span>` : ""} <span class="dim">since ${ago(job.started_ts)}</span></div>
+      ${job ? `<div><b>${job.back ? "Going back" : "Updating"} to ${esc(job.tag)}:</b> ${esc(PH[job.phase] || job.phase)}${job.waiting_for && job.phase === "making_gap" ? ` <span class="dim">(${esc(job.waiting_for)})</span>` : ""} <span class="dim">since ${ago(job.started_ts)}</span></div>
         <div class="dim">${(job.log || []).slice(-4).map(l => esc(l.text)).join("<br>")}</div>` : ""}
-      ${!job && last ? `<div class="dim">Last: ${esc(last.tag)} ${esc({done: "updated", failed: "failed", rolled_back: "failed and rolled back", cancelled: "cancelled"}[last.status] || last.status)} ${ago(last.ended_ts || last.started_ts)}${last.error ? ": " + esc(last.error) : ""}</div>` : ""}
+      ${!job && last ? `<div class="dim">Last: ${esc(last.tag)} ${esc({done: last.back ? "went back" : "updated", failed: last.back ? "going back failed" : "failed", rolled_back: last.back ? "going back failed and was undone" : "failed and rolled back", cancelled: "cancelled"}[last.status] || last.status)} ${ago(last.ended_ts || last.started_ts)}${last.error ? ": " + esc(last.error) : ""}</div>` : ""}
       ${su.error ? `<div class="bad">${esc(su.error)}</div>` : ""}
-      <div class="row">${job ? (su.cancellable ? '<button class="act" data-do="update-cancel">Cancel update</button>' : "") : `<button class="act primary" data-do="update-apply" ${u.available ? "" : "title=\"No newer release found; checks the newest release again\""}>Update now</button>`}</div></div>`;
+      <div class="row">${job ? (su.cancellable ? '<button class="act" data-do="update-cancel">Cancel update</button>' : "") : `<button class="act primary" data-do="update-apply" ${u.available ? "" : "title=\"No newer release found; checks the newest release again\""}>Update now</button>`}${!job && su.back && su.back.tag ? ` <button class="act" data-do="update-back" title="Back to the previous release: asks first">Back to ${esc(su.back.tag)}</button>` : ""}</div>
+      ${!job && su.back && su.back.why ? `<div class="dim">Back to the previous release: not possible, ${esc(su.back.why)}</div>` : ""}</div>`;
   const rs = st.resources || {};
   const mem = rs.ts ? `<div class="card c-${rs.free_gb < 2 ? "warn" : "ok"}"><h3><span class="dot"></span>Memory</h3>
       <div>${rs.free_gb} GB free of ${rs.total_gb} GB <span class="dim">checked ${ago(rs.ts)}</span></div>
@@ -216,6 +217,12 @@ $("#v-status").onclick = async e => {
     if (d === "update-apply") {
       if (!confirm("Update to the newest release? New sprint sessions wait while the running ones finish, then the coordinator and this client restart on the new code (Kilo, OpenCode, Rojo and Blender keep running). Nothing changes if a check fails.")) return;
       try { const r = await api("update/apply", "POST", {}); toast("Update to " + r.job.tag + " started"); } catch (err) { toast("Update not started: " + err.message, true); }
+      await refresh(); return;
+    }
+    if (d === "update-back") {
+      const bk = (S.status.self_update || {}).back || {};
+      if (!bk.tag || !confirm(bk.says.join("\n\n"))) return;
+      try { const r = await api("update/back", "POST", {tag: bk.tag}); toast("Going back to " + r.job.tag + " started"); } catch (err) { toast("Not started: " + err.message, true); }
       await refresh(); return;
     }
     if (d === "update-cancel") { try { await api("update/cancel", "POST", {}); toast("Update cancelled"); } catch (err) { toast(err.message, true); } await refresh(); return; }

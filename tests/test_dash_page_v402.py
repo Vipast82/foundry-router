@@ -75,7 +75,7 @@ def test_from_every_state_the_buttons_on_screen_lead_back_to_everything(tmp_path
     looks for the shortest way back with buttons that are on screen."""
     out = run(tmp_path, """
 let seed = 5; const rnd = n => (seed = seed * 16807 % 2147483647) % n;
-const open = S => !S.bare && !S.lay.gone.length && !S.lay.mini.length && !S.lay.off.length && S.lay.panels.length === 14;
+const open = S => !S.bare && !S.lay.gone.length && !S.lay.mini.length && !S.lay.off.length && D.FULL.every(f => S.lay.panels.some(p => p[0] === f[0]));
 let worst = 0, states = new Set(), stuck = [];
 for (let r = 0; r < 60; r++) {
   let S = D.state();

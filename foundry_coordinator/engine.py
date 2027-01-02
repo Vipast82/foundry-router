@@ -166,6 +166,8 @@ class Coordinator:
                  log: Callable[[str], None] = lambda m: None, playbook_path: str = ""):
         self.store = store
         self.projects = {p.id: p for p in projects}
+        for p in projects:
+            self.tell_approvals(p)
         self.state_dir = state_dir
         from . import plan_reading
         # v0.181.380: sprints that an earlier version started keep the plan reading they started with
@@ -280,8 +282,11 @@ class Coordinator:
             # track='' and silently took it off the lane `tracks start` had just put it
             # on; a re-approval keeps the sprint's lane unless a new one is given
             track = (self.store.queue_entry(project_id, task_id) or {}).get("track") or ""
+        allowed = self._approval_of(P, task_id)
         with self.store.tx():
             entry = self.store.approve(project_id, task_id, deps, approver, note, track=track)
+            if allowed:
+                self.store.merge_data(project_id, task_id, **allowed)
             if adopted:
                 self.store.merge_data(project_id, task_id, inherited_work=adopted)
                 self.store.event(project_id, task_id, 'work_adopted', detail=adopted)
@@ -302,6 +307,7 @@ class Coordinator:
         from . import bookkeeping as BK
         keep = {k: v for k, v in (t.get("data") or {}).items()
                 if k in ("baseline_dirty", "task_base", BK.KEY)}
+        keep.update(self._approval_of(self.projects.get(project_id), task_id))
         with self.store.tx():
             self.store.transition(project_id, task_id, S.QUEUED,
                                   {"reopened_by": approver, "reason": reason or "reopened"},
@@ -314,6 +320,18 @@ class Coordinator:
                                                               "ts": self.clock()}})
             entry = self.store.approve(project_id, task_id, deps, approver, reason, track=track)
         return entry
+
+    def tell_approvals(self, P: Project) -> None:
+        """Lets an adapter that asks (projects/software) read what was kept at the approval."""
+        if hasattr(getattr(P, "adapter", None), "approved_checks"):
+            P.adapter.approved_checks = lambda tid: ((self.store.task(P.id, tid) or {}).get("data") or {}).get(
+                "approved_checks")
+
+    def _approval_of(self, P: Optional[Project], task_id: str) -> dict:
+        """v0.181.432 (projects/software): what the sprint's entry allows now, kept with its
+        approval. {} for every other project."""
+        ask = getattr(getattr(P, "adapter", None), "at_approval", None)
+        return ask(task_id) if ask else {}
 
     def repair_reopen(self, project_id: str, task_id: str, deps: list[str], actor: str,
                       repair_of: str, assignment: str, track: str = "", base: str = "") -> dict:
@@ -328,7 +346,7 @@ class Coordinator:
         deps = [d for d in deps if d != task_id and self.store.task(project_id, d)]
         from . import bookkeeping as BK
         keep = {k: v for k, v in (t.get("data") or {}).items()
-                if k in ("baseline_dirty", "task_base", BK.KEY)}
+                if k in ("baseline_dirty", "task_base", "approved_checks", BK.KEY)}
         if base and keep.get("task_base"):
             try:
                 kept = self.projects[project_id].ws.is_ancestor(keep["task_base"], base)
@@ -1642,6 +1660,10 @@ class Coordinator:
 
     def _session_rules(self, P: Project, spec, phase: str, role: str) -> list[dict]:
         from foundry_automation import service_map as SM
+        if spec is not None and getattr(P.adapter, "WANTS_BASE", False):
+            # v0.181.432 (projects/software): its rules name files that were there at the start
+            row = self.store.task(P.id, spec.task_id) or {}
+            spec.data["sprint_base"] = (row.get("data") or {}).get("task_base") or row.get("base_sha") or ""
         rules = [dict(r) for r in (P.adapter.session_permissions(spec, phase) or [])]
         rules += self._media_gen_rules(P, spec, role)
         # the ChatGPT image path (foundry-media tools + foundry-images skill) is gated by

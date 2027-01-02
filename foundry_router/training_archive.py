@@ -39,7 +39,8 @@ Runs every `archive_hours` (24) from the maintenance loop and on demand
 (POST /admin/api/training/archive). The working database never lives on the
 share: SQLite on a network filesystem is prone to corruption, so the share holds
 copies. A file is written as `<name>.part` and renamed when complete, so a reader
-never sees half a file and the previous copy stays until then. For an SMB
+never sees half a file and the previous copy stays until then. How the capture store's
+copy takes the place of the one before, and when it does not: archive_rolling.py. For an SMB
 destination the capture store is first copied to a temporary file on the router
 (it needs that much free space there), then uploaded, then the temporary file is
 removed.
@@ -51,13 +52,16 @@ the archive destination and its own temporary file.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import threading
 import time
+import traceback
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -191,6 +195,54 @@ class Folder:
                 pass
 
 
+    # what archive_rolling.py needs: every doubt is an error
+    def there(self, rel: str) -> Optional[int]:
+        """The size of a file, None only when there is no such file."""
+        try:
+            return (self.root / rel).stat().st_size
+        except FileNotFoundError:
+            return None
+
+    def when(self, rel: str) -> float:
+        """When it was written, by the archive's clock; a rename does not change it."""
+        return (self.root / rel).stat().st_mtime
+
+    def names(self, rel: str) -> list:
+        home = self.root / rel
+        return [p.name for p in home.iterdir()] if home.is_dir() else []
+
+    def take_away(self, rel: str) -> None:
+        (self.root / rel).unlink()
+
+    def move(self, src: str, dst: str) -> None:
+        """Rename to a name that is free, without copying what is in it."""
+        if self.there(dst) is not None:
+            raise FileExistsError(f"{dst} already exists on the archive")
+        os.rename(self.root / src, self.root / dst)
+
+    def sync(self, rel: str) -> None:
+        """What is in the file, and its name, are on the disk and not only in memory."""
+        with open(self.root / rel, "rb+") as f:
+            try:
+                os.fsync(f.fileno())
+            except OSError as e:
+                if e.errno not in (errno.EINVAL, errno.ENOTSUP):   # a share that knows no such thing
+                    raise
+        with contextlib.suppress(OSError):                         # Windows opens no folder
+            fd = os.open((self.root / rel).parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+
+def _to_disk(f) -> None:
+    """An open file of the share: what this side still holds goes there, then the server is asked to
+    write it to its disk."""
+    f.flush()
+    getattr(f, "raw", f).flush()
+
+
 def _denied(e: BaseException) -> bool:
     """An SMB access-denied answer (smbprotocol's SMBOSError carries NtStatus 0xc0000022)."""
     text = f"{type(e).__name__} {e}".lower()
@@ -294,6 +346,7 @@ class Smb:
         c.makedirs(target.rsplit("\\", 1)[0], exist_ok=True)
         with c.open_file(target, mode="wb") as f:
             f.write(text.encode("utf-8"))
+            _to_disk(f)
 
     def local_path(self, rel: str) -> Optional[Path]:
         return None                                   # not a path SQLite can write to
@@ -305,7 +358,7 @@ class Smb:
             pass
 
     # v0.181.297: what the append-only layout needs (training_vault.py)
-    def write_file(self, local: Path, rel: str) -> int:
+    def write_file(self, local: Path, rel: str, to_disk: bool = False) -> int:
         c = self._client()
         target = self._p(rel)
         c.makedirs(target.rsplit("\\", 1)[0], exist_ok=True)
@@ -317,6 +370,8 @@ class Smb:
                     break
                 dst.write(b)
                 n += len(b)
+            if to_disk:
+                _to_disk(dst)
         return n
 
     def open_read(self, rel: str):
@@ -348,6 +403,43 @@ class Smb:
         c.makedirs(target.rsplit("\\", 1)[0], exist_ok=True)
         with c.open_file(target, mode="ab") as f:
             f.write(text.encode("utf-8"))
+
+
+    # what archive_rolling.py needs: every doubt is an error
+    def there(self, rel: str) -> Optional[int]:
+        """The size of a file, None only when there is no such file."""
+        try:
+            return int(self._client().stat(self._p(rel)).st_size)
+        except OSError as e:
+            if e.errno == errno.ENOENT:
+                return None
+            raise
+
+    def when(self, rel: str) -> float:
+        """When it was written, by the archive's clock; a rename does not change it."""
+        return float(self._client().stat(self._p(rel)).st_mtime)
+
+    def names(self, rel: str) -> list:
+        return [n for n in self._client().listdir(self._p(rel)) if n not in (".", "..")] if self.exists(rel) else []
+
+    def take_away(self, rel: str) -> None:
+        self._client().remove(self._p(rel))
+
+    def move(self, src: str, dst: str) -> None:
+        self._client().rename(self._p(src), self._p(dst))         # refuses a name that is taken
+
+    def sync(self, rel: str) -> None:
+        """`write_file` and `write_text` asked for it while the file was open."""
+
+
+def no_address(d, text) -> str:
+    """`text` without the address of the share, as it goes to the log, an event or an alert: the page shows
+    it where it is set, and nowhere else is it needed."""
+    text, server = str(text), getattr(d, "server", "")
+    if not server:
+        return text
+    rest = "".join(rf"(?:\\+{re.escape(x)}" for x in d.describe().strip("\\").split("\\")[1:])
+    return re.sub(rf"(?i)(?<![\w.\-])\\*(?<![\w.\-]){re.escape(server)}(?![\w\-]){rest}{')?' * rest.count('(?:')}", "the archive", text)
 
 
 def destination(svc):
@@ -438,9 +530,8 @@ def init(svc) -> dict:
         return {"ok": False, "error": f"{type(e).__name__}: {e}", "where": d.describe()}
     training_vault._remember(svc.db, got["id"])
     try:
-        svc.db.log_event("info", "training", f"training archive {d.describe()} "
-                                             f"{'initialised' if got['created'] else 'already initialised'}"
-                                             f" as {got['id']}")
+        svc.db.log_event("info", "training", "training archive " + ("initialised" if got["created"] else "already initialised") +
+                         f" as {got['id']}")
     except Exception:                                             # noqa: BLE001
         pass
     return {"ok": True, "where": d.describe(), **got}
@@ -560,29 +651,73 @@ def _unclean(copy: Path) -> bool:
 
 
 def _archive_capture(svc, d, store, out: dict) -> None:
-    from .training_vault import waits
+    from .archive_rolling import EARLIER, Rolling, checked, facts
+    from .training_vault import remembered_id
+    roll = Rolling(svc.db, d, out.get("archive_id") or remembered_id(svc.db), facts(store))
+    try:
+        _capture_copy(svc, d, store, out, roll, checked, EARLIER)
+    finally:
+        try:
+            _tell_aside(svc, d, roll)
+            out["beside"] = roll.beside()
+        except Exception as e:                                    # noqa: BLE001
+            log.info("training archive: what is beside the capture copy is told at the next run (%s)", type(e).__name__)
+    if (out.get("capture") or {}).get("bytes") is not None:
+        files, _ = _copy_tree(store.path.parent / "capture-media", d, "capture/capture-media")
+        out["capture"]["media_files"] = files
+
+
+def _tell_aside(svc, d, roll) -> None:
+    """One alert for each copy that was set aside (archive_rolling.py); it ends when the owner has removed the file."""
+    from . import training_alerts
+    from .archive_rolling import ALERT
+    new, gone, left = roll.news()
+    for a in new:
+        text = (f"{a['name']} on the training archive ({a['bytes'] / 1e9:.2f} GB) was capture.sqlite, and was not replaced: "
+                f"{a['why']}. It is kept whole under this name and Foundry never removes it. Look whether you need "
+                "it, and remove it yourself when you do not. What was cleaned since is not cleaned in it.")
+        svc.db.log_event("warning", "training", text[:300])
+        training_alerts.raise_(svc, ALERT + a["name"], "high", "A copy of a capture store was set aside", text)
+    for name in gone:
+        training_alerts.resolve(svc, ALERT + name, "the file is no longer on the archive")
+    if new or gone:                            # noted last: told twice is better than not at all
+        roll.told(left)
+
+
+def _capture_copy(svc, d, store, out: dict, roll, checked, earlier: str) -> None:
+    from .training_vault import sha_file, waits
+    roll.first()                               # what a run that broke off left
     if store.again_left():                     # v0.181.430: cleaned once more first (clean_again.py)
         out["capture"] = {"bytes": None, "waits": waits(svc) or "its texts are cleaned once more first"}
         return
     size, free = store.size_bytes(), d.free()
-    rel = "capture/capture.sqlite"
     if free is not None and free < size + MARGIN:
+        half = d.there(earlier)
         out["errors"].append(
             f"capture store: {size / 1e9:.1f} GB to copy, {free / 1e9:.1f} GB free on the "
-            f"archive (the previous copy is kept until a new one is complete)")
+            f"archive (the previous copy is kept until a new one is complete)"
+            + (f"; {earlier} is {half / 1e9:.1f} GB, a copy that an earlier version did not finish" if half else ""))
         return
 
     def progress(done, total):
         _state["pages"], _state["of"] = done, total
-    direct = d.local_path(rel)
-    if direct is not None:
-        part = direct.with_name(direct.name + ".part")
-        n = _backup_to(store, part, progress)
-        if _unclean(part):                     # written since the look above
-            part.unlink()
-            out["capture"] = {"bytes": None, "waits": waits(svc) or "its texts are cleaned once more first"}
-            return
-        os.replace(part, direct)
+    part = roll.begin()
+    direct = d.local_path(part)
+    if direct is not None:                     # SQLite writes there itself, so it looks through the copy there
+        try:
+            _backup_to(store, direct, progress)
+            if _unclean(direct):               # written since the look above
+                roll.clear()
+                out["capture"] = {"bytes": None, "waits": waits(svc) or "its texts are cleaned once more first"}
+                return
+            _state["phase"] = "reading the capture store's copy back"
+            d.sync(part)
+            copy = checked(store, direct)
+            n = direct.stat().st_size
+            roll.finish(part, copy)
+        except BaseException:
+            roll.drop()
+            raise
     else:
         tmp = store.path.parent / "archive-tmp" / "capture.sqlite"
         local_free = shutil.disk_usage(store.path.parent).free
@@ -596,16 +731,22 @@ def _archive_capture(svc, d, store, out: dict) -> None:
             if _unclean(tmp):
                 out["capture"] = {"bytes": None, "waits": waits(svc) or "its texts are cleaned once more first"}
                 return
+            copy = checked(store, tmp)
+            sent = sha_file(tmp)
+            n = sent[1]
             _state["phase"] = "uploading the capture store"
-            n = d.put(tmp, rel)
+            d.write_file(tmp, part, to_disk=True)
+            _state["phase"] = "reading the capture store's copy back"
+            roll.finish(part, copy, sent)
+        except BaseException:
+            roll.drop()
+            raise
         finally:
             try:
                 tmp.unlink()
             except OSError:
                 pass
-    out["capture"] = {"bytes": n}
-    files, _ = _copy_tree(store.path.parent / "capture-media", d, "capture/capture-media")
-    out["capture"]["media_files"] = files
+    out["capture"] = {"bytes": n, "rows": copy["rows"]}
 
 
 PREPARED_KV = "training_archive.prepared_last"
@@ -815,9 +956,12 @@ def run(svc) -> dict:
         return {"ok": False, "errors": [], "state": "waiting",
                 "skipped": "the dataset worker is running; the archive copies when it has finished"}
     out: dict = {"started": time.time(), "errors": []}
+    d = None
     try:
         _state.clear()
         _state.update({"state": "running", "phase": "checking", "started": out["started"]})
+        from .archive_rolling import known
+        known(svc.db, last(svc))                   # before this run's own words take the place of those
         d = destination(svc)
         err = "no archive destination is set" if d is None else d.check()
         aid = ""
@@ -829,7 +973,7 @@ def run(svc) -> dict:
             aid, err = current_id(d, svc.db, Path(getattr(cap0, "data_dir", ".")) / "training" /
                                   "archive-tmp")
         if err:
-            out["errors"].append(err)
+            out["errors"].append(no_address(d, err))
         else:
             out["where"] = d.describe()
             out["archive_id"] = aid
@@ -861,28 +1005,30 @@ def run(svc) -> dict:
                     if gone:
                         out["datasets"]["versions_removed_locally"] = gone
                 except OSError as e:
-                    out["errors"].append(f"datasets: {e}")
+                    out["errors"].append(f"datasets: {no_address(d, e)}")
             if getattr(cfg, "archive_capture", True) and cap is not None and (
                     cap._store is not None or cfg.enabled):
                 _state["phase"] = "capture store"
                 try:
                     _archive_capture(svc, d, cap.store, out)
                 except Exception as e:                            # noqa: BLE001
-                    out["errors"].append(f"capture store: {type(e).__name__}: {str(e)[:200]}")
+                    out["errors"].append(f"capture store: {type(e).__name__}: {no_address(d, e)[:200]}")
             if getattr(cfg, "archive_prepared", True) and cap is not None:
                 _state["phase"] = "prepared store"
                 try:
                     _archive_prepared(svc, d, out, vault)
                 except Exception as e:                            # noqa: BLE001
-                    out["errors"].append(f"prepared store: {type(e).__name__}: {str(e)[:200]}")
+                    out["errors"].append(f"prepared store: {type(e).__name__}: {no_address(d, e)[:200]}")
             out["free_bytes"] = d.free()
             try:
                 d.write_text("ARCHIVE.json", json.dumps({**out, "finished": time.time()}, indent=1))
             except Exception as e:                                # noqa: BLE001
-                out["errors"].append(f"ARCHIVE.json: {type(e).__name__}: {e}")
+                out["errors"].append(f"ARCHIVE.json: {type(e).__name__}: {no_address(d, e)}")
     except Exception as e:                                        # noqa: BLE001
-        log.exception("training archive failed")
-        out["errors"].append(f"{type(e).__name__}: {e}")
+        text = f"{type(e).__name__}: {no_address(d, e)}"
+        log.error("training archive failed at %s: %s", " < ".join(
+            f"{x.name}:{x.lineno}" for x in reversed(traceback.extract_tb(e.__traceback__))), text)
+        out["errors"].append(text)
     finally:
         out["finished"] = time.time()
         out["ok"] = not out["errors"]

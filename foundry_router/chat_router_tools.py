@@ -55,6 +55,8 @@ GET_DENY = [
     # was set) need an admin's own sign-in or admin key, never the chat's in-process calls
     (re.compile(r"^/admin/api/machines/[^/]+/studio-password"), "a slot's Studio password and "
      "its facts are shown on Access -> Machines (the slot's Settings)"),
+    # v0.181.432: answered for an admin only, which the tool checks and this call could not
+    (re.compile(r"^/admin/api/history/ask"), "ask with the `history` tool"),
 ]
 # v0.181.357 (R1): the release source (releases.py) is set by an admin only, never the chat
 RELEASES_WHY = ("the release source decides what code every machine runs: an admin sets it "
@@ -1694,6 +1696,41 @@ def _register(eng) -> None:                   # noqa: C901 - the catalog in one 
               "performance' and to recommend changes.", "read", {"hours": {"type": "number"}})
     async def performance_report(ctx: Ctx, a: dict):
         return await perf_report(eng, float(a.get("hours") or 24))
+
+    # ---- the history file (history_ask.py, v0.181.432): for an admin only --------------
+    from . import history_ask as HA
+
+    def _history_args(a: dict) -> dict:
+        return {"compare": "before" if a.get("compare") else "", "q": a.get("question"),
+                **{k: v for k, v in a.items() if k not in ("question", "compare")}}
+
+    def _history_check(a: dict, ctx: Ctx) -> str:
+        if ctx.projects or "admin" not in (ctx.scopes or []):
+            return HA.NOT_YOU
+        try:
+            HA.parse(_history_args(a), HA.day_of(ctx.svc.history.clock()))
+        except HA.Bad as e:
+            return str(e)
+        return ""
+
+    @eng._add("history", "Look back over weeks and months of model calls (the history file; for an admin). "
+              "question: cache = does the prompt cache work, tokens = what used up the week, sprint = what "
+              "did a sprint cost, speed = is a model getting slower, errors = what fails. Period: days (0 = "
+              "all there is), or from and to (YYYY-MM-DD). by = how to group. compare = also the same number "
+              "of days right before, or give before_from and before_to. conn, model, persona, client, "
+              "project, sprint, role: only this one, by its exact name. null means not known, never 0; "
+              "pass the notes on. The same with charts: Monitor, History.", "read",
+              {"question": {"type": "string", "enum": list(HA.QUESTIONS)}, "days": {"type": "number"},
+               "by": {"type": "string", "enum": list(HA.GROUPS)}, "compare": {"type": "boolean"},
+               **{k: {"type": "string", "max": 10} for k in ("from", "to", "before_from", "before_to")},
+               **{k: {"type": "string", "max": 200} for k in HA.FILTERS}}, ("question",),
+              check=_history_check)
+    async def history(ctx: Ctx, a: dict):
+        import asyncio
+        try:
+            return HA.short(await asyncio.to_thread(HA.answer, ctx.svc, _history_args(a)))
+        except HA.NotNow as e:
+            raise ChatError(str(e), "not_now", 503) from None
 
     # ---- recall: the work that passed before -------------------------------------------
     @eng._add("find_similar_work", "Search the recall index: requests this router answered "

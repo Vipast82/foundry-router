@@ -30,6 +30,7 @@ import pytest
 
 from foundry_automation import FORMAT
 from foundry_automation import document as D
+from foundry_automation import project_kind as PK
 from foundry_automation import schema as S
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -401,7 +402,8 @@ def test_the_scan_sees_each_access_pattern():
 
 STRICT = {"lifecycle": S.lifecycle_table, "lead_manager": S.lead_manager_table,
           "fast_lane": S.fast_lane_table, "studio_calls": S.studio_calls_table,
-          "automation": S.automation_table}
+          "automation": S.automation_table,
+          "software": lambda path, raw: PK.validate(path, {"software": raw})}
 
 
 @pytest.mark.parametrize("table", sorted(STRICT))
@@ -426,6 +428,8 @@ def test_a_document_with_every_field_at_its_default_validates():
     settings: dict = {"roles": {"implementer": "Foundry-Kilo-Implementer"}}
     for f in S.FIELDS:
         if f.scope != "project" or "*" in f.key or f.locked or "." not in f.key:
+            continue
+        if f.table == "software":              # never beside [roblox] (test_projects_v429g.py)
             continue
         D._set_path(settings, f.key, UNSET_DEFAULTS.get(f.key, f.default))
     r = D.validate({"format": FORMAT, "project": "p", "settings": settings}, "p")

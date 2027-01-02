@@ -1139,6 +1139,9 @@ def create_app(config_path: Optional[Path] = None,
     # its saved layouts and what holds for every browser (v0.181.402)
     from .dash_store import router as dash_store_router
     app.include_router(dash_store_router)
+    # Monitor → History: questions to the history file (history_ask.py, v0.181.432)
+    from .history_ask import router as history_ask_router
+    app.include_router(history_ask_router)
     # Access → Agent assignments and the lease API (agent_leases.py; plan 8.3, v0.181.309)
     from .agent_leases import router as agent_leases_router
     from .user_access_api import router as user_access_router

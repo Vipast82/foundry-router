@@ -15,7 +15,7 @@ const PANELS = dict({flow: "Live traffic", reqs: "Requests right now", tps: "Wri
   models: "Models", tools: "Tools (MCP), last 24 hours", data: "Reference data, last 24 hours",
   usage: "Subscription use", health: "Services", slots: "Studio slots", latency: "Wait for the first word",
   spend: "Tokens by persona, last 24 hours", memory: "Memory and disk", queue: "Sprint queue",
-  log: "What just happened"});
+  log: "What just happened", cache: "Cached share, 30 days"});
 const PARTS = dict({menu: "Router menu", title: "Title", speed: "Speed number", motion: "Motion button",
   chips: "Traffic filters", min: "Minimize buttons", style: "Style button", mode: "Light and dark button", tick: "Ticker (Terminal style)", pages: "Page buttons"});
 const LAYERS = {m: "Models", t: "Tools", r: "Reference data"};
@@ -25,6 +25,8 @@ const SECTIONS = dict({layouts: "Layouts", space: "Spacing", data: "Data to show
 const FULL = [["flow", 7, 6], ["reqs", 5, 3], ["tps", 5, 3], ["models", 4, 3], ["tools", 4, 3], ["data", 4, 3],
   ["usage", 3, 2], ["health", 3, 2], ["slots", 3, 2], ["latency", 3, 2], ["spend", 3, 2], ["memory", 3, 2],
   ["queue", 3, 2], ["log", 3, 2]];
+/* Panels that are in no layout until somebody adds them under Customize, also not by "Show everything". */
+const EXTRA = [["cache", 4, 3]];
 const lay = (panels, more) => ({panels: panels.map(p => [...p]), mini: [], tall: null, gone: [], off: [], compact: false,
   wall: false, ...more});
 /* A height of 0 rows: as high as its content, and as its neighbours in the row. The map has no content to go by: six rows. */
@@ -53,7 +55,7 @@ const VIEWS = dict(), DEEP = dict();
 const nameOf = id => PANELS[id] || DEEP[id] || "";
 /* A layout has two arrangements, {panels, mini}: its own for a wide window, and `tall`. While nobody changed the one for a tall
    window (null), it is worked out of the other: the map across the top, the rest in rows that fill the width. */
-const TWO = ["reqs", "tps", "models", "tools", "queue", "log"];          // two of these fill a row, three of the others
+const TWO = ["reqs", "tps", "models", "tools", "queue", "log", "cache"];          // two of these fill a row, three of the others
 function tallOf(l) {
   const out = [], rest = [];
   let row = [], sum = 0;
@@ -162,7 +164,7 @@ function sorted(l) {
 /* The same for the page of a release before v0.181.427, which finds it in this browser after the router went back. */
 const before = l => { const {tall, ...o} = copy(l); return {...o, panels: o.panels.map(([id, w, h]) => [id, w, Math.min(9, h || usual(id)[2])])}; };
 const flip = (a, x) => a.includes(x) ? a.filter(y => y !== x) : [...a, x];
-const usual = id => { const p = FULL.find(z => z[0] === id); return [...p]; };
+const usual = id => { const p = [...FULL, ...EXTRA].find(z => z[0] === id); return [...p]; };
 const fresh = (S, id) => S.tall ? tallOf({panels: fits([usual(id)]), mini: [id]}).panels[0] : fits([usual(id)])[0];      // one that is switched on
 
 /* The page an address names, and the address of a page: ["journey", "r1"]. */
@@ -259,16 +261,17 @@ const visible = S => panelsOf(S).filter(p => !minis(S).includes(p[0]));
 /* The grid has 12 columns; a row is 84 px and the gap, in 8 steps. */
 const STEPS = 8, PHONE = 640, ROWS_LEAST = 2, MORE = 30;
 /* The width in px under which a panel cannot be read: there it takes more columns than were chosen. */
-const NEED = dict({flow: 590, tools: 330, models: 270, reqs: 270, log: 270, tps: 230, "j-list": 250, "j-steps": 480, "t-hours": 480});
+const NEED = dict({flow: 590, tools: 330, models: 270, reqs: 270, log: 270, tps: 230, cache: 230, "j-list": 250, "j-steps": 480, "t-hours": 480});
 /* So many rows of a list make the height of a panel that fits its content; the rest is behind "N more". Where there is more
    height than that, more of them are shown. */
-const CAP = dict({reqs: 8, tps: 6, models: 8, tools: 12, data: 8, usage: 12, health: 20, slots: 8, spend: 10, memory: 8, queue: 12, log: 6,
+const CAP = dict({reqs: 8, tps: 6, models: 8, tools: 12, data: 8, usage: 12, health: 20, slots: 8, spend: 10, memory: 8, queue: 12, log: 6, cache: 6,
   "e-rooms": 6, "j-list": 10, "j-steps": 20, "j-read": 8, "t-hours": 14, "t-who": 14});
 const PHONE_ROWS = dict({flow: 7});
 /* Where "N more" leads: a page of the dashboard, or one of the router's, that has all of it. Where no page has, and on a detail page,
    the panel itself opens. */
+const HISTORY = "#History/q=cache";
 const MORE_AT = dict({reqs: "page:journey", tps: "page:engines", models: "page:engines", tools: "page:tools", data: "page:tools", usage: "#Usage%20Log",
-  slots: "#Fleet", memory: "#Pool", queue: "/ui/control"});
+  slots: "#Fleet", memory: "#Pool", queue: "/ui/control", cache: HISTORY});
 const HERE = {health: 1, spend: 1, log: 1}, opens = id => !!DEEP[id] || !!HERE[id];
 const widthAt = (id, w, W, gap) => W <= PHONE ? 12 : Math.min(12, Math.max(w, Math.ceil(((NEED[id] || (DEEP[id] ? 330 : 205)) + gap) / ((W + gap) / 12))));
 /* [{id, w, h, fit}], h in steps, in their order: {id: {x, y, w, h}}. They stand in rows that end together: one goes beside the last,
@@ -601,7 +604,36 @@ const BODY = {
     if (!rows.length) return none("Nothing yet.");
     return rows.map(e => `<div class="d-ev"><span class="num dim">${clock(e.at)}</span><i class="dot ${e.k === "bad" || e.k === "warn" ? "is-" + e.k : "k-" + (e.k || "n")}"></i><span class="d-wrap">${esc(e.text)}</span></div>`).join("");
   },
+  /* The one panel with a question of its own (HOME): Monitor, History, "Does the cache work?". A day without a figure is a gap. */
+  cache(d, S, feed, got) {
+    const x = got.cache, a = x && x.d, err = x && x.err ? `<p class="d-err">${a ? `Not read since ${clock(x.at / 1000)}` : "Could not be read"}: ${esc(x.err)}</p>` : "";
+    const to = (where, text) => `<p class="dim" data-more="0"><a class="d-more" href="${where}">${text}</a></p>`;
+    if (!a) return err ? err + to(HISTORY, "Open the history") : none("Asking the history. The first time can take some seconds.");
+    if (a.state !== "ok") return err + none(a.enabled ? "The history is switched on, and nothing is in it yet." : "The history is switched off. To switch it on: Logs, Data, History file.") + (a.enabled ? "" : to("#Data", "Open Logs, Data"));
+    const off = a.enabled ? "" : `<p class="d-err">The history is switched off: nothing new is added.</p>`;
+    const lines = ((a.charts || [])[0] || {series: []}).series, known = a.rows.filter(r => num(r.share)), n = a.days.length - 1 || 1, more = a.groups - a.rows.length + known.length - lines.length;
+    if (!lines.length) return err + off + none(a.rows.length ? "No connection reported a cache in these days." : "No calls in these days.") + to(HISTORY, "Open the history");
+    const at = (v, i) => `${(i * 300 / n).toFixed(1)},${(38 - pct(v) * .35).toFixed(1)}`, whole = v => `${Math.round(v)}%`;
+    return err + off + `<div class="d-two d-ax dim"><span>${esc(a.days[0])}</span><span>0 to 100%</span><span>today</span></div>` + lines.map(s => {
+      const all = (known.find(r => r.name === s.name) || {}).share, low = (a.low || []).filter(l => l.name === s.name), runs = [];
+      let last = -1;
+      s.values.forEach((v, i) => { if (!num(v)) return; if (last < 0 || last !== i - 1) runs.push([]); runs[runs.length - 1].push([v, i]); last = i; });
+      const says = `${whole(s.values[last])} ${last === a.days.length - 1 ? "today" : "on " + a.days[last]}`;
+      return `<div class="d-line"><div class="d-two"><span class="cut" title="${esc(s.name)}">${esc(s.name)}</span><span class="num">` +
+        (low.length ? `<span class="d-bad" title="${esc("Far below its usual day: " + low.map(l => `${l.day} ${whole(l.share)}`).join(", "))}">${many(low.length, "low day")}</span> &nbsp;` : "") +
+        `<b class="big" title="Of everything read in these days">${num(all) ? whole(all) : "–"}</b> <span class="dim">${esc(says)}</span></span></div><svg viewBox="0 0 300 40" preserveAspectRatio="none" role="img" ` +
+        `aria-label="${esc(`${s.name}: ${num(all) ? whole(all) + " of these days from the cache, " : ""}${says}${runs.length > 1 ? ", with days that have no figure" : ""}`)}">` + runs.map(g => {
+          const pts = g.map(([v, i]) => at(v, i));            // a day that stands alone is a dot
+          return (g.length > 1 ? `<path d="M${pts[0].split(",")[0]},40 L${pts.join(" L")} L${pts[pts.length - 1].split(",")[0]},40 Z"/>` : "") +
+            `<polyline stroke-linecap="round"${g.length > 1 ? "" : ' style="stroke-width:5"'} points="${pts.join(" ")}${g.length > 1 ? "" : ` ${(g[0][1] * 300 / n + .1).toFixed(1)},${pts[0].split(",")[1]}`}"/>`; }).join("") + "</svg></div>"; }).join("") +
+      (more > 0 ? `<p class="dim" data-more="${more}">and ${fmtN(more)} more connection${more === 1 ? "" : "s"}</p>` : "") +
+      (a.rows.length > known.length ? `<p class="dim" data-more="0">No cache figure from ${esc(a.rows.filter(r => !num(r.share)).slice(0, 3).map(r => r.name).join(", "))}${a.rows.length - known.length > 3 ? " and others" : ""}.</p>` : "") +
+      to(HISTORY, "Open the history");
+  },
 };
+/* What the dashboard itself asks for on top of its answer, like a detail page: only while the panel is to be seen, twice an hour. The
+   question can take seconds on a large file, so it ends when the page is left. */
+const HOME = {first: () => null, asks: S => visible(S).some(p => p[0] === "cache") ? [["cache", "history/ask?q=cache&days=30", 1800, true]] : []};
 // which timer of the router a panel lives on: its last error is said in the panel
 const SOURCE = {tools: "day", data: "day", latency: "day", spend: "day", usage: "usage", slots: "slots", memory: "disk engines", queue: "queue", log: "events"};
 /* What is wrong with the sources of a panel, and whether it has figures all the same. */
@@ -1194,20 +1226,22 @@ async function mount(el, o) {
       rest.forEach(x => { x.hidden = true; }); swap(f, show ? moreHtml(p.id, n, p.tail) : ""); if (f.hidden !== !show) f.hidden = !show; f.classList.remove("apart"); });
     if (G.box) mapShow();
   }
+  G.off.push(() => { if (G.cut) G.cut.abort(); });
   const id0 = id => id !== "flow";                          // a panel with a list
   /* What a detail page asks for on top of the dashboard's answer: read when the page opens or another thing is chosen, and again
      when it is old. What nobody chose is chosen as soon as there is something to choose from. */
   function dig() {
-    const V = VIEWS[G.S.view];
-    if (!V || document.hidden) return;
+    const V = VIEWS[G.S.view] || HOME;
+    if (document.hidden) return;
     const at = V.first(G.S, G.got, G.d);
     if (at) { G.S = {...G.S, at}; path.set(placeOf(G.S), false); }
-    for (const [name, ask, every] of V.asks(G.S, G.got)) {
+    for (const [name, ask, every, ends] of V.asks(G.S, G.got)) {
       let x = G.got[name];
       if (!x || x.ask !== ask) x = G.got[name] = {ask, d: null, at: 0, err: ""};
-      if (x.since ? Date.now() - x.since < 60000 : x.at && Date.now() - x.at < every * 1000) continue;
+      if (x.since ? Date.now() - x.since < 60000 : x.at && Date.now() - x.at < (x.err ? Math.min(every, 300) : every) * 1000) continue;
       const my = x.since = Date.now(), here = () => page === G && G.got[name] === x && x.since === my;
-      o.api(ask).then(d => { if (here()) { x.d = d; x.err = ""; x.none = false; } },
+      if (ends && typeof AbortController !== "undefined") G.cut = new AbortController();
+      (ends && G.cut ? o.api(ask, {signal: G.cut.signal}) : o.api(ask)).then(d => { if (here()) { x.d = d; x.err = ""; x.none = false; } },
         e => { if (here() && !(e && e.stale)) { x.none = e.status === 404; x.err = x.none ? e.message.replace(/ \(HTTP \d+\)$/, "") : e.message; if (x.none) x.d = null; } })
         .then(() => { if (!here()) return; x.since = 0; x.at = Date.now(); dig(); bodies(); });
     }
@@ -1326,7 +1360,7 @@ function unmount() {
   delete G.el.dataset.look; delete G.el.dataset.mode;
 }
 
-const Dash = {VIEWS, DEEP, BODY, turnTo, placeOf, go, doing, speedTip, stepsHtml, btn, none, bar, cells, cols, num, pct, clock, many, modelOff, adding, dict, LOOKS, MODES, seen, mode, onPages, stylesHtml, tickHtml, columns, curve, sprite, each, trace, KEEP, MAX_DOTS, mount, unmount, PANELS, PARTS, READY, FULL, side, tallOf, before, widthAt, pack, whole, sized, moreHtml, stacked, SECTIONS, LAYERS, state, act, known, visible, barHtml, trayHtml, customHtml,
+const Dash = {VIEWS, DEEP, BODY, turnTo, placeOf, go, doing, speedTip, stepsHtml, btn, none, bar, cells, cols, num, pct, clock, many, modelOff, adding, dict, LOOKS, MODES, seen, mode, onPages, stylesHtml, tickHtml, columns, curve, sprite, each, trace, KEEP, MAX_DOTS, mount, unmount, PANELS, PARTS, READY, FULL, EXTRA, HOME, side, tallOf, before, widthAt, pack, whole, sized, moreHtml, stacked, SECTIONS, LAYERS, state, act, known, visible, barHtml, trayHtml, customHtml,
   headHtml, bodyHtml, emptyText, headline, alarm, trouble, news, graph, fold, places, route, nodesHtml, pickedHtml, fmtN, fmtMs, fmtDur, fmtB, esc, poly, along};
 if (typeof module !== "undefined" && module.exports) module.exports = Dash; else root.Dash = Dash;
 })(typeof window === "undefined" ? globalThis : window);

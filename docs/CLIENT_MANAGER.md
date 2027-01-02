@@ -227,14 +227,60 @@ tried again later. Kilo, OpenCode, Rojo and Blender are never restarted. The rou
 on its own machine and is not updated by the client. The job is journaled in
 `<state_dir>/client-update.json`, and the last ten updates are kept there, with each step's
 log. A failed automatic update is not tried again for that release; **Update now** still can.
-API: `GET /api/update`, `POST /api/update/apply {tag?}`, `POST /api/update/cancel` (only while
+API: `GET /api/update`, `POST /api/update/apply {tag?}`, `POST /api/update/back {tag}` (see below),
+`POST /api/update/cancel` (only while
 checking or waiting for the gap).
 
-**Rolling back an update.** The update job only moves forward: **Update now** with an older
+**Back to the previous release (v0.181.432, `goback.py`).** The Updates card has a button **Back to
+v...**. It goes to the release that was installed before the installed one, and only when this client's
+own notes say so: the finished update that brought the release checkout's commit names it. It asks
+first and says what changes and what stays; nothing starts it by itself. It is the same job as an
+update, with the same checks of the release (sources, on main, signature), the same quiet moment,
+backup, restarts, watch of the new client and the same way of undoing a half-made change. Besides:
+
+- The older release must be the very commit that was installed here, signed, and v0.181.372 or later
+  (an older client cannot finish the job).
+- Before anything changes, the older release's own code is unpacked into a temporary folder. There it
+  reads a copy of client.toml, copies of the router's project settings as the coordinator keeps them
+  (`<state_dir>/config/<project>.json`) and, in place, the project profiles, and says which
+  versions of the coordinator's tables it knows. Settings or a profile it does not accept (and the
+  installed release does), or tables at a version it does not know, stop the way back. The job says which.
+  It is asked again when the quiet moment is there.
+- A project setting of the router's pages that the older release does not know stops it also when it was
+  switched off again: "off" is stored, and the older release refuses the whole of the project's settings for
+  a name it does not know and would run the project without them. On the Automation page press the round arrow
+  beside it, which takes it out of the store, and deploy. Up to v0.181.428 the page shows no arrow for a stored
+  value that equals the default: change the value, press the arrow that appears, and deploy.
+- A Kilo or OpenCode config that still starts a program the older release does not have (the sessions'
+  search of v0.181.428) stops it too: the older release would not take the entry out. Once the setting is
+  back at its default, the coordinator takes it out within a few minutes.
+- A project whose adapter the older release does not have (one that is not a game, before v0.181.432) stops it: that
+  release would read its settings and then not start it. Finish or pause its sprints and take it out with
+  `remove-project` ([OTHER_PROJECTS.md](OTHER_PROJECTS.md)); its settings file can be put back later.
+- Settings it only does not know stay in the file and do nothing meanwhile; the job names them.
+- The database stays, with everything done since. The copy from before the update is never put back by
+  this job. (A change of the tables that no version number tells is not seen.)
+- Afterwards automatic updates leave out the release that was left, and the newest one there is at that
+  moment (it is asked for again; the job says when there was no answer). A later release is installed as `client.auto_update` says. **Update now** takes any newer one.
+- The router is not touched. Slots follow the workstation before their next gate, as after an update.
+- The older files are written over the newer ones first, and only then are the ones it does not have deleted,
+  so a power cut in between rarely leaves a client that cannot start. If it does not start after one,
+  put the newer release back by hand, in the release checkout:
+  `git checkout --force --detach refs/foundry/pre-update/<id>` (the job id is in `<state_dir>/client-update.json`;
+  delete `.git/index.lock` first if git names it), then start the client. It undoes or finishes the rest.
+
+When the button is not there, the card says why. The steps below are the way by hand.
+
+**Rolling back an update.** **Update now** only moves forward: with an older
 tag answers "not newer", or that the release is older than the first signed one. An update that fails
 goes back by itself and needs no signature for it. To go back by hand (slots and the router:
 [RELEASE_SIGNING.md](RELEASE_SIGNING.md), "Going back"), turn `client.auto_update` off first, then:
 
+0. Set project settings the older release does not know back to their default on the Automation page (the
+   round arrow; switching them off is not enough. No arrow there: change the value first, then it appears) and deploy. From v0.181.428 to an older one these are
+   `automation.session_search` and `automation.memory_choice`. Else the older release starts
+   those projects without any setting from the router, until such a revision is deployed.
+   A project that is not a game does not run before v0.181.432: take it out first (`remove-project`).
 1. Pause the projects (control center) and wait until no session is working.
 2. Stop the coordinator through the client (`POST /api/components/coordinator/stop` on the
    client API, or its settings page). Never run

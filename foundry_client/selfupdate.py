@@ -47,6 +47,9 @@ Automatic: client.auto_update (off by default) starts the same job when the rele
 (every client.update_check_minutes) finds a newer release than the deploy checkout holds. A
 release whose automatic update failed is not tried again automatically (Update now still
 can); one that only found no gap is tried again at the next check.
+
+Back to the release before (v0.181.432, goback.py): the same job, started only by the button on
+the Updates card (`back`), to the release this client's own notes name.
 """
 from __future__ import annotations
 import foundry_platform as _plat
@@ -63,7 +66,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import __version__, autostart, release_git as RG, release_source as RS, selfrestart
+from . import __version__, autostart, goback as GB, release_git as RG, release_source as RS, selfrestart
 from .components import console_python, manager_python, safe_point
 from .config import expand
 
@@ -117,6 +120,37 @@ def git(repo: str, *args: str, check: bool = True, timeout: float = 120,
     return r
 
 
+def write_over(repo: str, sha: str) -> None:
+    """The files of `sha` over those in the folder; none is deleted and HEAD stays. Git deletes
+    first and writes then: a power cut in between would leave newer files that import one that is
+    gone, and a client that does not start cannot undo anything. After this, the checkout only
+    has the left-over files to delete."""
+    git(repo, "checkout", "--quiet", sha, "--", ".", timeout=CHECKOUT_S)
+
+
+def move_to(repo: str, sha: str) -> None:
+    """The checkout at the older `sha`: its files first, the ones it does not have go last. The
+    caller knows that no file under git is modified and that nothing lies in the way (in_the_way)."""
+    write_over(repo, sha)
+    # forced: where `sha` has a file and the newer release a folder of that name, git takes the
+    # file just written for somebody's own and refuses (where capitals count in names)
+    git(repo, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--force", "--detach",
+        sha, timeout=CHECKOUT_S)
+    write_over(repo, "HEAD")              # one whose name changed only its case went with the old name
+
+
+def in_the_way(repo: str, prior: str, sha: str) -> list:
+    """Files nobody put under git that `sha` has and `prior` has not: write_over would replace them."""
+    new = git(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", prior, sha).stdout.split("\0")
+    new = [f for f in new if f and os.path.lexists(os.path.join(repo, *f.split("/")))]
+    ours = {f.casefold() for f in git(repo, "ls-tree", "-r", "-z", "--name-only", prior).stdout.split("\0")} if new else ()
+
+    def whole(f: str) -> bool:                    # `prior` made a folder of it, and nothing else lies in there
+        return any(x.startswith(f.casefold() + "/") for x in ours) and \
+            not git(repo, "ls-files", "--others", "--exclude-standard", "--", ":(literal)" + f).stdout.strip()
+    return [f for f in new if f.casefold() not in ours and not whole(f)]
+
+
 def put_back(repo: str, prior: str, sha: str) -> None:
     """The checkout at `prior` again, also when the checkout of `sha` was cut off half way: HEAD
     still names `prior` then, with some of the new files in place. The caller knows that this
@@ -126,9 +160,11 @@ def put_back(repo: str, prior: str, sha: str) -> None:
         os.unlink(os.path.join(gd, "index.lock"))      # left by the git that was ended
     except OSError:
         pass
+    write_over(repo, prior)
     git(repo, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--force", "--detach",
         prior, timeout=CHECKOUT_S)
     if not sha:
+        write_over(repo, "HEAD")
         return
     # new files of the release that no index knows: they would stop the next update
     new = git(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", prior,
@@ -143,6 +179,7 @@ def put_back(repo: str, prior: str, sha: str) -> None:
                 os.unlink(p)
             except OSError:
                 pass
+    write_over(repo, "HEAD")              # one whose name changed only its case went with the new name
 
 
 def release_at(repo: str, ref: str) -> str:
@@ -266,6 +303,19 @@ class Ops:
                            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         return "" if r.returncode == 0 else (r.stderr or r.stdout).strip()[-600:]
 
+    def trial(self, deploy: str, sha: str) -> dict:
+        """What an older release's own code makes of this machine's settings (goback.py)."""
+        py = GB.python_for(self)
+        if not py:
+            return {"error": "no Python environment for the release checkout"}
+        return GB.trial(git, py, deploy, sha, self.settings_file(),
+                        expand((self.mgr.cfg.get("workspace") or {}).get("profiles") or ""),
+                        expand(self.mgr.cfg["client"]["state_dir"]))
+
+    def settings_file(self) -> str:
+        from .config import config_path
+        return str(getattr(self.mgr, "cfg_path", None) or config_path())
+
     def venv_python(self) -> str:
         """The venv the release checkout's code runs in: a frozen manager's (B1), or this
         client's own when it runs from a venv; '' when there is none."""
@@ -385,6 +435,8 @@ class Updater:
                 hist[0].get("tag") == job["tag"]:
             hist.pop(0)                           # the same release tried again: one row, the newest
         d["history"] = ([job] + hist)[:HISTORY]
+        if status == "done":
+            GB.remember(d, job)
         d["job"] = None
         self.save(d)
         return job
@@ -397,7 +449,8 @@ class Updater:
         job = d["job"]
         running = bool(self.thread and self.thread.is_alive())
         return {"job": job, "running": running or bool(job),
-                "history": [{k: h.get(k) for k in ("id", "tag", "status", "error", "auto",
+                "back": {} if job else self._previous_kept(d),
+                "history": [{k: h.get(k) for k in ("id", "tag", "status", "error", "auto", "back",
                                                    "started_ts", "ended_ts", "prior_release")}
                             for h in d["history"]],
                 "auto_update": bool(cl.get("auto_update")),
@@ -438,7 +491,42 @@ class Updater:
         except (UpdateFailed, OSError, subprocess.SubprocessError):
             return ""
 
-    def start(self, tag: str = "", auto: bool = False) -> dict:
+    def previous(self, d: Optional[dict] = None) -> dict:
+        """The release the button goes back to: {tag, release, sha, says}, or {why} it cannot."""
+        dep = self.deploy()
+        if not dep or not os.path.isdir(os.path.join(dep, ".git")):
+            return {"why": "no release checkout is set (workspace.deploy)"}
+        try:
+            head = git(dep, "rev-parse", "HEAD").stdout.strip()
+            found = GB.find(self.load() if d is None else d, head)
+            return found if found.get("why") else {**found, "says": GB.says(found, release_at(dep, head))}
+        except (UpdateFailed, OSError, subprocess.SubprocessError) as e:
+            return {"why": f"the release checkout could not be read: {e}"[:300]}
+
+    def _previous_kept(self, d: dict) -> dict:
+        """previous(), for the page that asks every few seconds: read again when the checkout or
+        the notes changed, and after half a minute."""
+        try:
+            st = os.stat(self.path())
+            key = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            key = ()
+        try:
+            with open(os.path.join(self.deploy(), ".git", "HEAD"), encoding="utf-8") as fh:
+                key += (self.deploy(), fh.read())
+        except OSError:
+            key += (self.deploy(),)
+        now, kept = time.monotonic(), self.__dict__.get("_prev")
+        if not kept or kept[0] != key or now - kept[1] > 30:
+            kept = self._prev = (key, now, self.previous(d))
+        return kept[2]
+
+    def back(self, tag: str) -> dict:
+        """Go back to the release before the installed one. `tag` is the one the page asked with:
+        another one is refused, so nothing but what was confirmed is installed."""
+        return self.start(tag, back=True)
+
+    def start(self, tag: str = "", auto: bool = False, back: bool = False) -> dict:
         """Start an update to `tag` (default: the newest release the check found)."""
         with self.lock:
             d = self.load()
@@ -469,13 +557,18 @@ class Updater:
                 return {"error": f"{tag!r} is not a release tag"}
             if not tag.startswith("v"):
                 tag = "v" + tag
+            to = self.previous(d) if back else {}
+            if back and (to.get("why") or to["tag"] != tag):
+                return {"error": to.get("why") or f"the release before the installed one is {to['tag']}, not {tag}"}
             job = {"id": time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6], "tag": tag,
                    "release": tag[1:], "auto": bool(auto), "phase": PHASES[0],
                    "status": "running", "started_ts": self.clock(), "updated_ts": self.clock(),
                    "log": [], "pauses": {}, "error": ""}
+            if back:
+                job.update(back=True, known_sha=to["sha"])
             d["job"] = job
             self.cancel_evt.clear()
-            self._note(d, ("automatic update" if auto else "update") + f" to {tag} started")
+            self._note(d, ("going back" if back else "automatic update" if auto else "update") + f" to {tag} started")
             self._spawn()
             return {"ok": True, "job": job}
 
@@ -596,6 +689,8 @@ class Updater:
             git(dep, "fetch", "--quiet", "origin", "--tags",
                 "+refs/heads/main:refs/remotes/origin/main", timeout=300)
         except UpdateFailed:
+            if job.get("back"):
+                raise
             # v0.181.372: no connection says nothing about the release: tried again later
             job["retry_auto"] = True
             d["source_wait"] = {"tag": tag, "next": self.clock() + SOURCE_WAIT_S,
@@ -621,6 +716,8 @@ class Updater:
             return fn(*args)
         except (RS.PinMismatch, RG.ReleaseError) as e:
             job, now = d["job"], self.clock()
+            if job.get("back"):                   # the owner is at the page, and reads it there
+                raise UpdateFailed(str(e)) from None
             quiet = isinstance(e, RG.ReleaseError) and e.retry
             if quiet or isinstance(e, RS.PinMismatch) or e.differs:
                 # since: the first try that failed, whatever its release; a good check ends it
@@ -636,7 +733,9 @@ class Updater:
 
     def _sources_ok(self, d: dict, every: bool = True) -> None:
         """The release can be used: the wait of an earlier try goes, and its alert too when
-        every source answered and agreed."""
+        every source answered and agreed. An older release says nothing about a newer one's."""
+        if d["job"].get("back"):
+            return
         d.pop("source_wait", None)
         clear = getattr(self.mgr, "_clear_alert", None)
         if clear and every:
@@ -681,13 +780,16 @@ class Updater:
         job.update(sha=sha, prior_sha=head, prior_release=have)
         if head == sha:
             raise UpdateFailed(f"the deploy checkout is already on {tag}")
-        if have and parse_version(rel) <= parse_version(have):
+        if not job.get("back") and have and parse_version(rel) <= parse_version(have):
             raise UpdateFailed(f"{tag} is not newer than the installed {have}")
         dirty = git(dep, "status", "--porcelain", "--untracked-files=no").stdout.strip()
         if dirty:
             raise UpdateFailed("the deploy checkout has modified files; commit or undo them "
                                "first: " + "; ".join(dirty.splitlines()[:10]))
-        lost = local_changes(dep, head, sha)
+        if job.get("back"):
+            self._checking_back(d, head, sha)
+        # going back, HEAD is the release an update put here: everything in it is published
+        lost = [] if job.get("back") else local_changes(dep, head, sha)
         if lost:
             raise UpdateFailed(f"the deploy checkout has its own version of {len(lost)} file(s) "
                                f"that {tag} would replace: {', '.join(lost[:15])}"
@@ -695,6 +797,63 @@ class Updater:
                                + ". Put those changes on main, or check out the release by hand")
         git(dep, "update-ref", f"refs/foundry/pre-update/{job['id']}", head)
         self._note(d, f"{tag} ({sha[:9]}) checks out cleanly over {have or head[:9]}")
+
+    def _checking_back(self, d: dict, head: str, sha: str) -> None:
+        """What an update need not ask: is it the very release that was here, and can it read
+        what is here now? Nothing has changed yet."""
+        job, dep = d["job"], self.deploy()
+        now = GB.find(d, head)
+        if now.get("why") or now["sha"] != job["known_sha"]:
+            raise UpdateFailed("the release checkout changed meanwhile; look at the page again")
+        if sha != job["known_sha"]:
+            raise UpdateFailed(f"what was installed before is not the published {job['tag']} (it was commit "
+                               f"{job['known_sha'][:9]}, the release is {sha[:9]}). {GB.GUIDE}")
+        idle = self._can_read(sha)
+        self._note(d, f"{job['tag']} can read this machine's settings and database")
+        if idle:
+            self._note(d, f"{len(idle)} setting(s) it does not know stay in the file and do nothing meanwhile: "
+                          + ", ".join(idle[:12]) + (" ..." if len(idle) > 12 else ""))
+
+    def _can_read(self, sha: str) -> list:
+        """UpdateFailed when the older release cannot read what is here now (goback.look)."""
+        dep, state = self.deploy(), expand(self.cfg["client"]["state_dir"])
+        db = os.path.join(state, "coordinator.sqlite")
+        try:
+            tables = schema_versions(db) if os.path.isfile(db) else {}
+        except Exception as e:                                    # noqa: BLE001
+            raise UpdateFailed(f"the coordinator's database could not be read ({type(e).__name__}: {e})") from None
+        why, idle = GB.look(self.ops.trial(dep, sha), self.ops.settings_file(), tables,
+                            expand((self.cfg.get("workspace") or {}).get("profiles") or ""), state)
+        if why:
+            raise UpdateFailed(why)
+        there = in_the_way(dep, "HEAD", sha)
+        if there:
+            raise UpdateFailed("the older release would replace files that were put into the release checkout by hand: "
+                               + ", ".join(there[:10]))
+        return idle
+
+    def _leave_out(self, d: dict) -> None:
+        """Automatic updates leave out the release that was left and the newest one there is now
+        (asked again: the older client looks seconds after its start): else the next check would
+        undo the way back. The older client obeys this list too."""
+        job = d["job"]
+        if "left_out" in job:                     # this step runs again after a stop: it was done
+            return
+        new = [f"v{job['prior_release']}"] if job.get("prior_release") else []
+        try:
+            seen = self.mgr.update.poll()
+        except Exception as e:                                    # noqa: BLE001
+            seen = {"error": f"{type(e).__name__}: {e}"}
+        latest = str(seen.get("latest") or self.mgr.update.snapshot().get("latest") or "")
+        if (seen.get("error") or not latest) and self.cfg["client"].get("auto_update"):
+            self._note(d, "the newest release could not be asked for just now: one that came out since the last check "
+                          "would be installed by the automatic updates")
+        if latest and parse_version(latest) > parse_version(job["release"]):
+            new.append(latest if latest.startswith("v") else "v" + latest)
+        have = d.get("auto_failed") or []
+        job["left_out"] = [t for t in dict.fromkeys(new) if t not in have]
+        d["auto_failed"] = (have + job["left_out"])[-20:]
+        self.save(d)
 
     # making_gap ------------------------------------------------------------------
     def _pause_all(self, d: dict) -> int:
@@ -770,6 +929,8 @@ class Updater:
             self._pause_all(d)                    # a project registered meanwhile
             why = self.ops.busy()
             if not why:
+                if job.get("back"):
+                    self._can_read(job["sha"])    # settings can have come from the router while it waited
                 self._note(d, "nothing is working: the gap is there")
                 return
             if why != last:
@@ -809,10 +970,18 @@ class Updater:
         if head != job["sha"]:
             if head != job["prior_sha"]:
                 raise UpdateFailed(f"the deploy checkout moved to {head[:9]} during the update")
+            if job.get("back") and not job.get("install_started"):      # (after a stop half of it can be written)
+                mine = git(dep, "status", "--porcelain", "--untracked-files=no").stdout.splitlines()
+                if mine:
+                    raise UpdateFailed("files in the release checkout were modified meanwhile: "
+                                       + ", ".join(x[3:] for x in mine[:10]))
             job["install_started"] = True
             self.save(d)
-            git(dep, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach",
-                job["sha"], timeout=CHECKOUT_S)
+            if job.get("back"):
+                move_to(dep, job["sha"])
+            else:
+                git(dep, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach",
+                    job["sha"], timeout=CHECKOUT_S)
         if git(dep, "rev-parse", "HEAD").stdout.strip() != job["sha"]:
             raise UpdateFailed("the checkout did not land on the release")
         self._note(d, f"deploy checkout moved to {job['tag']}")
@@ -916,14 +1085,18 @@ class Updater:
     # restarting_client -----------------------------------------------------------
     def _restarting_client(self, d: dict) -> Optional[dict]:
         job, dep = d["job"], self.deploy()
+        did = "went back to" if job.get("back") else "updated to"
+        if job.get("back"):
+            self._leave_out(d)
+            job["end_text"] = f"{did} {job['tag']}"       # the older client says it
         if self.ops.frozen():
-            job["end_text"] = (f"updated to {job['tag']}: the coordinator and the upgrade "
+            job["end_text"] = (f"{did} {job['tag']}: the coordinator and the upgrade "
                                "supervisor run it from the release checkout's venv; this "
                                "installed client (the tray app) keeps its own version until you "
                                "install the new Foundry Client package")
             return None
         if not self._runs_here():
-            job["end_text"] = (f"updated to {job['tag']}; the client runs from "
+            job["end_text"] = (f"{did} {job['tag']}; the client runs from "
                                f"{self.ops.client_runs_from()}, not the deploy checkout, so it "
                                "was not restarted")
             return None
@@ -958,6 +1131,9 @@ class Updater:
     def _rollback(self, d: dict, why: str) -> dict:
         job, dep = d["job"], self.deploy()
         steps = []
+        what = "going back" if job.get("back") else "the update"
+        if job.get("left_out"):
+            d["auto_failed"] = [t for t in d.get("auto_failed") or [] if t not in job["left_out"]]
         runs = self.ops.component_wanted("coordinator")
         try:
             head = git(dep, "rev-parse", "HEAD").stdout.strip()
@@ -1006,10 +1182,10 @@ class Updater:
                              + (f" (but {bad})" if bad else ""))
         except Exception as e:                                    # noqa: BLE001
             self._release(d)
-            return self._finish(d, "failed", "the update failed and putting the old build "
+            return self._finish(d, "failed", f"{what} failed and putting the old build "
                                              "back failed too: check the deploy checkout",
                                 f"{why}; rollback: {type(e).__name__}: {e}")
         self._release(d)
-        return self._finish(d, "rolled_back", "the update failed; " + "; ".join(steps or
-                                                                              ["nothing to undo"]),
+        return self._finish(d, "rolled_back", f"{what} failed; " + "; ".join(steps or
+                                                                            ["nothing to undo"]),
                             why)
