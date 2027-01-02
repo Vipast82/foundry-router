@@ -32,14 +32,14 @@ from . import git_servers as GS
 from .git_servers import GitServerError
 from .objkey import key_of
 
-REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
+REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
 DEPLOY_KEY_SECRET = "GIT_DEPLOY_KEY"
 # the only secrets a mirror may hand the git server: a token made for the mirror
-MIRROR_TOKEN_RE = re.compile(r"^(?:[A-Z][A-Z0-9_]{0,48}_)?MIRROR_TOKEN$")
+MIRROR_TOKEN_RE = re.compile(r"^(?:[A-Z][A-Z0-9_]{0,48}_)?MIRROR_TOKEN\Z")
 MIRROR_KINDS = ("push", "pull")
 MAX_MIRRORS = 5                                   # per project
 # a mirror's other end: an https URL with no user, password or port in it
-REMOTE_RE = re.compile(r"^https://([A-Za-z0-9.-]{1,253})/[A-Za-z0-9._~/+-]{1,300}$")
+REMOTE_RE = re.compile(r"^https://([A-Za-z0-9.-]{1,253})/[A-Za-z0-9._~/+-]{1,300}\Z")
 PUSH_INTERVAL = "8h0m0s"          # the defaults of [git_servers] push_mirror_hours and
 PULL_INTERVAL = "10m0s"           # pull_mirror_minutes (v0.181.339)
 # reasons the check cannot see a mirror at all: not the mirror's fault, and alerted elsewhere

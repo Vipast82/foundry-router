@@ -82,6 +82,13 @@ def forbidden(message: str, code: str = "project_forbidden") -> JSONResponse:
     return JSONResponse({"error": message, "code": code}, status_code=403)
 
 
+def held_admin(cur: Optional[dict] = None) -> bool:
+    """An admin key (scope admin alone) limited to projects (v0.181.429): on the work and training
+    routes it keeps to its list."""
+    cur = _cur(cur)
+    return client_auth.limited_admin(cur) and "orchestration" not in cur["scopes"]
+
+
 def refuse_users_key(svc, what: str) -> Optional[JSONResponse]:
     """A 403 for a key given to a user who is not an admin, on a route that acts on the
     whole router; None otherwise."""

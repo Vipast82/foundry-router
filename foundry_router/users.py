@@ -52,7 +52,7 @@ COOKIE = "fr_ui"
 CSRF_COOKIE = "fr_csrf"
 CSRF_HEADER = "x-foundry-csrf"
 ROLES = ("admin", "user")
-NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,31}$")
+NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,31}\Z")
 MIN_PASSWORD = 10
 TRY_LIMIT = 5                       # wrong tries in a row before each further try waits
 TRY_WAIT_S = 30
@@ -199,7 +199,7 @@ def address_allowed(addr: str, cfg_ua, pinned=()) -> bool:
 
 
 # ------------------------------------------------------------------------------ host names
-HOST_RE = re.compile(r"^(\*\.)?[a-z0-9]([a-z0-9-]{0,62})(\.[a-z0-9]([a-z0-9-]{0,62}))*\.?$")
+HOST_RE = re.compile(r"^(\*\.)?[a-z0-9]([a-z0-9-]{0,62})(\.[a-z0-9]([a-z0-9-]{0,62}))*\.?\Z")
 MAX_HOST_NAMES = 50
 _OWN_NAMES: dict = {}
 

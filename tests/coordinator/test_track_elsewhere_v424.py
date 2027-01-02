@@ -15,7 +15,7 @@ from tests.coordinator.helpers import git
 from tests.coordinator.test_track_folders_v414 import Lab
 from tests.coordinator.test_tracks_studio_batch import detail
 
-OLD = ST.YOUNG_S + 1
+OLD = ST.YOUNG_S + 600               # the clock here starts before the tracks are made, and making them takes its time
 
 
 @pytest.fixture

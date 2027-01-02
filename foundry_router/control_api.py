@@ -117,6 +117,12 @@ def _session(request: Request):
         _cc(request).logout(tok)          # the key was rotated or replaced (v0.181.319)
         s = None
     if s:
+        # v0.181.429: the projects its key is limited to now, not when it signed in
+        now = next((list(getattr(c, "projects", None) or [])
+                    for c in request.app.state.services.config_store.config.clients or []
+                    if c.name == s.get("client_id")), [])
+        if now:
+            s = {**s, "projects": now}
         try:
             return _owner_limit(request, s)
         except ControlError:
@@ -702,7 +708,7 @@ async def put_settings(request: Request):
     if not {"admin", "operator"} & set(s["scopes"]):
         raise ControlError("operator scope required", "forbidden", 403)
     _not_for_users(s, "changing the control center's settings")
-    if s["projects"] and "admin" not in s["scopes"]:
+    if s["projects"]:
         raise ControlError("the control center's settings are every project's; this session is "
                            "restricted to projects", "forbidden", 403)
     return {"settings": _cc(request).update_settings(await _body(request), s["actor"])}

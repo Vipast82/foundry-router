@@ -23,6 +23,18 @@ Give every client its own Foundry key so requests, budgets and the logs know
   renamed. A deleted key's name is never given out again on this page or on
   My account (v0.181.339): its usage and records stay with that name. Rotate a
   key (**New key**) to keep its name.
+- **An admin key limited to projects** (v0.181.429: scope admin alone and a `projects` list) can
+  change only what belongs to those projects, also when it signed in on a page, and a list set later
+  holds for a sign-in that is open. Of the admin pages it reads the router's state, without the
+  logins in it. In its projects it changes the settings as far as the project's owner may (what
+  only an admin changes there, commands and slots among it, stays an admin's, and so does a project's first
+  deploy), their repo changes except scripts and `run:` steps, and the grading of their sprints.
+  On the coordinator's addresses it reads and changes only its projects' tasks, sessions and
+  events, and the training addresses there refuse it.
+  Every other change, and a look at keys, users, secrets and backups, needs an admin's sign-in or an
+  admin key without that list. While the web UI is protected, the last admin key without one cannot be limited, turned off or deleted here. When a
+  router without users has only a limited one left, take `projects` off that key in config.yaml on
+  the router's machine and restart it; `usage_go_on --new-key` does not help there.
 - **Access** settings:
   - requests without a key: allowed or refused (`mode`);
   - keys that match no client: refuse or let through (`unknown_keys`);

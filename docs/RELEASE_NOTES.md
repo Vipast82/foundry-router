@@ -1,3 +1,25 @@
+## v0.181.429 - Keys limited to projects, and new skills for running tracks
+
+A small release. There is nothing to switch on.
+
+- **An admin key limited to projects (scope admin alone) can change only what belongs to those projects:** their settings, as far as a project's owner may. Of the rest it reads the router's state. Every other change, and a look at keys, users, secrets and backups, needs an admin's sign-in, or an admin key without such a list. The answer is a plain sentence, and the pages show it (docs/CLIENTS.md).
+- **When a key gets a list of projects,** its open sign-ins follow at once. While the web UI is protected, the last admin key without a list stays as it is.
+- **Addresses with control characters** get no answer, and a configuration that is shown holds no hash of a client key; the diagnostics file hides logins in addresses as well.
+- **Project settings that hold `<redacted>`** in place of a value are not saved, imported or deployed. The message names the field: type the value there, or reload the page.
+- **An admin key without a list, an admin's sign-in, and a router whose page is not protected** work as before.
+- **A new skill reaches every running track,** also one without needs. The track's needs stay as they are.
+- **Automation, Settings:** the arrow back to the default is there whenever a value of its own is stored, also when it equals the default. Going back to an older release can ask for that.
+
+**Before you update:** if the only admin key of a protected router without users has a list of projects, make one without a list first, or take `projects` off that key in config.yaml on the router's machine.
+
+**Going back to v0.181.428:** nothing to do. This release adds no setting and no table.
+
+Update the router, and this PC for the skills. The slots do not need this release.
+
+Tests: every changing address of the admin pages with a key limited to projects, by the key and by a page's sign-in; the same answers as in v0.181.428 for an admin key without a list, an admin's sign-in, an open page, and the keys of coordinators, slots and operators. The update from v0.181.428 and back with made-up data: no setting, key or row lost. The changed pages in a real browser with made-up data, in three window sizes, dark and light. Not tried: a proxy in front of the router, and a real coordinator or slot. v0.181.429
+Independent review: one reviewer, three looks. The findings are fixed, with tests; the last look found no fault in the code. After it only words and tests changed. v0.181.429
+Gate: on 3f7087e. Linux at GitHub, the whole suite, on 175c5c8: 16798 passed, 359 skipped, none failed; from there to 3f7087e only CLIENTS.md and these notes changed. Windows, the whole suite in four parts: the first on 38a23c7 (4179 passed), the other three on 3f7087e (4488, 4642 and 3841 passed), and again on 3f7087e the 52 files of the first part that use what changed since (1449 passed). None failed. A first run of the third part was ended by this PC's limit of 60 minutes for one test job; it was run again whole, in two halves. After that only the release notes changed. Gate venv C:/t/gvenv. v0.181.429
+
 ## v0.181.428 - The history file, a chat with the Owner, and search in past work
 
 Three parts. The history file fills by itself from the first start on. The chat is there where the Owner watches a project. Search and the new choice of notes are off until you switch them on.

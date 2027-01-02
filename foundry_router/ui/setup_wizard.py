@@ -46,7 +46,8 @@ def state(svc) -> dict:
     from .. import backup, profiles, provider_keys
     cfg = svc.config_store.config
     data = Path(svc.db.path).parent
-    admins = [c.name for c in cfg.clients if "admin" in (c.scopes or []) and c.enabled]
+    admins = [c.name for c in cfg.clients if "admin" in (c.scopes or []) and c.enabled
+              and not c.projects]                  # one limited to projects manages no keys
     backends = svc.pool.backend_status()
     for b in backends:
         b["example"] = any(h in (b.get("url") or "") for h in EXAMPLE_HOSTS)

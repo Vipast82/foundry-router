@@ -34,6 +34,8 @@ hashed (client_keys.py). Recent unknown keys are listed there by fingerprint.
                        without a key may use, whatever `mode` says (nothing by default).
 `client_auth.protect_admin` — also require an admin-scoped key for /admin and
                        /ui (off by default so nobody locks themselves out).
+A key with the admin scope whose `projects` are set (or a page sign-in made with one) keeps to
+them in /admin/api too: NOT_FOR_LIMITED below (v0.181.429).
 `users_auth.enabled` (users.py, v0.181.315) — signing in: /admin takes a user's session
                        cookie (fr_ui) or an admin-scoped key, writes that come with the
                        cookie need its CSRF header and a same-origin request, and only
@@ -185,6 +187,72 @@ def scope_for(path: str) -> Optional[str]:
     return None
 
 
+# v0.181.429: what an admin key that is limited to projects gets under /admin/api. It reads the
+# router's state, but not this: what says who may do what (keys, users, sign-in), and what holds or
+# hands out a key, token, secret or a file with them. By the first parts of the address, so a new
+# address below one of them is covered:
+NOT_FOR_LIMITED = (
+    "setup/clients", "setup/client_auth", "setup/retired-names", "setup/rejected",
+    "users", "config/users_auth", "owners", "user-access", "config/user_access",
+    "secrets", "provider-keys", "backup", "export", "import", "data/export", "data/export-all",
+    "mcp-aggregator", "machines/*/studio-password",
+)
+# It changes nothing but this, each address as a whole; a new one is refused until it stands here.
+# Beside it automation/projects/<one of its own>/...: see limited_refusal
+CHANGED_BY_LIMITED = (
+    "automation/prep/actions",          # a repo change: names its project, which create_action checks
+    "training/grades",                  # the grading of a project's sprints: the same
+    "automation/role-rules/preview",    # only works out an answer, stores and runs nothing; a
+    "automation/role-rules/test-path",  # project it names is checked (_rules_for)
+)
+_READS = ("GET", "HEAD", "OPTIONS")
+
+
+def limited_admin(client: Optional[dict]) -> bool:
+    """A key with the admin scope, or a page sign-in made with one, that is limited to projects."""
+    c = client or {}
+    return "admin" in (c.get("scopes") or []) and bool(c.get("projects"))
+
+
+def _below(parts: list, rule: str) -> bool:
+    want = rule.split("/")
+    return len(parts) >= len(want) and all(w in ("*", p) for w, p in zip(want, parts))
+
+
+def _own_settings(client: dict, path: str) -> bool:
+    """Below automation/projects/<one of the key's own>: shown whole, because the page saves it back."""
+    parts = [p for p in path.split("/") if p.strip()][2:]
+    return parts[:2] == ["automation", "projects"] and len(parts) > 2 and parts[2] in client["projects"]
+
+
+def limited_refusal(client: Optional[dict], method: str, path: str) -> str:
+    """Why an admin key that is limited to projects gets no answer here ("" = it does)."""
+    if not limited_admin(client):
+        return ""
+    named = [p for p in path.split("/") if p.strip()][2:]        # below /admin/api
+    parts = [p.strip() for p in named]
+    if parts[:2] == ["automation", "projects"] and len(parts) > 2:
+        from foundry_automation import ROUTER_DOC
+        if named[2] in client["projects"] or (named[2] == ROUTER_DOC and method in _READS):
+            return ""
+        return ("this key is limited to projects: another project's settings, and a change of the "
+                "router's own, need an admin's sign-in, or an admin key that is not limited to projects")
+    if method in _READS:
+        refused = any(_below(parts, r) for r in NOT_FOR_LIMITED)
+    else:
+        refused = "/".join(parts) not in CHANGED_BY_LIMITED
+    if refused:
+        return ("this key is limited to projects, and this belongs to the whole router: it needs an "
+                "admin's sign-in, or an admin key that is not limited to projects")
+    return ""
+
+
+def held_to() -> list:
+    """The projects an admin route keeps this request to ([] = all of them)."""
+    c = current()
+    return list(c.get("projects") or []) if c.get("held_to_projects") else []
+
+
 # v0.181.375 (D73): a slot's host still asks which ssh keys to allow and reports what it removed
 # while the slot's user is switched off, or it would keep that user's own ssh key. Public keys only;
 # the routes themselves refuse every key that is not an enrolled slot's.
@@ -330,9 +398,16 @@ class ClientAuthMiddleware:
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http":
             return await self.app(scope, receive, send)
+        path = scope.get("path") or "/"
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+            # v0.181.429: addresses with control characters get no answer, before anything reads them
+            status, body = _deny(404, "not found", "not_found")
+            await send({"type": "http.response.start", "status": status,
+                        "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": body})
+            return
         cfg = self.get_config()
         ca = getattr(cfg, "client_auth", None)
-        path = scope.get("path") or "/"
         need = scope_for(path)
         headers = {k.decode("latin-1").lower(): v.decode("latin-1")
                    for k, v in scope.get("headers") or []}
@@ -412,6 +487,9 @@ class ClientAuthMiddleware:
         protect_admin = users_on or (bool(getattr(ca, "protect_admin", False)) if ca else False)
         unknown = getattr(ca, "unknown_keys", "refuse") if ca else "refuse"
         problem = None
+        held = ""                  # v0.181.429: an admin key that is limited to projects
+        if need == "admin" and protect_admin:
+            held = limited_refusal(client, (scope.get("method") or "GET").upper(), path)
         from .client_keys import activity
         addr = (headers.get("x-forwarded-for", "").split(",")[0].strip()
                 or headers.get("x-real-ip", "") or (scope.get("client") or ("", 0))[0] or "")
@@ -506,6 +584,8 @@ class ClientAuthMiddleware:
                                 "the Foundry admin UI/API needs an admin-scoped client key"
                                 + (" or an admin user's session" if users_on else ""),
                                 "admin_key_required")
+            elif held:
+                problem = _deny(403, held, "limited_to_projects")
             elif client.get("via_cookie") and (scope.get("method") or "GET").upper() \
                     not in ("GET", "HEAD", "OPTIONS"):
                 from .admin_origin import cross_site
@@ -533,6 +613,11 @@ class ClientAuthMiddleware:
             info["origin"] = own or _origin_from(said)
             # the one others may be given: only the Host went through the host name check
             info["origin_shared"] = own or _origin_from({**said, "x-forwarded-host": ""})
+        if need == "admin" and protect_admin and limited_admin(client):
+            info["held_to_projects"] = True    # held_to()
+            if not _own_settings(client, path):
+                from .configops import without_logins
+                send = without_logins(send)
         if users_on:
             info["users_on"] = True            # request_context.data_scope
         if keyless:

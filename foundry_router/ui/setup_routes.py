@@ -23,7 +23,7 @@ from ..kilo_roles import CANONICAL, COORDINATOR_DIRECT_ROLES, coordinator_role_g
 
 router = APIRouter()
 
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,39}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,39}\Z")
 SCOPES = ("inference", "media", "admin", "orchestration", "telemetry", "operator", "secrets",
           "owner")
 # What each kind of client usually needs, offered as presets in the UI.
@@ -110,8 +110,9 @@ def _view(c, usage: dict, seen: dict, live: Optional[set] = None) -> dict:
 
 
 def _admins(clients, exclude: str = "") -> list:
+    """The keys that can manage the others: admin, and not limited to projects."""
     return [c for c in clients if c.enabled and "admin" in c.scopes and "owner" not in c.scopes
-            and c.name != exclude
+            and c.name != exclude and not c.projects
             and (c.key or c.key_hash)]
 
 
@@ -323,8 +324,9 @@ async def update_client(request: Request, name: str):
                                upd.get("owner", str(getattr(cur, "owner", "") or "")))
         except OwnerError as e:
             return _err(str(e))
-    loses_admin = ("admin" in cur.scopes and ("admin" not in upd.get("scopes", cur.scopes)
-                                              or upd.get("enabled") is False))
+    loses_admin = "admin" in cur.scopes and not cur.projects and (
+        "admin" not in upd.get("scopes", cur.scopes) or upd.get("enabled") is False
+        or bool(upd.get("projects")))
     if loses_admin and cfg.client_auth.protect_admin and not _admins(cfg.clients, exclude=name):
         return _err("this is the last admin key and the web UI is protected: turn protection "
                     "off first, or make another admin client", 409)
@@ -393,7 +395,7 @@ async def delete_client(request: Request, name: str):
     cur = _find(cfg, name)
     if not cur:
         return _err(f"no client named {name!r}", 404)
-    if "admin" in cur.scopes and cfg.client_auth.protect_admin and \
+    if "admin" in cur.scopes and not cur.projects and cfg.client_auth.protect_admin and \
             not _admins(cfg.clients, exclude=name):
         return _err("this is the last admin key and the web UI is protected: turn protection "
                     "off first, or make another admin client", 409)
@@ -437,7 +439,7 @@ async def set_client_auth(request: Request):
         upd["protect_admin"] = bool(body["protect_admin"])
         if upd["protect_admin"] and not cfg.client_auth.protect_admin:
             me = client_auth.current()
-            if "admin" not in (me.get("scopes") or []):
+            if "admin" not in (me.get("scopes") or []) or client_auth.limited_admin(me):
                 return _err("to protect the web UI, first make an admin client, then enter "
                             "its key in this browser (the UI asks for it) — otherwise this "
                             "change would lock you out", 409)

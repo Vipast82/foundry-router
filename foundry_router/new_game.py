@@ -44,9 +44,9 @@ from .control_api import ControlError, _err as _cerr, _op
 
 router = APIRouter()
 P = "/control/api/newgame"
-ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,40}$")
+ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,40}\Z")
 # no quotes, $, %, ;, `, backslashes, < > or control characters: the name goes into a command
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._,:+?#/-]{0,79}$")   # bash, PowerShell and cmd
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._,:+?#/-]{0,79}\Z")   # bash, PowerShell and cmd
 # a clone URL with no shell characters and no user:password part
 REPO_RE = re.compile(r"^(?:https://[A-Za-z0-9._~:/%+=-]{3,300}|ssh://[A-Za-z0-9._~:/%+=@-]{3,300}"
                      r"|git@[A-Za-z0-9._-]{1,200}:[A-Za-z0-9._~/%+=-]{1,200})$")
@@ -365,7 +365,7 @@ def _clean_mirror(m, git_server: str, repo: str) -> dict:
 # the page from those the creator may use (an admin: every enabled persona; a user: their
 # allowed list, D45); a role left out keeps the kit's default
 ROLES = ("implementer", "planner", "reviewer", "deep_reviewer", "visual_reviewer")
-PERSONA_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,99}$")
+PERSONA_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,99}\Z")
 
 
 def allowed_personas(svc, kind: str, me: str) -> list:

@@ -28,7 +28,7 @@ import threading
 import time
 from typing import Optional
 
-_ID = re.compile(r"^[A-Za-z0-9._:@/+-]{1,160}$")
+_ID = re.compile(r"^[A-Za-z0-9._:@/+-]{1,160}\Z")
 ROLES = ("implementer", "researcher", "reviewer", "deep_reviewer", "visual_reviewer",
          "image_generator", "coordinator", "helper")
 FIELDS = ("project_id", "task_id", "run_id", "role", "parent_session_id", "persona")

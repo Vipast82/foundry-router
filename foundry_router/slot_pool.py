@@ -2414,13 +2414,15 @@ def _studio_password_admin(request: Request, name: str, reveal: bool, cur: dict)
     svc = request.app.state.services
     m = svc.machines.get(name)
     try:
-        if "admin" not in ((cur or {}).get("scopes") or []):
+        from .client_auth import limited_admin
+        if "admin" not in ((cur or {}).get("scopes") or []) or limited_admin(cur):
             # whatever the router's admin protection: only an admin's session or admin key
             # (never a slot key, a lane key or an open /admin) sees the password, and since
             # v0.181.351 (C-8) its facts too (the account, the owner, when it was set)
             raise SlotPoolError(("the Studio password needs" if reveal else
                                  "the Studio password's facts need")
-                                + " an admin's sign-in or an admin-scoped key",
+                                + " an admin's sign-in or an admin-scoped key"
+                                + (" that is not limited to projects" if limited_admin(cur) else ""),
                                 "forbidden", 403)
         if not m or m.get("kind") != "slot":
             raise SlotPoolError(f"no slot {name!r}", "not_found", 404)

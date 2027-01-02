@@ -54,8 +54,8 @@ from . import client_auth, client_keys, proxy_trust
 
 router = APIRouter()
 A = "/admin/api/machines"
-SLOT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
-HOST_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+SLOT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}\Z")
+HOST_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}\Z")
 _ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"          # no 0/O, 1/I/L
 FAIL_WINDOW_S, FAIL_MAX = 600, 10
 KINDS = ("slot", "workstation")                         # chat client: a later phase
@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS workstation_keys (
 # a PUBLIC ssh key line: type, base64 blob, optional comment (never a private key)
 PUBKEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|"
                        r"sk-ssh-ed25519@openssh\.com) ([A-Za-z0-9+/=]{40,})( [^\r\n]{0,200})?$")
-WS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+WS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 
 
 def check_pubkey(k: str, what: str = "key") -> str:
@@ -1583,7 +1583,7 @@ HOST_KEYS = ("vnc_lan", "vnc_port", "vnc_password", "cpu_limit", "desktop_size",
 STUDIO_GATE_SINCE = (0, 181, 345)
 # v0.181.347 (D60): and older than this one, a slot with lanes_user
 LANES_USER_SINCE = (0, 181, 347)
-LANES_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$")
+LANES_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}\Z")
 
 
 def _ssh_user(m: dict) -> str:
@@ -2151,6 +2151,10 @@ async def workstation_ssh(request: Request):
     refused = None if user else refuse_users_key(svc, "registering a key every slot host trusts")
     if refused is not None:            # v0.181.322
         return refused
+    from .project_limits import held_admin
+    if held_admin():                   # v0.181.429
+        return _err(MachineError("registering a key every slot host trusts needs a coordinator's key, or "
+                                 "an admin key that is not limited to projects", "limited_to_projects", 403))
     try:
         b = await _body(request)
         name = str(b.get("name") or "").strip()
@@ -2382,9 +2386,11 @@ def _admin_caller(what: str) -> dict:
     """v0.181.351: an admin's sign-in or admin-scoped key, whatever the router's admin
     protection, and never the operator chat's in-process admin calls."""
     cur = client_auth.current()
-    if "admin" not in (cur.get("scopes") or []) or cur.get("internal"):
-        raise MachineError(f"{what} needs an admin's sign-in or an admin-scoped key",
-                           "forbidden", 403)
+    if "admin" not in (cur.get("scopes") or []) or cur.get("internal") or \
+            client_auth.limited_admin(cur):
+        raise MachineError(f"{what} needs an admin's sign-in or an admin-scoped key"
+                           + (" that is not limited to projects" if client_auth.limited_admin(cur)
+                              else ""), "forbidden", 403)
     return cur
 
 

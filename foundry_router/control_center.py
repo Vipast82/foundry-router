@@ -4133,6 +4133,9 @@ class ControlCenter:
         if projects and pid not in projects:
             raise ControlError("this operator may not act on that project", "forbidden", 403)
         payload = self._prep_payload(kind, body)
+        # a session or key that is limited to projects, an admin's too: no command on the
+        # coordinator's machine (v0.181.429)
+        limited = limited or (kind == "prep_add" and bool(projects) and scopes is not None)
         why = user_action_problem(kind, payload) if limited else ""
         if why:
             raise ControlError(why, "admin_only", 403)

@@ -39,7 +39,7 @@ TABLE = """CREATE TABLE IF NOT EXISTS agent_leases (
   grp TEXT, holder TEXT, enforced INTEGER, granted_ts REAL, renewed_ts REAL,
   expires_ts REAL, released_ts REAL)"""
 COUNTED_ROLES = ("implementer",)
-_ID = re.compile(r"^[A-Za-z0-9._:@/+-]{1,160}$")
+_ID = re.compile(r"^[A-Za-z0-9._:@/+-]{1,160}\Z")
 
 
 class LeaseError(ValueError):

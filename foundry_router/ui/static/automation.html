@@ -1528,7 +1528,9 @@ function fieldHtml(f) {
   if (f.type === "byname") return bynameHtml(f);
   const v = settingVal(f), id = "sf-" + f.key.replace(/[^a-zA-Z0-9_-]/g, "-");
   const mod = JSON.stringify(v) !== JSON.stringify(settingVal(f, S.deployed));
-  const isDef = JSON.stringify(v) === JSON.stringify(f.default);
+  // the arrow back to the default is there whenever a value of its own is stored, also one that equals the default
+  const stored = f.type !== "submap" && settingVal({...f, default: undefined}) !== undefined;
+  const isDef = !stored && JSON.stringify(v) === JSON.stringify(f.default);
   const ro = f.locked || (f.admin_only && ownerMode());
   const dis = ro ? "disabled" : "";
   const common = `id="${esc(id)}" data-act="set" data-key="${esc(f.key)}" aria-describedby="${esc(id)}-d" ${dis}`;

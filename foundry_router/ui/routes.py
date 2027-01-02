@@ -2006,6 +2006,7 @@ async def training_grades_run(request: Request):
     import uuid
 
     from ..control_center import ControlError
+    from ..client_auth import held_to
     svc = _svc(request)
     try:
         body = await request.json()
@@ -2015,7 +2016,7 @@ async def training_grades_run(request: Request):
         return JSONResponse({"error": "give project and op"}, status_code=400)
     try:
         act = await asyncio.to_thread(
-            svc.control.create_action, "admin", [],
+            svc.control.create_action, "admin", held_to(),
             {"kind": "grade_work", "project_id": str(body.get("project") or ""),
              "op": str(body.get("op") or ""), "idempotency_key": f"grades-{uuid.uuid4().hex}"}, None)
     except ControlError as e:

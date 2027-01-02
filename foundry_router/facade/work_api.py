@@ -16,8 +16,8 @@ The admin UI reads GET /admin/api/work (ui/routes.py).
 v0.181.322: a key given to a user who is not an admin acts only on that user's projects
 (project_limits): a session, task, run or event of another project is refused, answered as
 unknown or left out, and the training routes, quota state and other clients' persona grants
-(they act on the whole router) refuse it. Every other key behaves as before (the served
-route keeps to a key's own project list, as it did).
+(they act on the whole router) refuse it. An admin key limited to projects keeps to its list on
+the work routes in the same way, and the training routes refuse it (v0.181.429).
 """
 
 from __future__ import annotations
@@ -52,12 +52,21 @@ def _not_yours(what: str) -> JSONResponse:
 
 
 def _users(request: Request) -> bool:
-    """Is the caller a user's key (the new checks apply to those only)?"""
-    return PL.owner_limited(_svc(request))
+    """Is the caller a user's key, or an admin key limited to projects? The checks here are for
+    those two only."""
+    return PL.held_admin() or PL.owner_limited(_svc(request))
+
+
+def _no_training(request: Request):
+    """The refusal of the training routes, for the same two (None: go on)."""
+    if PL.held_admin():
+        return PL.forbidden("training data is the whole router's: it needs a coordinator's key, or an "
+                            "admin key that is not limited to projects", "limited_to_projects")
+    return PL.refuse_users_key(_svc(request), "training data")
 
 
 def _session_ok(request: Request, session_id: str) -> bool:
-    """May the key act on this session? A user's key: only a known session of its own."""
+    """May the key act on this session? One of _users(): only a known session of its projects."""
     svc = _svc(request)
     if not _users(request):
         return True
@@ -88,7 +97,7 @@ async def bind_session(request: Request):
                 pp = PL.project_of_session(svc.db, par)
                 if pp is None or not PL.allowed(svc, pp):
                     return _unknown_session()
-            if isinstance(d.get("meta"), dict) and d["meta"].get("pinned_route"):
+            if isinstance(d.get("meta"), dict) and d["meta"].get("pinned_route") and PL.owner_limited(svc):
                 # a pinned route skips the helper admission a user's key is refused
                 return PL.forbidden("a user's key does not pin a route", "router_wide")
         rec = _work(request).bind(d, client_id=client_auth.current().get("client_id") or "")
@@ -217,7 +226,7 @@ def _may_inspect_client(svc, client: str) -> bool:
     a configured client that is unrestricted or shares one of its projects
     (an unknown client is refused, so existence isn't revealed either)."""
     me = client_auth.current()
-    if "admin" in (me.get("scopes") or []):
+    if "admin" in (me.get("scopes") or []) and not client_auth.limited_admin(me):
         return True
     mine = set(me.get("projects") or [])
     if not mine:
@@ -376,7 +385,7 @@ async def usage(request: Request, project: str = "", task: str = "", run: str = 
                 return _not_yours(f"run {run}")
             project = rp
         if not project:
-            return _bad(ValueError("a user's key names the project too"))
+            return _bad(ValueError(("this" if PL.held_admin() else "a user's") + " key names the project too"))
     return _work(request).usage(project, task, run, session)
 
 
@@ -670,7 +679,7 @@ async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
 async def training_events_cursor(request: Request, source: str = "", sender: str = ""):
     """Where this sender got to last time (v0.181.162). An unknown source answers
     with an empty cursor, which means "send everything you have"."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     from .. import training_mirror
@@ -692,7 +701,7 @@ async def training_events(request: Request):
     built from it and the archive copies it to the NAS. An event that arrives
     twice is ignored (its id comes from the source record), so a sender may
     resend freely."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     import asyncio
@@ -716,7 +725,7 @@ async def training_events(request: Request):
 async def training_outcomes_list(request: Request, after_id: int = 0, limit: int = 500):
     """The coordinator's outcome labels, oldest first after `after_id`: the training
     pipeline ingests them next to the capture records."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     rows = request.app.state.services.db.query(
@@ -732,7 +741,7 @@ async def training_outcomes(request: Request):
     Label is gate_pass, review_approved or vision_approved (or gate_fail,
     review_changes, vision_changes). It joins the captured calls by request id;
     the training policy tokens router_ok / router_verified read it."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     from .. import training_quality as tq
@@ -751,7 +760,7 @@ async def training_outcomes(request: Request):
 async def training_grades_list(request: Request, after_id: int = 0, limit: int = 500):
     """What became of the sessions of finished sprints, in the order it was taken in, after
     `after_id`: the training pipeline ingests them next to the outcome labels."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     from .. import training_quality as tq
@@ -764,7 +773,7 @@ async def training_grades(request: Request):
     """The coordinator's grades of one finished sprint (v0.181.421): {project_id, task_id, rows:
     [{session_id, grade, why, at_once, repaired_by, commits, ...}], files, files_total,
     approved_head}. The newest answer about a session replaces the one before."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     import asyncio
@@ -784,7 +793,7 @@ async def training_grades(request: Request):
 @router.post("/v1/foundry/training/grades/calls")
 async def training_grades_calls(request: Request):
     """{project_id, session_ids} -> the sessions whose model calls are in the prepared store."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     import asyncio
@@ -817,7 +826,7 @@ async def put_training_dataset(dataset_id: str, request: Request):
     secrets and refused if anything still looks like one. Train sets only.
     Re-sending the same bytes is a no-op; different bytes under the same id
     are refused."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     import hashlib
@@ -904,7 +913,7 @@ def _manifest_for_db(m: dict) -> str:
 
 @router.put("/v1/foundry/training/status/{pipeline_id}")
 async def put_training_status(pipeline_id: str, request: Request):
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     data = await request.json()
@@ -918,7 +927,7 @@ async def put_training_status(pipeline_id: str, request: Request):
 @router.post("/v1/foundry/training/episodes/{pipeline_id}")
 async def put_training_episodes(pipeline_id: str, request: Request):
     """Episode summaries (redacted previews only). Re-sending replaces."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     from foundry_training.redact import scan

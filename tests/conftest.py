@@ -394,6 +394,11 @@ def _nobody_is_asking_any_more():
         m = sys.modules.get("foundry_router." + mod)
         if m is not None:
             getattr(m, var).set(empty)
+    # v0.181.429: and who was heard when, by name: a slot of the next file may have the same name
+    keys = sys.modules.get("foundry_router.client_keys")
+    if keys is not None:
+        for known in (keys.activity.seen, keys.activity.rejected, keys.activity._keyless):
+            known.clear()
 
 
 @pytest.fixture(autouse=True)

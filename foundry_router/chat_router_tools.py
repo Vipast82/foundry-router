@@ -689,7 +689,8 @@ def _admin_path_problem(path: str, method: str, full: bool = False, body: Any = 
     # v0.181.333: the deny lists read the path exactly as the router routes it, so nothing
     # that a URL library would rewrite (%-escapes, backslashes, "." segments, "//") gets by
     if "%" in path or "\\" in path or "//" in path or \
-            any(seg in (".", "..") for seg in path.split("/")):
+            any(seg in (".", "..") for seg in path.split("/")) or \
+            any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
         return "give the path as it is, with no %-escapes, backslashes, . segments or //"
     if _takes_away(path, method, body):
         return ""

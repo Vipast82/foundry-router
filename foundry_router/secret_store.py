@@ -55,9 +55,9 @@ from typing import Optional
 log = logging.getLogger(__name__)
 
 SHARED = "shared"
-GROUP_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
-NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
-FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+GROUP_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}\Z")
+NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}\Z")
+FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 MAX_VALUE = 16384
 MIN_PASSPHRASE = 12
 # scrypt: 32 MiB, ~0.1 s per try on the router host
@@ -520,8 +520,8 @@ class SecretStore:
 
     # ------------------------------------------------------------------ Studio passwords
 
-    SPW_RE = re.compile(r"^[A-Za-z0-9-]{16,64}$")
-    ACCOUNT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$")
+    SPW_RE = re.compile(r"^[A-Za-z0-9-]{16,64}\Z")
+    ACCOUNT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}\Z")
 
     @staticmethod
     def _spw_aad(machine: str, which: str, attempt: str, key_id: str) -> bytes:
@@ -560,7 +560,7 @@ class SecretStore:
         locked: the reset does not run then."""
         if not isinstance(value, str) or not self.SPW_RE.match(value):
             raise SecretStoreError("password: 16 to 64 letters, digits and -", "invalid_value")
-        if not re.match(r"^[0-9a-f]{8,32}$", str(attempt or "")):
+        if not re.fullmatch(r"[0-9a-f]{8,32}", str(attempt or "")):
             raise SecretStoreError("attempt: 8 to 32 hex digits", "invalid")
         with self._lock:
             self._spw_put(str(machine), "pending", attempt, value, "", str(owner or "")[:80],
@@ -631,7 +631,7 @@ class SecretStore:
     # ------------------------------------------------------------------ slot key deliveries
 
     # v0.181.354 (D62 part 2, contract 1): the slot side reads `-` or this (foundry-slot reseed)
-    SLOT_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{20,200}$")
+    SLOT_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{20,200}\Z")
 
     @staticmethod
     def _sk_aad(machine: str, signin_id: str, key_id: str) -> bytes:
@@ -654,7 +654,7 @@ class SecretStore:
         if not isinstance(value, str) or not self.SLOT_KEY_RE.match(value):
             raise SecretStoreError("slot key: 20 to 200 letters, digits, _ and -", "invalid_value")
         sid = str(signin_id or "")
-        if not re.match(r"^[0-9a-f]{8,40}$", sid):
+        if not re.fullmatch(r"[0-9a-f]{8,40}", sid):
             raise SecretStoreError("signin_id: hex digits", "invalid")
         with self._lock:
             key = self._need_key()

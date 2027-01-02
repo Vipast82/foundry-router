@@ -15103,10 +15103,17 @@ async function tabEvents() {
 // Logs -> Data: one encrypted .fbak file with the whole router. Restore is also in
 // the setup wizard (/ui/setup), which a new machine opens first.
 async function backupCard() {
-  const d = await api("backup").catch(() => null);
-  if (!d || current !== "Data") return;
+  let no = "";
+  const d = await api("backup").catch(e => { if (e.status === 403) no = e.message; return null; });
+  if ((!d && !no) || current !== "Data") return;
   const card = document.createElement("div");
   card.className = "card";
+  if (no) {        // a key limited to projects: no backup, and none of the downloads above either
+    card.innerHTML = `<h3 style="margin-top:0">Backup &amp; restore</h3><p class="hint">${esc(no)}</p>`;
+    document.querySelectorAll("#dx-all, .dx-exp, #ex-btn, #im-go").forEach(b => { b.disabled = true; b.title = no; });
+    $("#main").appendChild(card);
+    return;
+  }
   const st = d.staged;
   // who is an admin in the waiting backup and whose the projects are, where it is not as now (v0.181.426)
   const ad = d.admins || {names: [], kept: [], projects: []};
@@ -15174,8 +15181,16 @@ async function backupCard() {
 
 // Access -> Secrets: the router's own provider keys (provider_keys.py), write-only.
 async function providerKeysCard() {
-  const d = await api("provider-keys").catch(() => null);
-  if (!d || current !== "Secrets") return;
+  let no = "";
+  const d = await api("provider-keys").catch(e => { if (e.status === 403) no = e.message; return null; });
+  if ((!d && !no) || current !== "Secrets") return;
+  if (no) {
+    const c = document.createElement("div");
+    c.className = "card";
+    c.innerHTML = `<h3 style="margin-top:0">Provider keys (the router's own)</h3><p class="hint">${esc(no)}</p>`;
+    $("#main").appendChild(c);
+    return;
+  }
   const rows = d.keys.map(k => `<tr><td class="mono">${esc(k.name)}</td>
     <td class="hint">${esc(k.label)}${k.used_by.length ? `<div>used by ${k.used_by.map(esc).join(", ")}</div>` : ""}</td>
     <td>${k.source === "environment" ? '<span class="pill">host .env</span>' : k.set ? '<span class="pill ok">set</span>' : '<span class="pill">not set</span>'}</td>
