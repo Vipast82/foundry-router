@@ -1022,6 +1022,201 @@ def set_subscription_rates(source) -> None:
     _rates_source = source
 
 
+_secrets_source = None
+_secrets_read: tuple = (0.0, None)                # when, the values
+# tool calls whose arguments were left out of tool_call_log since the router started, and why
+arguments_left_out: dict = {"n": 0, "why": "", "ts": ""}
+
+
+def set_known_secrets(source) -> None:
+    """source() -> the secrets to take out of the arguments in tool_call_log."""
+    global _secrets_source, _secrets_read
+    _secrets_source, _secrets_read = source, (0.0, None)
+
+
+LONG = 20_000              # characters of arguments; more are cleaned by a thread of their own
+_writer = None
+
+
+def _known_now():
+    global _secrets_read
+    from foundry_training.redact import Known, SecretsUnknown, fresh, newest, rev
+    now = time.monotonic()
+    ts, known = _secrets_read
+    if not ts or not fresh(known, now - ts):
+        try:
+            known = newest(_secrets_source, known)
+        except SecretsUnknown as e:
+            known = Known()
+            known.missing, known.rev = str(e), rev()
+        _secrets_read = (now, known)
+    return known
+
+
+def _left_out(e: Exception) -> str:
+    why = f"cleaning failed ({type(e).__name__})"
+    arguments_left_out.update(n=arguments_left_out["n"] + 1, why=why, ts=utcnow())
+    return why
+
+
+def _shorter(o, each: int, left: list):
+    """The same object with long texts cut, at whole words: no more than `left` characters of text."""
+    from foundry_training.redact import cut
+    if isinstance(o, str):
+        most = max(0, min(each, left[0]))
+        left[0] -= min(len(o), most)
+        return o if len(o) <= most else cut(o, most).rstrip() + "…"
+    if isinstance(o, dict):
+        out = {}
+        for k, v in o.items():
+            if left[0] <= 0:
+                out["…"] = f"{len(o) - len(out)} more"
+                break
+            left[0] -= len(str(k)) + 4
+            out[k] = _shorter(v, each, left)
+        return out
+    if isinstance(o, (list, tuple)):
+        out = []
+        for v in o:
+            if left[0] <= 0:
+                out.append("…")
+                break
+            left[0] -= 2
+            out.append(_shorter(v, each, left))
+        return out
+    return o
+
+
+def _size(o) -> int:
+    """About how many characters of text, without writing them out."""
+    if isinstance(o, str):
+        return len(o)
+    if isinstance(o, dict):
+        return sum(len(str(k)) + _size(v) for k, v in o.items())
+    return sum(map(_size, o)) if isinstance(o, (list, tuple)) else 8
+
+
+def _long(arguments, most: int = 0) -> bool:
+    try:
+        return _size(arguments) > (most or LONG)
+    except Exception:                                            # noqa: BLE001
+        return True                            # nested too deep: never into the call it belongs to
+
+
+def _first(arguments, cap: int) -> str:
+    """What is written of long arguments at once: cut, and without the known secrets only."""
+    from foundry_training.redact import Blank, cut
+    try:
+        try:
+            out = json.dumps(_shorter(arguments, 2 * cap, [4 * cap]), ensure_ascii=False, default=str)
+        except RecursionError:
+            out = _deep(arguments, 4 * cap)
+        out = Blank(_known_now())(out)[0]
+        return out if len(out) <= cap else cut(out, cap) + f"…[truncated at {cap} chars]"
+    except Exception as e:                                       # noqa: BLE001
+        return json.dumps({"left_out": _left_out(e)})
+
+
+def _deep(o, most: int, red=None) -> str:
+    """Arguments nested too deep for json.dumps, written as JSON up to about `most` characters; with
+    `red` each value is cleaned by the name it stands under."""
+    from foundry_training.redact import cut
+
+    def clean(x, name):
+        x = cut(x, most) if isinstance(x, str) else x
+        return x if red is None else next(iter(red.obj({name: x})[0].values()), None)
+    out, n, todo = [], 0, [("", o)]                # (a name above it, a value), or a text as it is
+    while todo and n < most:
+        x = todo.pop()
+        if isinstance(x, tuple) and isinstance(x[1], (dict, list, tuple)):
+            name, v = x
+            pairs = v.items() if isinstance(v, dict) else ((None, i) for i in v)
+            more = []
+            for k, i in pairs:
+                more.append((", " if more else "") + ("" if k is None else json.dumps(str(k), ensure_ascii=False) + ": "))
+                # what stands under the name of a secret belongs to it, however deep
+                more.append((name if k is None or name and clean("aa bb cc", name) != "aa bb cc" else str(k), i))
+            x = "{" if isinstance(v, dict) else "["
+            todo += ["}" if isinstance(v, dict) else "]", *reversed(more)]
+        elif isinstance(x, tuple):
+            x = json.dumps(clean(x[1], x[0]), ensure_ascii=False, default=str)
+        out.append(x)
+        n += len(x)
+    return "".join(out)
+
+
+def _then_cleaned(db, n: int, k: str, args_json: tuple, miss: str) -> None:
+    """The cleaned arguments in place of the first ones. The mark goes when every secret was known."""
+    try:
+        text, missing = args_json
+        with db._lock, db._commit():
+            db._conn.execute("UPDATE tool_call_log SET arguments=? WHERE id=?", (text, n))
+            if not (missing or miss):
+                db._conn.execute("DELETE FROM clean_again WHERE tbl='tool_call_log' AND k=?", (k,))
+    except Exception:                                            # noqa: BLE001
+        log.exception("a tool call's arguments were not cleaned yet: they wait with their mark")
+
+
+def clean_arguments(arguments, cap: int) -> tuple:
+    """(a tool call's arguments as the router's tables keep them: JSON, without secrets, at most `cap`
+    characters; why not every secret was known for that, or ""). Only what breaks the cleaning
+    itself is left out, counted and named."""
+    from foundry_training.redact import Redactor, cut
+    known = _known_now()
+    try:
+        red = Redactor(known, redact_emails=False)
+        try:
+            less = arguments
+            if _long(arguments, 4 * cap):          # a whole file: only what is kept is cleaned
+                less = _shorter(arguments, 2 * cap, [4 * cap])
+            out = red.obj(json.loads(json.dumps(less, ensure_ascii=False, default=str)))[0]
+            out = None if isinstance(out, str) and isinstance(less, (dict, list)) else json.dumps(out, ensure_ascii=False)
+        except RecursionError:
+            out = None
+        if out is None:                            # nested too deep: value by value
+            out = red.obj(_deep(arguments, 4 * cap, red))[0]
+    except Exception as e:                                       # noqa: BLE001
+        return json.dumps({"left_out": _left_out(e)}), ""
+    if len(out) > cap:                             # no half of a secret that is not known yet
+        out = (cut(out, cap) if known.missing else out[:cap]) + f"…[truncated at {cap} chars]"
+    return out, known.missing
+
+
+def clean_text(text, cap: int) -> tuple:
+    """(a text a tool or a model gave, without secrets, at most `cap` characters; why not every secret
+    was known for that, or "")."""
+    from foundry_training.redact import Redactor, cut
+    s, known = str(text or ""), _known_now()
+    try:
+        s = Redactor(known, redact_emails=False).obj(cut(s, 4 * cap))[0]
+    except Exception as e:                                       # noqa: BLE001
+        return f"(left out: {_left_out(e)})"[:cap], ""
+    return cut(s, cap) if known.missing else s[:cap], known.missing
+
+
+def mark_if(db, missing: str) -> None:
+    """Call it before a row with such a text is written: while a secret is missing, these rows are
+    cleaned once more later (clean_again.py)."""
+    if missing:
+        from .clean_again import mark_from_now
+        mark_from_now(db)
+
+
+def _in_turn(fn) -> None:
+    """Runs `fn` on the one thread that writes what takes long to clean."""
+    global _writer
+    if _writer is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _writer = ThreadPoolExecutor(1, thread_name_prefix="foundry-tool-log")
+    _writer.submit(fn)
+
+
+def written(timeout: float = 30.0) -> None:
+    """Waits until everything handed to that thread is in the table."""
+    if _writer is not None:
+        _writer.submit(lambda: None).result(timeout)
+
+
 def subscription_rate_usd(backend: str, model: str = "") -> float:
     """USD per call the operator assigned this subscription backend (first matching
     rule), 0 when none. A plan has no per-call price; this is an allocation of the
@@ -1149,30 +1344,43 @@ class RequestLogger:
         'brain' or the worker model that owned the tool loop.
 
         For a code-execution server (executes_code) the full `arguments` — the
-        submitted code — are captured verbatim: this tool gets the strongest
-        audit trail in the system, per the code-sandbox spec."""
+        submitted code — are captured: this tool gets the strongest audit
+        trail in the system, per the code-sandbox spec. Secrets in them are
+        taken out first (clean_arguments)."""
+        miss = ""
+        if error:
+            error, miss = clean_text(error, 300)     # a tool's error often quotes its input
         self.tool_calls.append({
             "tool": tool, "server": server, "duration_ms": duration_ms,
-            "ok": ok, **({"error": error[:300]} if error else {}),
+            "ok": ok, **({"error": error} if error else {}),
             **({"executes_code": True} if executes_code else {})})
-        args_json = None
-        if arguments is not None:
-            try:
-                args_json = json.dumps(arguments, ensure_ascii=False, default=str)
-            except (TypeError, ValueError):
-                args_json = str(arguments)
-            cap = self._CODE_ARG_CAP if executes_code else self._ARG_CAP
-            if len(args_json) > cap:
-                args_json = args_json[:cap] + f"…[truncated at {cap} chars]"
+        from .request_context import project_owner
+        ts, who = utcnow(), project_owner()
+        cap = self._CODE_ARG_CAP if executes_code else self._ARG_CAP
+
+        sql = ("INSERT INTO tool_call_log (ts, persona, caller, server, tool, "
+               "ok, duration_ms, error, arguments, executed_code, project_id, owner) "
+               "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+
+        def row(args_json):
+            return (ts, self.persona, caller, server, tool, int(ok),
+                    duration_ms, error or "", args_json, int(executes_code), *who)
         try:
-            from .request_context import project_owner
-            self.db.execute(
-                "INSERT INTO tool_call_log (ts, persona, caller, server, tool, "
-                "ok, duration_ms, error, arguments, executed_code, project_id, owner) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (utcnow(), self.persona, caller, server, tool, int(ok),
-                 duration_ms, error[:300] if error else "", args_json,
-                 int(executes_code), *project_owner()))
+            if arguments is None or not _long(arguments):
+                args_json, missing = clean_arguments(arguments, cap) if arguments is not None else (None, "")
+                mark_if(self.db, missing or miss)
+                self.db.execute(sql, row(args_json))
+                return
+            # a long one takes a while to clean. It is in the table at once, without the known secrets
+            # and with a mark, and is cleaned by a thread of its own: a stop or a crash loses nothing
+            from .clean_again import insert_marked
+            import copy
+            try:
+                arguments = copy.deepcopy(arguments)     # the caller may go on with it
+            except Exception:                            # noqa: BLE001
+                pass
+            n, k = insert_marked(self.db, sql, row(_first(arguments, cap)), "tool_call_log")
+            _in_turn(lambda: _then_cleaned(self.db, n, k, args_json=clean_arguments(arguments, cap), miss=miss))
         except Exception:
             log.exception("failed to write tool_call_log row")
 
@@ -1203,6 +1411,10 @@ class RequestLogger:
                 self.models_used[-1].get("model") if self.models_used else None)
             backend = route.get("backend") or (
                 self.models_used[-1].get("backend") if self.models_used else None)
+            outcome = outcome_of(status, error)
+            if error:
+                error, missing = clean_text(error, 1000)
+                mark_if(self.db, missing)
             self.db.execute(
                 """INSERT INTO request_log
                    (ts, persona, client_model, mode, summary, models_used,
@@ -1219,7 +1431,7 @@ class RequestLogger:
                  status, error[:1000], rid,
                  cl.get("client_id"), cl.get("session_id"), cl.get("task_id"),
                  cl.get("parent_task_id"), served, backend, route.get("routing"),
-                 attempts, retries, outcome_of(status, error), json.dumps(flags) if flags else None,
+                 attempts, retries, outcome, json.dumps(flags) if flags else None,
                  cl.get("project_id"), cl.get("work_task_id"), cl.get("run_id"), cl.get("role"),
                  cl.get("client_addr") or None, cl.get("user_agent") or None))
         except Exception:

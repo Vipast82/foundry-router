@@ -165,6 +165,7 @@ class Services:
         perf_history.configure(retention=lambda: self.config_store.config.perf.retention_days,
                                backend_kind=_backend_kind)
         _usage.set_subscription_rates(lambda: self.config_store.config.perf.subscription_rates)
+        _usage.set_known_secrets(lambda: secret_values(self))
         self.brain = BrainClient(cfg.agent_brain, self.http, db=db)
         self.brain.capture, self.brain.held = self.capture, self._brain_held
         self.research = ResearchAgent(
@@ -203,6 +204,8 @@ class Services:
         set_registry(self.work)
         from .control_center import ControlCenter
         self.control = ControlCenter(db, secrets_fn=lambda: secret_values(self))
+        from .clean_again import CleanAgain             # v0.181.430
+        self.clean_again = CleanAgain(self)
         # stack-down alert, alert policy, webhook push and the daily digest
         from .alerts import AlertService
         from .alert_ways import password_of
@@ -623,6 +626,10 @@ class Services:
                 except Exception:
                     log.exception("alerts tick failed")
                 try:
+                    await asyncio.to_thread(self.clean_again.look)
+                except Exception:
+                    log.exception("rows to be cleaned once more could not be looked at")
+                try:
                     await self.usage_guard.tick()
                 except Exception:
                     log.exception("the usage check failed")
@@ -686,7 +693,8 @@ class Services:
             except Exception:
                 log.exception("media prune failed")
             try:
-                await asyncio.to_thread(self.ledger.prune)
+                if not gate.waits:                            # v0.181.430: as the gated ones
+                    await asyncio.to_thread(self.ledger.prune)
             except Exception:
                 log.exception("ledger prune failed")
             try:
@@ -698,8 +706,9 @@ class Services:
             except Exception:
                 log.exception("capture prune failed")
             try:
-                await asyncio.to_thread(self.work.prune,
-                                        self.config_store.config.budgets.retention_days or 90)
+                if not gate.waits:
+                    await asyncio.to_thread(self.work.prune,
+                                            self.config_store.config.budgets.retention_days or 90)
             except Exception:
                 log.exception("work prune failed")
             try:
@@ -948,6 +957,12 @@ class Services:
             pass
         await self.pool.stop()
         await self.http.aclose()
+        await asyncio.to_thread(self.clean_again.stop)
+        try:
+            from .usage import written
+            await asyncio.to_thread(written)
+        except Exception:                                         # noqa: BLE001
+            log.warning("some tool calls were not written before the stop")
         await asyncio.to_thread(self.history.close)
         self.db.close()
 

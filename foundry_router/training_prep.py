@@ -424,15 +424,21 @@ def _start(svc, build: bool = True) -> dict:
     if not build:
         cmd.append("--take-in-only")
     cmd += ["--bench", str(Path(svc.capture.data_dir) / "bench")]   # v0.181.372 (05/T2)
+    why = ("the users or owners could not be read, so the dataset is not built (it would "
+           "hold users' rows)")
     try:
         lo = leave_out(svc)                  # v0.181.326 (D15)
         lo["moved"] = moved_sessions(svc, lo)   # v0.181.340
-    except Exception:                                            # noqa: BLE001
+        known = _secrets(svc)
+    except Exception as e:                                       # noqa: BLE001
         import logging
-        logging.getLogger(__name__).exception("training dataset: the leave-out list failed")
+        from foundry_training.redact import SecretsUnknown
+        if isinstance(e, SecretsUnknown):
+            why = f"the dataset waits: {e}"
+            logging.getLogger(__name__).warning("training dataset: %s", why)
+        else:
+            logging.getLogger(__name__).exception("training dataset: the leave-out list failed")
         training_lock.release("prep")
-        why = ("the users or owners could not be read, so the dataset is not built (it would "
-               "hold users' rows)")
         try:
             # the last run's finish and dataset stay: the next tick tries again
             try:
@@ -471,21 +477,28 @@ def _start(svc, build: bool = True) -> dict:
     p = _proc["p"] = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL,
                                       cwd=str(Path(__file__).resolve().parent.parent))
-    _tell_secrets(svc, getattr(p, "stdin", None))
+    _tell_secrets(known, getattr(p, "stdin", None))
     training_lock.set_alive("prep", running)
     return status(svc)
 
 
-def _tell_secrets(svc, pipe) -> None:
-    """The secrets the router knows now, for the export's last redaction: through the
-    worker's input, never a file or an argument."""
+def _secrets(svc) -> list:
+    """The secrets the router knows now, for the export's last redaction. SecretsUnknown when
+    they cannot be read, or some rows wait to be cleaned once more: then nothing is built."""
+    from foundry_training.redact import SecretsUnknown
+
+    from . import clean_again
+    from .training_vault import known_secrets
+    known = sorted(known_secrets(svc))
+    if why := clean_again.why(svc):
+        raise SecretsUnknown(why)
+    return known
+
+
+def _tell_secrets(known: list, pipe) -> None:
+    """Through the worker's input, never a file or an argument."""
     if pipe is None:
         return
-    try:
-        fn = getattr(getattr(svc, "capture", None), "secrets_fn", None)
-        known = sorted(str(x) for x in (fn() if fn else None) or ())
-    except Exception:                                            # noqa: BLE001
-        known = []                       # as when a call is captured: the patterns still apply
     try:
         with pipe:
             pipe.write(json.dumps(known).encode("utf-8"))

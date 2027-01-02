@@ -13,6 +13,8 @@ webhook as the "training" class, switchable on Admin -> Alerts & digest):
   training:spool_backlog      records other machines sent wait longer than
                               training_capture.alert_spool_hours to be folded in
   training:mirror_bad         a batch from another machine could not be read (kept as .bad)
+  training:clean_waits        a secret cannot be read, or rows are still cleaned once more, for
+                              more than a day (clean_again.py raises it)
   training:prune_held         retention kept rows because the archive is not reachable
   training:prune_failed:<kind> an archive copy failed, so that kind was not pruned
   training:media_cap_held     media tool outputs over their size cap wait for a copy

@@ -831,8 +831,8 @@ async def put_training_dataset(dataset_id: str, request: Request):
         return refused
     import hashlib
     import json as _json
+    import asyncio
     import os
-    from foundry_training.redact import scan
     if not _DATASET_ID.match(dataset_id):
         return _bad(ValueError("bad dataset id"))
     try:
@@ -859,15 +859,12 @@ async def put_training_dataset(dataset_id: str, request: Request):
     if body.get("sha256") and body["sha256"] != sha:
         return _bad(ValueError("sha256 does not match the data (truncated upload?)"))
     lines = [l for l in data.splitlines() if l.strip()]
-    for i, line in enumerate(lines, 1):
-        try:
-            rec = _json.loads(line)
-        except ValueError:
-            return _bad(ValueError(f"line {i} is not JSON"))
-        if scan(rec).count:
-            return JSONResponse({"error": f"line {i} still looks like it contains a secret; "
-                                          f"refused (nothing stored)", "code": "secret_detected"},
-                                status_code=422)
+    try:
+        lines, cleaned = await asyncio.to_thread(_clean_lines, lines)
+    except ValueError as e:
+        return _bad(e)
+    if cleaned:                         # a record is cleaned once more before it is used
+        data, m = "\n".join(lines) + "\n", {**m, "lines_cleaned_again": cleaned}
     svc = request.app.state.services
     db = svc.db
     prior = db.query_one("SELECT sha256, path FROM training_datasets WHERE dataset_id=?",
@@ -893,6 +890,22 @@ async def put_training_dataset(dataset_id: str, request: Request):
                 sha, len(data.encode()), str(base), _manifest_for_db(m),
                 client_auth.current().get("client_id") or "", time.time()))
     return {"ok": True, "path": str(base), "examples": len(lines)}
+
+
+def _clean_lines(lines: list) -> tuple:
+    """(the lines, those in which a secret still stood cleaned once more; how many these were)"""
+    import json as _json
+    from foundry_training.redact import Redactor, scan
+    out, n = [], 0
+    for i, line in enumerate(lines, 1):
+        try:
+            rec = _json.loads(line)
+        except ValueError:
+            raise ValueError(f"line {i} is not JSON") from None
+        if scan(rec).count:
+            line, n = _json.dumps(Redactor().obj(rec)[0], ensure_ascii=False), n + 1
+        out.append(line)
+    return out, n
 
 
 # Stored JSON is shrunk to fit, never sliced (jsonfit.py): a sliced JSON string
@@ -930,7 +943,7 @@ async def put_training_episodes(pipeline_id: str, request: Request):
     refused = _no_training(request)
     if refused is not None:
         return refused
-    from foundry_training.redact import scan
+    from foundry_training.redact import Redactor, scan
     body = await request.json()
     n = 0
     db = request.app.state.services.db
@@ -938,7 +951,7 @@ async def put_training_episodes(pipeline_id: str, request: Request):
         if not isinstance(e, dict) or not e.get("episode_id"):
             continue
         if scan(e).count:              # never store anything that still looks secret
-            continue
+            e = Redactor().obj(e)[0]
         db.execute("INSERT INTO training_episodes (episode_id, pipeline_id, project_id, task_id, "
                    "kind, status, data, updated_ts) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT"
                    "(episode_id) DO UPDATE SET status=excluded.status, data=excluded.data, "

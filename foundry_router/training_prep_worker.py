@@ -56,6 +56,7 @@ def capture_rows(path: str, after_id: int, pause: float, should_stop, unreadable
     """Capture records after `after_id`, oldest first, PAGE at a time: each page is
     its own short read, so the router's store is never held open for the run.
     `db` (v0.181.416): the router's own, for how each call ended and was rated."""
+    from foundry_training.adapters.foundry import before_unclean
     from foundry_training.blobs import BlobStore
 
     from .client_auth import private
@@ -65,7 +66,8 @@ def capture_rows(path: str, after_id: int, pause: float, should_stop, unreadable
         c.row_factory = sqlite3.Row
         try:
             rows = [dict(r) for r in c.execute(
-                "SELECT * FROM capture_records WHERE id > ? ORDER BY id LIMIT ?", (after_id, PAGE))]
+                f"SELECT * FROM capture_records WHERE id > ?{before_unclean(c)} ORDER BY id LIMIT ?",
+                (after_id, PAGE))]
             if not rows:
                 return
             unpack = lambda v: v                                  # noqa: E731
@@ -266,9 +268,9 @@ def main(argv=None) -> int:
                     help="read a JSON list of known secrets to blank from standard input")
     a = ap.parse_args(argv)
     try:
-        known = json.loads(sys.stdin.buffer.read() or b"[]") if a.secrets_stdin else []
+        known = json.loads(sys.stdin.buffer.read()) if a.secrets_stdin else []
     except (OSError, ValueError):
-        known = []
+        known = None                     # said below, in the status
     try:
         os.nice(10)
     except (AttributeError, OSError):
@@ -298,6 +300,8 @@ def main(argv=None) -> int:
 
     save(True)
     try:
+        if not isinstance(known, list):
+            raise ValueError("the list of known secrets did not arrive, so nothing is built")
         leave_out = None
         if a.leave_out:
             # v0.181.326 (D15): read first; a list that cannot be read stops the run before

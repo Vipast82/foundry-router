@@ -52,6 +52,8 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
+from .redact import RULES
+
 KINDS = ("sft", "correction", "multimodal", "calls", "preference")
 DEFAULT_KINDS = ["sft", "correction", "multimodal"]
 README = """# Foundry fine-tuning datasets
@@ -351,10 +353,17 @@ def auto_run(pipeline, spool: str, override: Optional[dict] = None, log=print,
         if not d.get("valid"):
             d["upload"] = {"status": "skipped", "reason": "dataset failed validation"}
             continue
-        if (d.get("upload") or {}).get("status") in ("uploaded", "refused"):
+        was = d.get("upload") or {}
+        # v0.181.430: the router cleans such a line now, it no longer refuses it. What was refused
+        # under an earlier number of the rules is offered once more, then not again with this one
+        again = was.get("status") == "refused" and str(was.get("reason")).startswith("HTTP 422") \
+            and was.get("rules") != RULES
+        if was.get("status") in ("uploaded", "refused") and not again:
             continue                       # refused = permanent (conflict, too large, secret)
         try:
             d["upload"] = upload(d, st["foundry_url"], _key(st["key_env"]))
+            if d["upload"].get("status") == "refused":
+                d["upload"] = {**d["upload"], "rules": RULES}
         except Exception as e:                                    # noqa: BLE001
             d["upload"] = {"status": "failed", "at": time.time(),
                            "reason": f"{type(e).__name__}: {e}"[:300]}

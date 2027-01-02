@@ -313,12 +313,14 @@ class MCPManager:
     def set_secret(self, server: str, token: str, header: str = "Authorization") -> None:
         """Store (or clear, if token is empty) a server's auth token in the DB.
         Applied to that server's connection headers at session time."""
+        from foundry_training.redact import changed
         if not token:
             self.db.kv_del(_SECRET_KEY + server)
-            return
+            return changed()
         self.db.kv_set(_SECRET_KEY + server,
                        json.dumps({"header": (header or "Authorization").strip(),
                                    "token": token}))
+        changed()
 
     def delete_secret(self, server: str) -> None:
         self.db.kv_del(_SECRET_KEY + server)

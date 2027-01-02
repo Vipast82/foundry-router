@@ -228,12 +228,73 @@ if os.environ.get("FOUNDRY_TEST_NETWORK") != "1":
     _sp2.Popen.__init__ = _net_popen_init
 
 
+# v0.181.430: no test may use the folders a router has when nobody names others (/config and
+# /data; C:\config and C:\data on Windows). Linux refused them by chance, for want of rights;
+# on a workstation a test that forgot its own folders wrote there. Opening a file or a database,
+# making a folder, moving and deleting there is refused in this process on both systems, and the
+# test fails even when the program went on without it. Only naming such a path is fine.
+_DEFAULTS_SEEN: list = []
+_DEFAULTS = tuple(os.path.normcase(os.path.abspath(p)) for p in ("/config", "/data"))
+_LONG = "\\\\?\\"                       # what Windows puts before a long path
+_USES = {"open": 1, "sqlite3.connect": 1, "os.mkdir": 1, "os.remove": 1, "os.rmdir": 1, "os.rename": 2}
+
+
+def _in_defaults(p) -> bool:
+    if not isinstance(p, (str, bytes, os.PathLike)):
+        return False
+    p = os.fsdecode(p)
+    if "config" not in p.lower() and "data" not in p.lower():
+        return False
+    if p.startswith("file:"):
+        from urllib.parse import unquote
+        p = re.sub(r"^//(?:localhost)?(?=/)", "", unquote(p[5:].split("?")[0].split("#")[0]))
+        p = re.sub(r"^/+(?=[A-Za-z]:)", "", p) if os.name == "nt" else p
+    p = os.path.normcase(os.path.abspath(re.sub(r"^//+", "/", p.removeprefix(_LONG))))
+    return any(p == d or p.startswith(d + os.sep) for d in _DEFAULTS)
+
+
+def _no_default_folders(event, args):
+    for p in args[:_USES.get(event, 0)]:
+        if _in_defaults(p):
+            _DEFAULTS_SEEN.append(f"{event} {os.fsdecode(p)}")
+            raise PermissionError(13, "a test uses the default folder of a router; give it folders of its own "
+                                      "(tmp_path, FOUNDRY_CONFIG, FOUNDRY_DATA_DIR)", os.fsdecode(p))
+
+
+sys.addaudithook(_no_default_folders)
+
+
+@pytest.fixture(autouse=True)
+def _folders_of_its_own():
+    _DEFAULTS_SEEN.clear()
+    yield
+    seen = sorted(set(_DEFAULTS_SEEN))
+    _DEFAULTS_SEEN.clear()
+    if seen:
+        pytest.fail("this test uses the default folder of a router, /config or /data; give it folders of its "
+                    "own (tmp_path, FOUNDRY_CONFIG, FOUNDRY_DATA_DIR): " + "; ".join(seen[:5]), pytrace=False)
+
+
 def missing_tools(want: str) -> list:
     import shutil
     return [t for t in want.replace(",", " ").split() if not shutil.which(t)]
 
 
+def inside_the_defaults(config) -> str:
+    """Why no test can run from here, or "": the checkout or the temporary folder is in one of them."""
+    import tempfile
+    for what, p in (("this checkout", __file__), ("the temporary folder", tempfile.gettempdir()),
+                    ("--basetemp", getattr(getattr(config, "option", None), "basetemp", None))):
+        if p and _in_defaults(p):
+            return (f"{what} lies below /config or /data ({p}): the tests refuse every use of these two, the "
+                    "default folders of a router; put it somewhere else")
+    return ""
+
+
 def pytest_configure(config):
+    here = inside_the_defaults(config)
+    if here:
+        raise pytest.UsageError(here)
     # a test whose tool is missing skips; where the tools must be there (the release's run),
     # FOUNDRY_TESTS_NEED names them and the run does not start without one
     gone = missing_tools(os.environ.get("FOUNDRY_TESTS_NEED", ""))

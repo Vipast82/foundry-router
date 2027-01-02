@@ -547,7 +547,23 @@ def _backup_to(store, target: Path, progress) -> int:
     return target.stat().st_size
 
 
+def _unclean(copy: Path) -> bool:
+    """Whether a copy of the capture store holds records that are still to be cleaned once more."""
+    from .capture import UNCLEAN
+    con = sqlite3.connect(copy.resolve().as_uri() + "?immutable=1", uri=True)
+    try:
+        # without the number of the rules nothing says that it is clean
+        return not con.execute("SELECT 1 FROM sqlite_master WHERE name='clean_rules'").fetchone() or \
+            bool(con.execute(f"SELECT 1 {UNCLEAN}").fetchone())
+    finally:
+        con.close()
+
+
 def _archive_capture(svc, d, store, out: dict) -> None:
+    from .training_vault import waits
+    if store.again_left():                     # v0.181.430: cleaned once more first (clean_again.py)
+        out["capture"] = {"bytes": None, "waits": waits(svc) or "its texts are cleaned once more first"}
+        return
     size, free = store.size_bytes(), d.free()
     rel = "capture/capture.sqlite"
     if free is not None and free < size + MARGIN:
@@ -562,6 +578,10 @@ def _archive_capture(svc, d, store, out: dict) -> None:
     if direct is not None:
         part = direct.with_name(direct.name + ".part")
         n = _backup_to(store, part, progress)
+        if _unclean(part):                     # written since the look above
+            part.unlink()
+            out["capture"] = {"bytes": None, "waits": waits(svc) or "its texts are cleaned once more first"}
+            return
         os.replace(part, direct)
     else:
         tmp = store.path.parent / "archive-tmp" / "capture.sqlite"
@@ -573,6 +593,9 @@ def _archive_capture(svc, d, store, out: dict) -> None:
             return
         try:
             _backup_to(store, tmp, progress)
+            if _unclean(tmp):
+                out["capture"] = {"bytes": None, "waits": waits(svc) or "its texts are cleaned once more first"}
+                return
             _state["phase"] = "uploading the capture store"
             n = d.put(tmp, rel)
         finally:

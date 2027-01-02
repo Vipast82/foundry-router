@@ -62,6 +62,7 @@ from typing import Optional
 from . import SCHEMA_VERSION
 from .labels import is_target
 from .messages import canonical_text, pairing
+from .redact import Redactor, scan
 from .schema import content_hash
 from .worked_examples import find as worked_example
 
@@ -365,6 +366,8 @@ def export(store, projects: list, kind: str, target: str, cfgs: dict, purpose: s
     with open(data_path, "w", encoding="utf-8") as f:
         for ln in lines:
             ln = {k: v for k, v in ln.items() if k != "_episode"}
+            if scan(ln, known_secrets).count:          # a record is cleaned once more before it is used
+                ln = Redactor(known_secrets).obj(ln)[0]
             f.write(json.dumps(ln, ensure_ascii=False) + "\n")
     os.chmod(data_path, 0o600)
     val = validate_dataset(str(data_path), target, known_secrets,

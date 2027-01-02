@@ -197,7 +197,7 @@ Give each program its own key under **Access → Clients & Keys**. The page then
 | llama.cpp and vLLM | [LLAMACPP_VLLM.md](docs/LLAMACPP_VLLM.md) |
 | Agents, media, turn assist | [AGENTS.md](docs/AGENTS.md), [MEDIA.md](docs/MEDIA.md), [TURN_ASSIST.md](docs/TURN_ASSIST.md) |
 | Secrets, storage | [SECRETS_STORE.md](docs/SECRETS_STORE.md), [STORAGE.md](docs/STORAGE.md) |
-| Training data | [TRAINING_DATA.md](docs/TRAINING_DATA.md) |
+| Training data | [TRAINING_DATA.md](docs/TRAINING_DATA.md), [CLEANING_COUNT.md](docs/CLEANING_COUNT.md) |
 | What changed in each release | [RELEASE_NOTES.md](docs/RELEASE_NOTES.md) |
 
 ## Development

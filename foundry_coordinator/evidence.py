@@ -17,6 +17,8 @@ is never credited.
              up (ev_tier_log is append-only). Demotion is only through freshness
              = stale or superseded_by. Truncated output never rises above
              observed; claims and excluded parts are never promoted.
+  file lists the dependency files of a record with their git blob ids, each list once
+             per project in ev_file_lists; the records name it by its hash.
   freshness  a record is fresh at a revision when the git blob ids of its
              check's dependency globs match those at its source revision and the
              runtime it ran on loaded what the revision is expected to produce.
@@ -124,7 +126,14 @@ _V1 = [
 # Ordered steps. Step N is applied once when meta['schema:evidence'] < N. A
 # step is a list of SQL statements or a callable(store); ADD COLUMN steps use
 # add_column() (guarded by PRAGMA table_info), never a blind try/except.
-STEPS: list = [_V1]
+# Step 2: the file lists of the dependency manifests, each once per project. `fp` is the
+# record's own deps_fp, the hash of the list. A record's `deps` then holds
+# {"globs", "rev", "list": fp}; one that holds the files themselves is read as it is.
+_V2 = [
+    """CREATE TABLE IF NOT EXISTS ev_file_lists (
+      project_id TEXT, fp TEXT, files TEXT, created_ts REAL, PRIMARY KEY (project_id, fp))""",
+]
+STEPS: list = [_V1, _V2]
 
 
 def add_column(store, table: str, coldef: str) -> bool:
@@ -281,6 +290,7 @@ class EvidenceLedger:
         self.clock = clock
         self.blob_root = os.path.join(self.state_dir, "evidence_blobs")
         self._mcache: dict = {}            # (project, ws, revision, globs) -> manifest (LRU)
+        self._lists: dict = {}             # (project, fp) -> a stored file list (LRU)
         migrate(store)
 
     # -- blobs ---------------------------------------------------------------------
@@ -387,7 +397,13 @@ class EvidenceLedger:
             sql += " AND project_id=?"
             args.append(project_id)
         r = self.store.q(sql, args)
-        return self._out(r[0]) if r else None
+        if not r:
+            return None
+        r = self._out(r[0])
+        d = self._deps_whole(r["project_id"], r.get("deps"))
+        if "list" in d and d["files"] is not None:
+            r["deps"] = _j({k: v for k, v in d.items() if k != "list"})
+        return r
 
     @staticmethod
     def _out(r: dict) -> dict:
@@ -417,8 +433,8 @@ class EvidenceLedger:
         return lite
 
     def _deps_of(self, r: dict):
-        """The record's cached dependency manifest: from the row when it was read with
-        SELECT *, else one indexed read, memoised per (record_id, deps_fp)."""
+        """The text of the record's `deps`: from the row when it was read with SELECT *,
+        else one indexed read, memoised per (record_id, deps_fp)."""
         if "deps" in r:
             return r.get("deps")
         key = (r["record_id"], r.get("deps_fp") or "")
@@ -430,6 +446,40 @@ class EvidenceLedger:
                                (r["record_id"],))
             memo[key] = row[0]["deps"] if row else None
         return memo[key]
+
+    def _deps_whole(self, project_id: str, text) -> dict:
+        """A `deps` text with its files, also when it only names the list they are in
+        (files None: that list is not there, and git is asked again)."""
+        d = _uj(text, {})
+        if not isinstance(d, dict):
+            return {}
+        if "list" in d:
+            d["files"] = self._file_list(project_id, str(d["list"]))
+        return d
+
+    def _file_list(self, project_id: str, fp: str) -> Optional[dict]:
+        """A stored file list; None when it is not there or no longer matches its hash.
+        Shared between callers, so it is only read."""
+        files = self._lists.pop((project_id, fp), None)
+        if files is None:
+            row = self.store.q("SELECT files FROM ev_file_lists WHERE project_id=? AND fp=?",
+                               (project_id, fp))
+            files = _uj(row[0]["files"]) if row else None
+            if not isinstance(files, dict) or self._fp(files) != fp:
+                return None
+        self._lists[(project_id, fp)] = files           # most recently used last
+        while len(self._lists) > _MANIFEST_LRU:
+            self._lists.pop(next(iter(self._lists)), None)
+        return files
+
+    def _put_deps(self, r: dict, globs: list, rev: str, files: dict) -> None:
+        """Store a record's manifest: the list once, then the row that names it."""
+        fp = self._fp(files)
+        if self._file_list(r["project_id"], fp) is None:
+            self.store.x("INSERT OR REPLACE INTO ev_file_lists (project_id, fp, files, created_ts) "
+                         "VALUES (?,?,?,?)", (r["project_id"], fp, _j(files), self.clock()))
+        self.store.x("UPDATE ev_records SET deps=?, deps_fp=? WHERE record_id=?",
+                     (_j({"globs": globs, "rev": rev, "list": fp}), fp, r["record_id"]))
 
     def promote(self, record_id: str, tier: str, *, actor: str, ref_kind: str,
                 ref_id: str = "") -> bool:
@@ -882,16 +932,14 @@ class EvidenceLedger:
             return "unknown", "the record has no source revision"
         globs = sorted(str(g) for g in globs)
         try:
-            cached = _uj(self._deps_of(r), {}) or {}
+            cached = self._deps_whole(P.id, self._deps_of(r))
             if cached.get("globs") == globs and cached.get("rev") == src \
                     and isinstance(cached.get("files"), dict):
                 m_src = cached["files"]
             else:
                 m_src = self._manifest(P, globs, src)
                 if m_src is not None:
-                    self.store.x("UPDATE ev_records SET deps=?, deps_fp=? WHERE record_id=?",
-                                 (_j({"globs": globs, "rev": src, "files": m_src}),
-                                  self._fp(m_src), r["record_id"]))
+                    self._put_deps(r, globs, src, m_src)
             m_rev = self._manifest(P, globs, revision) if src != revision else m_src
         except Exception as e:                                    # noqa: BLE001
             return "unknown", f"dependencies unresolvable: {type(e).__name__}: {e}"[:300]

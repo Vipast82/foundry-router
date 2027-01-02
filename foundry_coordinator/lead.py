@@ -282,7 +282,14 @@ def _sha(text: str) -> str:
 
 def _cut(text: Any, n: int) -> str:
     s = text if isinstance(text, str) else _j(text)
-    return s if len(s) <= n else s[: max(0, n - 20)] + f"... [{len(s) - n + 20} cut]"
+    if len(s) <= n:
+        return s
+    try:
+        from foundry_training.redact import cut
+        kept = cut(s, max(0, n - 20))
+    except ImportError:
+        kept = s[: max(0, n - 20)]
+    return kept + f"... [{len(s) - n + 20} cut]"
 
 
 def _norm_hyp(text: str) -> str:
@@ -1311,14 +1318,19 @@ class LeadManager:
     def _red(self, project_id: str, o):
         """Every lead-derived string is redacted before it is journaled or
         stored (known secret values + common token shapes)."""
-        R = self._redactor_for(project_id or "")
+        try:
+            R = self._redactor_for(project_id or "")
+            if hasattr(R, "obj"):
+                return R.obj(o)[0]
+        except Exception:                                        # noqa: BLE001
+            R = None
 
         def walk(x):
             if isinstance(x, str):
                 try:
                     return R.text(x)
                 except Exception:                                # noqa: BLE001
-                    return x
+                    return "[left out: it could not be cleaned]"
             if isinstance(x, dict):
                 return {k: walk(v) for k, v in x.items()}
             if isinstance(x, (list, tuple)):

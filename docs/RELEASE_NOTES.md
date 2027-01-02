@@ -1,3 +1,28 @@
+## v0.181.430 - Cleaner training data, and a command that counts
+
+Passwords and keys are taken out of what Foundry keeps for training. This release does it by more rules, and once more for what the router still holds. There is nothing to switch on.
+
+- **What is cleaned:** the logs, the captured calls, what the control center keeps of sessions, and every dataset. The cleaning goes by the name of a field as well as by the form of its value, also in nested values, in JSON inside a text and in commands. What was JSON stays JSON. Plain numbers, on and off, and everyday words are not taken for a secret, whatever the setting is called.
+- **What stays as it is:** everything a model or a session still gets. A tool's answer, a job's result, a message, a chat, a note and an order are not changed. docs/TRAINING_DATA.md has the list.
+- **After the update** the router cleans once more what it still holds, in the background. The start does not wait for it. Until it is done, the copies to the archive, the next dataset and the router's own clean-ups wait; with a large database that can take hours. Logs → Training says in one line what waits, how many and since when.
+- **While the secret store is locked,** Foundry goes on recording, marks what it records, and cleans it right after you unlock the store (Access → Secrets). Until then nothing is deleted by the clean-ups, and the archive and the next dataset wait. When something has waited for a day, one alert goes out. It is over when nothing waits any more.
+- **When something cannot be cleaned,** it stays as it is, and the line names it with the reason. Foundry tries again every hour.
+- **The archive:** what goes there from now on is cleaned first. What it already holds is not written again; the command that counts can look through it, too. A dataset is cleaned by every rule when it is built.
+- **Clear on the Data page** says first what would be lost when something still waits, and asks once more.
+- **A command that counts** what the cleaning would take out of what is stored, and names which of your own secrets were found. It shows no value, only reads, and sends nothing. You start it yourself (docs/CLEANING_COUNT.md).
+- **The coordinator's check results take less room:** the list of files a result belongs to is kept once, and the results point at it. Results that are already stored stay as they are. The file grows more slowly from now on; it does not get smaller by itself.
+- **The Data page** shows in grey what an admin key limited to projects may not use, and says which key can.
+
+**After the update:** unlock the secret store, and look at the line under Logs → Training: its number goes down to nothing. If it names an entry that cannot be opened, set that entry again or delete it.
+
+**Going back to v0.181.429:** unlock the secret store first and wait until the line is gone. The older version does not know what still waits. On this PC there is nothing to do: where the older coordinator does not find the list of files of a newer result, it asks git, and runs the check again if git no longer has that commit.
+
+Update the router first, then this PC: it cleans what it sends to the router, keeps its check results smaller, and has the command that counts. A set of training data the older router refused is offered only once more, and it should be the new router that answers. The slots do not need this release.
+
+Tests: the update from v0.181.429 and back with made-up data: the router was ended hard while it cleaned, went back, went forward again, and then nothing was left and the database was whole. The Training line, the Data page with a limited key, and Clear in a real browser with made-up data, dark, light and in phone size. 576 deeply nested texts, with the reader of JSON giving up at three different depths: the same result each time. Not tried: a large real database, and a real archive. v0.181.430
+Independent review: one reviewer, several looks at the cleaning and at the small parts. The findings are fixed, with tests, and the last look said yes. v0.181.430
+Gate: on 02351c1. Linux at GitHub, the whole suite: 17685 passed, 359 skipped, none failed. Windows, the whole suite in eight parts: 18035 passed, and one test of the router's storage script ran into its time limit of 120 seconds in the third part on a busy PC; its file alone, on the same code, passed (30 tests). After that only the release notes changed. Gate venv C:/t/gvenv. v0.181.430
+
 ## v0.181.429 - Keys limited to projects, and new skills for running tracks
 
 A small release. There is nothing to switch on.

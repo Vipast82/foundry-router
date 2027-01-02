@@ -33,7 +33,9 @@ when its own stream fails.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
+import functools
 import hashlib
 import hmac
 import json
@@ -575,8 +577,36 @@ def _uj(v, default=None):
         return default
 
 
+# v0.181.430: the center that stores something now. While not every secret is known to it, a long
+# text is cut so that no half of one stays: it would not be found any more when all are known
+_center: contextvars.ContextVar = contextvars.ContextVar("foundry_center", default=None)
+
+
+def _storing(fn):
+    """A method of the center that stores what was sent to it."""
+    @functools.wraps(fn)
+    def run(self, *args, **kw):
+        t = _center.set(self)
+        try:
+            return fn(self, *args, **kw)
+        finally:
+            _center.reset(t)
+    return run
+
+
+def _cut(s: str, n: int) -> str:
+    c = _center.get()
+    if len(s) <= n or c is None or not getattr(c._secrets[1], "missing", ""):
+        return s[:n]
+    from foundry_training.redact import cut
+    if n >= 200:
+        return cut(s, n)
+    # a name or an id: of one that is too long and has no end of a word, the same sign every time
+    return cut(s, n).rstrip() or ("…" + hashlib.sha256(s.encode("utf-8", "replace")).hexdigest()[:40])[:n]
+
+
 def _s(v, n: int = 160) -> str:
-    return str(v if v is not None else "")[:n]
+    return _cut(str(v if v is not None else ""), n)
 
 
 def _f(v) -> Optional[float]:
@@ -618,7 +648,7 @@ def _hash(v) -> str:
 
 def _cap(text, n: int) -> tuple[str, bool]:
     s = "" if text is None else str(text)
-    return (s, False) if len(s) <= n else (s[:n], True)
+    return (s, False) if len(s) <= n else (_cut(s, n), True)
 
 
 def _semver(v) -> Optional[tuple]:
@@ -911,14 +941,17 @@ class ControlCenter:
     # ------------------------------------------------------------------ redaction
 
     def _redactor(self):
-        from foundry_training.redact import Redactor
+        from foundry_training.redact import Redactor, SecretsUnknown, fresh, newest
         now = self.clock()
-        if now - self._secrets[0] > 60:
+        if not fresh(self._secrets[1], now - self._secrets[0]):
             try:
-                vals = set(self._secrets_fn() or ())
-            except Exception:                                    # noqa: BLE001
-                vals = set()
-            self._secrets = (now, vals)
+                # the last list that could be read; with none yet the sender keeps it and tries again
+                self._secrets = (now, newest(self._secrets_fn, self._secrets[1] if self._secrets[0] else None))
+            except SecretsUnknown as e:
+                raise ControlError(f"not taken in: {e}", "secrets_unknown", 503) from None
+        if getattr(self._secrets[1], "missing", ""):
+            from . import clean_again
+            clean_again.mark_from_now(self.db)       # v0.181.430: these rows are cleaned once more
         return Redactor(self._secrets[1])
 
     def redact(self, obj):
@@ -927,6 +960,7 @@ class ControlCenter:
 
     # ------------------------------------------------------------------ ingest
 
+    @_storing
     def heartbeat(self, payload: dict, client: dict, transport: Optional[dict] = None) -> dict:
         """`transport` (v0.181.354, fix R354-3): {scheme, loopback} as the route saw the
         socket (slot_pool.transport_facts), kept in the source's detail; never from the
@@ -1172,6 +1206,7 @@ class ControlCenter:
         d = (_uj(r.get("detail"), {}) or {}) if r else {}
         return {str(x) for x in (d.get("features") or []) if isinstance(x, str)}
 
+    @_storing
     def ingest(self, batch: dict, client: dict) -> dict:
         if not isinstance(batch, dict) or batch.get("contract") != CONTRACT:
             raise ControlError(f"expected contract {CONTRACT!r}", "contract_mismatch")
@@ -1376,7 +1411,7 @@ class ControlCenter:
                             "output_truncated": cut_out, "error": _cap(tool.get("error"), 4000)[0],
                             "mcp_server": _s(tool.get("mcp_server"), 80),
                             "child_session": _s(tool.get("child_session"), 160)}
-            text = f"{data['tool']['name']} {data['tool']['title']} {inp[:2000]} {out[:4000]}"
+            text = f"{data['tool']['name']} {data['tool']['title']} {_cut(inp, 2000)} {_cut(out, 4000)}"
         else:
             for k in ("tokens", "cost", "reason", "attempt", "error", "files", "filename",
                       "mime", "agent", "description", "prompt", "hash", "auto"):
@@ -1993,7 +2028,7 @@ class ControlCenter:
                     # no new "new" badge or sound); a worse severity is new again
                     c.execute("UPDATE cc_alerts SET status='acknowledged', title=?, detail=?, "
                               "updated_ts=?, resolved_ts=NULL, resolution=NULL, seq=? WHERE "
-                              "alert_id=?", (title[:300], detail[:2000], now, seq, aid))
+                              "alert_id=?", (_cut(title, 300), _cut(detail, 2000), now, seq, aid))
                     c.execute("INSERT INTO cc_alert_log (alert_id, ts, event, actor, detail) "
                               "VALUES (?,?,?,?,?)", (aid, now, "reopened", "foundry",
                                                      f"{key} (still acknowledged by "
@@ -2003,7 +2038,7 @@ class ControlCenter:
                     c.execute("UPDATE cc_alerts SET status='new', severity=?, title=?, detail=?, "
                               "updated_ts=?, ack_by=NULL, ack_ts=NULL, resolved_ts=NULL, "
                               "resolution=NULL, seq=?, facts=? WHERE alert_id=?",
-                              (severity, title[:300], detail[:2000], now, seq, facts, aid))
+                              (severity, _cut(title, 300), _cut(detail, 2000), now, seq, facts, aid))
             else:
                 aid = f"al-{uuid.uuid4().hex[:16]}"
                 seq = self._feed(c, "alert", ref.get("project_id"), ref.get("session_id"), aid)
@@ -2013,7 +2048,7 @@ class ControlCenter:
                           (aid, key, kind, severity if severity in SEVERITIES else "warning",
                            _s(ref.get("project_id"), 120), _s(ref.get("task_id"), 120),
                            _s(ref.get("session_id"), 160), _s(ref.get("request_id"), 160),
-                           title[:300], detail[:2000], "new", now, now, seq, facts))
+                           _cut(title, 300), _cut(detail, 2000), "new", now, now, seq, facts))
             if not reopened:
                 c.execute("INSERT INTO cc_alert_log (alert_id, ts, event, actor, detail) VALUES "
                           "(?,?,?,?,?)", (aid, now, "raised", "foundry", key))
@@ -5521,6 +5556,12 @@ class ControlCenter:
         cut = self.clock() - st["retention_days"] * 86400
         acut = self.clock() - st["action_retention_days"] * 86400
         n = 0
+        if gate is not None and getattr(gate, "waits", ""):
+            # v0.181.430: the archive waits for the secrets: nothing goes meanwhile but sign-ins
+            # that ended. The gate notes which tables have something old
+            for table in sorted(ARCHIVED_TABLES & {"cc_parts", "cc_coord_events", "cc_feed"}):
+                gate.table(self.db, table, "ts < ?", (cut,), ordered=True, kind=f"router-{table}")
+            return self.db.delete_in_steps("cc_op_sessions", "expires_ts < ?", (self.clock(),))
         # a source not seen for that long is gone: it raises no "stale" alert any more
         for s in self.db.query("SELECT source_id FROM cc_sources WHERE last_seen < ?", (acut,)):
             self.db.execute("DELETE FROM cc_sources WHERE source_id=? AND last_seen < ?",

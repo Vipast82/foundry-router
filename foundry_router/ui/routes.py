@@ -1793,7 +1793,9 @@ async def training_view(request: Request, project: str = "", status: str = "",
     if names and cap.get("counts") is not None:
         cap["counts"] = [{**r, "row_owner": whose(r) if r.get("project_id") else ""}
                          for r in cap["counts"] if mine(r.get("project_id"))]
+    from .. import clean_again
     return {"capture": cap, "pipelines": pipes, "owners": names,
+            "clean_again": await asyncio.to_thread(clean_again.line, svc),      # v0.181.430
             "project_owners": {str(k): whose({"project_id": k}) for p in pipes
                                for k in list(p.get("projects") or {})} if names else {},
             "prep": await asyncio.to_thread(training_prep.page, svc),
@@ -3056,6 +3058,8 @@ async def data_export(request: Request, table: str, format: str = "jsonl",
     filter on it (e.g. &conversation_key=… &persona=…)."""
     from .. import datatools
     svc = _svc(request)
+    if (busy := await _unclean(svc, [table])) is not None:
+        return busy
     reserved = {"table", "format", "hours", "limit"}
     where = {k: v for k, v in request.query_params.items() if k not in reserved}
     try:
@@ -3064,6 +3068,17 @@ async def data_export(request: Request, table: str, format: str = "jsonl",
         return JSONResponse({"error": str(e)}, status_code=400)
     media = {"csv": "text/csv", "json": "application/json"}.get(format, "application/x-ndjson")
     return _export_answer(path, media, f"foundry-{table}.{format}")
+
+
+async def _unclean(svc, tables: list):
+    """v0.181.430: an answer that says which of these tables (none named: all) hold rows that are
+    still to be cleaned once more (clean_again.py); None when there are none."""
+    from .. import clean_again
+    left = (await asyncio.to_thread(clean_again.waiting, svc))["tables"]
+    left = {t: n for t, n in sorted(left.items()) if n and (not tables or t in tables)}
+    return JSONResponse({"error": "not downloaded yet: rows of " + ", ".join(f"{t} ({n:,})" for t, n in left.items()) +
+                         " are cleaned once more first, right after the secret store is unlocked (Access, "
+                         "Secrets). Other tables can be downloaded."}, status_code=503) if left else None
 
 
 async def _export(make, *args) -> str:
@@ -3101,6 +3116,8 @@ async def data_export_all(request: Request, format: str = "jsonl", hours: float 
                           tables: str = ""):
     """Every exportable table (or a comma list) as one zip + manifest.json."""
     from .. import datatools
+    if (busy := await _unclean(_svc(request), [t for t in tables.split(",") if t])) is not None:
+        return busy
     try:
         path = await _export(datatools.export_all_file, _svc(request).db, format, hours,
                              [t for t in tables.split(",") if t] or None)
@@ -3111,7 +3128,8 @@ async def data_export_all(request: Request, format: str = "jsonl", hours: float 
 
 @router.post("/admin/api/data/clear")
 async def data_clear(request: Request):
-    """{"table": ..., "older_than_days": N (0 = everything)} — log tables only."""
+    """{"table": ..., "older_than_days": N (0 = everything)} — log tables only. While the clean-ups
+    wait (v0.181.430) it says what would be lost and deletes only when asked again with "anyway": true."""
     from .. import datatools
     body = await request.json()
     try:
@@ -3122,12 +3140,27 @@ async def data_clear(request: Request):
         # a negative cutoff lies in the future and matched every row (v0.181.294)
         return JSONResponse({"error": "older_than_days must be 0 (all rows) or more"},
                             status_code=400)
+    if body.get("anyway") is not True and (ask := await asyncio.to_thread(
+            _clear_loses, _svc(request), str(body.get("table") or ""))):
+        return JSONResponse({"error": ask, "code": "clean_ups_wait"}, status_code=409)
     try:
         n = await asyncio.to_thread(datatools.clear, _svc(request).db, body.get("table") or "",
                                     days)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     return {"ok": True, "deleted": n, "held": _held(_svc(request), body.get("table"))}
+
+
+def _clear_loses(svc, table: str) -> str:
+    """What is lost when rows of this table are deleted by hand now; "" when nothing waits. The
+    router's own clean-ups delete nothing then, but this is the owner's order."""
+    from .. import clean_again, datatools, training_vault
+    if table not in datatools.LOG_TABLES or not (why := training_vault.waits(svc)):
+        return ""
+    n = clean_again.waiting(svc)["tables"].get(table, 0)
+    return (f"The router's own clean-ups wait now: {why}. Rows of {table} that are deleted by hand now get no copy "
+            "on the training archive and cannot be brought back"
+            + (f"; {n:,} of them still wait to be cleaned once more." if n else "."))
 
 
 def _held(svc, table) -> str:
@@ -5131,7 +5164,8 @@ async def tool_calls(request: Request, limit: int = 100, executed_code: int = 0,
                                     max(1, min(limit, 500)),
                                     where="executed_code=1" if executed_code else "",
                                     owner=True, project=True, unknown=True)
-    return {"tool_calls": rows, "owners": names}
+    from ..usage import arguments_left_out
+    return {"tool_calls": rows, "owners": names, "arguments_left_out": dict(arguments_left_out)}
 
 
 @router.get("/admin/api/events")

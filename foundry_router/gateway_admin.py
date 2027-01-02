@@ -64,6 +64,8 @@ def set_inspect_settings(db, url: str, token: Optional[str] = None) -> None:
             db.kv_set(INSPECT_TOKEN_KEY, token)
         else:
             db.kv_del(INSPECT_TOKEN_KEY)
+    from foundry_training.redact import changed
+    changed()
 
 
 def _loads_any(text: str) -> Any:

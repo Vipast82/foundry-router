@@ -971,10 +971,9 @@ class MediaService:
         tool call (op 'tool_job'). Never charged, never in the image budget."""
         from . import client_auth
         client = client or client_auth.current()
-        try:
-            args = json.dumps(arguments or {}, ensure_ascii=False, default=str)[:4000]
-        except (TypeError, ValueError):
-            args = "{}"
+        from .usage import clean_arguments, clean_text, mark_if
+        args, missing = clean_arguments(arguments or {}, 4000)
+        mark_if(self.db, missing)
         job_id = "img_" + secrets.token_hex(8)
         now = time.time()
         from .request_context import job_caller, project_owner
@@ -985,7 +984,7 @@ class MediaService:
             (job_id, utcnow(), now, now, op, status, f"{server}/{tool}", "mcp:" + server,
              persona, client.get("client_id") or "anonymous",
              client.get("session_id"), client.get("task_id"), idem_key,
-             json.dumps({"prompt": f"{server}/{tool} {args}"[:500], "tool": f"{server}/{tool}",
+             json.dumps({"prompt": clean_text(f"{server}/{tool} {args}", 500)[0], "tool": f"{server}/{tool}",
                          "arguments": args}), project_owner()[1], job_caller()))
         return job_id
 
@@ -1013,6 +1012,8 @@ class MediaService:
                         error_code: Optional[str] = None) -> None:
         row = self.get(job_id) or {}
         started = row.get("started_ts") or time.time()
+        # the error and the text stay as the tool gave them: the model reads them from this row
+        # (tool_media.py). What is copied from here for a log or for training is cleaned there
         self._update(job_id, status=status, finished_ts=time.time(),
                      duration_ms=round((time.time() - started) * 1000, 1),
                      artifacts=json.dumps(artifacts or []),

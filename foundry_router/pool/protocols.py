@@ -201,8 +201,9 @@ def _parse_arguments(args: Any) -> dict:
         try:
             parsed = json.loads(args)
             return parsed if isinstance(parsed, dict) else {"value": parsed}
-        except (json.JSONDecodeError, ValueError):
-            log.warning("unparseable tool arguments: %.200s", args)
+        except ValueError as e:
+            log.warning("unparseable tool arguments: %d characters, %s", len(args),
+                        getattr(e, "msg", "") or type(e).__name__)
             return {}
     return {}
 

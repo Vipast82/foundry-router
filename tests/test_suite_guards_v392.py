@@ -259,6 +259,51 @@ def test_the_routers_data_folder_is_the_tests_own(request):
     assert mine.is_dir() and data_dir() == mine                        # the app's folder is there
 
 
+def test_the_default_folders_of_a_router_are_refused_on_every_system(monkeypatch, tmp_path):
+    """v0.181.430: also when the program goes on without them; only naming one is fine."""
+    import sqlite3
+    from foundry_router.config import ConfigStore, config_path, data_dir
+    seen = sys.modules["tests.conftest"]._DEFAULTS_SEEN
+    monkeypatch.delenv("FOUNDRY_CONFIG", raising=False)
+    monkeypatch.delenv("FOUNDRY_DATA_DIR", raising=False)
+    assert config_path() == Path("/config/config.yaml") and not seen
+    tries = (lambda: ConfigStore().load(), lambda: open("/config/config.yaml"),
+             lambda: sqlite3.connect("/data/x.sqlite"), lambda: os.rename(tmp_path, "/data/x"),
+             lambda: os.mkdir(os.path.abspath("/config/x")))
+    for one in tries:
+        with pytest.raises(PermissionError, match="folders of its own"):
+            one()
+        assert seen
+        seen.clear()                                                   # (else this test fails, as it should)
+    try:
+        data_dir()                                                     # goes on when the folder is there already
+    except PermissionError:
+        pass
+    assert seen
+    seen.clear()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "config").write_text("x")
+    assert not seen
+
+
+def test_every_way_to_write_a_default_folder_is_seen_and_a_run_from_there_says_why(monkeypatch, tmp_path):
+    CT = sys.modules["tests.conftest"]
+    root = Path(os.path.abspath("/data"))
+    for p in (root.as_uri() + "/x.sqlite", root.as_uri() + "/x?mode=ro", "file:/data/x", "file:///data/x", "file://localhost/data/x",
+              "file:///%64ata/data.x", "/config", b"/data/x", root / "x", "//data/x" if os.name != "nt" else "\\\\?\\" + str(root)):
+        assert CT._in_defaults(p), p
+    for p in ("data/x", "file:data/x", "/database/x", "/configs", tmp_path / "data", (tmp_path / "data").as_uri(), 3, None):
+        assert not CT._in_defaults(p), p
+    assert CT.inside_the_defaults(SimpleNamespace()) == ""
+    cfg = SimpleNamespace(option=SimpleNamespace(basetemp=str(root / "t")))
+    with pytest.raises(pytest.UsageError, match="--basetemp lies below /config or /data"):
+        CT.pytest_configure(cfg)
+    with monkeypatch.context() as m:
+        m.setattr("tempfile.tempdir", str(root / "tmp"))
+        assert "the temporary folder lies below" in CT.inside_the_defaults(SimpleNamespace())
+    assert not CT._DEFAULTS_SEEN
+
+
 # ---- 6. the endpoints a project asks
 
 def test_an_endpoint_on_a_usual_port_or_on_another_machine_is_not_asked(monkeypatch):

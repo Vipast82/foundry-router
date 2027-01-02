@@ -2341,6 +2341,12 @@ def _example_path() -> Path:
 _SAVE_LOCK = threading.RLock()
 
 
+def _secrets_changed() -> None:
+    """v0.181.430: a setting can be a key: whoever keeps a list of the known secrets reads it again."""
+    from foundry_training.redact import changed
+    changed()
+
+
 class ConfigStore:
     """Holds both the raw (unexpanded) YAML document and the parsed config.
 
@@ -2355,8 +2361,9 @@ class ConfigStore:
 
     def _refresh_file_env(self) -> None:
         from .provider_keys import read
+        got = read(self.path.parent)               # first: a file that cannot be read empties nothing
         _FILE_ENV.clear()
-        _FILE_ENV.update(read(self.path.parent))
+        _FILE_ENV.update(got)
 
     refresh_keys = _refresh_file_env
 
@@ -2401,6 +2408,7 @@ class ConfigStore:
         self.migration_notes = notes
         self._refresh_file_env()
         self.config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
+        _secrets_changed()
         return self.config
 
     def reexpand(self) -> AppConfig:
@@ -2411,6 +2419,7 @@ class ConfigStore:
             config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
             self._guard(config)
             self.config = config
+        _secrets_changed()
         return self.config
 
     def _guard(self, config: AppConfig) -> None:
@@ -2451,6 +2460,7 @@ class ConfigStore:
             self.raw = before            # never keep a document that wasn't saved
             raise
         self.before_save, self.config = self.config, config
+        _secrets_changed()
         for cb in list(getattr(self, "on_saved", [])):
             try:
                 cb(before, self.raw)

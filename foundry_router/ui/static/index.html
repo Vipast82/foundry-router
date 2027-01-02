@@ -5239,6 +5239,7 @@ async function tabTraining() {
         <label title="Purposes never captured, whatever is ticked above (comma-separated globs, e.g. brain_route). Default none.">except purposes <input type="text" id="cap-xpu" style="width:160px" placeholder="none" value="${esc((c.exclude_purposes || []).join(", "))}"></label>
         <label title="The capture database file, as a full path on the router. Empty (default) = training/capture.sqlite in the data folder. The store is opened once: a new path is used after a restart, and the old file is not moved.">store file <input type="text" id="cap-path" style="width:240px" placeholder="data folder (default)" value="${esc(c.store_path || "")}"></label></div>
       <p class="hint">projects: ${esc((c.projects || []).join(", ") || (c.enabled ? "all bound" : "—"))}${(c.exclude_projects || []).length ? " · excluded: " + esc(c.exclude_projects.join(", ")) : ""}${c.errors ? ` · <span class="pill bad">${c.errors} capture errors</span> ${esc(c.last_error || "")}` : ""}${c.store_error ? ` · <span class="pill bad">store: ${esc(c.store_error)}</span>` : ""}</p>
+      ${d.clean_again ? `<p class="hint" id="cap-again"><span class="pill warn">cleaned once more</span> ${esc(d.clean_again)}</p>` : ""}
       ${(() => {
         const k = c.compaction || {}, gb = b => (b / 1e9).toFixed(b >= 1e10 ? 0 : 2) + " GB";
         const total = (c.counts || []).reduce((a, r) => a + (r.n || 0), 0);
@@ -5286,8 +5287,8 @@ async function tabTraining() {
           <button class="act" id="arc-run" ${a.on && r.state !== "running" ? "" : "disabled"}>Copy now</button>
           <button class="act" id="arc-init" ${a.on ? "" : "disabled"} title="Marks this share or folder as the training archive (writes .foundry-archive.json with a new id). Copies, and the prunes that rely on them, use only an initialised archive, so an unmounted mount point (an empty local folder) never receives data that is then trusted.">${a.initialised === false ? "Initialise this archive" : "Initialise / check archive"}</button>
           ${a.on && a.initialised === false ? '<span class="pill bad" title="Nothing is copied and retention keeps everything until this archive is initialised.">archive not initialised</span>' : ""}
-          <span class="hint" id="arc-msg">${a.on ? esc(a.where || "") : ""}${a.free_bytes != null ? ` · free: ${gb(a.free_bytes)}` : ""}${l.finished ? ` · last copy ${when(l.finished)}${l.capture ? ", capture " + gb(l.capture.bytes) : ""}${l.datasets ? ", " + l.datasets.files + " dataset file(s)" + (l.datasets.not_packed ? " (not packed: " + esc(l.datasets.not_packed) + ")" : "") : ""}` : ""}${(l.errors || []).length ? ` · <span style="color:var(--bad)">${esc(l.errors.join("; "))}</span>` : ""}</span>
-          <span class="hint" style="flex-basis:100%" title="What retention removed from the router was written here first, read back and matched (raw/ on the archive, listed in MANIFEST.jsonl). Without a reachable archive nothing is removed.">${(() => {
+          <span class="hint" id="arc-msg">${a.on ? esc(a.where || "") : ""}${a.free_bytes != null ? ` · free: ${gb(a.free_bytes)}` : ""}${l.finished ? ` · last copy ${when(l.finished)}${l.capture ? (l.capture.waits ? ", the captured calls wait" : ", capture " + gb(l.capture.bytes)) : ""}${l.datasets ? ", " + l.datasets.files + " dataset file(s)" + (l.datasets.not_packed ? " (not packed: " + esc(l.datasets.not_packed) + ")" : "") : ""}` : ""}${(l.errors || []).length ? ` · <span style="color:var(--bad)">${esc(l.errors.join("; "))}</span>` : ""}</span>
+          <span class="hint" style="flex-basis:100%" title="What retention removed from the router was written here first, read back and matched (raw/ on the archive, listed in MANIFEST.jsonl). Without a reachable archive nothing is removed.">What goes to the archive is cleaned first. What it already holds is not written again; the command that counts can look through it; a dataset is cleaned by every rule when it is built. ${(() => {
             const sg = a.segments || {}, ks = Object.keys(sg).sort();
             if (!ks.length) return "kept for good on the archive: nothing yet";
             return "kept for good on the archive: " + ks.map(k => `${esc(k)} ${(+sg[k].objects).toLocaleString()} (${gb(sg[k].bytes)})`).join(" · ");
@@ -10823,7 +10824,12 @@ async function tabData() {
     const days = +ans;
     if (days === 0 && !confirm(`Delete ALL rows of ${b.dataset.t}? This cannot be undone.`)) return;
     try {
-      const r = await api("data/clear", {method: "POST", body: {table: b.dataset.t, older_than_days: days}});
+      const clear = more => api("data/clear", {method: "POST", body: {table: b.dataset.t, older_than_days: days, ...more}});
+      const r = await clear({}).catch(e => {
+        if ((e.body || {}).code !== "clean_ups_wait") throw e;
+        return confirm(e.message + "\n\nDelete them anyway?") ? clear({anyway: true}) : null;
+      });
+      if (!r) return;
       toast(`Deleted ${r.deleted} row(s)${r.held ? ". Rows the history file does not have yet stayed: " + r.held : ""}`, !!r.held); render();
     } catch (e) { toast(e.message, true); }
   });
@@ -14905,10 +14911,13 @@ async function tabUsage() {
 
   // ---- Code-execution audit (the sandbox's strongest audit trail) ---------------
   const codeCalls = ce.tool_calls || [];
-  const codeCard = codeCalls.length ? `<div class="card" style="border-left:3px solid var(--bad, #a43)">
+  const lo = ce.arguments_left_out || {};
+  const leftOut = lo.n ? `<p class="hint"><span class="pill warn">${lo.n} without arguments</span> Since the router started, the arguments of ${lo.n} tool call(s) were left out of this log because they could not be cleaned: ${esc(lo.why || "")}.</p>` : "";
+  const codeCard = codeCalls.length || lo.n ? `<div class="card" style="border-left:3px solid var(--bad, #a43)">
     <h2 style="margin-top:0">⚠ Code-execution audit — last ${codeCalls.length} sandbox call(s)</h2>
-    <p class="hint">Every code execution is captured here with the exact submitted code. This is the
-      highest-risk tool in the stack; treat this log as the record of what actually ran.</p>
+    <p class="hint">Every code execution is captured here with the submitted code; passwords and keys in it
+      are blanked. This is the highest-risk tool in the stack; treat this log as the record of what actually ran.</p>
+    ${leftOut}
     <table><tr><th>time (UTC)</th><th>persona</th><th>caller</th><th>server/tool</th>
       <th>result</th><th>code</th></tr>
     ${codeCalls.map(c => {
@@ -15108,9 +15117,10 @@ async function backupCard() {
   if ((!d && !no) || current !== "Data") return;
   const card = document.createElement("div");
   card.className = "card";
-  if (no) {        // a key limited to projects: no backup, and none of the downloads above either
+  if (no) {        // a key limited to projects: no backup, no download and no change on this page either
     card.innerHTML = `<h3 style="margin-top:0">Backup &amp; restore</h3><p class="hint">${esc(no)}</p>`;
-    document.querySelectorAll("#dx-all, .dx-exp, #ex-btn, #im-go").forEach(b => { b.disabled = true; b.title = no; });
+    document.querySelectorAll("#dx-all, .dx-exp, #ex-btn, #im-go, .dx-clear, #dx-prune, #dx-save, #hf-save, " +
+      "[onclick^=restoreConfigVersion], [onclick^=restoreSnapshot], [onclick^=takeSnapshot]").forEach(b => { b.disabled = true; b.title = no; });
     $("#main").appendChild(card);
     return;
   }

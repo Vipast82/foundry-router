@@ -78,7 +78,7 @@ _RESERVED = {"con", "prn", "aux", "nul", "conin$", "conout$", *(f"com{i}" for i 
 SECRETS = [
     (re.compile(r"_\|WARNING:-DO-NOT-SHARE-THIS"), "Roblox .ROBLOSECURITY cookie"),
     (re.compile(r"\.ROBLOSECURITY\s*[=:]\s*\S{20,}"), "Roblox cookie assignment"),
-    (re.compile(r"-----BEGIN (RSA |EC |OPENSSH |)PRIVATE KEY-----"), "private key"),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"), "private key"),
     (re.compile(r"(?i)(x-api-key|api[_-]?key|open[_-]?cloud[_-]?key|secret|token)\s*[=:]\s*"
                 r"['\"][A-Za-z0-9+/_\-]{24,}['\"]"), "API key/token literal"),
     (re.compile(r"AKIA[0-9A-Z]{16}"), "AWS access key"),

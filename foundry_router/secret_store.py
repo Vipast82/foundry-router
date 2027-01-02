@@ -271,11 +271,13 @@ class SecretStore:
                 self._last_fail = self.clock()
                 raise
             self._failed = 0
+        self._changed()
         return self.status()
 
     def lock(self) -> dict:
         with self._lock:
             self._key = None
+        self._changed()
         return self.status()
 
     def change_passphrase(self, old: str, new: str, actor: str = "") -> dict:
@@ -356,6 +358,7 @@ class SecretStore:
                 raise
             del old_id
             self._key, self._key_id, self._failed = new_key, new_id, 0
+        self._changed()                          # what could not be opened is gone
         hook = self.on_slot_key_lost
         for machine, sid, kh in lost:
             log.warning("secret store: the held slot key of %s could not be opened at the "
@@ -429,6 +432,7 @@ class SecretStore:
             self.conn.execute("UPDATE secrets SET ciphertext=?, nonce=?, key_id=?, set_at=?, "
                               "set_by=? WHERE grp=? AND name=?",
                               (ct, nonce, self._key_id, self.clock(), str(actor or "")[:80], g, n))
+        self._changed()
         return self.meta(g, n)
 
     def clear(self, group: str, name: str, actor: str = "") -> dict:
@@ -439,6 +443,7 @@ class SecretStore:
             self.conn.execute("UPDATE secrets SET ciphertext=NULL, nonce=NULL, key_id=NULL, "
                               "set_at=?, set_by=? WHERE grp=? AND name=?",
                               (self.clock(), str(actor or "")[:80], g, n))
+        self._changed()
         return self.meta(g, n)
 
     def delete(self, group: str, name: str) -> None:
@@ -447,6 +452,7 @@ class SecretStore:
             if not self._row(g, n):
                 raise SecretStoreError(f"no secret {g}/{n}", "not_found", 404)
             self.conn.execute("DELETE FROM secrets WHERE grp=? AND name=?", (g, n))
+        self._changed()
 
     @staticmethod
     def _view(r) -> dict:
@@ -492,31 +498,48 @@ class SecretStore:
                                       "value": v, "set_at": r["set_at"]}
             return [out[k] for k in sorted(out)]
 
+    def unread(self) -> list[str]:
+        """The tables that hold something `known_values` cannot give now, because the store is
+        locked."""
+        if self._key is not None:
+            return []
+        with self._lock:
+            return [t for t in ("secrets", "studio_passwords", "slot_key_deliveries") if self.conn.execute(
+                f"SELECT 1 FROM {t} WHERE ciphertext IS NOT NULL LIMIT 1").fetchone()]
+
     def known_values(self) -> set[str]:
         """Every stored value while unlocked, so diagnostic text can scrub them
-        (configops.secret_values); the Studio passwords too (v0.181.348). Empty while locked."""
-        if self._key is None:
-            return set()
-        try:
-            groups = self.groups()
-            out = {s["value"] for s in self.bundle(groups) if len(s["value"]) >= 6}
-            with self._lock:
-                rows = self.conn.execute("SELECT * FROM studio_passwords").fetchall()
-            for r in rows:
-                try:
-                    out.add(self._spw_open(r))
-                except Exception:                                # noqa: BLE001
-                    pass
-            with self._lock:                      # v0.181.354 (D62): held slot keys
-                rows = self.conn.execute("SELECT * FROM slot_key_deliveries").fetchall()
-            for r in rows:
-                try:
-                    out.add(self._sk_open(r))
-                except Exception:                                # noqa: BLE001
-                    pass
-            return out
-        except SecretStoreError:
-            return set()
+        (configops.secret_values); the Studio passwords (v0.181.348) and the held slot keys
+        (v0.181.354) too. Empty while locked. `missing` on it (v0.181.430) names the entries that
+        cannot be opened, never what they hold."""
+        from foundry_training.redact import Known
+        out, lost = Known(), []
+        with self._lock:
+            if self._key is None:
+                return out
+            for table, name, opened in (
+                    ("secrets", lambda r: f"secret {r['grp']}/{r['name']}",
+                     lambda r: _aead()(self._key).decrypt(r["nonce"], r["ciphertext"], self._aad(
+                         r["grp"], r["name"], r["key_id"])).decode("utf-8")),
+                    ("studio_passwords", lambda r: f"{r['which']} Studio password of {r['machine']}", self._spw_open),
+                    ("slot_key_deliveries", lambda r: f"held slot key of {r['machine']}", self._sk_open)):
+                for r in self.conn.execute(f"SELECT * FROM {table} WHERE ciphertext IS NOT NULL").fetchall():
+                    try:
+                        v = opened(r)
+                    except Exception:                            # noqa: BLE001
+                        lost.append(name(r))
+                        continue
+                    if table != "secrets" or len(v) >= 6:
+                        out.add(v)
+        if lost:
+            out.missing = "in the secret store these cannot be opened: " + ", ".join(lost) + " (set them again, or delete them)"
+        return out
+
+    @staticmethod
+    def _changed() -> None:
+        """v0.181.430: whoever keeps a list of the known secrets reads it again."""
+        from foundry_training.redact import changed
+        changed()
 
     # ------------------------------------------------------------------ Studio passwords
 
@@ -565,6 +588,7 @@ class SecretStore:
         with self._lock:
             self._spw_put(str(machine), "pending", attempt, value, "", str(owner or "")[:80],
                           str(signin_id or "")[:40])
+        self._changed()
 
     def confirm_studio_password(self, machine: str, attempt: str, account: str,
                                 signin_id: Optional[str] = None) -> str:
@@ -627,6 +651,7 @@ class SecretStore:
     def drop_studio_password(self, machine: str) -> None:
         with self._lock:
             self.conn.execute("DELETE FROM studio_passwords WHERE machine=?", (str(machine),))
+        self._changed()
 
     # ------------------------------------------------------------------ slot key deliveries
 
@@ -669,6 +694,7 @@ class SecretStore:
                               "made_at=excluded.made_at",
                               (str(machine), sid, str(key_hash or ""), ct, nonce, self._key_id,
                                self.clock()))
+        self._changed()
 
     def slot_key_held(self, machine: str) -> Optional[dict]:
         """The held slot key's facts, never its value (works while locked): {signin_id,
@@ -699,6 +725,7 @@ class SecretStore:
             else:
                 n = self.conn.execute("DELETE FROM slot_key_deliveries WHERE machine=? AND "
                                       "signin_id=?", (str(machine), str(signin_id))).rowcount
+        self._changed()
         return bool(n)
 
     # ------------------------------------------------------------------ audit

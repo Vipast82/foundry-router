@@ -40,7 +40,9 @@ record_uid, a router table's rows only while they still read exactly as they wer
 archived (each row's line is hashed). When no archive is set, it cannot be
 reached or it is not initialised, nothing is deleted (data waits on the router),
 an Event is logged and an alert raised - unless the owner switched
-`data_retention.prune_without_archive` on (default off).
+`data_retention.prune_without_archive` on (default off). That switch changes nothing
+while the archive waits because not every secret is known (the secret store is locked)
+or rows are cleaned once more (clean_again.py): then nothing is deleted at all.
 
 Operational tables (UNGATED_TABLES: samples, metrics, caches) are not training
 material and prune as before.
@@ -544,15 +546,35 @@ def tmp_dir(svc) -> Path:
     return Path(getattr(svc.capture, "data_dir", ".")) / "training" / "archive-tmp"
 
 
-def redactor(svc):
-    """The capture redactor with the router's own secrets, as a function on objects."""
-    from foundry_training.redact import Redactor
-    known: set = set()
+def known_secrets(svc) -> set:
+    """Every secret the router knows, to take out of training data. SecretsUnknown when they
+    cannot be read, a locked secret store that holds some included: what asks then waits."""
+    from foundry_training.redact import SecretsUnknown, known_from
+    store = getattr(svc, "secret_store", None)
+    known = known_from(getattr(getattr(svc, "capture", None), "secrets_fn", None))
+    if known.missing or store is not None and known_from(store.unread):
+        raise SecretsUnknown(known.missing or "the secret store is locked (Access, Secrets)")
+    return known
+
+
+def waits(svc) -> str:
+    """Why nothing goes to the archive now, and so nothing is deleted; "" when it can: not every
+    secret is known, or rows written meanwhile are still to be cleaned once more."""
+    from foundry_training.redact import SecretsUnknown
+
+    from . import clean_again
     try:
-        fn = getattr(getattr(svc, "capture", None), "secrets_fn", None)
-        known = set(fn() or set()) if fn else set()
-    except Exception:                                             # noqa: BLE001
-        known = set()
+        known_secrets(svc)
+    except SecretsUnknown as e:
+        return str(e)
+    return clean_again.why(svc)
+
+
+def redactor(svc):
+    """The capture redactor with the router's own secrets, as a function on objects. Without
+    them (SecretsUnknown) nothing is archived: the rows wait and the page says why."""
+    from foundry_training.redact import Redactor
+    known = known_secrets(svc)
     domains = ()
     try:
         domains = tuple(getattr(svc.config_store.config.training_capture,
@@ -603,16 +625,22 @@ class Gate:
         self.ungated: dict = {}
         self.media_cap: Optional[dict] = None
         self.vault: Optional[Vault] = None
-        self.archive = ""
+        self.archive = self.waits = ""
         cfg = svc.config_store.config
         self.unsafe_ok = bool(getattr(getattr(cfg, "data_retention", None), "prune_without_archive",
                                       False))
         reason = ""
         try:
-            if dest is None:
+            self.waits = waits(svc)
+        except Exception as e:                                    # noqa: BLE001
+            self.waits = f"what is still to be cleaned cannot be read ({type(e).__name__})"
+        try:
+            if dest is None and not self.waits:
                 from . import training_archive
                 dest = training_archive.destination(svc)
-            if dest is None:
+            if self.waits:
+                reason = self.waits
+            elif dest is None:
                 reason = "no archive destination is set"
             elif check:
                 reason = dest.check()
@@ -628,8 +656,13 @@ class Gate:
             try:
                 self.vault = Vault(dest, svc.db, tmp_dir(svc), self.archive, redact=redactor(svc))
             except Exception as e:                                # noqa: BLE001
+                from foundry_training.redact import SecretsUnknown
                 reason = f"{type(e).__name__}: {str(e)[:200]}"
-        self.mode = "archive" if not reason else ("unsafe" if self.unsafe_ok else "hold")
+                if isinstance(e, SecretsUnknown):
+                    reason = self.waits = str(e)
+        # v0.181.430: what only waits is never deleted without a copy, whatever is switched on
+        self.mode = "archive" if not reason else (
+            "unsafe" if self.unsafe_ok and not self.waits else "hold")
         self.reason = reason
         self.not_initialised = "not initialised" in reason
 
@@ -653,6 +686,7 @@ class Gate:
         return {"mode": self.mode, "reason": self.reason, "archive_id": self.archive,
                 "deleted": dict(self.ok), "held": sorted(self.held), "failed": dict(self.failed),
                 "deleted_without_archive": dict(self.unsafe), "ungated": dict(self.ungated),
+                **({"waits": self.waits} if self.waits else {}),
                 **({"media_cap": self.media_cap} if self.media_cap else {})}
 
     def _redact(self, obj):
@@ -749,7 +783,7 @@ class Gate:
     def _flush(self, db, table, where, params, kind, buf) -> int:
         ids = [rid for rid, _, _ in buf]
         self.vault.write_segment(kind, (ln for _, _, ln in buf), ids=ids)
-        fp = {rid: f for rid, f, _ in buf}
+        fp = {rid: (f, _sha(ln)) for rid, f, ln in buf}
         n = 0
         for i in range(0, len(ids), 400):
             chunk = ids[i:i + 400]
@@ -758,8 +792,11 @@ class Gate:
             same = []
             for r in rows:
                 rid = r.pop(RID)
-                # a row changed since it was archived stays; the next pass archives it again
-                if fp.get(rid) == _sha(line_of({"table": table, "rowid": rid, "row": r})):
+                # a row changed since it was archived stays; the next pass archives it again. Not one
+                # that only lost its secrets since (clean_again.py): its line on the archive had none
+                obj = {"table": table, "rowid": rid, "row": r}
+                if rid in fp and (fp[rid][0] == _sha(line_of(obj)) or
+                                  fp[rid][1] == _sha(line_of(self._redact(obj)))):
                     same.append(rid)
             if same:
                 n += db.execute_count(f"DELETE FROM {table} WHERE rowid IN "
@@ -939,8 +976,8 @@ class Gate:
         if self.mode == "hold" and self.held:
             kinds = ", ".join(sorted(self.held))
             db.log_event("warning", "training", (f"retention kept {kinds}: no verified archive copy "
-                                                 f"({self.reason}); nothing is deleted until the "
-                                                 "archive is reachable")[:300])
+                                                 f"({self.reason}); nothing is deleted until " +
+                                                 ("then" if self.waits else "the archive is reachable"))[:300])
         for kind, err in self.failed.items():
             db.log_event("warning", "training", f"retention kept {kind}: its archive copy failed: {err}"[:300])
         done = {k: v for k, v in self.ok.items() if v}
@@ -965,17 +1002,18 @@ class Gate:
         held = set(self.held) | (set(side.get("held") or []) if side.get("mode") == "hold" else set())
         failed = {**(side.get("failed") or {}), **self.failed}
         reason = self.reason or side.get("reason") or ""
-        if held and (self.mode == "hold" or side.get("mode") == "hold"):
+        if self.waits or side.get("waits"):
+            pass                            # clean_again.py tells it, once, when it lasts a day
+        elif held and (self.mode == "hold" or side.get("mode") == "hold"):
             kinds = ", ".join(sorted(held))
             uninit = self.not_initialised or "not initialised" in (side.get("reason") or "")
             title = ("Retention paused: the training archive is not initialised" if uninit else
                      "Retention paused: the training archive is not reachable")
-            training_alerts.raise_(
-                svc, HELD_KEY, "high", title,
-                f"Nothing was pruned from {kinds}: {reason}. Old rows stay on the router until their "
-                "copy is written and verified on the archive (Logs -> Training -> Archive). To prune "
-                "without a copy anyway, switch on 'prune without an archive copy' on Logs -> Data "
-                "(not recommended).")
+            text = (f"Nothing was pruned from {kinds}: {reason}. Old rows stay on the router until their "
+                    "copy is written and verified on the archive (Logs -> Training -> Archive). To prune "
+                    "without a copy anyway, switch on 'prune without an archive copy' on Logs -> Data "
+                    "(not recommended).")
+            training_alerts.raise_(svc, HELD_KEY, "high", title, text)
             _open_add(svc, HELD_KEY)
         else:
             why = ("pruning without an archive copy (switched on)" if self.mode == "unsafe"
@@ -1044,7 +1082,7 @@ def holding(svc, reason: str, owner: bool = True) -> Gate:
     g = Gate.__new__(Gate)
     g.svc, g.held, g.failed, g.ok, g.unsafe, g.ungated, g.vault = svc, {}, {}, {}, {}, {}, None
     g.unsafe_ok, g.mode, g.reason, g.owner, g.archive = False, "hold", reason, owner, ""
-    g.media_cap, g.not_initialised = None, False
+    g.media_cap, g.not_initialised, g.waits = None, False, reason     # nor do the tables that need no copy
     return g
 
 

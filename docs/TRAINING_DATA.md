@@ -336,6 +336,61 @@ Foundry: <data>/training/capture.sqlite   (0700 dir, 0600 file)
   every environment variable whose name contains KEY, TOKEN, SECRET or
   PASSWORD). Redaction is a floor, not a guarantee; that is why export
   re-validates.
+- **By name and by form.** The value of a field whose name says it is a
+  password, a key or a token is blanked, in nested objects, in JSON inside
+  a text (which stays valid JSON), as an option of a command and in an
+  address. A name that can hold other things too (`token`, `secret`) counts
+  only when its value looks like a secret. A value that stands without a
+  sign of its own (`login NAME VALUE`, `Set-Item env:TOKEN VALUE`) goes only
+  when nobody would write such a word; a path, a file, the number of a commit
+  or of a call and a name in a program stay. Of a known secret that is a file
+  with several texts in quotes, each of them that looks made is looked for as
+  well. A text is cleaned before it is cut.
+- **While the secret store is locked** (after every start of the router,
+  until you unlock it), captured calls, control-center records and the
+  rows of the tool, media and request logs are kept with what is known
+  cleaned, and marked. Right after the unlock a worker thread cleans the
+  marked ones once more with the full list, in small steps, and gives way
+  to live calls. The marks survive a restart. Until that is done the
+  archive's copy of the captured calls, the next dataset, the downloads of
+  these tables and the router's own clean-ups (retention) wait, also with
+  `data_retention.prune_without_archive` on and also without an archive.
+  The Training page says in one line what waits, how many and since when.
+  When it has waited a day, one alert of the training class goes out; it is
+  over when nothing waits any more. **Clear**
+  on the Data page stays possible, because it is your own order: it says
+  first what would be lost.
+- **Rows without the number of the rules.** The router keeps the number
+  of its cleaning rules with what it cleaned. After an update that raises
+  it, and after another version of the router ran, everything that is
+  still here waits in the same way and is cleaned once more in the
+  background before it is used. The start does not wait for it. This takes
+  out known secrets only. In JSON only the texts are touched, never the
+  layout, and a number only when it holds a secret of 16 digits or more:
+  then the mark stands there in quotes, so it stays JSON; the same counts
+  for JSON in the lines of a text and behind a word. What cannot be cleaned stays as it is, keeps its
+  mark, and the line names it; when the cleaning does not get on, the line
+  says why and since when.
+- **Plain numbers and everyday words are no secrets**, whatever a setting
+  is called: a limit of tokens, a switch, `changeme`. Put a password made
+  of digits only into the router's secret store: what stands there is
+  looked for by its value.
+- **The archive.** What goes there from now on is cleaned first. What it
+  already holds is not opened, written again or replaced for the cleaning;
+  the command that counts can look through it (docs/CLEANING_COUNT.md).
+  The copies are made as ever, at their hour; the rolling copy of the
+  capture store (`capture/capture.sqlite`) is the one file they replace,
+  and it then holds the rows as they stand on the router. Shrink the
+  capture store once in full when the cleaning is through (Data, Storage),
+  so that its file holds only today's rows. A row that was copied already
+  is not copied a second time, and is deleted here as ever.
+- **Not every secret can be read.** An entry of the secret store that
+  cannot be opened counts as not known: the line names it (never its
+  value), and everything waits until it was set again or deleted.
+- **What a model reads stays as it is.** Only copies are cleaned: the
+  log, the capture, the archive, a dataset. A tool's answer, a job's
+  result or error, a message to a session, a chat and a note are kept as
+  they came, and orders to sessions are sent as they were typed.
 - **No credential files.** No adapter opens credential files. Kilo's
   `credential`, `account` and `session_share` tables are never queried.
 - **Never committed.** The store refuses to live inside a git work tree

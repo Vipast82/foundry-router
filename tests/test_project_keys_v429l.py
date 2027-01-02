@@ -866,7 +866,7 @@ def test_the_data_page_says_why_there_is_no_backup():
     html = (ROOT / "foundry_router" / "ui" / "static" / "index.html").read_text(encoding="utf-8")
     card = html[html.index("async function backupCard()"):html.index("async function providerKeysCard()")]
     assert "if (e.status === 403) no = e.message;" in card and "${esc(no)}" in card
-    assert '"#dx-all, .dx-exp, #ex-btn, #im-go"' in card and "b.disabled = true" in card
+    assert '"#dx-all, .dx-exp, #ex-btn, #im-go, .dx-clear, #dx-prune, #dx-save, #hf-save' in card and "b.disabled = true" in card
 
 
 def test_a_limited_key_is_no_last_admin_key(env):

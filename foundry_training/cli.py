@@ -41,16 +41,8 @@ import sys
 
 from . import config as TC
 from .pipeline import Pipeline
+from .redact import known_here
 from .store import StoreError, TrainingStore
-
-
-def _known_secrets() -> set:
-    import re
-    vals = set()
-    for k, v in os.environ.items():
-        if re.search(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD)", k, re.I) and v and len(v) >= 6:
-            vals.add(v)
-    return vals
 
 
 def build(a) -> Pipeline:
@@ -59,7 +51,7 @@ def build(a) -> Pipeline:
                                        os.environ.get("FOUNDRY_COORD_PROFILES") or "").split(
         os.pathsep) if p]
     return Pipeline(TrainingStore(root, allow_in_repo=a.allow_in_repo), TC.find(paths),
-                    known_secrets=_known_secrets())
+                    known_secrets=known_here())
 
 
 def main(argv=None) -> int:

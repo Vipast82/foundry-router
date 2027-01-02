@@ -854,9 +854,9 @@ def _answer(git, f: str, c: dict, own: set) -> Optional[dict]:
 
 def _secret(lines: list) -> list:
     """For each line whether a secret is in it, or it is part of one."""
-    from foundry_training.redact import Redactor
+    from foundry_training.redact import Redactor, known_here
     text = "\n".join(lines)
-    clean = Redactor().text(text)
+    clean = Redactor(known_here()).text(text)
     if clean == text:
         return [False] * len(lines)
     left = set(clean.split("\n"))
@@ -958,8 +958,8 @@ _SHORTER = ((7, 2, True, 2, True, False), (5, 2, True, 1, True, False), (5, 1, T
 def render(card: dict, p: Optional[dict], why: str, fresh: float, others: list, common: Iterable[str] = ()) -> str:
     """The card in at most TEXT_MAX characters: what is least needed goes first, its goal and the
     files changed together last. `common`: files that say nothing, for every sprint changes them."""
-    from foundry_training.redact import Redactor
-    clean = Redactor().text
+    from foundry_training.redact import Redactor, known_here
+    clean = Redactor(known_here()).text
     task, common = card["task"], set(common)
     card = {**card, "title": clean(card.get("title") or ""), "goal": clean(card.get("goal") or "")}
     quotes = [f"- ({c['weight']}) " + (f"`{c['file']}`: " if c.get("file") else "") + c["text"]

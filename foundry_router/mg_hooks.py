@@ -68,6 +68,8 @@ def set_secret(db, secret: str) -> None:
         db.kv_set(SECRET_KV, secret)
     else:
         db.kv_del(SECRET_KV)
+    from foundry_training.redact import changed
+    changed()
 
 
 def has_secret(db) -> bool:

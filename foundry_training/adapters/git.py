@@ -19,6 +19,7 @@ import re
 import subprocess
 from typing import Iterator
 
+from ..redact import cut
 from ..schema import Event
 
 ADAPTER = "git"
@@ -55,11 +56,11 @@ def commits(ws: str, project_id: str, shas: list[str]) -> Iterator[tuple[str, st
             continue
         payload = {"sha": meta[0], "parents": meta[1].split(), "ts": int(meta[2]),
                    "subject": meta[3] if len(meta) > 3 else "", "files": files,
-                   "patch": patch[:MAX_PATCH], "patch_truncated": len(patch) > MAX_PATCH}
+                   "patch": cut(patch, MAX_PATCH), "patch_truncated": len(patch) > MAX_PATCH}
         tag = HELPER_TAG.search(body or "")
         if tag:
             # the whole patch, uncapped: a block past the cap must still match
-            payload["helper"] = {"unit": tag.group(1), "patch": patch[:MAX_HELPER_PATCH]}
+            payload["helper"] = {"unit": tag.group(1), "patch": cut(patch, MAX_HELPER_PATCH)}
         yield (f"{project_id}:{meta[0]}", project_id, payload,
                {"adapter": ADAPTER, "workspace": ws, "sanitization": "none"})
 
@@ -136,4 +137,4 @@ def diff(ws: str, base: str, head: str, cap: int = MAX_PATCH) -> tuple[str, bool
         out = _git(ws, "diff", "--no-color", f"{base}..{head}")
     except RuntimeError:
         return "", False
-    return out[:cap], len(out) > cap
+    return cut(out, cap), len(out) > cap

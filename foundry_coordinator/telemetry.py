@@ -91,8 +91,30 @@ def _ms(v) -> Optional[float]:
 
 
 def _cap(v, n: int) -> str:
+    from foundry_training.redact import Redactor, cut
+    if isinstance(v, (dict, list)):                # by the names of its fields, while it has them
+        v = Redactor().obj(v)[0]
     s = v if isinstance(v, str) else json.dumps(v, default=str) if v is not None else ""
-    return s[:n]
+    return cut(s, n)
+
+
+def _whole(v, n: int):
+    """A part that is taken over as it is, without secrets, when it is no longer than `n`."""
+    from foundry_training.redact import Redactor
+    try:
+        s = json.dumps(Redactor().obj(v)[0], default=str)
+        return json.loads(s) if len(s) <= n else {"truncated": True}
+    except (RecursionError, ValueError):       # nested too deep to look through
+        return {"truncated": True}
+
+
+def _parsed(s, n: int):
+    """A text that is JSON and longer than what is kept: cleaned before the cut, for its end is
+    what makes it JSON."""
+    if not isinstance(s, str) or not n < len(s) <= 2_000_000 or s.lstrip()[:1] not in ("{", "["):
+        return s
+    from foundry_training.redact import Redactor
+    return Redactor().obj(s)[0]
 
 
 # --------------------------------------------------------------------------- Kilo (GET only)
@@ -488,7 +510,7 @@ def norm_part(p: dict, ctx: dict, mcp_names: list[str], label: str = "") -> dict
                     time={"start": _ms(tt.get("start")), "end": _ms(tt.get("end"))},
                     tool={"name": name, "call_id": p.get("callID"), "status": st.get("status"),
                           "title": _cap(st.get("title"), 300), "input": _cap(st.get("input"), MAX_TOOL + 1),
-                          "output": _cap(st.get("output"), MAX_TOOL + 1) if st.get("output") is not None
+                          "output": _cap(_parsed(st.get("output"), MAX_TOOL), MAX_TOOL + 1) if st.get("output") is not None
                           else None, "error": _cap(st.get("error"), 4000) if st.get("error") else "",
                           "mcp_server": server,
                           "child_session": meta.get("sessionId") or meta.get("sessionID") or ""})
@@ -568,8 +590,7 @@ def pending_obs(q: dict, kind: str, ctx: dict) -> dict:
                  if isinstance(q.get("patterns") or q.get("pattern"), list) else
                  [_cap(q.get("pattern"), 500)] if q.get("pattern") else [],
                  always=[_cap(x, 500) for x in (q.get("always") or [])[:20]],
-                 metadata=json.loads(_cap(q.get("metadata") or {}, 4000)) if len(json.dumps(
-                     q.get("metadata") or {}, default=str)) <= 4000 else {"truncated": True},
+                 metadata=_whole(q.get("metadata") or {}, 4000),
                  tool=q.get("tool"))
     return o
 
@@ -2577,9 +2598,7 @@ class TelemetryBridge:
                            ("memory", "/memory/status")):
             v = o.capability(name, path, d)
             caps[name] = {"supported": o.caps.get(name, v is not None),
-                          "status": json.loads(_cap(v, 3000)) if v is not None and
-                          len(json.dumps(v, default=str)) <= 3000 else
-                          ({"truncated": True} if v is not None else None)}
+                          "status": _whole(v, 3000) if v is not None else None}
         self._emit(obs, commits, f"caps:{pid}", force=True, o={"type": "capabilities", "project_id": pid,
                                                  "scope": "workspace", "observed_ts": now,
                                                  "source": "kilo /lsp, /indexing/status, /memory/status",
