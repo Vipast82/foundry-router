@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 
+from . import landing
 from .manager import _git
 
 PREFIX = "merge-check/"
@@ -141,12 +142,20 @@ def enter(mm, P, row: dict) -> bool:
     if _main(P) != cand["base"]:
         again(mm, P, row)
         return False
-    r = _git(ws, "checkout", "-q", "-B", cand["branch"], cand["tip"], check=False)
+    if mm.clock() < float((row.get("data") or {}).get("land_again") or 0):
+        return False                         # a file that did not change a moment ago: the track says so
+    r, mine = landing.keeping(P, cand["base"], cand["tip"], lambda *flag: _git(
+        ws, "checkout", "-q", *flag, "-B", cand["branch"], cand["tip"], check=False))
     if r.returncode != 0:
-        mm._ff_blocked(P, row, (r.stderr or r.stdout).strip())
+        err = (r.stderr or r.stdout).strip()
+        landing.in_the_way(mm, P, row, mine) if mine else mm._ff_blocked(
+            P, row, err, landing.standing(P, cand["base"], cand["tip"], err))
+        return False
+    if not landing.whole(mm, P, row, cand["base"], cand["tip"], r.stderr):
+        _git(ws, "branch", "-q", "-D", cand["branch"], check=False)
         return False
     if (row.get("data") or {}).get("ff_blocked"):
-        mm._set(P, row, ff_blocked=None)
+        mm._set(P, row, ff_blocked=None, ff_names=None)
     # what a leave without the track's record measures the later commits against
     mm.store.set_meta(f"candidate_on:{P.id}", json.dumps({"branch": cand["branch"],
                                                           "tip": cand["tip"]}))
@@ -183,7 +192,10 @@ def again(mm, P, row: dict) -> None:
         if data.get("merge_stage") == "studio_batch" and batch.get("results") else None
     mm.tm.resources.release_studio(P, row["name"], "main moved")
     mm._set(P, row, **(cand.get("was") or {}), candidate=None, tested=keep, studio_batch=None,
-            merge_bg=None, gate=None, merge_stage="wait", candidate_again=n)
+            merge_bg=None, gate=None, merge_stage="wait", candidate_again=n,
+            # git could not move main and no file is known to stand there: only the next try says
+            # whether that is over, so it has its turn (v0.181.433, engine._landing_drain)
+            **({"ff_names": []} if data.get("ff_blocked") and not data.get("ff_names") else {}))
     if n == 1:                               # an earlier merge's notice is over: told anew
         mm.store.set_meta(f"owner_notice:{P.id}:track:{row['name']}:candidate_again", "")
     mm.store.event(P.id, "", "track_candidate_again", detail={
@@ -238,9 +250,12 @@ def land(mm, P, row: dict) -> bool:
         if not quiet or dirty:
             mm._wait_dirty(P, row, dirty) if dirty else mm._wait(P, row, why)
             return False
-        r = _git(ws, "merge", "--ff-only", cand["tip"], check=False)
+        r = landing.land(mm, P, row, base, cand["tip"], cand["tip"], _git)
+        if r is None:
+            return False
         if r.returncode != 0:
-            mm._ff_blocked(P, row, (r.stderr or r.stdout).strip())
+            err = (r.stderr or r.stdout).strip()
+            mm._ff_blocked(P, row, err, landing.standing(P, base, cand["tip"], err))
             return False
     head = _main(P)
     if not P.ws.is_ancestor(cand["tested"], head):
@@ -248,7 +263,7 @@ def land(mm, P, row: dict) -> bool:
                          f"{cand['tested'][:12]} yet")
         return False
     mm._exempt_for_main(P, [sha for sha, _ in P.ws.commits(base, head)])
-    mm._set(P, row, candidate=None, tested=None, merge_head=head, ff_blocked=None,
+    mm._set(P, row, candidate=None, tested=None, merge_head=head, ff_blocked=None, ff_names=None,
             main_dirty=None, merge_wait=None, candidate_rounds=None, candidate_again=None,
             batch_faults=None)
     _git(ws, "branch", "-q", "-D", cand["branch"], check=False)
@@ -278,6 +293,8 @@ def settle(mm, P) -> None:
         mm.store.set_meta(f"candidate_leaving:{P.id}", "")
         _tell_kept(mm, P, left["track"], left["kept"], left["commits"])
     if cur.startswith(PREFIX):
+        if landing.on_record(mm.store, P):       # that is made good first (landing.tick)
+            return
         row = mm.store.track(P.id, cur[len(PREFIX):])
         if row and of(row) and using(row):
             return
@@ -316,6 +333,8 @@ def _leave(mm, P, branch: str, row) -> bool:
         return False
     if mm.store.meta(note):                  # the same trouble later is told again
         mm.store.set_meta(note, "")
+    if row:
+        landing.whole(mm, P, row, _main(P), head, r.stderr, back=True)
     lost = [] if not more else _bring(mm, P, row, head, more)
     if (tip and not lost) or (_git(ws, "merge-base", "--is-ancestor", head, P.profile.branch,
                                    check=False).returncode == 0):

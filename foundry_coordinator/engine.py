@@ -44,6 +44,7 @@ from .adapters.project import AdapterError, failed_findings
 from .profile import matches_any
 from . import scope as scope_rules
 from .store import OwnerLost, Store
+from .tracks import landing as track_landing
 
 REVIEW_ERRORS_BEFORE_BLOCK = 3
 DB_ERRORS_MAX = 5        # this many ticks in a row ending on a database error end the process
@@ -2876,6 +2877,9 @@ class Coordinator:
 
     def _verifying(self, P: Project, t: dict) -> None:
         pid, tid = P.id, t["task_id"]
+        name = "" if self.tracks.is_track(P) else track_landing.on_record(self.store, P)
+        if name:                         # v0.181.433: these files are put back first (landing._quiet: this waits)
+            return self._note(P, t, f"waiting for the merge gate of track {name} (its landing is made good first)")
         if self._lc(P) and self._lc_resume_continuation(P, t):
             return                       # a pending continuation at this head: never re-verified
         spec = P.adapter.describe(tid)
@@ -4704,7 +4708,7 @@ class Coordinator:
                 note = infra.closeout_waiting(self, P, t)
                 if note:
                     return self._note(P, t, note)
-                landing = self._landing_drain(P)
+                landing = self._landing_drain(P, closing=True)
                 if landing:
                     # 2026-10-29 AS-R8: its CLOSE session waited for `gpu` (an asset track
                     # held it) while keeping the main checkout, so pq-8755b41e44 could not
@@ -9098,12 +9102,15 @@ class Coordinator:
     MAIN_IN_FLIGHT = (S.READY, S.IMPLEMENTING, S.VERIFYING, S.REVIEWING, S.CHANGES_REQUIRED,
                       S.APPROVED, S.CLOSING)
 
-    def _landing_drain(self, P: Project) -> str:
+    def _landing_drain(self, P: Project, closing: bool = False) -> str:
         """What must land before a new main-checkout session starts ('' = nothing): a finished
         track waiting to merge, or a ready prep-queue entry, that has waited longer than
         [automation] landing_drain_minutes. 2026-10-29: with main sprints back to back the
         assets-local merge and two prep landings waited from 21:50 on, never finding a quiet
-        main checkout."""
+        main checkout.
+        `closing` (v0.181.433): before the session that closes a sprint only a prep entry goes
+        first. A track's merge goes after that sprint has ended (main_quiescent), before the
+        next main session."""
         if self.tracks.is_track(P):
             return ""
         from . import automation as A
@@ -9115,7 +9122,7 @@ class Coordinator:
             window = bool(A.get(P, "merge_window"))
         except Exception:                                         # noqa: BLE001
             window = False
-        if window:
+        if window and not closing:
             # NATIVE_OPERATOR_HELPERS 1: lane merges on their own stable clock, bounded
             got = self._merge_window_hold(P)
             if got:
@@ -9124,8 +9131,9 @@ class Coordinator:
             return ""
         cutoff = self.clock() - minutes * 60
         try:
-            for row in self.store.q("SELECT name, updated_ts, data FROM tracks WHERE "
-                                    "project_id=? AND state='merging'", (P.id,)):
+            for row in [] if closing else self.store.q(
+                    "SELECT name, updated_ts, data FROM tracks WHERE project_id=? AND "
+                    "state='merging'", (P.id,)):
                 raw = row.get("data")
                 d = (json.loads(raw) if isinstance(raw, str) and raw else raw) or {}
                 if window and d.get("merge_stage") in (None, "", "wait"):
@@ -9133,8 +9141,10 @@ class Coordinator:
                 since = float(d.get("merge_wait_since") or row.get("updated_ts") or 0)
                 # a merge that waits for a person (ff_blocked, gate_wait) holds nobody up. The
                 # gate needs a quiet main as the merge did (v0.181.372)
-                if d.get("merge_stage") in (None, "", "wait", "gate", "studio_batch") and since \
-                        and since < cutoff and not d.get("gate_wait") and not d.get("main_dirty"):
+                turn = d.get("ff_names") == []       # nothing stands in its way any more (landing.moved)
+                if (turn or d.get("merge_stage") in (None, "", "wait", "gate", "studio_batch")) and since \
+                        and since < cutoff and not d.get("gate_wait") and not d.get("main_dirty") \
+                        and (turn or not d.get("ff_blocked")):
                     return f"track {row['name']}'s merge"
         except Exception:                                         # noqa: BLE001
             pass
@@ -9694,7 +9704,7 @@ class Coordinator:
         for res in ("gpu", "claude"):
             if (any(r.split("#", 1)[0] == res for r in resources)
                     and not any(r.split("#", 1)[0] == res for r in before)):
-                first = self._gpu_first_in_line(pid, tid, res)
+                first = self._gpu_first_in_line(pid, tid, res, **track_landing.line(self, P, res))
                 if first:
                     self._note(P, t, f"waiting for {res} ({first} is first in line)")
                     return {"resource": res, "project_id": pid, "task_id": first}
@@ -9786,7 +9796,7 @@ class Coordinator:
     GPU_LINE_STATES = (S.READY, S.CHANGES_REQUIRED, S.IMPLEMENTING, S.CLOSING)
 
     def _gpu_first_in_line(self, pid: str, tid: str, res: str = "gpu",
-                           states: tuple = ()) -> str:
+                           states: tuple = (), skip=None) -> str:
         """The task ahead of `tid` in queue order that already waits for the gpu unit ("" when
         none). 2026-11-02 AS-A02: the releasing sprint frees Strata during its own step, and
         the sprint stepped right after it in the same tick took it; AS-A02 (queue position
@@ -9807,6 +9817,8 @@ class Coordinator:
         for r in rows:
             if r["state"] not in (states or self.GPU_LINE_STATES):
                 continue                      # a stale note on a stopped task
+            if skip and skip(r["task_id"]):
+                continue
             if any(str(h).split("#", 1)[0] == res for h in self.store.holds(pid, r["task_id"])):
                 continue
             return r["task_id"]

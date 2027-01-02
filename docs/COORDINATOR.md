@@ -1470,6 +1470,36 @@ Events: `track_candidate`, `track_candidate_checkout`, `track_candidate_again`,
 `track_candidate_red`. Automation -> Quality counts the Studio checks of a merge that were red on
 main.
 
+### The step that moves main to a track (`tracks/landing.py`, v0.181.433)
+
+- Before git moves main's files to a track, the track's record says from which commit to which (`landing`). When
+  git stops half way (a program holds a file open, the PC goes off), the files of the track are put back at the next
+  quiet moment, and those that were not there before go; the landing is tried again a minute later. Files that are
+  neither main's nor the track's are not touched: you get one alert that names them.
+- After a stop of the coordinator nothing is touched until main has the track, or git's lock file has been gone for
+  20 seconds: the git it started may still be at work.
+- Until that is done no main sprint, walk or repo change starts and no other merge goes on. A main sprint that only
+  waits for this does not hold it up. What cannot be read or put back is named on the track, and after 15 minutes in
+  one alert.
+- A file that git ignores and the track brings is not written over, also when the merge is tested first, unless it has
+  the very same bytes. That merge waits and names it; main sprints go on meanwhile. Once it is moved, the merge has its
+  turn at the next gap between two main sprints after it has waited `landing_drain_minutes`.
+- With `merge_test_first` on (off as delivered, on for a new Roblox game) the files are compared with the track's
+  commit after the main checkout goes to the merged code, before its checks start, and with main's when it goes back.
+  When git left one as it was because a program holds it, the checkout gets main's files again, the track says git's
+  words and the merge is tried again a minute later. What cannot be put back at once is on record (`landing`), as
+  above. A project without the setting has no such step: main and its files move together.
+- A merge that git could not make, with no file known to stand in the way, starts again once main has moved on and has
+  its turn like one whose file was moved, with `merge_test_first` on or off.
+- A main sprint that comes to its checks while a landing is on record waits for it ("waiting for the merge gate of
+  track ..."), also one that was paused and is resumed.
+- When the main checkout's sprint and one of a track both wait for the local model, the main one goes first.
+- A merge that has waited `landing_drain_minutes` goes before the next main session. A main sprint that only has its
+  closing session left ends first; the merge goes right after it, before another main sprint starts. A queued repo
+  change goes before the closing session too.
+
+Event: `track_landing_settled`.
+
 ### Needs and services (`services.py`, Team Lead piece 5)
 
 A sprint may declare `needs` (`studio`, `blender`, `audio`, `images`, `gpu`, `backend`, `none`): a

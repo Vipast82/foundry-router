@@ -1409,7 +1409,8 @@ _AUTO_DESC = {
     "landing_drain_minutes": "A finished track's merge or a prep-queue landing that has waited "
                              "this many minutes for a quiet main checkout stops new main-sprint "
                              "sessions from starting until it lands (0 = never drain). Back-to-"
-                             "back main sprints otherwise starve merges and landings.",
+                             "back main sprints otherwise starve merges and landings. A main "
+                             "sprint that only has to close does so first when a merge waits.",
     "reword_commits": "Before verification, rewrite the sprint's unpushed commits that lack its "
                       "id prefix. Off: an unprefixed commit is an advisory note. Rewording "
                       "rewrites the main checkout's history and orphans branches cut from it "

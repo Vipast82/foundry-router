@@ -1357,7 +1357,8 @@ class TrackManager:
     def tick(self, P) -> None:
         if self.is_track(P):
             return
-        from . import candidate
+        from . import candidate, landing
+        landing.tick(self.merger, P)
         candidate.settle(self.merger, P)
         from . import settle
         try:

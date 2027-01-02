@@ -1,3 +1,28 @@
+## v0.181.433 - Tracks of a game land whole, and wait for nothing that is gone
+
+**A track's work lands on the main branch whole, or not at all.** When git stops half way, because a program holds a file open or the PC goes off, the coordinator puts the files back by itself and tries again. Meanwhile no main sprint starts.
+- When it cannot do so for 15 minutes, you get one alert that says why. If it names a lock file of git, make sure no git program runs in that folder and delete the file.
+- A file that is neither the main branch's nor the track's is left alone, and you are told which.
+- With `merge_test_first` on (it is for a new Roblox game), the files in the folder are checked, too, before the tests start, and again when the folder goes back to the main branch. When a program holds one of them, the merge waits with git's words and is tried again every minute.
+- With or without `merge_test_first`, a merge that a program stopped goes before the next main sprint once the main branch has moved on, when it has waited `landing_drain_minutes` by then.
+
+**Files that git ignores are not written over.** When a track brings a file of the same name, the merge waits and names the file. Main sprints go on meanwhile. Once you have moved the file, the merge has its turn at the next gap between two main sprints, when it has waited `landing_drain_minutes` by then (30 as delivered).
+- A file with the very same content is no obstacle. If that merge then fails its tests, the file is gone from the main folder; its content is on the track's branch.
+
+**A main sprint that only has to close does so first.** A track's merge that has waited `landing_drain_minutes` goes right after that sprint has ended, before the next main sprint starts. A queued repo change goes before the closing session too.
+
+**The main sprint goes first for the local model,** also when a sprint of a track stands before it in the queue and both wait.
+
+Nothing to switch on. It counts from the coordinator's next start, also for a merge that waits at that moment. Files that were left half changed in the main folder before this update are not put back by it: look at `git status` there first.
+
+**Going back to v0.181.432:** nothing to do. Only when the PC went off while a track landed: start this release once more first, so that the main folder is whole again.
+
+Update this PC. The router and the slots do not need this release.
+
+Tests: the update from v0.181.431 and from v0.181.432 with a made-up game whose track waits to land, each release in its own process: it lands whole, and the older release goes on from there. A landing that was cut off half way is made good by the next start, also when the older release ran in between. Not tried: a real game with sprints at work. v0.181.433
+Independent review: one reviewer, several looks. The findings are fixed, with tests, but for four small ones of the last look that are left for later. What the last look found, a few lines for folders that are git repositories of their own, was fixed after it; the session that builds the release read those lines, the reviewer did not look again. v0.181.433
+Gate: the whole suite on Linux (18,453 passed, 361 skipped, none failed) and on Windows in eight pieces (18,804 passed, 227 skipped, none failed), both on the same code; after it only these lines of the release notes and the paragraph about going back were changed. v0.181.433
+
 ## v0.181.432 - The History page, projects that are not games, and a way back
 
 Four parts. Nothing new here starts by itself.

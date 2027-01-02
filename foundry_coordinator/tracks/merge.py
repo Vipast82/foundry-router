@@ -52,6 +52,7 @@ from ..adapters.git import GitError
 from ..adapters.project import failed_findings
 from ..profile import matches_any
 from . import candidate as CD
+from . import landing as LD
 from .manager import TrackError, _git
 
 
@@ -389,7 +390,7 @@ class MergeManager:
         data = {k: v for k, v in row["data"].items()
                 if k not in ("conflict", "decision", "gate", "failed", "merge_wait",
                              "gate_retries", "gate_retry_at", "gate_wait", "gate_told", "merge_bg",
-                             "studio_batch", "timeout_retries", "stopped", "ff_blocked",
+                             "studio_batch", "timeout_retries", "stopped", "ff_blocked", "ff_names",
                              "merge_wait_since", "delivered", "main_dirty", "tested",
                              "candidate_rounds", "candidate_again", "batch_faults",
                              "merge_window_since", "merge_hold_since", "merge_hold_expired",
@@ -464,6 +465,8 @@ class MergeManager:
             return
         if data.get("decision") and data["decision"].get("status") == "open":
             return                                 # waiting on the conflict decision
+        if LD.half(self, P, row):
+            return                                 # a landing that stopped half way is made good first
         if stage in ("wait", "ff") and self._other_checks(P, row):
             return
         if stage == "wait":
@@ -894,17 +897,21 @@ class MergeManager:
         if cand:                                  # tested first: main moves when it is green
             r = _git(main, "rev-parse", "HEAD", check=False)
         else:
-            r = _git(main, "merge", "--ff-only", f"refs/heads/{row['branch']}", check=False)
+            r = LD.land(self, P, row, pre, tip if [pre, tip] in spans else "",
+                        f"refs/heads/{row['branch']}", _git)
+            if r is None:
+                return                             # not yet: the track says why
         if r.returncode != 0 and tip and P.ws.head() == pre and P.ws.is_ancestor(pre, tip):
             # main did not move, so a rebase changes nothing: something else is in the way
             # (an untracked file the track adds). The same step is tried again, and a person
             # is told after a while (v0.181.372: it went round for ever without a word)
-            self._ff_blocked(P, row, (r.stderr or r.stdout).strip())
+            err = (r.stderr or r.stdout).strip()
+            self._ff_blocked(P, row, err, LD.standing(P, pre, tip, err))
             return
         if r.returncode != 0:
             # master moved under us (a main sprint committed): rebase again. This step did not
             # happen, so it is not on record (its commits are rewritten by the rebase)
-            self._set(P, row, merge_stage="wait", ff_blocked=None,
+            self._set(P, row, merge_stage="wait", ff_blocked=None, ff_names=None,
                       ff_spans=[x for x in spans if x != [pre, tip] or x in (
                           data.get("ff_spans") or [])])
             self.store.event(P.id, "", "track_ff_retry", detail={
@@ -928,7 +935,7 @@ class MergeManager:
             pre = spans[0][0]
         # merged_files is for the page and is cut; _merged_files reads the whole list
         self._set(P, row, merge_stage="gate", merge_base=pre, merge_head=post,
-                  ff_blocked=None, merge_wait=None,
+                  ff_blocked=None, ff_names=None, merge_wait=None,
                   merged_files=files[:400], merged_total=len(files), merged_commits=shas[:200],
                   **({"candidate": cand} if cand else {}))
         if cand:
@@ -945,8 +952,11 @@ class MergeManager:
                 "commits": len(shas)})
         self._gate(P, self.store.track(P.id, row["name"]))
 
-    def _ff_blocked(self, P, row: dict, error: str) -> None:
+    def _ff_blocked(self, P, row: dict, error: str, names=()) -> None:
+        """`names`: the files that stand in the way, when they are known (landing.moved)."""
         name = row["name"]
+        if (list(names) or None) != (row.get("data") or {}).get("ff_names"):
+            self._set(P, row, ff_names=list(names) or None)
         since = (row.get("data") or {}).get("ff_blocked") or self.clock()
         why = f"git cannot move {P.profile.branch} to the track: {' '.join(error.split())[:220]}"
         if not (row.get("data") or {}).get("ff_blocked"):
@@ -1781,7 +1791,7 @@ class MergeManager:
             if CD.testing(P) not in ("", but):
                 return CD.testing(P)
             for r in self.store.tracks(P.id):
-                if r["name"] != but and CD.using(r):
+                if r["name"] != but and (CD.using(r) or (r["data"] or {}).get("landing")):
                     return r["name"]          # its scripted Studio runs need HEAD to stay put
         except Exception:                                         # noqa: BLE001
             return ""
