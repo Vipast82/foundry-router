@@ -4,7 +4,9 @@
 
    What runs now comes from the dashboard's answer (d); the rest from dash_deep.py, read while the page is open: got[name] is
    {d: the answer or null, err, none: there is no such thing, at}. Every name that comes from data goes through esc().
-   What the router does not know is said, or left out: nothing in here is guessed. */
+   What the router does not know is said, or left out: nothing in here is guessed.
+   No panel scrolls (v0.181.427): what has the class "it" is a row of its panel's list, and those that do not fit are opened
+   in place with "N more" (dash.js). data-more="0": a heading, which is no row of its own. */
 (function (root) {
 "use strict";
 const Dash = typeof module !== "undefined" && module.exports ? require("./dash.js") : root.Dash;
@@ -42,7 +44,7 @@ function dialHtml(m) {                                   // half a circle; the m
 function roomHtml(m, d, S) {
   const on = S.at.eng && S.at.eng.join("|") === engKey(m), runs = d.requests.filter(r => r.model === m.model && r.backend === m.backend);
   const eng = (d.engines || []).find(e => e.backend === m.backend) || {}, usual = m.usual ? `usually ${fmtN(m.usual)}/s per answer${m.measured ? "" : ", worked out"}` : "no usual speed yet";
-  return `<article class="d-room${on ? " on" : ""}"><div class="d-two d-to"><h4 class="cut">${go("open:engines:" + engKey(m), last(m.model))}</h4><span class="num dim">${m.calls ? many(m.calls, "answer") : ""}</span></div>` +
+  return `<article class="d-room it${on ? " on" : ""}"><div class="d-two d-to"><h4 class="cut">${go("open:engines:" + engKey(m), last(m.model))}</h4><span class="num dim">${m.calls ? many(m.calls, "answer") : ""}</span></div>` +
     `<p class="cut dim">${esc([WHERE[m.where], m.backend].filter(Boolean).join(", "))}</p><div class="d-rm">${dialHtml(m)}<div>` +
     (m.seats ? kv("Seats", 100 * (m.busy || 0) / m.seats, `${m.busy || 0} of ${m.seats}`) : "") +
     (m.longest ? kv("Longest prompt", m.room ? 100 * m.longest / m.room : null, fmtN(m.longest) + (m.room ? ` of ${fmtN(m.room)}` : "")) : "") +
@@ -50,7 +52,7 @@ function roomHtml(m, d, S) {
     (num(eng.kv) ? kv("Memory for text", eng.kv, Math.round(eng.kv) + "%", "t") : "") + `</div></div><p class="cut dim">${esc(usual)}</p>` +
     (runs.length ? runs.slice(0, 4).map(r => { const [step, text, part] = doing(r);
       return `<div class="d-req d-to"><div class="d-two"><span class="cut">${r.id ? go("open:journey:" + r.id, r.persona || r.who || "?") : `<b>${esc(r.persona || r.who || "?")}</b>`}</span><span class="num"${speedTip(r)}>${esc(text)}</span></div>${stepsHtml(step, part)}</div>`; }).join("") +
-      (runs.length > 4 ? `<p class="dim">and ${runs.length - 4} more</p>` : "") : `<p class="dim">Nothing is running on it.</p>`) + "</article>";
+      (runs.length > 4 ? `<p><button type="button" class="d-more" data-do="page:journey" aria-label="${runs.length - 4} more requests: see all of them">${runs.length - 4} more</button></p>` : "") : `<p class="dim">Nothing is running on it.</p>`) + "</article>";
 }
 DEEP["e-rooms"] = "Models and the services they run on";
 DEEP["e-line"] = "One model over time";
@@ -73,7 +75,7 @@ BODY["e-line"] = (d, S, feed, got) => { const [m, b] = S.at.eng || ["", ""], k =
     Object.keys(MEAS).map(q => btn("meas:" + q, MEAS[q][0], {cls: "sm", on: k === q})).join("") + `<span class="d-gap"></span>` +
     btn("span:30", "30 minutes", {cls: "sm", on: span === 30}) + btn("span:1440", "24 hours", {cls: "sm", on: span === 1440}) + "</span></div>" +
     old(x) + (missing(x) || lineHtml(x.d, k, span) + (x.d.cut ? `<p class="dim">Only its newest 4000 answers are in here.</p>` : "")); };
-VIEWS.engines = {name: "Engines", say: "Each model: what it works on, how fast it is and how full", panels: [["e-rooms", 12, 5], ["e-line", 12, 4]],
+VIEWS.engines = {name: "Engines", say: "Each model: what it works on, how fast it is and how full", panels: [["e-rooms", 12, 0], ["e-line", 12, 0]],
   open(at, arg) { const i = arg.lastIndexOf("|"); return {...at, eng: i < 0 ? [arg, ""] : [arg.slice(0, i), arg.slice(i + 1)]}; },
   key: at => at.eng ? at.eng.join("|") : "",
   first(S, got, d) { const e = S.at.eng, all = rooms(d, got.engines);        // the map knows the model and not its service
@@ -121,10 +123,11 @@ function parts(s) {
 }
 /* A step is chosen by its place after the preparation: that one can come first when the request ends. */
 const lead = J => J.steps.length && J.steps[0].k === "prep" ? 1 : 0;
-const chosen = (S, J) => { const i = S.at.step + lead(J); if (num(S.at.step) && J.steps[i]) return i;
+const before = J => J.before || 0;                          // of one that runs the router sends the last steps only
+const chosen = (S, J) => { const i = S.at.step + lead(J) - before(J); if (num(S.at.step) && J.steps[i]) return i;
   const live = J.steps.findIndex(s => s.live), call = J.steps.findIndex(s => s.k === "call"); return live >= 0 ? live : Math.max(0, call); };
 function pickHtml(id, name, right, under, on, bad) {
-  return `<div class="d-pick d-to${on ? " on" : ""}"><div class="d-two"><span class="cut">${go("open:journey:" + id, name)}</span><span class="num ${bad ? "d-bad" : "dim"}">${esc(right)}</span></div><div class="cut dim">${esc(under)}</div></div>`;
+  return `<div class="d-pick it d-to${on ? " on" : ""}"><div class="d-two"><span class="cut">${go("open:journey:" + id, name)}</span><span class="num ${bad ? "d-bad" : "dim"}">${esc(right)}</span></div><div class="cut dim">${esc(under)}</div></div>`;
 }
 DEEP["j-list"] = "Requests";
 DEEP["j-steps"] = "From question to answer";
@@ -132,8 +135,8 @@ DEEP["j-one"] = "The chosen step";
 DEEP["j-read"] = "What the model read and wrote";
 BODY["j-list"] = (d, S, feed, got) => { const x = got.requests, seen = new Set(), run = d.requests.filter(r => r.id && !seen.has(r.id) && seen.add(r.id));
   const done = ((x && x.d || {}).ended || []).filter(r => !seen.has(r.id));
-  return old(x) + (run.length ? `<h4>Running now</h4>` + run.map(r => pickHtml(r.id, r.persona || r.who || "?", doing(r)[1], `${last(r.model)}, for ${r.who || "?"}`, S.at.req === r.id)).join("") : "") +
-    (done.length ? `<h4>Ended</h4>` + done.map(r => pickHtml(r.id, r.persona || r.who, r.ok ? fmtMs(r.ms) : END[r.end] || r.end, `${ago(d, r.at)}, ${last(r.model) || "no model"}`, S.at.req === r.id, !r.ok)).join("") : "") +
+  return old(x) + (run.length ? `<h4 class="it" data-more="0">Running now</h4>` + run.map(r => pickHtml(r.id, r.persona || r.who || "?", doing(r)[1], `${last(r.model)}, for ${r.who || "?"}`, S.at.req === r.id)).join("") : "") +
+    (done.length ? `<h4 class="it" data-more="0">Ended</h4>` + done.map(r => pickHtml(r.id, r.persona || r.who, r.ok ? fmtMs(r.ms) : END[r.end] || r.end, `${ago(d, r.at)}, ${last(r.model) || "no model"}`, S.at.req === r.id, !r.ok)).join("") : "") +
     (run.length || done.length ? "" : missing(x) || none("No request was recorded yet.")); };
 BODY["j-steps"] = (d, S, feed, got) => { const x = got.journey;
   if (!S.at.req) return none(got.requests && got.requests.d ? "No request to show." : "Asking the router…");
@@ -144,10 +147,11 @@ BODY["j-steps"] = (d, S, feed, got) => { const x = got.journey;
     `<span class="num${J.end === "error" || J.end === "timeout" ? " d-bad" : ""}">${J.live ? "runs for " + secs(J.s) : `${esc(END[J.end] === undefined ? J.end || "its end is not recorded" : END[J.end] || "done")}, ${secs(J.s)}`}</span></div>` +
     (J.why ? `<p class="d-err">${esc(J.why)}</p>` : "") +
     (J.live ? "" : `<div class="d-play">${btn("play", "Play", {cls: "sm j-play"})}<input id="d-time" type="range" min="0" max="1000" value="1000" aria-label="Time in this request"><span class="num j-now">${secs(J.s)}</span></div>`) +
-    `<div class="d-rows">` + J.steps.map((s, i) => { const w = stepSay(s);
-      return `<button type="button" class="d-step k-${w.k}" data-do="step:${i - lead(J)}" data-a="${s.a}" data-b="${s.b}" aria-pressed="${i === sel}"><span class="cut">${w.bad ? `<i class="dot is-bad"></i> ` : ""}${esc(w.name)}</span>` +
+    `<div class="d-rows${J.live ? " tail" : ""}">` + J.steps.map((s, i) => { const w = stepSay(s);
+      return `<button type="button" class="d-step it k-${w.k}" data-do="step:${i - lead(J) + before(J)}" data-a="${s.a}" data-b="${s.b}" aria-pressed="${i === sel}"><span class="cut">${w.bad ? `<i class="dot is-bad"></i> ` : ""}${esc(w.name)}</span>` +
         `<span class="d-track"><span class="gh">${bars(s)}</span><span class="fl">${bars(s)}</span></span><span class="num ${w.bad ? "d-bad" : ""}">${secs(s.b - s.a)}</span></button>`; }).join("") + "</div>" +
-    (J.more ? `<p class="dim">and ${J.more} more steps</p>` : "") +
+    (before(J) ? `<p class="dim">While it runs only its last ${J.steps.length} steps are in here; ${fmtN(before(J))} came before them.</p>` : "") +
+    (J.more ? `<p class="dim">Only its first ${J.steps.length} steps are in here; it had ${J.more} more.</p>` : "") +
     `<p class="d-leg dim"><span class="k-m"><i class="wt"></i>waiting</span><span class="k-m"><i class="rd"></i>reading</span><span class="k-m"><i class="wr"></i>writing</span><span class="k-t"><i class="wr"></i>tool</span><span class="k-r"><i class="wr"></i>reference data</span><span class="k-n"><i class="wr"></i>router and helpers</span></p>` +
     `<p class="dim">Tools that a program runs by itself are not in here: the router does not know for which request they were.</p>`; };
 BODY["j-one"] = (d, S, feed, got) => { const x = got.journey, J = (x || {}).d;
@@ -159,12 +163,12 @@ BODY["j-read"] = (d, S, feed, got) => { const J = ((got.journey || {}).d || {});
   if (!calls.length) return none(J.live ? "Counted when an answer ends." : J.steps ? "No answer of it was counted." : "Choose a request.");
   const w = v => (100 * v / most).toFixed(1);
   return `<div class="d-sheets">` + calls.map((s, i) => { const kept = Math.min(s.kept || 0, s.prompt), fresh = s.prompt - kept;
-    return `<div><div class="d-two"><span class="cut">${i + 1}. ${esc(last(s.model))}</span><span class="num">${fmtN(s.prompt)} read, ${fmtN(s.written)} written</span></div>` +
+    return `<div class="it"><div class="d-two"><span class="cut">${i + 1}. ${esc(last(s.model))}</span><span class="num">${fmtN(s.prompt)} read, ${fmtN(s.written)} written</span></div>` +
       `<span class="d-sheet" role="img" aria-label="${fmtN(kept)} from memory, ${fmtN(fresh)} new, ${fmtN(s.written)} written"><i class="kp" style="width:${w(kept)}%"></i><i class="nw" style="width:${w(fresh)}%"></i><i class="wn" style="width:${w(s.written || 0)}%"></i></span></div>`; }).join("") + "</div>" +
     `<p class="d-leg dim"><span><i class="kp"></i>from memory</span><span><i class="nw"></i>read new</span><span><i class="wn"></i>written</span></p>` +
     (tools.length ? `<p class="dim">Its tools brought about ${many(tools.reduce((n, s) => n + s.brought, 0), "token")} back.</p>` : "") +
     `<p class="dim">Which part of a prompt is instructions, chat or web pages is not recorded.</p>`; };
-VIEWS.journey = {name: "Journey", say: "One request from the question to the answer", panels: [["j-list", 3, 8], ["j-steps", 9, 5], ["j-one", 5, 3], ["j-read", 4, 3]],
+VIEWS.journey = {name: "Journey", say: "One request from the question to the answer", panels: [["j-list", 3, 0], ["j-steps", 9, 0], ["j-one", 5, 0], ["j-read", 4, 0]],
   open: (at, arg) => at.req === arg ? at : {...at, req: arg, step: null, t: null, play: false},
   key: at => at.req || "",
   first(S, got, d) { if (S.at.req) return null;
@@ -173,7 +177,8 @@ VIEWS.journey = {name: "Journey", say: "One request from the question to the ans
   asks(S, got) { const x = got.journey, J = x && x.d; return [["requests", "dash/requests", 4], ...(S.at.req ? [["journey", "dash/journey?id=" + enc(S.at.req), J && !J.live && J.id === S.at.req ? 3600 : x && x.none ? 15 : 1.5]] : [])]; },
   act(S, what, arg) {
     if (what === "step") return {...S, at: {...S.at, step: +arg}};
-    if (what === "play") { const on = !S.at.play; return {...S, at: {...S.at, play: on, t: on && S.at.t == null ? 0 : S.at.t}}; }
+    if (what === "play") { const on = !S.at.play;       // while it plays all its steps are to be seen
+      return {...S, all: on && !S.all.includes("j-steps") ? [...S.all, "j-steps"] : S.all, at: {...S.at, play: on, t: on && S.at.t == null ? 0 : S.at.t}}; }
     return null; },
   /* The time that is shown: kept out of the HTML, so that the slider stays the same one while it moves. t is null at the end. */
   paint(G) {
@@ -206,26 +211,26 @@ BODY["t-hours"] = (d, S, feed, got) => { const x = got.tools, no = missing(x); i
   return old(x) + `<div class="d-serv dim"><span></span><span class="d-two"><span>${clock(X.from).slice(0, 5)}</span><span>now</span></span><span>calls</span><span>time</span><span>failed</span></div>` +
     X.servers.map(s => { const most = Math.max(1, ...s.hours), here = S.at.server === s.name, sel = here && S.at.hour != null ? (S.at.hour - X.from) / 3600 : -1;
       const stop = sel >= 0 && sel < 24 ? sel : Math.max(0, s.hours.reduce((k, n, i) => n ? i : k, 0));      // one stop of the Tab key per server; the arrow keys go on from there
-      return `<div class="d-serv${here ? " on" : ""}"><span class="cut">${go("open:tools:" + s.name, s.name)}</span><span class="d-hours" role="group" aria-label="${esc(s.name)} by the hour">` + s.hours.map((n, i) => {
+      return `<div class="d-serv it${here ? " on" : ""}"><span class="cut">${go("open:tools:" + s.name, s.name)}</span><span class="d-hours" role="group" aria-label="${esc(s.name)} by the hour">` + s.hours.map((n, i) => {
         const a = X.from + i * 3600, say = `${hourSay(a, true)}: ${n ? many(n, "call") : "no call"}${s.failed[i] ? `, ${s.failed[i]} failed` : ""}`;
         return `<button type="button" data-do="${esc(`hour:${a}|${s.name}`)}" tabindex="${i === stop ? 0 : -1}" aria-pressed="${i === sel}" aria-label="${esc(say)}" title="${esc(say)}" class="${n ? "k-t" : ""}${s.failed[i] ? " bad" : ""}"><i style="opacity:${n ? (.3 + .7 * n / most).toFixed(2) : 1}"></i></button>`; }).join("") +
         `</span><span class="num">${fmtN(s.n)}</span><span class="num dim">${fmtMs(s.ms)}</span><span class="num ${s.bad ? "d-bad" : "dim"}">${fmtN(s.bad)}</span></div>`; }).join("") +
-    (X.more ? `<p class="dim">and ${X.more} more servers</p>` : "") + quiet + `<p class="dim">Stronger colour: more calls. A marked corner: one of them failed.</p>`; };
+    (X.more ? `<p class="dim">Only the ${X.servers.length} most used are in here; ${X.more} more were called.</p>` : "") + quiet + `<p class="dim">Stronger colour: more calls. A marked corner: one of them failed.</p>`; };
 BODY["t-who"] = (d, S, feed, got) => { const x = got.calls, at = S.at;
   if (!at.server) return none("No tool was called in the last 24 hours.");
   const one = at.hour != null, top = `<div class="d-two d-wr"><span class="cut"><b>${esc(at.server)}</b> <span class="dim">${hourSay(at.hour, one)}</span></span>${one ? btn("hourall", "All 24 hours", {cls: "sm"}) : ""}</div>`;
   const no = missing(x); if (no) return top + no;
   const X = x.d;
   if (!X.n) return top + none(one ? "It was not called in this hour." : "It was not called in the last 24 hours.");
-  return top + old(x) + `<div class="d-uses">` + X.tools.map(([t, n, bad, ms]) => `<div><span class="cut">${esc(t)}</span>${bar(100 * n / X.tools[0][1], "t")}<span class="num">${many(n, "call")}, ${fmtMs(ms)}${bad ? `, <span class="d-bad">${fmtN(bad)} failed</span>` : ""}</span></div>`).join("") + "</div>" +
-    `<h4>${X.calls.length < X.n ? `The newest ${X.calls.length} calls` : "The calls"}</h4>` + X.calls.map(c => `<div class="d-use${c.req ? " d-to" : ""}"><span class="num dim">${clock(c.at)}</span><span class="cut">${c.req ? go("open:journey:" + c.req, c.who) : `<b>${esc(c.who)}</b>`} <span class="dim">${esc(c.tool)}</span></span>` +
+  return top + old(x) + `<div class="d-uses">` + X.tools.map(([t, n, bad, ms]) => `<div class="it"><span class="cut">${esc(t)}</span>${bar(100 * n / X.tools[0][1], "t")}<span class="num">${many(n, "call")}, ${fmtMs(ms)}${bad ? `, <span class="d-bad">${fmtN(bad)} failed</span>` : ""}</span></div>`).join("") + "</div>" +
+    `<h4 class="it" data-more="0">${X.calls.length < X.n ? `The newest ${X.calls.length} of ${fmtN(X.n)} calls` : "The calls"}</h4>` + X.calls.map(c => `<div class="d-use it${c.req ? " d-to" : ""}"><span class="num dim">${clock(c.at)}</span><span class="cut">${c.req ? go("open:journey:" + c.req, c.who) : `<b>${esc(c.who)}</b>`} <span class="dim">${esc(c.tool)}</span></span>` +
       `<span class="num ${c.ok ? "dim" : "d-bad"}">${c.ok ? fmtMs(c.ms) : c.late ? "too late" : "failed"}</span>${c.ok || !c.why ? "" : `<span class="d-why dim cut" title="${esc(c.why)}">${esc(c.why)}</span>`}</div>`).join("") +
     `<p class="dim">A name that can be clicked leads to its request. For a program's own calls the router does not know the request.</p>`; };
 BODY["t-refs"] = (d, S, feed, got) => { const x = got.tools, no = missing(x); if (no) return no;
   return old(x) + `<div class="d-kinds">` + x.d.kinds.map(([k, name, n, h, at, talks]) => { const u = x.d.refs[k];
-    return `<article class="d-room"><div class="d-two"><h4 class="cut">${esc(name)}</h4><b class="num big">${fmtN(n)}</b></div><p class="dim cut">${esc(REFSAY[k] || "")}${talks ? `, ${many(n, "call")} in ${many(talks, "conversation")}` : ""}</p>${h.length ? cols(h, "r", "Uses by the hour, last 24 hours") : ""}` +
-      `<p class="cut" title="${esc(u ? `${u.who}: ${u.how}` : "")}">${u ? `<b>${esc(u.who)}</b>, ${ago(d, u.at)}` : `<span class="dim">${n ? at ? "last " + ago(d, at) : "" : n === 0 ? "Not used in the last 24 hours" : adding}</span>`}</p><p class="cut dim">${esc(u ? u.how : "")}</p></article>`; }).join("") + "</div>"; };
-VIEWS.tools = {name: "Tools", say: "Each tool server: who called it, how long it took, what failed", panels: [["t-hours", 8, 5], ["t-who", 4, 5], ["t-refs", 12, 3]],
+    return `<article class="d-room"><div class="d-two"><h4 class="cut">${esc(name)}</h4><b class="num big">${fmtN(n)}</b></div><p class="dim d-wrap">${esc(REFSAY[k] || "")}${talks ? `, ${many(n, "call")} in ${many(talks, "conversation")}` : ""}</p>${h.length ? cols(h, "r", "Uses by the hour, last 24 hours") : ""}` +
+      `<p class="cut" title="${esc(u ? `${u.who}: ${u.how}` : "")}">${u ? `<b>${esc(u.who)}</b>, ${ago(d, u.at)}` : `<span class="dim">${n ? at ? "last " + ago(d, at) : "" : n === 0 ? "Not used in the last 24 hours" : adding}</span>`}</p><p class="d-wrap dim">${esc(u ? u.how : "")}</p></article>`; }).join("") + "</div>"; };
+VIEWS.tools = {name: "Tools", say: "Each tool server: who called it, how long it took, what failed", panels: [["t-hours", 8, 0], ["t-who", 4, 0], ["t-refs", 12, 0]],
   open: (at, arg) => ({...at, server: arg, hour: null}),
   key: at => at.server || "",
   first(S, got) { const s = (((got.tools || {}).d || {}).servers || [])[0]; return S.at.server || !s ? null : VIEWS.tools.open(S.at, s.name); },

@@ -440,9 +440,6 @@ def _last_text(m: dict) -> Any:
 
 # ------------------------------------------------------------------ the size of a conversation
 
-_PICTURE = 5000               # more tokens than any picture is
-
-
 def context_size(book: Optional[Book], name: str, model: str, messages: list,
                  tools: Optional[list], used: int, told: int = 0, answered: int = 0,
                  inner: bool = True) -> tuple[int, bool]:
@@ -455,19 +452,20 @@ def context_size(book: Optional[Book], name: str, model: str, messages: list,
     for it. Without `told`, a figure is set aside only when the conversation cannot have grown to
     it: the turn before, its answer, and a whole token for every character that came since, and
     more than half of that again. So growth is never hidden, whatever the text is."""
-    from ..context_guard import _IMAGE_TOKENS, message_chars
+    from ..context_guard import _IMAGE_TOKENS, images_of, images_tokens, message_chars
     from foundry_platform.tokens import JUMP, family_chars
     chars = sum(message_chars(m) for m in messages or []) + (
         len(json.dumps(tools, ensure_ascii=False, default=str)) if tools else 0)
-    pictures = sum(len(m.get("images") or []) for m in messages or [])
+    all_pictures = images_of(messages)
+    pictures = len(all_pictures)
     size, aside = used, False
     if 0 < told < used:
         size, aside = told, True
     elif used and inner and book is not None and (last := book.size(name, model)):
         before, said, had, seen = last
         more, new = max(0, chars - had), max(0, pictures - seen)
-        if used > JUMP * (before + said + more + new * _PICTURE):
-            size = before + int(more / family_chars(model)) + new * _IMAGE_TOKENS
+        if used > JUMP * (before + said + more + new * _IMAGE_TOKENS):
+            size = before + int(more / family_chars(model)) + images_tokens(all_pictures[seen:], model)
             aside = True
     if book is not None:
         book.note_size(name, model, size, answered, chars, pictures)

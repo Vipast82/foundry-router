@@ -336,6 +336,62 @@ Foundry: <data>/training/capture.sqlite   (0700 dir, 0600 file)
   every environment variable whose name contains KEY, TOKEN, SECRET or
   PASSWORD). Redaction is a floor, not a guarantee; that is why export
   re-validates.
+- **By name and by form.** The value of a field whose name says it is a
+  password, a key or a token is blanked, in nested objects, in JSON inside
+  a text (which stays valid JSON), as an option of a command and in an
+  address. A name that can hold other things too (`token`, `secret`) counts
+  only when its value looks like a secret. A value that stands without a
+  sign of its own (`login NAME VALUE`, `Set-Item env:TOKEN VALUE`) goes only
+  when nobody would write such a word; a path, a file, the number of a commit
+  or of a call and a name in a program stay. Of a known secret that is a file
+  with several texts in quotes, each of them that looks made is looked for as
+  well. A text is cleaned before it is cut.
+- **While the secret store is locked** (after every start of the router,
+  until you unlock it), captured calls, control-center records and the
+  rows of the tool, media and request logs are kept with what is known
+  cleaned, and marked. Right after the unlock a worker thread cleans the
+  marked ones once more with the full list, in small steps, and gives way
+  to live calls. The marks survive a restart. Until that is done the
+  archive's copy of the captured calls, the next dataset, the downloads of
+  these tables and the router's own clean-ups (retention) wait, also with
+  `data_retention.prune_without_archive` on and also without an archive.
+  The Training page says in one line what waits, how many and since when.
+  When it has waited a day, one alert of the training class goes out; it is
+  over when nothing waits any more. **Clear**
+  on the Data page stays possible, because it is your own order: it says
+  first what would be lost.
+- **Rows without the number of the rules.** The router keeps the number
+  of its cleaning rules with what it cleaned. After an update that raises
+  it, and after another version of the router ran, everything that is
+  still here waits in the same way and is cleaned once more in the
+  background before it is used. The start does not wait for it. This takes
+  out known secrets only. In JSON only the texts are touched, never the
+  layout, and a number only when it holds a secret of 16 digits or more:
+  then the mark stands there in quotes, so it stays JSON; the same counts
+  for JSON in the lines of a text and behind a word. What cannot be cleaned stays as it is, keeps its
+  mark, and the line names it; when the cleaning does not get on, the line
+  says why and since when.
+- **Plain numbers and everyday words are no secrets**, whatever a setting
+  is called: a limit of tokens, a switch, `changeme`. Put a password made
+  of digits only into the router's secret store: what stands there is
+  looked for by its value.
+- **The archive.** What goes there from now on is cleaned first. What it
+  already holds is not opened, written again or replaced for the cleaning
+  unless you press the buttons under *Older files* (see the archive below);
+  the command that counts can look through it (docs/CLEANING_COUNT.md).
+  The copies are made as ever, at their hour; the rolling copy of the
+  capture store (`capture/capture.sqlite`) is the one file they replace,
+  and it then holds the rows as they stand on the router. Shrink the
+  capture store once in full when the cleaning is through (Data, Storage),
+  so that its file holds only today's rows. A row that was copied already
+  is not copied a second time, and is deleted here as ever.
+- **Not every secret can be read.** An entry of the secret store that
+  cannot be opened counts as not known: the line names it (never its
+  value), and everything waits until it was set again or deleted.
+- **What a model reads stays as it is.** Only copies are cleaned: the
+  log, the capture, the archive, a dataset. A tool's answer, a job's
+  result or error, a message to a session, a chat and a note are kept as
+  they came, and orders to sessions are sent as they were typed.
 - **No credential files.** No adapter opens credential files. Kilo's
   `credential`, `account` and `session_share` tables are never queried.
 - **Never committed.** The store refuses to live inside a git work tree
@@ -359,11 +415,15 @@ back and matched. `foundry_router/training_vault.py` has the details.
 ```
 <archive>/.foundry-archive.json                       this archive's identity (a uuid)
 <archive>/raw/<kind>/<yyyy>/<mm>/<segment>.jsonl.gz   rows removed from the router, one JSON line each
+<archive>/raw/<kind>/<yyyy>/<mm>/<segment>.r2.jsonl.gz  the same rows, written again by your button (then r3, ...)
 <archive>/raw/<kind>/<yyyy>/<mm>/<segment>.files/     a media job's files, beside its row
 <archive>/MANIFEST.jsonl                              one line per verified object (path, sha256, bytes, rows)
 <archive>/datasets/router/all-sessions/<yyyy-mm-dd>/  each dataset version, copied once
 <archive>/prepared/<yyyy-mm-dd>/                      a dated snapshot of the prepared store
-<archive>/capture/capture.sqlite                      rolling copy of the capture store (as before)
+<archive>/capture/capture.sqlite                      rolling copy of the capture store
+<archive>/capture/CAPTURE.json                        what that copy is: sha256, bytes, rows, of which store, when it was made
+<archive>/capture/capture.new.<store>.sqlite          only while a new copy takes its place
+<archive>/capture/capture.<yyyy-mm-dd>.<id>.sqlite    a copy that was set aside: only you remove it
 ```
 
 - **Initialise the archive first.** Copies go only to a destination with
@@ -375,9 +435,56 @@ back and matched. `foundry_router/training_vault.py` has the details.
   what is archived carries the archive id, so after a switch to another share only
   what is on the new one counts.
 - Each object is written under a temporary name, read back and hashed, and
-  renamed to a final name that must not exist yet. Foundry never overwrites or
-  deletes an archived object. A dataset file that changed is written beside the
-  old one under a dated name.
+  renamed to a final name that must not exist yet. Foundry never changes an archived
+  object, except when you press "Write them again" (below). A dataset file that
+  changed is written beside the old one under a dated name.
+- **Older files cleaned again** (`foundry_router/archive_rewrite.py`, Logs -> Training ->
+  Archive -> Older files). The rows that left the router were cleaned by the rules and the
+  secrets of their day. Two buttons go over them with today's, and nothing else ever starts this.
+  - *Look through the older files* reads each file of `raw/` and changes nothing. Then the
+    page says how many would be written again, how large they are, how long that takes, the room it
+    needs, and what would be taken out: counts per kind and field, never a text.
+  - *Write them again* writes only those. The first press does ten files, those with the most
+    different kinds, keeps the older ones beside them and stops, so that you can look at them.
+    The next press does the rest and removes the older ones, those ten too; it asks first.
+    *Remove the older files* only takes away what is kept.
+  - It takes its time: about 6 to 9 minutes to look and 7 to 10 to write for each GB unpacked, and
+    as long as it works it rests. 10 GB on the archive are about 50 GB unpacked, so 5 to 8 hours to look.
+    The page says an estimate for your size before the first press, and its own measure later.
+    *Stop* ends it after the file in hand, and the next press goes on from there.
+  - A file is never written over. The new one gets a name of its own, is read back whole from the
+    archive, and is listed in `MANIFEST.jsonl` with `replaces`. The older one goes when the
+    file after it is through too, and the new one was read whole once more; a line with `removed` is added.
+    When it breaks off at any point, one whole, listed copy is there, and the next press goes on.
+  - Each cleaned line is compared with the one before by code that shares nothing with the
+    cleaning (`archive_compare.py`): only what stands at a mark may be gone, within a limit for its
+    kind. A line in doubt loses the known secrets only, or stays as it was, and is counted.
+  - The nightly copy, *Copy now* and a dataset that is due come first, between two files. An
+    update of the router does not wait: the work ends after the file in hand.
+  - Not looked at: `datasets/`, `prepared/`, the files of media jobs, packed bytes, and
+    the copies your share makes itself (snapshots, backups). Change a password that was found.
+- **The rolling copy of the capture store** is the one file that is replaced, each time the
+  archive runs, in steps (`foundry_router/archive_rolling.py`). The new copy is written
+  under a name of its own and read back whole: on a share against the checksum of what was
+  sent, in a folder by SQLite's own check. Its rows are counted against the store.
+  `CAPTURE.json` then names it, the copy before is moved out of the way, the new one gets its
+  name, and only then the one before is removed. So at each moment one whole copy is there:
+  `capture.sqlite`, or where that is missing the file that `CAPTURE.json` names. A run that
+  broke off is finished by the next one. This needs room for two copies on the archive, and
+  over the network each run reads the copy back once (a store of 20 GB is sent once and read once).
+- **A dated copy, `capture/capture.<yyyy-mm-dd>.<id>.sqlite`**, is a copy that Foundry did not
+  replace. Each capture store has an id of its own, which `CAPTURE.json` says. When the copy
+  on the archive is of another store (a new router, a store that was lost), or your store has
+  gone back behind it (an older backup was put back, or it has not half as many records as the
+  copy), the copy gets this dated name and stays whole. It may be the only one of its records.
+  An alert says so once, and the page names the file. **Only you remove it: Foundry never does.**
+  Look whether you need it first. It counts as it was made: what the cleaning took out later is
+  still in it. A second copy is not set aside within 30 days: the run ends with an error and an
+  alert then, and nothing is pruned from the capture store until it is settled. Only when the
+  router's disk is low (Logs -> Storage) the prune goes on, for what was read back from the
+  archive, and an event says so. If two routers use
+  the same archive folder, give each a folder of its own. If not, remove the dated copy or move it
+  out of the folder, and press *Copy now*.
 - What goes through this gate: the capture prune (`retention_days`), the capture
   clean-up of unused message text, media jobs and their files (age and the
   tool-output size cap; while held an alert names the disk use), the router log
@@ -681,6 +788,58 @@ The default policy is unchanged. Whose output may be a target is still decided o
 by `allow_frontier_targets`; the tokens only say whether the router saw the work
 succeed. The router never changes that flag.
 
+## Claude Code's own sessions (v0.181.435)
+
+`foundry_training/claude_code.py` reads the session files Claude Code keeps on a
+PC (`~/.claude/projects`, JSON lines) and sends them to the router as
+`model_call` records of source `claude_code`, project `claude-code-<folder>`.
+The Foundry Client runs it in steps (Settings, "Claude Code sessions", off as
+delivered: docs/CLIENT_MANAGER.md). By hand:
+
+    python -m foundry_training.claude_code --count       how much there is
+    python -m foundry_training.claude_code --dry-run     read, send nothing
+
+- The files are only read, and only when nothing was written to them for a day.
+  What was sent is remembered in `claude-sessions.json` in the client's folder;
+  without it everything is sent again, and the router knows it by its id.
+- One record per part of a conversation: a new one after a compaction, after
+  about 2 million characters, and where the person went back and typed
+  something else. After such a length the last reply that used tools stands at
+  the start of the next part once more, marked `repeated`, for the next reply
+  answers its results; `writers` does not count it again.
+- Kept with it: each reply's model, who wrote each prompt (a person, a model,
+  the program), the commit the work started at (from git's own record of that
+  folder, else the last commit before that time), the tools offered, how it
+  ended, the commits made in it. Pictures are not sent. A prompt typed while
+  the model was at work stands where it was given to it.
+- Secrets go out on the PC (redact.py, with the client's stored secrets and the
+  keys it was started with) and once more on the router with its own. A text is
+  cleaned before it is cut. What cannot be cleaned stays on the PC, and the
+  client's events say so. Without the PC's secrets nothing is sent, so only the
+  Foundry Client sends; while the router's secret store is locked they wait.
+- The router takes them while its disk has room: 5 GB, the limit of its low-disk warning
+  (`data_retention.warn_free_gb`), and 2 GB beside what the next dataset or the largest
+  copy for the archive needs, whichever is most. And while less than 500 MB of them wait.
+  It folds them into the store while 3 GB are free, or the next dataset's room and 1 GB. Otherwise
+  it says why, and the client tries again at its next step. A dataset always goes
+  first. They wait until the next dataset run, without an alert.
+- A file that could not be read or was not taken is passed over, counted in the
+  events, and tried again after a week or with the next version.
+- They go into datasets only, not into past work or the bench suites.
+
+Every example of `sessions.py` also says in `meta`: `start_commit`,
+`tools_offered`, `result`, `grade`, `writers` (`?` for a reply nobody recorded),
+and `shown` (shown.py): what of past work the conversation was shown ("not looked
+at" for the notes Claude Code showed itself). "Leave out the work of" counts for the
+datasets made here; `foundry_training export` and "Download captured calls" have
+no such filter.
+
+**The fixed test tasks are in no dataset** (never.py, fixed_sprints.py). A Claude Code
+session that names one of their sprints stays out as a whole, with the sessions of its
+helpers: after a compaction a part can hold the answer and no longer the name, and so can
+a helper. Names with a number count in any spelling. So a test sprint with a very short
+name ("P1", "12") keeps every session out that says it; the manifest's `skipped` counts them.
+
 ## Using captured outputs for training
 
 The export manifest repeats these:
@@ -697,6 +856,12 @@ The export manifest repeats these:
   context only (weight 0), never targets. Reviewer findings appear only
   as feedback inside correction records, attributed to their author. Decide
   with your own reading of the current terms before training on them.
+- The keep-everything dataset (`sessions.py`) leaves nobody out unless told to:
+  Logs, Training, Dataset, "leave out the work of" (`training_capture.prep_leave_out_writers`,
+  model names, `*` = anything; `--leave-out-writer` on the command line). An
+  example with a reply of such a model is not written, nor one where it may be
+  such a model's. The page says how many conversations stayed out because a
+  reply in them has no recorded model. Nothing stored changes.
 - Check the local base model's license before fine-tuning or distributing
   weights.
 

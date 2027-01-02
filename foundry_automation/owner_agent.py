@@ -51,6 +51,7 @@ NAME = "foundry-owner"            # the provider's id and the tool server's name
 AGENT = "owner"
 PERSONA = "Foundry-Owner"
 KEY_ENV = "FOUNDRY_OWNER_KEY"
+CHAT_KEY_ENV = "FOUNDRY_OWNER_KEY_CHAT"     # chat_entries: another key, for the chat alone
 MCP_PATH = "/mcp/owner"
 KINDS = ("kilo", "opencode")
 LABEL = {"kilo": "Kilo", "opencode": "OpenCode"}
@@ -201,6 +202,26 @@ def agent_block() -> dict:
 def entries(base: str, path: str = "") -> dict:
     return {("provider", NAME): provider_block(base), ("mcp", NAME): mcp_block(base, path),
             ("agent", AGENT): agent_block()}
+
+
+def chat_entries(router: str, project: str, pictures: bool = True) -> dict:
+    """What the owner pastes into `kilo.jsonc` or `opencode.jsonc` to join the chat with a project's
+    watching Owner (v0.181.434, the router's owner_model.py): the router as a provider with that one
+    model, and an agent for it. Foundry writes it nowhere. The agent has no tool and every permission is
+    denied: the Owner reads on the router, and what stands on this machine is not sent to it, but for a
+    picture (`pictures`) that is added to a message."""
+    model, name = f"Foundry-Owner-{project}", f"foundry-owner-{project}"
+    return {"provider": {name: {
+        "npm": "@ai-sdk/openai-compatible", "name": f"Foundry Owner: {project}",
+        "options": {"baseURL": router_base(router) + "/v1", "apiKey": "{env:" + CHAT_KEY_ENV + "}"},
+        "models": {model: {"name": f"Owner of {project}", "tool_call": False, "attachment": pictures,
+                           "modalities": {"input": ["text", "image"] if pictures else ["text"], "output": ["text"]},
+                           "limit": {"context": 200000, "output": 4000}}}}},
+        "agent": {f"owner-{project}": {
+            "description": f"The chat with the Owner that watches {project}: the same conversation as on the "
+                           "router's page. It answers and changes nothing.",
+            "mode": "primary", "model": f"{name}/{model}",
+            "prompt": "The router answers as the project's Owner.", "permission": {"*": "deny"}}}}
 
 
 # ------------------------------------------------------------------------------ the file

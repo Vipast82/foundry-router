@@ -26,6 +26,8 @@ import hashlib
 import json
 import re
 
+from foundry_automation.project_words import say as project_say
+
 from . import evidence_images
 from . import model_calls as MC
 from . import states as S
@@ -179,12 +181,12 @@ def _list(c, P, t: dict, spec, rule, tries: int = 0) -> list:
         return [f"{x.get('part') or ''}: {x['check']}"[:300].lstrip(": ") for x in items][:40]
     tid = t["task_id"]
     got = _ask(c, P, t, "picture-list", f"picture-list-{tid}-{int(c.clock())}", (
-        "You are the reviewer of a sprint's screenshots. Nothing is built yet. From the sprint's plan, "
+        project_say(P, "You are the reviewer of a sprint's screenshots. Nothing is built yet. From the sprint's plan, "
         "write what the finished screenshots must show for you to accept them: at most "
         f"{LIST_MAX} checks, each one thing a person can see in a picture, in plain words. The plan's "
         "own acceptance points first, then what a player would call broken (unreadable or cut-off text, "
         "overlaps, things under Roblox's top bar). Nothing the plan does not ask for: no taste, no "
-        f"extra features. {VA.ENV_CHROME}"),
+        f"extra features. {VA.ENV_CHROME}")),
         [{"type": "text", "text": f"Sprint {tid}: {spec.title}\n\n{str(spec.spec or '')[:12000]}"}],
         LIST_SCHEMA)
     items = [" ".join(str(x.get("check") or "").split())[:300] for x in got.get("list") or []
@@ -590,8 +592,8 @@ def to_owner(c, P, t: dict, revision: str, arts: dict, findings: list, title: st
         c.store.event(pid, tid, "pictures_not_sent", detail={"revision": revision, "why": str(e)[:300]})
         c._owner_notice(P, tid, "pictures", f"{revision[:12]}: not sent",
                         f"{pid}/{tid}: pictures the review did not accept could not be put to you",
-                        f"{e}"[:200] + ". The sprint closes with them as notes. Look at them in the "
-                        "game's folder; Reopen the sprint if one must change: "
+                        f"{e}"[:200] + project_say(P, ". The sprint closes with them as notes. Look at them in the "
+                        "game's folder; Reopen the sprint if one must change: ")
                         + "; ".join(str(f) for f in findings)[:600])
         return True
     c.store.merge_data(pid, tid, picture_left={"revision": revision, "sent": True, "n": len(items)},

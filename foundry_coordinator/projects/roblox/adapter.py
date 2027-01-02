@@ -35,6 +35,7 @@ never overridden silently.
 from __future__ import annotations
 
 import contextvars
+import copy
 import importlib.util
 import json
 import os
@@ -43,6 +44,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -147,6 +149,7 @@ COUNT_PINS = [
 
 # which project's tools/guard/guardlib.py is in sys.modules (done_check imports it by name)
 _GUARDLIB_OWNER: dict = {}
+_GUARD_IMPORT = threading.Lock()
 
 
 class RobloxGameAdapter(GenericAdapter):
@@ -268,7 +271,12 @@ class RobloxGameAdapter(GenericAdapter):
                 sys.path.insert(0, guard)
             spec = importlib.util.spec_from_file_location("au_done_check", path)
             mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
+            with _GUARD_IMPORT:                # nothing of Python's own is written into a game's checkout
+                was, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+                try:
+                    spec.loader.exec_module(mod)
+                finally:
+                    sys.dont_write_bytecode = was
             _GUARDLIB_OWNER["project"] = self.p.id
             self._dc = mod
         return self._dc
@@ -307,9 +315,25 @@ class RobloxGameAdapter(GenericAdapter):
             return f"stylua exit {r.returncode}: {(r.stderr or r.stdout).strip()[:300]}"
         return f"stylua formatted {len(lua)} file(s)"
 
+    files = None                 # what plans and lists are read from, when not the working folder (`at`)
+
+    def at(self, files):
+        """This adapter on other files: a commit, with plans that are in no file yet
+        (owner_job_plans.Tree). Only what reads plans and lists asks them."""
+        out = copy.copy(self)
+        out.files = files
+        return out
+
     def _read(self, rel: str) -> str:
+        if self.files is not None:
+            return self.files.read(rel)
         with open(os.path.join(self.p.workspace, rel), encoding="utf-8", errors="replace") as f:
             return f.read()
+
+    def _isfile(self, rel: str) -> bool:
+        if self.files is not None:
+            return self.files.isfile(rel)
+        return os.path.isfile(os.path.join(self.p.workspace, rel))
 
     def _ws(self):
         """Revision reads for callers that don't pass the engine's Workspace
@@ -333,7 +357,7 @@ class RobloxGameAdapter(GenericAdapter):
 
     def describe(self, task_id: str) -> TaskSpec:
         rel = _plan_rel(task_id)
-        if not os.path.isfile(os.path.join(self.p.workspace, rel)):
+        if not self._isfile(rel):
             raise AdapterError(f"{rel} does not exist; the Sprint Manager writes the plan first "
                                f"(or: py -3 tools\\guard\\plan_new.py {task_id})")
         spec = self._parse_plan(task_id, rel, self._read(rel))
@@ -436,6 +460,9 @@ class RobloxGameAdapter(GenericAdapter):
         docs/evidence/<id>/** (no image extension), so 207 captures were never reviewed."""
         if not any(_is_folder_glob(s, task_id) for s in scope):
             return False
+        if self.files is not None:
+            return any(p.startswith(f"docs/evidence/{task_id}/") and p.lower().endswith(tuple(evidence_images.EXT))
+                       for p in self.files.paths())
         import glob as _glob
         base = os.path.join(self.p.workspace, "docs", "evidence", task_id)
         return any(next(_glob.iglob(os.path.join(base, "**", "*" + x), recursive=True), None)
@@ -464,8 +491,7 @@ class RobloxGameAdapter(GenericAdapter):
             from ...tracks.analysis import drop_phase_labels
             deps = [d for d in deps_in_field(m.group(1)) if d != task_id]
             # "the A0 entry gate" names a MASTER_ORDER phase, not a sprint
-            deps = drop_phase_labels(deps, lambda d: os.path.isfile(os.path.join(
-                self.p.workspace, "docs", "progress", f"{d}_PLAN.md")))
+            deps = drop_phase_labels(deps, lambda d: self._isfile(f"docs/progress/{d}_PLAN.md"))
         goal = _section(plan, "Goal", self._read_before(task_id))
         acceptance = self._acceptance(task_id, plan)
         if not self._read_before(task_id) and len(_accept_body(plan)) > ACCEPT_MOST:
@@ -533,6 +559,12 @@ class RobloxGameAdapter(GenericAdapter):
             if not all(f"C{k} {a}" in done for k, a in enumerate(p["acceptance"], 1)):
                 return f"{i} would have other acceptance lines"
         return ""
+
+    def redo_plan(self, task_id: str, new: str, text: str, fields: dict) -> tuple:
+        """(plan path, text, lines of the old plan that were left out): the plan of a sprint that is planned
+        anew, from fields (owner_job_plans.py), in the form of every other plan. Writes nothing."""
+        from . import plan_render
+        return (_plan_rel(new), *plan_render.anew(text, task_id, new, fields, self.files))
 
     _FILES_HEADING = re.compile(r"^#{2,4}\s+Files this sprint may change", re.I)
 
@@ -622,7 +654,8 @@ class RobloxGameAdapter(GenericAdapter):
             if pat_row.search(text):
                 return True
         try:
-            names = os.listdir(os.path.join(self.p.workspace, "docs"))
+            names = (os.listdir(os.path.join(self.p.workspace, "docs")) if self.files is None
+                     else self.files.names("docs"))
         except OSError:
             names = []
         for n in names:
@@ -634,7 +667,7 @@ class RobloxGameAdapter(GenericAdapter):
                 read_any = True
                 if pat_head.search(text):
                     return True
-        if os.path.isfile(os.path.join(self.p.workspace, _plan_rel(dep))):
+        if self._isfile(_plan_rel(dep)):
             return True
         return False if read_any else None
 
@@ -1736,6 +1769,11 @@ Change no code or test file in this session; if one needs changing, stop and rep
         """[automation] broken_lines: would the Lune specs notice a wrong line? (broken_lines.py)"""
         from . import broken_lines
         return broken_lines.try_lines(self, base, head, files, count)
+
+    def fixed_tasks(self):
+        """[automation] fixed_tasks: small test tasks cut from this game's past (fixed_tasks.py)"""
+        from . import fixed_tasks
+        return fixed_tasks.Game(self)
 
     def _lune_version(self, lune: str) -> str:
         try:
@@ -2876,6 +2914,30 @@ Change no code or test file in this session; if one needs changing, stop and rep
         return (["every test of these new Lune specs passes before anything is built, so they "
                  "test nothing of this sprint: " + ", ".join(green[:12])[:600]
                  + ". At least one test of each must fail now"] if green else [])
+
+    def checks_outcomes(self, spec: TaskSpec, head: str, want: dict, results: list,
+                        track: bool = False, run_as: str = "") -> dict:
+        """checks_done.py: how the sprint's agreed checks came out at `head`. `want` = {file:
+        {label: does its code name the label, or only a comment}}; the answer is {(file, label):
+        (PASS | FAIL | UNKNOWN | OWED, why)}. A Lune spec or negative control: its own lines in the
+        log of the run that was just made here (`results`). The sprint's Studio check: its own
+        lines in the last gate that is bound to `head`; a track without that gate owes it to the
+        merge, whose run may have been made under another sprint's name (`run_as`). Files of other
+        kinds are left out. Nothing printed is never a pass. A third part of an answer is the
+        commit a pass was carried over from."""
+        from . import checks_outcomes as CO
+        return CO.outcomes(self, spec, head, want, results, track, run_as)
+
+    def checks_missing_run(self, spec: TaskSpec, head: str, paths: list, results: list):
+        """checks_done.py: a run these agreed files still need at `head`, as a call that returns
+        its result rows; None when the sprint's own verification ran them."""
+        from . import checks_outcomes as CO
+        return CO.missing_run(self, spec, head, paths, results)
+
+    def checks_behind(self, paths: list) -> list:
+        """checks_done.py: the files (or folders, with a slash at the end) that run these checks."""
+        from . import checks_outcomes as CO
+        return list(CO.BEHIND)
 
     def _is_suite(self, sid: str, spec: TaskSpec) -> bool:
         """2026-10-31 AS-D19: a plan line "suites S1-S4" (labels of merge-owed Studio checks)

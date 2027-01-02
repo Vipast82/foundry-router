@@ -386,6 +386,24 @@ def _not_router_made(group, name) -> None:
                                "Read-only account", "router_made", 409)
 
 
+def _backup_password(request, group, name, sets: bool = False):
+    """v0.181.434: the nightly backups' passwords are changed on their own card, where the old one is kept for the files
+    it opens and the paper is asked for again. True when this is the password itself: setting it here does the same."""
+    from . import nightly as N
+    group, name = str(group or "").strip(), str(name or "").strip()
+    if group != N.ROUTER_GROUP or not name.startswith((N.PASSWORD, N.SHARE_PASSWORD)):
+        return False
+    if sets and name == N.PASSWORD:
+        return True
+    svc = _svc(request)
+    if sets:
+        raise SecretStoreError("this one is set on Logs → Data, Nightly backups", "router_made", 409)
+    if name.startswith(N.PASSWORD) and (N.conf(svc).enabled or N.state(svc).get("files")):
+        raise SecretStoreError("stored backups open with this password only, so it stays. Change it on Logs → Data, Nightly backups",
+                               "router_made", 409)
+    return False
+
+
 @router.post(A + "/define")
 @_guard
 async def define(request: Request):
@@ -404,6 +422,9 @@ async def set_value(request: Request, group: str, name: str):
     _need_transport(request)
     _not_router_made(group, name)
     b = await _body(request)
+    if _backup_password(request, group, name, sets=True):
+        from . import nightly_api
+        return await nightly_api.password_of_the_store(request, b.get("value"))
     store = _store(request)
     if b.get("file") or b.get("description"):
         try:
@@ -421,6 +442,7 @@ async def set_value(request: Request, group: str, name: str):
 @router.post(A + "/{group}/{name}/clear")
 @_guard
 async def clear(request: Request, group: str, name: str):
+    _backup_password(request, group, name)
     m = _store(request).clear(group, name, _actor())
     _svc(request).db.log_event("info", "secrets", f"secret {group}/{name} cleared by {_actor()}")
     return m
@@ -429,6 +451,7 @@ async def clear(request: Request, group: str, name: str):
 @router.delete(A + "/{group}/{name}")
 @_guard
 async def delete(request: Request, group: str, name: str):
+    _backup_password(request, group, name)
     _store(request).delete(group, name)
     _svc(request).db.log_event("info", "secrets", f"secret {group}/{name} deleted by {_actor()}")
     return {"ok": True}

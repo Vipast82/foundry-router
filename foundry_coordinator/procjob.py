@@ -265,6 +265,127 @@ def run_tree(cmd, *, timeout: Optional[float] = None, input=None, **kw
     return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
 
+def run_bounded(cmd, *, cwd: str, env: dict, timeout: float, keep_bytes: int) -> tuple:
+    """(exit code, output, cut) of a command that may run code nobody has read (v0.181.432): no
+    input, output and errors in one text of which at most `keep_bytes` are kept (the first and the
+    last half; `cut` says that the middle is missing), and when it ends or runs out of time the
+    processes it started are ended: on Windows all of its job, elsewhere its group, and on Linux also
+    those that left the group and kept the run's variable. Raises FileNotFoundError, and subprocess.TimeoutExpired with
+    the output so far."""
+    from collections import deque
+    mark = "CHECK_RUN_ID"
+    env = {**env, mark: uuid.uuid4().hex}
+    kw: dict = {}
+    if _plat.is_windows():
+        kw.update(_plat.no_window_kw())
+    else:
+        kw["start_new_session"] = True
+        if _plat.is_linux():
+            kw["preexec_fn"] = _pdeathsig
+    job = _win_job()
+    try:
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+    except BaseException:
+        _win_close(job, kill=True)
+        raise
+    _win_assign(job, proc)
+    reg = _register(proc, cmd)
+    half = max(1, int(keep_bytes) // 2)
+    first, last, seen = bytearray(), deque(), [0, 0]         # seen: all bytes, bytes in `last`
+
+    def read() -> None:
+        try:
+            while True:
+                part = proc.stdout.read1(65536)
+                if not part:
+                    return
+                seen[0] += len(part)
+                room = half - len(first)
+                if room > 0:
+                    first.extend(part[:room])
+                    part = part[room:]
+                if part:
+                    last.append(part)
+                    seen[1] += len(part)
+                    while seen[1] - len(last[0]) >= half:
+                        seen[1] -= len(last.popleft())
+        except (OSError, ValueError):
+            pass
+    reader = threading.Thread(target=read, daemon=True, name="check-output")
+    reader.start()
+
+    ended = []
+
+    def end() -> None:
+        if ended:                            # once: the number of an ended process is given out again
+            return
+        ended.append(True)
+        _win_close(job, kill=True)
+        if not _plat.is_windows():
+            _end_group(proc.pid)
+            _end_marked(mark, env[mark])
+
+    def output() -> tuple:
+        reader.join(5)                       # a process that got away may still hold the pipe
+        tail = b"".join(list(last))[-half:]
+        cut = seen[0] > len(first) + len(tail)
+        text = bytes(first).decode("utf-8", "replace")
+        if cut:
+            text += f"\n[... {seen[0] - len(first) - len(tail)} bytes of output left out ...]\n"
+        text += tail.decode("utf-8", "replace")
+        return text.replace("\r\n", "\n"), cut
+    try:
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _plat.kill_tree(proc)
+            end()
+            raise subprocess.TimeoutExpired(cmd, timeout, output=output()[0]) from None
+        except BaseException:
+            _plat.kill_tree(proc)
+            raise
+        end()
+        return (rc, *output())
+    finally:
+        end()
+        _unregister(reg)
+
+
+def _end_group(pgid: int) -> None:
+    try:
+        import signal
+        os.killpg(pgid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _end_marked(name: str, value: str) -> None:
+    """Linux: end the processes that left the group but still carry the run's own variable."""
+    if not _plat.is_linux():
+        return
+    import signal
+    want = f"{name}={value}".encode()
+    for _ in range(3):
+        found = False
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit() or int(pid) == os.getpid():
+                continue
+            try:
+                with open(f"/proc/{pid}/environ", "rb") as f:
+                    if want not in f.read().split(b"\0"):
+                        continue
+                with open(f"/proc/{pid}/stat", "rb") as f:
+                    if f.read().rsplit(b")", 1)[-1].split()[0] == b"Z":
+                        continue
+                os.kill(int(pid), signal.SIGKILL)
+                found = True
+            except OSError:
+                continue
+        if not found:
+            return
+
+
 def _kill(proc, job) -> None:
     if job is not None:
         _win_close(job, kill=True)

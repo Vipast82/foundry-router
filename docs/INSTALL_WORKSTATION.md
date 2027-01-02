@@ -75,9 +75,63 @@ updated stays too, unless you press Remove anyway. Some things are never removed
 - Roblox Studio;
 - the game's own tools (rokit.toml).
 
-Node.js 22 is an exact pin. With a newer Node on Windows (Node 24, say), Windows will not install
-22 over it: the Node.js row and Install say to uninstall the newer Node first. Kilo, OpenCode
-and the Studio MCP server wait for it. Linux puts Node 22 in /usr/local beside a system Node.
+### What a row says (v0.181.435)
+
+A check only looks: it installs, downloads and starts nothing, and it never runs `npx`.
+`foundry-client provision` without options says the same as the page.
+
+| State | Meaning |
+|---|---|
+| installed | there, and good for this release; a small note when the version is not the tested one |
+| other version | there, but older than this release was tested with, or another line of it |
+| there, version not known | there, but its version cannot be told; Foundry leaves it alone |
+| two copies | two Studio plugins that do the same: the row says which one to delete |
+| could not check | it did not answer, or a file could not be read: neither "fine" nor "missing" |
+| not installed | found in none of the places |
+
+- **Where it looks:** the PATH, the place the client's settings name (`components.<tool>.path`),
+  Foundry's own folder and the usual folder of the tool's own installer, for example
+  `C:\Program Files\Blender Foundation\Blender 4.5`.
+  A path in the settings decides: when that program is the wrong one, change the path first.
+- **Node.js:** 22 or newer is good, with npm (Kilo, OpenCode and the Studio MCP server need it). A
+  fresh install takes the pinned 22; a newer Node stays.
+- **Blender:** any 4.5 is good.
+- **Kilo and OpenCode:** updating Foundry does not update them. The row shows the installed and the
+  tested version, and **Update** is pressed by a person. Kilo may change its database when it is
+  updated: stop it and copy `kilo.db` first. Foundry makes no copy of it.
+- **A tool in use:** while the coordinator, the Kilo server or the OpenCode server runs on this
+  PC, a tool that is here is not updated or removed. Stop them on the Status page first. The page,
+  the command, its administrator helper and the Linux installer ask the same place. When it cannot be
+  told what runs (the client's settings cannot be read, or a program is in the state "error"), they
+  refuse too, and say why. On a new PC nothing runs yet, so nothing is refused.
+  An installer that runs again on a working PC does not stop Foundry. Its last words name each tool that
+  stayed as it was. To change them on Linux: stop the service with the command those last words show,
+  then the installer with `--repair`, which starts the service again. On Windows: **Stop** on the Status
+  page, the installer with `-Repair`, then **Start**. Uninstalling Foundry ends before anything is deleted
+  when a tool is still in use, unless you choose to keep the tools.
+- **Studio MCP server:** the row shows the version that is really started, and by whom: the
+  coordinator, and Kilo and OpenCode as their settings files say (only this version is taken from
+  those files). `npx -y <package>@<version>` counts, no installed package is needed. The plugin is
+  compared with that version. Server and plugin of different versions refuse each other. What
+  another program, such as Claude Code, starts is not read. An installer's own run always installs
+  the server. When it is not known which version is started, no plugin is judged or copied. An update of
+  the server replaces the plugin that is there in the same run; when one of them cannot be changed,
+  neither is. An installer's run does the same with a plugin under the server's file name that Foundry did
+  not put there, and says so in a line. On Linux the server is changed by the step that runs as root, which
+  does not see your plugins folder: when your own step then cannot change the plugin, the run's last words
+  name it.
+- **Roblox Studio open:** it takes a changed plugin only when it starts. The question before the change says
+  that it must be closed and opened again. Foundry looks only whether Studio runs, and never closes it.
+- **Rojo Studio plugin:** `Rojo.rbxm` and `RojoManagedPlugin.rbxm` (the name Rojo itself uses) both
+  count. Repair writes over the one that is there, so there is never a second one. Remove takes away
+  only the file Foundry put there itself (its name and content are in the install record). A plugin from
+  Roblox's Creator Store is not in that folder and is not seen.
+- **luau-lsp** is optional. Without it there is no type check of the game's Luau.
+
+On a PC that already runs Foundry (a coordinator has worked there), the Setup page says so first,
+with the version, the folder and the projects. **Set up anyway** in the same folder does that setup
+again; with another folder it makes a second copy that this client's settings do not use, and nothing
+is ticked. A setup that failed in one tool comes back with its failed steps; the same button goes on.
 
 ### Components
 
@@ -85,7 +139,7 @@ and the Studio MCP server wait for it. Linux puts Node 22 in /usr/local beside a
 |---|---|---|---|
 | Git | winget `Git.Git` 2.56.1.2 (admin) | apt | `GIT_WINDOWS_VERSION` |
 | Python 3.12 | winget `Python.Python.3.12` 3.12.10 (admin) | apt python3 (3.11+) | `PYTHON_WINDOWS_VERSION` |
-| Node.js 22 | winget `OpenJS.NodeJS.22` 22.21.0 (admin) | nodejs.org tarball, SHA-256 (root) | `NODE_VERSION`, `NODE_SHA256` |
+| Node.js 22 or newer | winget `OpenJS.NodeJS.22` 22.21.0 (admin) | nodejs.org tarball, SHA-256 (root) | `NODE_VERSION`, `NODE_SHA256` |
 | PowerShell 7 | winget `Microsoft.PowerShell` 7.6.9.0 (admin) | GitHub tarball, SHA-256 (root) | `PWSH_VERSION`, `PWSH_SHA256` |
 | Kilo CLI / OpenCode CLI | npm, registry integrity checked (per user) | npm (root) | `KILO_*`, `OPENCODE_*` |
 | Studio MCP server | npm `@chrrxs/robloxstudio-mcp` 3.6.0, integrity (every robloxstudio-mcp on one Studio must be this version: HTTP 426 otherwise) | same | `MCP_VERSION`, `MCP_INTEGRITY` |
@@ -94,7 +148,7 @@ and the Studio MCP server wait for it. Linux puts Node 22 in /usr/local beside a
 | Roblox Studio | detected only: install it from create.roblox.com | detected in Vinegar's prefix: vinegarhq.org | - |
 | rokit | GitHub zip, SHA-256, `rokit self-install` (per user) | `/usr/local/bin` | `ROKIT_*` |
 | Rojo, selene, StyLua | `rokit install` in the game (its `rokit.toml`) | same | the game's rokit.toml |
-| Rojo Studio plugin | `Rojo.rbxm` from the rojo release, SHA-256 | Vinegar prefix | `ROJO_VERSION`, `ROJO_PLUGIN_SHA256` |
+| Rojo Studio plugin | `Rojo.rbxm` from the rojo release, SHA-256 (over the one that is there) | Vinegar prefix | `ROJO_VERSION`, `ROJO_PLUGIN_SHA256` |
 | Blender 4.5 LTS | download.blender.org zip, SHA-256, tools folder | tarball, SHA-256, `/opt/blender` | `BLENDER_*` |
 
 `install/pins.env` holds every pin; `foundry-client provision --check-pins` (and

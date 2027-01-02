@@ -1,8 +1,8 @@
 """The Owner that watches, release 1 (v0.181.418): it looks at one project, and says what it would do.
 
-It changes nothing. There is no start, no pause, no note and no approval in here, and no switch
-that adds one: a wake can read with a fixed list of the chat's reading tools, and its answer is
-kept as text in this module's own table.
+Nothing in here changes anything: a wake can read with a fixed list of the chat's reading tools, and its
+answer is kept as text in this module's own table. What may become a question to a person, and be done after
+a yes, is owner_acts.py's, and off as delivered.
 
 Watching is code and costs no tokens. `tick` runs on the router's own timer, reads the control
 center's tables from where it stopped, and collects events. A model is woken by an event only:
@@ -22,6 +22,9 @@ refuses it too), the picked list of models (never one outside it, never a Fable 
 which is 0 as delivered), and the sprints: a local model is asked only while no sprint has a session
 open on a local model, and gives way at once when another call wants its server.
 
+Each project has a chat with it (v0.181.428, owner_chat.py): every wake writes into it, and starts with
+the project's memory and the last messages.
+
 Off as delivered, for each project: `owner_watch.projects.<id>` in config.yaml.
 """
 from __future__ import annotations
@@ -40,6 +43,7 @@ log = logging.getLogger(__name__)
 
 CLIENT = "foundry:owner-watch"           # how its calls are named in the ledger
 PERSONA = "owner-watch"
+SELF_CLIENT = {"client_id": CLIENT, "internal": True, "scopes": ["inference"], "personas": []}
 STOPPED = ("BLOCKED", "FAILED", "PAUSED", "AWAITING_HUMAN")
 FINISHED = ("COMPLETE", "CANCELLED")
 # a sprint in one of these has no session that waits for its next call
@@ -266,8 +270,21 @@ def coordinator(cc, pid: str, sources: Optional[list] = None) -> dict:
             continue
         if not best or (s.get("last_seen") or 0) > best["last_seen"]:
             best = {"fresh": bool(s.get("fresh")), "last_seen": float(s.get("last_seen") or 0),
+                    "sent": s.get("last_source_ts"),
                     **{k: v if isinstance(v, dict) else None for k, v in blocks.items()}}
     return best
+
+
+def known(svc, pid: str) -> set:
+    """The ids of this project's sprints and tracks. What a model names as its target is free text; a person
+    who may not see the figures of the shared subscriptions is shown it only when it is one of these."""
+    t = (coordinator(svc.control, pid).get("tracks") or {}).get("tracks")
+    return {r["task_id"] for r in svc.db.query("SELECT task_id FROM cc_tasks WHERE project_id=?", (pid,))} | {
+        str(x["name"]) for x in (t if isinstance(t, list) else []) if isinstance(x, dict) and x.get("name")}
+
+
+def _at(w: dict, ids: Optional[set]) -> str:
+    return w["target"] if ids is None or w["target"] in ids else ""
 
 
 # ------------------------------------------------------------------------------- events
@@ -388,7 +405,7 @@ def _actions(db, pid: str, st: dict, now: float) -> None:
     for r in db.query("SELECT action_id, actor, kind, task_id, payload, summary, created_ts FROM "
                       "cc_actions WHERE project_id=? AND status='applied' AND created_ts >= ?",
                       (pid, max(st["since"], now - 6 * HOUR))):
-        if r["kind"] in LOOKS:
+        if r["kind"] in LOOKS or r["kind"] == "owner_act":     # (its own stand in owner_acts.py)
             continue
         word = ACTIONS.get(r["kind"], "other")
         p = _uj(r["payload"], {}) or {}
@@ -531,12 +548,53 @@ def local_sprint(svc) -> str:
 
 
 def _wanted(svc, backend: str) -> bool:
-    """Does any other call use this backend now, or wait for it?"""
+    """Does any other call use this backend now, or wait for it? An answer in a chat with the Owner counts from
+    its beginning: in a user's project it can wait for the one place that the wake itself has."""
+    from .owner_chat import ASKING
+    if backend in ASKING.values():
+        return True
     if svc.ledger is not None and svc.ledger.others_on(backend, CLIENT):
         return True
     q = next((x for x in svc.pool.queue_status() if x["backend"] == backend), {}) \
         if hasattr(svc.pool, "queue_status") else {}
     return any(w.get("client") != CLIENT for w in q.get("waiters") or [])
+
+
+def _users(svc, pid: str) -> bool:
+    """Are users on, and does this project belong to one who is no admin (or cannot be read)?"""
+    from .owners import users_on
+    from .user_access import _users_project
+    return users_on(svc) and bool(_users_project(pid))
+
+
+def as_owner(svc, pid: str) -> None:
+    """A wake in a project of a user who is no admin counts as that user's call, so it reaches only what
+    was given to that user. Nothing changes for any other project, or with users off."""
+    from .user_access import ask_for
+    ask_for(pid if _users(svc, pid) else "")
+
+
+def _for_owner(svc, pid: str, fn):
+    """What `fn` says when a wake in a user's project asks it (any other project: as it is)."""
+    from . import client_auth
+    if not _users(svc, pid):
+        return fn()
+
+    def ask():
+        client_auth._client.set(dict(SELF_CLIENT))
+        as_owner(svc, pid)
+        return fn()
+    return contextvars.Context().run(ask)
+
+
+def _not_given(svc, s, pid: str, model: str) -> bool:
+    """Is this model closed to the user the project belongs to? What the pool will say, asked before."""
+    from .user_access import gate
+
+    def ask() -> bool:
+        g = gate()
+        return bool(g and g.why(s.config, model))
+    return _users(svc, pid) and _for_owner(svc, pid, ask)
 
 
 def plan(svc, pid: str, cfg, st: dict, asked: bool = False) -> dict:
@@ -545,7 +603,7 @@ def plan(svc, pid: str, cfg, st: dict, asked: bool = False) -> dict:
     usage stop, the tokens in 24 hours and the sprints do."""
     from .budget import is_paid
     now = svc.control.clock()
-    routes, why = picked(svc, cfg)
+    routes, why = _for_owner(svc, pid, lambda: picked(svc, cfg))
     if not routes:
         return {"routes": [], "code": "no_model", "text": why}
     use = spent(svc.db, pid, now)
@@ -561,6 +619,9 @@ def plan(svc, pid: str, cfg, st: dict, asked: bool = False) -> dict:
         s = (getattr(svc.pool, "backends", None) or {}).get(backend)
         if s is None or not getattr(s.config, "enabled", True):
             whys.append(("off", f"{model}: its connection {backend} is off"))
+            continue
+        if _not_given(svc, s, pid, model):
+            whys.append(("access", f"{model} was not given to the user this project belongs to"))
             continue
         hold = svc.usage_guard._route_hold((backend, model))
         if hold["hold"]:
@@ -589,7 +650,7 @@ def plan(svc, pid: str, cfg, st: dict, asked: bool = False) -> dict:
                 "beside": bool(sprint) and any(not paid for _, _, paid in out),
                 "paid_left": None if asked else cfg.paid_tokens_per_day - use["paid"]}
     # a limit that was reached is said before what only has to wait
-    order = {c: i for i, c in enumerate(("usage_stop", "paid", "local", "paid_off", "off"))}
+    order = {c: i for i, c in enumerate(("usage_stop", "paid", "local", "paid_off", "access", "off"))}
     code, text = min(whys, key=lambda w: order[w[0]])
     return {"routes": [], "code": code, "text": text}
 
@@ -608,7 +669,9 @@ def _say_limit(svc, pid: str, st: dict, p: dict, now: float) -> None:
         _row(svc.db, pid, now, "limit", note=p["text"])
         svc.control.raise_alert(f"owner_watch:{pid}:{p['code']}", "owner_watch", "info",
                                 f"The watching Owner of {pid} waits",
-                                p["text"][:1].upper() + p["text"][1:] + ". Events are kept until it may "
+                                # (a user reads the alerts of their projects, and no figures of the Owner's)
+                                ("A limit of the Owner is reached" if _users(svc, pid) else
+                                 p["text"][:1].upper() + p["text"][1:]) + ". Events are kept until it may "
                                 "wake again.", {"project_id": pid})
 
 
@@ -640,6 +703,12 @@ def tick(svc) -> list:
         except Exception:
             log.exception("the watching Owner could not look at %s", pid)
     _prune(db, now, settings(svc))
+    from . import owner_compare
+    owner_compare.tick(svc, {pid for pid, c in on.items() if c.compare}, now)
+    from . import owner_acts
+    owner_acts.tick(svc, now)
+    from . import owner_chat
+    owner_chat.tidy(svc, list(on), now)
     return out
 
 
@@ -658,6 +727,9 @@ def _look(svc, pid: str, cfg, now: float, sources: list) -> bool:
         _tracks(cfg, st, co.get("tracks"), now)
     _usage(svc, cfg, st, now, stops)
     _finish(db, pid, now)
+    if cfg.compare:
+        from . import owner_compare
+        owner_compare.look(svc, pid, now, co)
     st["woken"] = {k: t for k, t in st["woken"].items() if t >= now - 7 * DAY}
     due = [e for e in st["pending"] if e["due"] <= now]
     gone = {e["key"] for e in due if not _holds(db, pid, e, co)}
@@ -728,7 +800,12 @@ def head(svc, pid: str, co: dict) -> str:
             args = [a for a in t.args if a != t.project_arg]
             tools.append(f"- {n}({', '.join(args)}): {_s(t.description, 200)}")
     out = [RULES % (", ".join(f"{k} ({v})" for k, v in DO.items()), CALLS, ANSWER_TOKENS, "\n".join(tools)),
-           f"The project: {_plain(sec, pid, 120)}", "<<<DATA"]
+           f"The project: {_plain(sec, pid, 120)}"]
+    from .owner_chat import kept
+    keep = kept(svc.db, pid)
+    if keep:
+        out += ["What you were told to remember about this project:", *(f"- {_plain(sec, x, 300)}" for x in keep)]
+    out.append("<<<DATA")
     orders = [_plain(sec, o.get("order"), 300) for o in (co.get("board") or {}).get("orders") or []
               if isinstance(o, dict) and o.get("order")]
     out.append("Standing orders of the owner to the coordinator:")
@@ -748,13 +825,16 @@ def _ago(now: float, ts: Any) -> str:
     return f"{m} min ago" if m < 120 else f"{round(m / 60, 1):g} h ago"
 
 
-def record(svc, pid: str, st: dict, events: list, co: dict) -> str:
+def record(svc, pid: str, st: dict, events: list, co: dict, plain: bool = False) -> str:
     """The second part: what is new, and how the project stands now. At most RECORD_CHARS, and what
-    does not fit is counted. The most needed comes first."""
+    does not fit is counted. The most needed comes first. `plain`: for a person who may not see the
+    figures of the shared subscriptions (rows() leaves the same out)."""
     db, now, sec = svc.db, svc.control.clock(), _secrets(svc)
     board = co.get("board") or {}
     lines = ["What is new:"]
-    lines += [f"- {_ago(now, e['ts'])}: {_plain(sec, e['text'], 300)}" for e in events] or ["- nothing"]
+    lines += [f"- {_ago(now, e['ts'])}: "
+              + (EVENTS["usage"] if plain and e["k"] == "usage" else _plain(sec, e["text"], 300))
+              for e in events] or ["- nothing"]
     tasks = {r["task_id"]: r for r in db.query("SELECT task_id, state, data FROM cc_tasks WHERE project_id=?",
                                                (pid,)) if r["state"] not in FINISHED}
     rank = {s: i for i, s in enumerate(("BLOCKED", "FAILED", "AWAITING_HUMAN", "PAUSED", "CHANGES_REQUIRED",
@@ -790,9 +870,12 @@ def record(svc, pid: str, st: dict, events: list, co: dict) -> str:
         p = PROVIDERS.get(account_provider(a), "another subscription")
         weeks[p] = max(v, weeks.get(p, 0.0))
     held = svc.usage_guard.hold()
-    lines.append("Usage of the week: " + (", ".join(f"{p} {_pct(v)}" for p, v in sorted(weeks.items()))
-                                          or "no figures")
-                 + (f". {_plain(sec, held['reason'], 200)}" if held["hold"] else ""))
+    if plain:
+        lines.append("Usage of the week: an admin sees it" + (". Work is held by a usage stop" if held["hold"] else ""))
+    else:
+        lines.append("Usage of the week: " + (", ".join(f"{p} {_pct(v)}" for p, v in sorted(weeks.items()))
+                                              or "no figures")
+                     + (f". {_plain(sec, held['reason'], 200)}" if held["hold"] else ""))
     try:
         wait = svc.chat._block_pending([pid])
     except Exception:
@@ -806,10 +889,12 @@ def record(svc, pid: str, st: dict, events: list, co: dict) -> str:
     last = db.query("SELECT ts, would, say FROM owner_watch_log WHERE project=? AND kind='wake' AND "
                     "state='done' ORDER BY id DESC LIMIT ?", (pid, LAST_SAID))
     lines.append("What you said the last times:")
+    ids = known(svc, pid) if plain else None
     for r in last:
         w = _uj(r["would"], []) or []
         lines.append(f"- {_ago(now, r['ts'])}: "
-                     + ("; ".join(f"{x['do']} {x['target']}".strip() for x in w) or _s(r["say"], 160)))
+                     + ("; ".join(f"{x['do']} {_at(x, ids)}".strip() for x in w)
+                        or ("something for an admin" if plain else _s(r["say"], 160))))
     if not last:
         lines.append("- nothing yet")
     kept, size = [], len("<<<DATA\nDATA>>>") + 60
@@ -828,7 +913,7 @@ class GaveWay(Exception):
     """Another call wanted the local model's server."""
 
 
-def parse(raw: str) -> tuple[Optional[dict], str]:
+def parse(raw: str, say: int = 1200) -> tuple[Optional[dict], str]:
     try:
         out = json.loads(_json_block(raw))
     except (ValueError, TypeError):
@@ -846,18 +931,20 @@ def parse(raw: str) -> tuple[Optional[dict], str]:
             a = c.get("args")
             a = _uj(a, {}) if isinstance(a, str) else a
             calls.append({"tool": _s(c["tool"], 60), "args": a if isinstance(a, dict) else {}})
-    return {"say": _s(out.get("say"), 1200), "would": would[:8], "calls": calls[:4]}, ""
+    return {"say": _s(out.get("say"), say), "would": would[:8], "calls": calls[:4]}, ""
 
 
-async def _read(svc, pid: str, call: dict) -> str:
-    """One reading tool, for this project and no other. Nothing that changes anything can be named."""
+async def _read(svc, pid: str, call: dict, plain: bool = False) -> str:
+    """One reading tool, for this project and no other. Nothing that changes anything can be named. `plain`:
+    what it reads goes to a person who may not see the figures of the shared subscriptions, so it gives what
+    that person's own pages show of this project, and nothing of the whole router."""
     from .chat_engine import Ctx, _compact
     eng, sec = svc.chat, _secrets(svc)
     tool = eng.tools.get(call["tool"])
     if call["tool"] not in READS or tool is None or tool.cls != "read":
         return f"there is no tool {_s(call['tool'], 60)} here"
     ctx = Ctx(engine=eng, actor=PERSONA, projects=[pid], scopes=["operator"], thread_id=PERSONA,
-              turn_id=PERSONA)
+              turn_id=PERSONA, plain=plain)
     args = {**call["args"], **({tool.project_arg: pid} if tool.project_arg else
                                {"project": pid} if "project" in tool.args else {})}
     clean, why = eng.validate_call({"tool": tool.name, "args": args}, ctx)
@@ -869,17 +956,22 @@ async def _read(svc, pid: str, call: dict) -> str:
         return "not read: " + _s(e, 200)
 
 
-async def _ask(svc, backend: str, model: str, paid: bool, messages: list, final: bool) -> Any:
+async def _ask(svc, backend: str, model: str, paid: bool, messages: list, final: bool,
+               tokens: int = ANSWER_TOKENS, chat: Optional[dict] = None, form: Optional[dict] = None) -> Any:
     """One call to exactly this model on this backend. A local one gives way as soon as another call
-    wants the server: what the server was doing for it ends with it."""
+    wants the server: what the server was doing for it ends with it. `chat`: a person waits for the
+    answer (owner_chat.py), so it does not give way; its "waits" is called about once a second. `form`: what the
+    answer must look like, when it is not a look's."""
     from . import capture, request_context
-    schema = OUTPUT if not final else {**OUTPUT, "properties": {
+    schema = form or OUTPUT if form or not final else {**OUTPUT, "properties": {
         **OUTPUT["properties"], "calls": {**OUTPUT["properties"]["calls"], "maxItems": 0}}}
     tok = request_context.pin_backend(backend)
+    seen = bool(chat and (chat.get("pictures") or chat.get("past")))         # (a call with a person's pictures is no training data)
+    off = capture._decision.set(False) if seen else None
     try:
-        with capture.purpose("operator_chat"):
+        with capture.purpose("owner_pictures" if seen else "operator_chat"):
             job = asyncio.ensure_future(svc.pool.chat(model, messages, options={"temperature": 0},
-                                                      max_tokens=ANSWER_TOKENS, think=False, fmt=schema))
+                                                      max_tokens=tokens, think=False, fmt=schema))
         try:
             left = float(CALL_S[paid])
             while not job.done():
@@ -887,7 +979,9 @@ async def _ask(svc, backend: str, model: str, paid: bool, messages: list, final:
                 left -= 1.0
                 if job.done():
                     break
-                if not paid and _wanted(svc, backend):
+                if chat:
+                    await chat["waits"]()
+                if not paid and not chat and _wanted(svc, backend):
                     raise GaveWay()
                 if left <= 0:
                     raise ChatError(f"no answer within {CALL_S[paid]} seconds")
@@ -898,13 +992,15 @@ async def _ask(svc, backend: str, model: str, paid: bool, messages: list, final:
                 await asyncio.wait({job}, timeout=10)
     finally:
         request_context._backend_pin.reset(tok)
+        if off:
+            capture._decision.reset(off)
     from .usage import account_alone
-    account_alone(svc.db, svc.registry, svc.pool, model, served or backend, res, PERSONA)
+    account_alone(svc.db, svc.registry, svc.pool, model, served or backend, res, "owner-chat" if chat else PERSONA)
     return res
 
 
-def _go_on(svc, pid: str, route: tuple, beside: bool) -> None:
-    """Before every call: the settings may have changed since, and a sprint may have begun."""
+def _still(svc, pid: str, route: tuple) -> None:
+    """Before every call: is it still on, and is this model still one of the picked ones?"""
     from .judgeproto import is_fable
     from .persona_list import has_list, on_list
     backend, model, paid = route
@@ -914,32 +1010,50 @@ def _go_on(svc, pid: str, route: tuple, beside: bool) -> None:
             has_list(p) and on_list(p, model) if cfg.persona else
             (backend, model) in [(r.backend, r.model) for r in cfg.routes]):
         raise ChatError("its settings were changed while it looked")
+
+
+def _go_on(svc, pid: str, route: tuple, beside: bool) -> None:
+    """The same for a wake, and a sprint may have begun."""
+    _still(svc, pid, route)
+    backend, _model, paid = route
     if not paid and (_wanted(svc, backend) or not beside and local_sprint(svc)):
         raise GaveWay()
 
 
-async def _talk(svc, pid: str, route: tuple, first: str, second: str, got: dict, beside: bool) -> dict:
-    """The wake's conversation on one model. `got` counts the tokens, also when it fails: a call that was
+async def _talk(svc, pid: str, route: tuple, first: str, second: str, got: dict, beside: bool,
+                chat: Optional[dict] = None, plain: bool = False) -> dict:
+    """The conversation with one model: a wake's, or (`chat`: {check, waits, tokens, chars, last, pictures, past}) the answer to
+    a person, which has its own check before every call. `plain`: as in _read. `got` counts the tokens, also when it fails: a call that was
     broken off says no figures, so it counts as what was sent and the longest answer."""
     from .budget import estimate_tokens
     backend, model, paid = route
-    messages = [{"role": "system", "content": first}, {"role": "user", "content": second}]
+    c = {"check": lambda: _go_on(svc, pid, route, beside), "tokens": ANSWER_TOKENS, "chars": 1200,
+         "last": "say now what you would do", **(chat or {})}
+    messages = [{"role": "system", "content": first}, *(c.get("past") or []), {"role": "user", "content": second}]
+    asked = len(messages) - 1
+    if c.get("pictures"):
+        messages[asked]["images"] = c["pictures"]
     out: dict = {"say": "", "would": [], "calls": []}
     for n in range(1, CALLS + 1):
-        await asyncio.to_thread(_go_on, svc, pid, route, beside)
+        await asyncio.to_thread(c["check"])
+        if not chat:
+            as_owner(svc, pid)            # (a project can change hands while it looks)
         try:
-            res = await _ask(svc, backend, model, paid, messages, n == CALLS)
+            res = await _ask(svc, backend, model, paid, messages, n == CALLS, c["tokens"], chat)
         except BaseException as e:
             got["broken"] = isinstance(e, (GaveWay, ChatError, asyncio.CancelledError))
             if paid or got["broken"]:
                 got["in"] += estimate_tokens(messages, model)
-                got["out"] += ANSWER_TOKENS
+                got["out"] += c["tokens"]
                 got["guess"] = True
             raise
         got["answers"] += 1
         got["in"] += int(res.prompt_tokens or 0)
         got["out"] += int(res.completion_tokens or 0)
-        new, err = parse(res.content or "")
+        if paid:                          # what a key of owner_keys.py is counted by: only what was reported
+            got["fresh"] = got.get("fresh", 0) + int(res.completion_tokens or 0) + max(
+                0, int(res.prompt_tokens or 0) - int(getattr(res, "cached_tokens", 0) or 0))
+        new, err = parse(res.content or "", c["chars"])
         if new is None:
             if n == CALLS:
                 raise ChatError(err)
@@ -948,20 +1062,23 @@ async def _talk(svc, pid: str, route: tuple, first: str, second: str, got: dict,
             continue
         out = new
         if not new["calls"] or n == CALLS:
+            # what was sent for this answer and what came back, for the next question (owner_past.py)
+            got["turn"] = [*messages[asked:], {"role": "assistant", "content": res.content or ""}]
             break
         parts = []
-        for c in new["calls"]:
-            got["read"].append({"tool": c["tool"], "args": c["args"]})
-            parts.append(f"{_s(c['tool'], 60)}:\n<<<DATA\n{await _read(svc, pid, c)}\nDATA>>>")
+        for x in new["calls"]:
+            got["read"].append({"tool": x["tool"], "args": x["args"]})
+            parts.append(f"{_s(x['tool'], 60)}:\n<<<DATA\n{await _read(svc, pid, x, plain)}\nDATA>>>")
         left = CALLS - n
         messages += [{"role": "assistant", "content": res.content or ""},
                      {"role": "user", "content": "\n".join(parts) + f"\nYou have {left} more answer"
-                      + ("s." if left > 1 else ": say now what you would do.")}]
+                      + ("s." if left > 1 else f": {c['last']}.")}]
     return out
 
 
 def _begin(svc, pid: str, by: str) -> tuple:
     """Takes the events of this wake, or says why there is none: (row, events, plan, first, second)."""
+    from . import owner_chat
     db, now = svc.db, svc.control.clock()
     ensure(db)
     cfg = setting(svc, pid)
@@ -981,7 +1098,14 @@ def _begin(svc, pid: str, by: str) -> tuple:
                          "text": "the owner asked you to look now"})
         elif not take:
             raise ChatError("nothing is new any more", "nothing", 409)
-        first, second = head(svc, pid, co), record(svc, pid, st, take, co)
+        first = head(svc, pid, co)
+        from . import owner_acts
+        more = owner_acts.words(cfg)           # "" while nothing it may do is switched on
+        if more:
+            first += "\n" + more
+        # a user's project, or words of somebody who may not see the figures: it looks without them
+        p["plain"] = plain = _users(svc, pid) or owner_chat.limited_words(db, pid)
+        second = record(svc, pid, st, take, co, plain=plain) + owner_chat.lately(svc, pid, people=True, plain=plain)
         keys = {e["key"] for e in take}
         st["pending"] = [e for e in st["pending"] if e["key"] not in keys]
         st["woken"].update({k: now for k in keys})
@@ -1003,8 +1127,9 @@ def _begin(svc, pid: str, by: str) -> tuple:
     return rid, take, p, first, second
 
 
-def _end(svc, pid: str, rid: int, events: list, row: dict, back: float = 0.0) -> None:
-    """`back`: when the events of a wake that said nothing are due again (0 = they are done)."""
+def _end(svc, pid: str, rid: int, events: list, row: dict, back: float = 0.0, tokens: Optional[list] = None) -> None:
+    """`back`: when the events of a wake that said nothing are due again (0 = they are done). `tokens`: of
+    each model that was asked (owner_compare.split)."""
     db = svc.db
     with _LOCK:
         try:
@@ -1021,6 +1146,12 @@ def _end(svc, pid: str, rid: int, events: list, row: dict, back: float = 0.0) ->
                     else:
                         st["tries"] = 0
                 _keep(db, pid, st)
+            from . import owner_compare
+            owner_compare.said(svc, pid, rid, row, tokens)
+            from . import owner_acts
+            owner_acts.propose(svc, pid, rid, row)
+            from . import owner_chat
+            owner_chat.wakes_in(svc, pid)
         finally:
             if RUNNING.get(pid) == rid:    # also when the database refused: the row is cut off later
                 RUNNING.pop(pid)
@@ -1054,12 +1185,13 @@ async def _wake(svc, pid: str, rid: int, events: list, p: dict, first: str, seco
     from . import client_auth, request_context
     from .usage_stop import UNATTENDED
     UNATTENDED.set(True)                  # the usage stop holds for every call in here
-    client_auth._client.set({"client_id": CLIENT, "internal": True, "scopes": ["inference"], "personas": []})
+    client_auth._client.set({**SELF_CLIENT, "session_key": f"{PERSONA}:{pid}"})
     request_context.route_begin()
     request_context.note_route(persona=PERSONA, queue_class="D")
     errors: list = []
     got: dict = {"in": 0, "out": 0, "read": [], "answers": 0, "broken": False, "guess": False}
     row: dict = {"state": "failed", "paid": 0}
+    marks: list = []                      # (model, paid, the tokens before it) of each one that is asked
     back = svc.control.clock() + GIVE_WAY_S
     alive = asyncio.ensure_future(_beat(svc, rid))
     try:
@@ -1070,8 +1202,9 @@ async def _wake(svc, pid: str, rid: int, events: list, p: dict, first: str, seco
                 errors.append(f"{route[1]}: the tokens for paid models are used")
                 break
             row.update(model=route[1], backend=route[0], paid=int(bool(row["paid"] or route[2])))
+            marks.append((route[1], route[2], got["in"] + got["out"]))
             try:
-                out = await _talk(svc, pid, route, first, second, got, bool(p.get("beside")))
+                out = await _talk(svc, pid, route, first, second, got, bool(p.get("beside")), plain=bool(p.get("plain")))
             except GaveWay:
                 row.update(state="gave_way", note="a sprint wanted the local model, so it gave way")
                 break
@@ -1100,7 +1233,9 @@ async def _wake(svc, pid: str, rid: int, events: list, p: dict, first: str, seco
             row["note"] = "; ".join(x for x in (row.get("note"), "the tokens are partly an estimate") if x)
         row.update(calls=got["read"], tokens_in=got["in"], tokens_out=got["out"])
         # in a thread: it waits for a lock that a look holds while it reads the database
-        await asyncio.shield(asyncio.to_thread(_end, svc, pid, rid, events, row, back))
+        from .owner_compare import split
+        await asyncio.shield(asyncio.to_thread(_end, svc, pid, rid, events, row, back,
+                                               split(marks, got["in"] + got["out"])))
     return {"id": rid, "state": row["state"], "note": row.get("note") or ""}
 
 
@@ -1160,14 +1295,15 @@ def _finish(db, pid: str, now: float) -> None:
 
 # ------------------------------------------------------------------------------- what the page shows
 
-def rows(db, pid: str, now: float, limit: int = 40, before: float = 0, plain: bool = False) -> list:
+def rows(db, pid: str, now: float, limit: int = 40, before: float = 0, plain: bool = False,
+         ids: Optional[set] = None) -> list:
     """The log, newest first. `plain`: for a person who is no admin. Such a sign-in never sees the
-    shared subscriptions' figures, and a model's own words can name them."""
+    shared subscriptions' figures, and a model's own words can name them. `ids`: known(), for `plain`."""
     out = []
     for r in db.query("SELECT * FROM owner_watch_log WHERE project=? AND (?=0 OR ts < ?) ORDER BY ts DESC, "
                       "id DESC LIMIT ?", (pid, before, before, limit)):
         x = {"id": r["id"], "ts": r["ts"], "kind": r["kind"], "state": r["state"] or "", "by": r["by_who"] or "",
-             "note": r["note"] or ""}
+             "note": "one of its limits is reached" if plain and r["kind"] == "limit" else r["note"] or ""}
         if r["kind"] == "act":
             near = db.query("SELECT ts, would FROM owner_watch_log WHERE project=? AND kind='wake' AND "
                             "state='done' AND ts BETWEEN ? AND ?", (pid, r["ts"] - HOUR, r["ts"] + HOUR))
@@ -1189,7 +1325,7 @@ def rows(db, pid: str, now: float, limit: int = 40, before: float = 0, plain: bo
                 x["say"], x["read"], x["note"] = "", [], ""
                 x["events"] = [{**e, "text": EVENTS["usage"]} if e["k"] == "usage" else e for e in x["events"]]
                 for w in would:
-                    w["detail"] = w["why"] = ""
+                    w.update(detail="", why="", target=_at(w, ids or set()))
         out.append(x)
     return out
 
@@ -1212,8 +1348,24 @@ def card(svc, pid: str) -> dict:
 def view(svc, pid: str, admin: bool, plain: bool) -> dict:
     ensure(svc.db)
     now = svc.control.clock()
-    out = {"card": card(svc, pid), "log": rows(svc.db, pid, now, plain=plain), "admin": admin,
+    out = {"card": card(svc, pid), "admin": admin,
+           "log": rows(svc.db, pid, now, plain=plain, ids=known(svc, pid) if plain else None),
            "events": EVENTS, "server_ts": now}
+    from . import owner_compare
+    both = owner_compare.view(svc, pid, plain)
+    if both:
+        out["compare"] = both
+    from . import owner_acts
+    acts = owner_acts.view(svc, pid, plain)
+    if acts:
+        out["acts"] = acts
+    from . import owner_orders
+    orders = owner_orders.view(svc, pid, plain)
+    if orders:
+        out["orders"] = orders
+    from . import owner_jobs
+    if owner_jobs.setting(svc, pid).enabled:
+        out["jobs"] = True
     if plain:
         out["card"] = _plain_card(out["card"])
     if admin:
@@ -1234,12 +1386,14 @@ def small(svc, projects: list, plain: bool) -> list:
         r = svc.db.query_one("SELECT ts, say, would FROM owner_watch_log WHERE project=? AND kind='wake' AND "
                              "state='done' ORDER BY ts DESC, id DESC LIMIT 1", (pid,))
         if r:
-            words = "; ".join(" ".join(x for x in (DO.get(w["do"], w["do"]), w["target"]) if x)
+            ids = known(svc, pid) if plain else None
+            words = "; ".join(" ".join(x for x in (DO.get(w["do"], w["do"]), _at(w, ids)) if x)
                               for w in _uj(r["would"], []) or [])
             v["newest"] = {"ts": r["ts"], "text": words or ("" if plain else r["say"] or "")}
         try:
+            from . import owner_acts, owner_orders
             wait = svc.chat._block_pending([pid])
-            v["asks"] = [{"task": d.get("task") or "", "text": _s(d.get("question"), 200)}
+            v["asks"] = owner_acts.asks(svc, pid) + owner_orders.asks(svc, pid, plain) + [{"task": d.get("task") or "", "text": _s(d.get("question"), 200)}
                          for d in wait["decisions"]] + \
                         [{"task": q.get("task") or "", "text": _s("; ".join(q.get("questions") or []), 200)}
                          for q in wait["questions"]]
@@ -1296,10 +1450,13 @@ def save(svc, pid: str, new: dict, who: str) -> dict:
     if why:
         raise ChatError(why)
     doc = cfg.model_dump()
+    from . import owner_acts
+    owner_acts.may_switch(svc, pid, cfg)       # "by itself" only after enough cases
 
     def mutate(raw):
         raw.setdefault("owner_watch", {}).setdefault("projects", {})[pid] = doc
     svc.config_store.save(mutate)
+    owner_acts.switched(svc, pid, cfg, who)
     svc.db.log_event("info", "owner_watch", f"the watching Owner of {pid}: settings changed by {who} "
                      f"({', '.join(sorted(new))}); watching is {'on' if cfg.enabled else 'off'}")
     return doc

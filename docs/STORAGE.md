@@ -106,3 +106,15 @@ The router's own limit stays `data_retention.warn_free_gb` and `warn_used_pct`, 
 ## What the page advises for the training datasets
 
 Each build of the dataset writes several gigabytes, on the router and again on the archive. With one build a week and one version kept (Logs → Training: every 168 hours, keep 1) it takes a fraction of the room. The page changes neither by itself.
+
+## What does Kilo's own delete free? (v0.181.434)
+
+Kilo keeps all its sessions in one database, which only grows. Foundry does not delete any of them. This command finds out what it would bring. It copies the database, starts a second Kilo on the copy, lets it delete the oldest sessions there and counts before and after:
+
+```
+python -m foundry_coordinator kilo-delete-try
+```
+
+It first says how much room it needs (the size of the database, twice, and 1 GB) and stops when there is too little. `--folder` names another place for the copy, `--sessions` how many of the oldest sessions are deleted in it (20), `--db` and `--kilo` another database or program. It then says which Kilo it was, for each table how many rows of these sessions were left, and whether the file got smaller or only has free room inside.
+
+The real database is only read, and the second Kilo never opens it. Before the first start the command reads Kilo's program file: it must hold the lines by which Kilo takes its database from `KILO_DB` (they are in 7.8.32). Then it asks that Kilo, in an empty folder, `kilo db path` and `kilo debug paths`. If the lines are not there, or an answer is missing or names another folder, nothing is copied and it says what is missing. The copy holds no sign-in and no share, and of the PC's variables Kilo is given only what a program needs to start: no key, no password, no proxy (the try needs no network). The copy is removed at the end, also after Ctrl+C. After a hard kill the next start of the coordinator, or of this command, ends that Kilo, removes the copy and says so. Start it when few sessions run: a copy during which Kilo folds its log in is begun again, three times at most.

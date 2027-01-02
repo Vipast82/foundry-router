@@ -131,6 +131,8 @@ def _grade_row(r, project: str, task: str) -> tuple:
               "started_ts": num(r.get("started_ts")),
               "approved_head": _text(r.get("approved_head"), 64),
               "approved_main": _text(r.get("approved_main"), 64)}
+    if r.get("start"):                # v0.181.435: the commit the session began at
+        detail["start"] = _text(r["start"], 64)
     return (_text(r["session_id"], 160), _text(task, 160), r["grade"], _text(r.get("why"), 60),
             json.dumps(detail, sort_keys=True))
 
@@ -169,10 +171,12 @@ def add_grades(db, body: dict, source: str = "") -> dict:
     return {"sessions": len(want), "recorded": len(new)}
 
 
-def grades_after(db, after_id: int, limit: int) -> list[dict]:
-    """Grades in the order they were taken in, for a training pipeline on another machine."""
+def grades_after(db, after_id: int, limit: int, only: Optional[list] = None) -> list[dict]:
+    """Grades in the order they were taken in, for a training pipeline on another machine. `only`:
+    these projects'."""
+    mine = f" AND project_id IN ({','.join('?' * len(only))})" if only else ""
     out = db.query("SELECT id, ts, project_id, session_id, task_id, grade, why, detail FROM "
-                   "session_grades WHERE id > ? ORDER BY id LIMIT ?", (after_id, limit))
+                   f"session_grades WHERE id > ?{mine} ORDER BY id LIMIT ?", (after_id, *(only or []), limit))
     for r in out:
         r["detail"] = json.loads(r["detail"] or "{}")
     return out
@@ -287,12 +291,24 @@ class Known:
             "SELECT l.request_id, SUM(f.rating) AS score FROM response_feedback f "
             "JOIN request_log l ON l.id = f.request_log_id "
             "WHERE COALESCE(l.request_id, '') != '' GROUP BY l.request_id")}
-        self._grades = {r["session_id"]: r["grade"] for r in db.query(
-            "SELECT session_id, grade FROM session_grades ORDER BY id")}
+        self._grades, self._starts = {}, {}
+        for r in db.query("SELECT session_id, grade, detail FROM session_grades ORDER BY id"):
+            self._grades[r["session_id"]] = r["grade"]
+            try:
+                first = json.loads(r["detail"] or "{}").get("start")
+            except (ValueError, AttributeError):
+                first = None
+            if first:
+                self._starts[r["session_id"]] = str(first)
 
     def grade(self, session_id: str) -> str:
         """What became of a session of a finished sprint; "" when it is not one or not graded."""
         return self._grades.get(session_id) or ""
+
+    def start(self, session_id: str) -> dict:
+        """Where its checkout stood when it began: {commit, from}, {} when nobody said."""
+        sha = self._starts.get(session_id)
+        return {"commit": sha, "from": "the coordinator"} if sha else {}
 
     def rating(self, request_id: str) -> Optional[int]:
         """The sum of its thumbs, None when nobody rated it."""

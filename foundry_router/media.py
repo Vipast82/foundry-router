@@ -95,10 +95,10 @@ def image_info(data: bytes) -> tuple[Optional[str], Optional[int], Optional[int]
             return "image/png", w, h
         if data[:3] == b"\xff\xd8\xff":
             i = 2
-            while i + 9 < len(data):
-                if data[i] != 0xFF:
-                    i += 1
-                    continue
+            for _ in range(5000):         # (no picture has so many parts before its size)
+                i = data.find(b"\xff", i)
+                if i < 0 or i + 9 >= len(data):
+                    break
                 marker = data[i + 1]
                 if marker in (0xD8, 0x01, 0xFF) or 0xD0 <= marker <= 0xD7:
                     i += 2 if marker != 0xFF else 1
@@ -971,10 +971,9 @@ class MediaService:
         tool call (op 'tool_job'). Never charged, never in the image budget."""
         from . import client_auth
         client = client or client_auth.current()
-        try:
-            args = json.dumps(arguments or {}, ensure_ascii=False, default=str)[:4000]
-        except (TypeError, ValueError):
-            args = "{}"
+        from .usage import clean_arguments, clean_text, mark_if
+        args, missing = clean_arguments(arguments or {}, 4000)
+        mark_if(self.db, missing)
         job_id = "img_" + secrets.token_hex(8)
         now = time.time()
         from .request_context import job_caller, project_owner
@@ -985,7 +984,7 @@ class MediaService:
             (job_id, utcnow(), now, now, op, status, f"{server}/{tool}", "mcp:" + server,
              persona, client.get("client_id") or "anonymous",
              client.get("session_id"), client.get("task_id"), idem_key,
-             json.dumps({"prompt": f"{server}/{tool} {args}"[:500], "tool": f"{server}/{tool}",
+             json.dumps({"prompt": clean_text(f"{server}/{tool} {args}", 500)[0], "tool": f"{server}/{tool}",
                          "arguments": args}), project_owner()[1], job_caller()))
         return job_id
 
@@ -1013,6 +1012,8 @@ class MediaService:
                         error_code: Optional[str] = None) -> None:
         row = self.get(job_id) or {}
         started = row.get("started_ts") or time.time()
+        # the error and the text stay as the tool gave them: the model reads them from this row
+        # (tool_media.py). What is copied from here for a log or for training is cleaned there
         self._update(job_id, status=status, finished_ts=time.time(),
                      duration_ms=round((time.time() - started) * 1000, 1),
                      artifacts=json.dumps(artifacts or []),

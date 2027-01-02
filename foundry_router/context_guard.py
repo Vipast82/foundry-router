@@ -28,12 +28,59 @@ token counts backends report, so it converges on the real tokenizer.
 from __future__ import annotations
 
 import json
+import re
 from typing import Optional
 
 DEFAULT_RATIO = 3.2           # chars per token (conservative for code + prose)
 _ratio: dict[str, float] = {}  # model -> learned chars/token
 _KEEP_RECENT = 6              # messages at the end whose tool results aren't cut in step 1
-_IMAGE_TOKENS = 1200
+# A picture: about one token for 750 pixels (Claude, and close for the others). None is more than _IMAGE_TOKENS:
+# the providers make larger ones smaller. One whose size cannot be read counts as that.
+_IMAGE_TOKENS, _IMAGE_LEAST, _IMAGE_PIXELS = 5000, 260, 750
+# What Claude makes of a larger one (longest side, tokens), as its documentation says: from version 4.7 on, and before.
+_CLAUDE_IMAGE, _CLAUDE_IMAGE_OLD = (2576, 4784), (1568, 1568)
+_CLAUDE_VERSION = re.compile(r"(?<!\d)(\d{1,2})(?:[-.](\d{1,2}))?(?!\d)")
+
+
+def image_most(model: str) -> tuple[int, int]:
+    """(the longest side this model is shown, 0 = not known; the most tokens of one picture)."""
+    from .connections import is_claude
+    if not is_claude(model):
+        return 0, _IMAGE_TOKENS
+    v = _CLAUDE_VERSION.search(model)
+    return _CLAUDE_IMAGE_OLD if v and (int(v[1]), int(v[2] or 0)) < (4, 7) else _CLAUDE_IMAGE
+
+
+def image_tokens(image, model: str = "") -> int:
+    """The tokens of one picture (base64, or a data URL) for this model, rounded up."""
+    import base64
+
+    from .media import image_info
+    side, most = image_most(model)
+    text = image if isinstance(image, str) else ""
+    if text[:5] == "data:":
+        text = text.partition(",")[2]
+    for n in (4_000, 400_000):            # (a photo can have a lot before its size)
+        try:
+            _mime, w, h = image_info(base64.b64decode(text[:n]))
+        except ValueError:
+            break
+        if w and h:
+            pixels = w * h
+            if side and max(w, h) > side:
+                pixels = pixels * side * side // max(w, h) ** 2
+            return min(most, max(_IMAGE_LEAST, -(-pixels // _IMAGE_PIXELS)))
+        if len(text) <= n:
+            break
+    return most
+
+
+def images_tokens(images, model: str = "") -> int:
+    return sum(image_tokens(i, model) for i in images)
+
+
+def images_of(messages) -> list:
+    return [i for m in messages or [] if isinstance(m, dict) and isinstance(m.get("images"), list) for i in m["images"]]
 
 
 def _content_chars(c) -> int:
@@ -59,23 +106,24 @@ def estimate(messages: list[dict], tools: Optional[list], model: str = "") -> in
     chars = sum(message_chars(m) for m in messages or [])
     if tools:
         chars += len(json.dumps(tools, ensure_ascii=False, default=str))
-    images = sum(len(m.get("images") or []) for m in messages or [])
-    return int(chars / ratio_for(model)) + images * _IMAGE_TOKENS
+    return int(chars / ratio_for(model)) + images_tokens(images_of(messages), model)
 
 
 def learn(model: str, messages: list[dict], tools: Optional[list], prompt_tokens: int) -> None:
     """Calibrate chars/token from a backend's TOTAL prompt token count (only
-    call with totals — not Ollama's cache-excluded prompt_eval_count)."""
-    if not model or not prompt_tokens or prompt_tokens < 500:
+    call with totals — not Ollama's cache-excluded prompt_eval_count). Its pictures
+    are taken off first. Their tokens are only an estimate, so a call where they are
+    more than a tenth teaches nothing."""
+    if not model or not prompt_tokens:
         return
+    pictures = images_tokens(images_of(messages), model)
+    if pictures * 10 > prompt_tokens or prompt_tokens - pictures < 500:
+        return
+    prompt_tokens -= pictures
     chars = sum(message_chars(m) for m in messages or [])
     if tools:
         chars += len(json.dumps(tools, ensure_ascii=False, default=str))
-    images = sum(len(m.get("images") or []) for m in messages or [])
-    text_tokens = prompt_tokens - images * _IMAGE_TOKENS
-    if text_tokens <= 0:
-        return
-    r = max(2.0, min(5.0, chars / text_tokens))
+    r = max(2.0, min(5.0, chars / prompt_tokens))
     prev = _ratio.get(model)
     _ratio[model] = r if prev is None else prev * 0.7 + r * 0.3
 

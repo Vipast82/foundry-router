@@ -62,6 +62,8 @@ from typing import Iterator, Optional
 from .export import RESTRICTIONS, _render_chatml, _tokens, to_chatml
 from .labels import NEGATIVE_LABELS, POSITIVE_LABELS
 from .messages import neutral, neutral_tools
+from . import never as _never
+from . import shown as _shown
 
 OMITTED = "(The conversation continues from earlier turns that are not shown here.)"
 ELIDED = "\n… [{n:,} characters left out of this message to fit the example] …\n"
@@ -134,18 +136,28 @@ def tags_of(messages: list, tools: list, task_id: Optional[str], role: Optional[
     return out
 
 
-def _calls(store, pid: str) -> Iterator[tuple]:
-    """(session_id, [call rows]) with facts still packed (references, not text)."""
+# v0.181.435: read from this PC for the datasets only. Past work shown in prompts and the bench suites,
+# which walk the same store, do not take them
+DATASETS_ONLY = ("claude_code",)
+
+
+def _calls(store, pid: str, every: bool = False) -> Iterator[tuple]:
+    """(session_id, [call rows]) with facts still packed (references, not text); `every`: also
+    those of DATASETS_ONLY."""
     sessions = store.norm.q(
         "SELECT session_id, MIN(timestamp) AS t FROM events WHERE project_id=? AND deleted=0 "
         "AND event_type='model_call' AND session_id IS NOT NULL GROUP BY session_id ORDER BY t",
         (pid,))
     for s in sessions:
         rows = store.norm.q(
-            "SELECT event_id, task_id, session_id, request_id, timestamp, actual_model, "
+            "SELECT event_id, task_id, session_id, request_id, timestamp, actual_model, source_adapter, "
             "actual_backend, requested_persona, capture_status, facts FROM events WHERE "
             "project_id=? AND session_id=? AND deleted=0 AND event_type='model_call' "
             "ORDER BY timestamp, seq", (pid, s["session_id"]))
+        if not every:
+            rows = [r for r in rows if r["source_adapter"] not in DATASETS_ONLY]
+            if not rows:
+                continue
         for r in rows:
             r["facts"] = json.loads(r["facts"] or "{}")
         yield s["session_id"], rows
@@ -187,18 +199,28 @@ def _quality(call: dict, known) -> dict:
 
 
 def build_example(store, last: dict, inside: list, outcome_labels: dict,
-                  known=None, grades: Optional[dict] = None) -> Optional[dict]:
+                  known=None, grades: Optional[dict] = None, mark_assumed: bool = False) -> Optional[dict]:
     """One conversation as neutral messages with authors, reasoning and labels.
     `known` (v0.181.416): the router's own records, asked per request id
     (foundry_router.training_quality.Known). `grades` ({session: grade}): what became of the
-    sessions, where there is no `known` to ask."""
+    sessions, where there is no `known` to ask. `mark_assumed`: a reply nobody recorded says so
+    (a dataset asks for it; a bench case stays the one it was)."""
     f = store.unpack(last["facts"])
     raw = [m for m in (f.get("messages") or []) if isinstance(m, dict)]
     if len(raw) != len(f.get("messages") or []):
         inside = []                                   # positions would not line up
     msgs = [neutral(m) for m in raw]
     models = Counter()
-    for pos, c in inside:
+    known_authors = bool(f.get("authors_known"))       # the record itself names each reply's writer
+    if known_authors:
+        for m, r in zip(msgs, raw):
+            if isinstance(r.get("author"), dict):
+                m["author"] = dict(r["author"])
+            if m["role"] == "assistant" and not (m["author"] or {}).get("repeated"):
+                models[(m["author"] or {}).get("model") or "?"] += 1
+                if r.get("reasoning"):
+                    m["reasoning"] = r["reasoning"]
+    for pos, c in inside if not known_authors else []:
         if pos < len(msgs) and msgs[pos]["role"] == "assistant":
             msgs[pos]["author"] = {"kind": "model", "model": c["actual_model"]}
             r = c["facts"].get("reasoning")
@@ -209,7 +231,10 @@ def build_example(store, last: dict, inside: list, outcome_labels: dict,
             models[c["actual_model"] or "?"] += 1
     for m in msgs:
         if m["role"] == "assistant" and (m.get("author") or {}).get("kind") != "model":
+            # no record of this reply: whoever wrote the last one, unless it was another
             m["author"] = {"kind": "model", "model": last["actual_model"]}
+            if mark_assumed:
+                m["author"]["assumed"] = True
     final = neutral({"role": "assistant", "content": f.get("content") or "",
                      "tool_calls": f.get("tool_calls")},
                     {"kind": "model", "model": last["actual_model"]})
@@ -230,6 +255,9 @@ def build_example(store, last: dict, inside: list, outcome_labels: dict,
     tools = neutral_tools(f.get("tools"))
     sid = last["session_id"] or ""
     grade = known.grade(sid) if known is not None else (grades or {}).get(sid) or ""
+    start = f.get("start") if isinstance(f.get("start"), dict) else {}
+    if not start and hasattr(known, "start"):
+        start = known.start(sid)
     return {"messages": msgs, "tools": tools,
             "meta": {"project_id": None, "task_id": last["task_id"],
                      "session_id": last["session_id"], "conversation_id": last["event_id"],
@@ -241,7 +269,39 @@ def build_example(store, last: dict, inside: list, outcome_labels: dict,
                      "rated_down": rated_down,
                      "labels": sorted({l for l in labels if l}),
                      "open_tool_calls": bool(final.get("tool_calls")),
+                     # what cannot be added later (v0.181.435)
+                     "source": last.get("source_adapter") or "foundry",
+                     "start_commit": start.get("commit") or "", "start_commit_from": start.get("from") or "",
+                     "tools_offered": _tool_set(tools), "tools_from": f.get("tools_from") or "the request",
+                     "result": f.get("result") or {"ended": next((o for o in reversed(outcomes) if o), "")},
+                     "prompts_by": dict(Counter((m.get("author") or {}).get("kind") or "?" for m in msgs
+                                                if m["role"] == "user")) if known_authors else {},
                      "tags": tags_of(msgs, tools, last["task_id"], f.get("role"))}}
+
+
+def _tool_set(tools: list) -> str:
+    """The name of a list of offered tools, the same for the same definitions; "" for none."""
+    return _sha(json.dumps(tools, sort_keys=True, ensure_ascii=False))[:12] if tools else ""
+
+
+def writers_out(patterns) -> Optional[re.Pattern]:
+    """One expression for the names of writers whose work stays out (* = anything), or None."""
+    import fnmatch
+    names = [str(p).strip() for p in patterns or () if str(p).strip()]
+    return re.compile("|".join(fnmatch.translate(n.lower()) for n in names)) if names else None
+
+
+def _not_wanted(ms: list, out: re.Pattern) -> str:
+    """Why an example stays out of a dataset without some writers, or "": a reply of one of them is
+    in it, or a reply nobody recorded, which anybody may have written."""
+    for m in ms:
+        if m["role"] == "assistant":
+            a = m.get("author") or {}
+            if out.match(str(a.get("model") or "").lower()):
+                return "writer_left_out"
+            if not a.get("model") or (a.get("assumed")):
+                return "writer_not_known"
+    return ""
 
 
 def used_tools(messages: list, tools: list) -> list:
@@ -407,7 +467,8 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
            known_secrets=(), out_root: Optional[str] = None, log=print,
            out_dir: Optional[str] = None, nested: str = "object",
            leave_out_clients=(), leave_out_call=None, hide_projects=(),
-           bench: Optional[dict] = None, tick=None, known=None, worked_examples: bool = True) -> dict:
+           bench: Optional[dict] = None, tick=None, known=None, worked_examples: bool = True,
+           leave_out_writers=()) -> dict:
     """Write the keep-everything dataset for `projects`. `tags` / `tiers` narrow
     it only when given (the default is everything).
 
@@ -430,10 +491,14 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
 
     `tick` (v0.181.397) is called after each session; what it raises ends the export.
     `known`: see build_example. `worked_examples`: False leaves out the text of the worked example
-    a first prompt may hold (v0.181.422); its meta says in both cases which sprint it shows."""
+    a first prompt may hold (v0.181.422); its meta says in both cases which sprint it shows.
+
+    `leave_out_writers` (v0.181.435): model names, * = anything. An example with a reply one of
+    them wrote is not written. Everything stays in the store."""
     from pathlib import Path as _P
 
     from .export import load_tokenizer
+    from . import fixed_sprints
     from .redact import Redactor
     from .worked_examples import find as worked_example
     if nested not in ("object", "json"):
@@ -456,10 +521,16 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
     b_conv = {str(x) for x in (bench or {}).get("conversations") or []}
     b_task = {str(x) for x in (bench or {}).get("tasks") or []}
     marked = {"heldout": set(), "in_bench": set()}
+    no_writer = writers_out(leave_out_writers)
+    tests_out = _never.Test(store)       # the fixed test tasks, in any conversation
+    families: dict = {}                  # a Claude Code session that stays out: why
+    unrecorded: set = set()      # conversations left out for a reply whose model is not recorded
+    tool_sets: dict = {}         # the name of an offered list -> its tools' names
     hidden: set = set()          # projects whose every call was left out (never named)
     kept_any: set = set()
     try:
         _find_moved(store, leave_out_clients, leave_out_call)
+        families = tests_out.families(store, tick)
         for pid in projects:
             # calls that name no session cannot be put into conversations: they stay in the
             # store, and the manifest says how many they are
@@ -472,7 +543,11 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                 if e.get("request_id"):
                     outcome_labels[e["request_id"]].append(e["facts"].get("label"))
             grades = grades_of(store, pid) if known is None else None
-            for sid, calls in _calls(store, pid):
+            tests = fixed_sprints.of(store, pid)         # a test task's answer is no training
+            for sid, calls in _calls(store, pid, every=True):
+                if tests and any(str(c["task_id"] or "") in tests for c in calls):
+                    stats["skipped"]["test_sprint"] += 1
+                    continue
                 if leave_out_clients or leave_out_call is not None:
                     kept, why = [], None
                     for c in calls:              # in time order: the first left out ends it
@@ -499,20 +574,25 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                     kept_any.add(pid)
                     calls = kept
                 stats["sessions"] += 1
+                whole = families.get(sid, "") if calls[0]["source_adapter"] == "claude_code" else ""
                 for last, inside in conversations(store, calls):
-                    ex = build_example(store, last, inside, outcome_labels, known, grades)
+                    ex = build_example(store, last, inside, outcome_labels, known, grades, mark_assumed=True)
                     if ex is None:
                         stats["skipped"]["no_user_turn"] += 1
                         continue
                     meta = ex["meta"]
                     meta["project_id"] = pid
-                    ex["messages"], meta["worked_example"] = worked_example(ex["messages"], not worked_examples)
+                    ex["messages"], meta["worked_example"] = worked_example(ex["messages"], not worked_examples or tests)
                     if tags and not set(tags) <= set(meta["tags"]):
                         stats["skipped"]["tag_filter"] += 1
                         continue
                     if tiers and meta["tier"] not in tiers:
                         stats["skipped"]["tier_filter"] += 1
                         continue
+                    if why := whole or tests_out.why(ex["messages"], meta["source"]):
+                        stats["skipped"][why] += 1
+                        continue
+                    meta["shown"] = _shown.find(ex["messages"], meta["worked_example"], meta["source"])
                     stats["conversations"] += 1
                     group = f"{pid}:{meta['task_id'] or ('session:' + (sid or ''))}"
                     sp = _split(group, seed, validation_fraction)
@@ -534,12 +614,19 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                     if not parts:
                         stats["skipped"]["system_prompt_fills_the_example"] += 1
                         continue
+                    if meta["tools_offered"]:
+                        tool_sets.setdefault(meta["tools_offered"], [t["name"] for t in ex["tools"]])
                     if lost:
                         stats["skipped"]["turn_too_large"] += len(lost)
                     if len(parts) > 1:
                         stats["pieces_of_long"] += len(parts)
                     full_tools = ex["tools"]
                     for i, ms in enumerate(parts):
+                        if no_writer is not None and (why := _not_wanted(ms, no_writer)):
+                            stats["skipped"][why] += 1
+                            if why == "writer_not_known":
+                                unrecorded.add((pid, sid, meta.get("conversation_id") or last["event_id"]))
+                            continue
                         ex["tools"] = full_tools if tools == "all" else used_tools(ms, full_tools)
                         if any(_shortened(x) for x in ms):
                             stats["shortened"] += 1
@@ -558,7 +645,14 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                             continue
                         seen.add(key)
                         n = _tokens(text, tok)[0]
-                        m = {**meta, "piece": i + 1, "pieces": len(parts), "tokens": n,
+                        by = [x.get("author") or {} for x in ms if x["role"] == "assistant"]
+                        again, by = len(by), [a for a in by if not a.get("repeated")]
+                        again -= len(by)           # (it stands at the end of the part before)
+                        wrote = Counter("?" if a.get("assumed") else str(a.get("model") or "?") for a in by)
+                        m = {**meta, "writers": dict(wrote), "writers_assumed": sum(
+                                 1 for x in ms if (x.get("author") or {}).get("assumed")),
+                             **({"replies_repeated": again} if again else {}),
+                             "piece": i + 1, "pieces": len(parts), "tokens": n,
                              "tokens_estimated": tok is None}
                         files[(sp, "chat")].write(json.dumps(chat_line(chat, m, nested),
                                                              ensure_ascii=False) + "\n")
@@ -570,8 +664,9 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                         stats["tiers"][meta["tier"]] += 1
                         for t in meta["tags"]:
                             stats["tags"][t] += 1
-                        for mdl, k in meta["models"].items():
-                            stats["models"][mdl] += k
+                        stats["models"].update(str(a.get("model") or "?") for a in by)     # each reply once
+                    if tick is not None:
+                        tick()
                 if tick is not None:
                     tick()
                 if stats["sessions"] % 200 == 0:
@@ -592,11 +687,15 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
         # v0.181.297: what a trainer (or the archive) checks the files against
         "sha256": {f: _file_sha(out_dir / f) for f in data_files},
         "validation_fraction": validation_fraction, "seed": seed,
-        "reasoning_included": include_reasoning, "worked_examples_kept": worked_examples, "filters": {"tags": tags or [], "tiers": tiers or []},
+        "reasoning_included": include_reasoning, "worked_examples_kept": worked_examples,
+        "filters": {"tags": tags or [], "tiers": tiers or [],
+                    "writers_left_out": [str(x) for x in leave_out_writers or ()]},
+        "tool_sets": tool_sets,
         "sessions": stats["sessions"], "conversations": stats["conversations"],
         "examples": dict(stats["examples"]), "tokens": dict(stats["tokens"]),
         "tiers": dict(stats["tiers"]), "tags": dict(stats["tags"].most_common()),
         "models": dict(stats["models"].most_common()), "skipped": dict(stats["skipped"]),
+        "conversations_with_a_writer_not_known": len(unrecorded),
         "examples_from_long_conversations": stats["pieces_of_long"],
         "examples_redacted_again": stats["redacted_again"],
         "examples_with_a_shortened_turn": stats["shortened"], "tools": tools,
@@ -616,6 +715,12 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
     return manifest
 
 
+def _filter_note(m: dict) -> str:
+    out = (m.get("filters") or {}).get("writers_left_out")
+    return "nothing filtered out" if not out else \
+        "without the examples that hold a reply of " + ", ".join(f"`{x}`" for x in out)
+
+
 def _nested_note(m: dict) -> str:
     if m.get("nested_fields") != "json_strings":
         return ""
@@ -632,7 +737,7 @@ def card(m: dict) -> str:
     return f"""# {m['dataset']}
 
 Every captured conversation of {', '.join(m['projects'])}, one example per conversation,
-nothing filtered out. Built {m['created']} by `foundry_training.sessions`.
+{_filter_note(m)}. Built {m['created']} by `foundry_training.sessions`.
 
 ## Files
 
@@ -674,7 +779,13 @@ Validation is split by task, so a task is never on both sides.
 |---|---|
 {table(m['models'])}
 
-Also in `meta`: `task_id`, `session_id`, `role`, `persona`, `labels`, `rated_down`, `calls`, `tokens`, `piece` / `pieces`.
+Also in `meta`: `task_id`, `session_id`, `role`, `persona`, `labels`, `rated_down`, `calls`, `tokens`, `piece` / `pieces`,
+and what cannot be added later: `start_commit` (and where it is known from), `tools_offered` (a name; `manifest.json`
+lists its tools under `tool_sets`), `result`, `grade`, `writers` (who wrote the replies of this example), `replies_repeated`
+(the first reply stands at the end of the part before, too: not one more to learn), `writers_assumed`
+(replies nobody recorded: `?` in `writers`), `prompts_by`, and `shown`: what of past work the conversation was
+shown (a worked example, past work, rules, notes, a search; "not looked at": a Claude Code session, whose own notes are
+not searched). Leave those out if a model should not learn from its own examples.
 
 ## Left out
 
@@ -704,6 +815,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-reasoning", action="store_true")
     ap.add_argument("--no-worked-examples", action="store_true",
                     help="leave out the worked example a building session's first prompt may hold")
+    ap.add_argument("--leave-out-writer", action="append",
+                    help="a model whose replies stay out, * = anything (may be given more than once)")
     ap.add_argument("--tools", choices=("used", "all"), default="used",
                     help="tool definitions per example: the ones it calls (default), or all")
     ap.add_argument("--tokenizer")
@@ -718,6 +831,7 @@ def main(argv=None) -> int:
                validation_fraction=a.validation, include_reasoning=not a.no_reasoning,
                tools=a.tools, tags=a.tag, tiers=a.tier, tokenizer_path=a.tokenizer, out_root=a.out,
                nested=a.nested, worked_examples=not a.no_worked_examples,
+               leave_out_writers=a.leave_out_writer or (),
                log=lambda s: print(time.strftime("%H:%M:%S"), s, flush=True))
     print(json.dumps({k: m[k] for k in ("path", "sessions", "conversations", "examples", "tokens",
                                         "tiers", "tags", "skipped", "files")}, indent=1))

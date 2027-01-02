@@ -21,7 +21,7 @@ import re
 import shutil
 import threading
 from pathlib import Path
-from typing import Any, Literal, Optional, Union
+from typing import Any, Literal, Optional, Union, get_args
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -838,6 +838,20 @@ class DataRetentionConfig(BaseModel):
     prune_without_archive: bool = False
 
 
+class HistoryConfig(BaseModel):
+    """v0.181.428, Logs -> Data (history.py): the facts about every call, kept in a file of their own."""
+    enabled: bool = True
+    # single calls older than this go, their sums per day stay; 0 = all are kept
+    keep_days: int = Field(default=0, ge=0, le=36_500)
+
+    @field_validator("keep_days")
+    @classmethod
+    def _enough(cls, v: int) -> int:
+        if 0 < v < 30:
+            raise ValueError("keep_days: 0 (keep all) or at least 30")
+        return v
+
+
 class StorageConfig(BaseModel):
     """v0.181.411, Logs -> Storage (disks.py): every machine's disk, and an alert before one is full.
     It looks and warns; what can remove something is off as delivered. A machine is named as the page names it: router,
@@ -864,6 +878,41 @@ class StorageConfig(BaseModel):
                 if not 0 <= v <= 1_000_000:              # (also refuses "not a number")
                     raise ValueError(f"the limit of {k} must be a number of GB from 0 to 1000000")
         return self
+
+
+class BackupsConfig(BaseModel):
+    """v0.181.434, Logs -> Data (nightly.py): an encrypted backup of the router every night, in a folder or on a
+    share. Off as delivered, and the target is empty. Its password and the share's are in the secret store."""
+    enabled: bool = False
+    target_type: Literal["folder", "smb"] = "folder"
+    target_dir: str = Field(default="", max_length=500)
+    smb_server: str = Field(default="", max_length=300)
+    smb_share: str = Field(default="", max_length=300)
+    smb_path: str = Field(default="", max_length=300)
+    smb_user: str = Field(default="", max_length=300)
+    at_hour: int = Field(default=3, ge=0, le=23)           # the router's clock; a missed night is made up later
+    # the newest backup of so many days, weeks and months is kept, older ones go after a new good one
+    keep_days: int = Field(default=7, ge=1, le=90)
+    keep_weeks: int = Field(default=4, ge=0, le=104)
+    keep_months: int = Field(default=6, ge=0, le=120)
+    coordinator: bool = True               # the coordinator's database of each PC too (only while `enabled`)
+    check_days: int = Field(default=30, ge=0, le=365)      # the newest one is opened and checked; 0 = never
+    alert_days: int = Field(default=3, ge=1, le=60)        # an alert when the newest good one is older
+
+    @field_validator("target_dir", "smb_server", "smb_share", "smb_path", "smb_user")
+    @classmethod
+    def _plain(cls, v: str) -> str:
+        v = v.strip()
+        if not v.isprintable() or "${" in v:
+            raise ValueError("a plain name or path, without ${...}")
+        return v
+
+    @field_validator("target_dir")
+    @classmethod
+    def _whole(cls, v: str) -> str:
+        if v and not (v.startswith("/") or re.match(r"[A-Za-z]:[\\/]|\\\\", v)):
+            raise ValueError("target_dir: a full path, e.g. /backups")
+        return v
 
 
 class ClientConfig(BaseModel):
@@ -1691,6 +1740,9 @@ class TrainingCaptureConfig(BaseModel):
     # v0.181.422: the worked example a building session's first prompt may hold; off = its text
     # is left out of the dataset (what was captured stays as it is)
     prep_worked_examples: bool = True
+    # v0.181.435: an example with a reply of one of these models is not written to a dataset (names,
+    # * = anything, e.g. "*claude*"). Empty = everybody's work. Everything stays stored
+    prep_leave_out_writers: list[str] = Field(default_factory=list)
     # alert when a batch another machine sent waits longer than this to be folded into
     # the prepared store (training_alerts.py); 0 = no alert
     alert_spool_hours: int = Field(default=48, ge=0, le=8760)
@@ -1823,6 +1875,9 @@ class OperatorChatConfig(BaseModel):
     max_model_calls: int = Field(default=10, ge=1, le=50)
     # v0.181.360: how long Full admin stays on in a chat after an admin turns it on
     full_admin_minutes: int = Field(default=60, ge=5, le=720)
+    # v0.181.434, projects and sprints by talking (talk_tools.py): an admin asks the chat for a new
+    # project or for more sprints, sees the whole plan on a card, and the machine makes exactly that
+    projects_by_talk: bool = False
 
 
 class OwnerToolsConfig(BaseModel):
@@ -1841,8 +1896,11 @@ class OwnerToolsConfig(BaseModel):
 
 class OwnerWatchProject(BaseModel):
     """v0.181.418, the Owner that watches one project and says what it would do (owner_watch.py). It
-    changes nothing. Off by default, and without a model it only writes down what happens."""
+    changes nothing by itself. Off by default, and without a model it only writes down what happens."""
     enabled: bool = False
+    # v0.181.434: what it said it would do is counted beside what was really done (owner_compare.py).
+    # It only records; what the model is asked stays the same
+    compare: bool = False
     # who answers: a persona with a fixed list of models, or a list picked here; never both, never a
     # model outside it, never a Fable model
     persona: str = Field(default="", max_length=120)
@@ -1860,13 +1918,55 @@ class OwnerWatchProject(BaseModel):
     # so many hours. 0 = never: the sprint then has to read its whole conversation again
     beside_local_hours: int = Field(default=0, ge=0, le=168)
     keep_days: int = Field(default=90, ge=7, le=730)          # how long its log is kept
+    # v0.181.434: its chat is also the model Foundry-Owner-<project> for the keys of
+    # owner_keys.py (owner_model.py), so another program can join it
+    outside: bool = False
+    # v0.181.434: pictures of one message in its chat (0 = none), and the largest one (owner_pics.py)
+    pictures: int = Field(default=4, ge=0, le=8)
+    picture_mb: int = Field(default=3, ge=1, le=10)
+    # pictures sent at once with the last messages (owner_past.py; 0 = each only with its own message), and the
+    # megabytes of pictures kept for one project (0 = no cap)
+    pictures_sent: int = Field(default=8, ge=0, le=20)
+    pictures_keep_mb: int = Field(default=200, ge=0, le=100_000)
+    # what it may do (owner_acts.py): off, after a yes on its card, or by itself. Not named = off; no other act has
+    # a name here. "alone" is taken only after weeks on "ask" (owner_acts.enough), and never for "unblock"
+    acts: dict[Literal["resume", "unblock", "reorder", "note", "pause", "start", "move"],
+               Literal["off", "ask", "alone"]] = Field(default_factory=dict)
+    # a person's "when this happens, do that" (owner_orders.py), made of the acts that are switched on above
+    orders: bool = False
+
+    @field_validator("acts")
+    @classmethod
+    def _unblock_asks(cls, v):
+        if v.get("unblock") == "alone":
+            raise ValueError("to try a stopped sprint again always asks first")
+        return v
 
     def wakes_for(self, event: str) -> bool:
         return self.events.get(event, True)
 
 
+class OwnerJobsPick(BaseModel):
+    """Who answers: a persona with a fixed list of models, or a list picked here. Empty = the
+    watching Owner's own list."""
+    persona: str = Field(default="", max_length=120)
+    routes: list[OperatorChatRoute] = Field(default_factory=list, max_length=6)
+
+
+class OwnerJobsProject(BaseModel):
+    """v0.181.434, big jobs of the watching Owner (owner_jobs.py): its helpers read every sprint that is
+    not finished and say which are outdated. They only read. Off by default, and nothing starts by itself."""
+    enabled: bool = False
+    reader: OwnerJobsPick = Field(default_factory=OwnerJobsPick)
+    checker: OwnerJobsPick = Field(default_factory=OwnerJobsPick)
+    tokens: int = Field(default=500_000, ge=100_000, le=5_000_000)      # of one job
+    helpers: int = Field(default=2, ge=1, le=4)                         # questions side by side
+    keep_days: int = Field(default=180, ge=7, le=730)                   # how long an ended job is kept
+
+
 class OwnerWatchConfig(BaseModel):
     projects: dict[str, OwnerWatchProject] = Field(default_factory=dict)
+    jobs: dict[str, OwnerJobsProject] = Field(default_factory=dict)
 
 
 # the classes that may be sent (alerts.py); everything else is digest-only
@@ -2105,6 +2205,8 @@ class AppConfig(BaseModel):
     semantic_cache: SemanticCacheConfig = Field(default_factory=SemanticCacheConfig)
     turn_assist: TurnAssistConfig = Field(default_factory=TurnAssistConfig)
     data_retention: DataRetentionConfig = Field(default_factory=DataRetentionConfig)
+    history: HistoryConfig = Field(default_factory=HistoryConfig)
+    backups: BackupsConfig = Field(default_factory=BackupsConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     mcp_aggregator: MCPAggregatorConfig = Field(default_factory=MCPAggregatorConfig)
     agents: list[AgentConfig] = Field(default_factory=list)
@@ -2235,6 +2337,22 @@ def _drop_gone(raw: dict) -> None:
             raw.pop("usage_guard")
 
 
+def only_known(raw: dict) -> dict:
+    """What the watching Owner may do, as a file that a newer Foundry wrote has it: an act or a mode that this version
+    does not know is off here. Only for reading the file; what a page saves is checked as it is."""
+    ow = raw.get("owner_watch") if isinstance(raw, dict) else None
+    names, ways = (set(get_args(t)) for t in get_args(OwnerWatchProject.model_fields["acts"].annotation))
+    for pid, p in ((ow.get("projects") if isinstance(ow, dict) else None) or {}).items():
+        acts = p.get("acts") if isinstance(p, dict) else None
+        if isinstance(acts, dict):
+            gone = [k for k, v in acts.items() if k not in names or not isinstance(v, str) or v not in ways]
+            for k in gone:
+                acts.pop(k)
+            if gone:
+                log.warning("config: the watching Owner of %s: not known here, so off: %s", pid, ", ".join(map(str, gone)))
+    return raw
+
+
 def _m5_higher_tool_steps(raw: dict) -> list[str]:
     """v5: tool loops may run longer: worker_tool_max_steps 6 -> 25 and the brain's
     max_steps_per_request 12 -> 30. Only the shipped values are raised; an edited one stays."""
@@ -2326,6 +2444,12 @@ def _example_path() -> Path:
 _SAVE_LOCK = threading.RLock()
 
 
+def _secrets_changed() -> None:
+    """v0.181.430: a setting can be a key: whoever keeps a list of the known secrets reads it again."""
+    from foundry_training.redact import changed
+    changed()
+
+
 class ConfigStore:
     """Holds both the raw (unexpanded) YAML document and the parsed config.
 
@@ -2340,8 +2464,9 @@ class ConfigStore:
 
     def _refresh_file_env(self) -> None:
         from .provider_keys import read
+        got = read(self.path.parent)               # first: a file that cannot be read empties nothing
         _FILE_ENV.clear()
-        _FILE_ENV.update(read(self.path.parent))
+        _FILE_ENV.update(got)
 
     refresh_keys = _refresh_file_env
 
@@ -2361,7 +2486,7 @@ class ConfigStore:
             else:
                 self.path.write_text("{}\n", encoding="utf-8")
         with open(self.path, "r", encoding="utf-8") as f:
-            self.raw = yaml.safe_load(f) or {}
+            self.raw = only_known(yaml.safe_load(f) or {})
         from .access_kept import from_file               # v0.181.426: what is off for an older version
         self._off_for_old = from_file(self.raw)
         if self.fresh:
@@ -2386,6 +2511,7 @@ class ConfigStore:
         self.migration_notes = notes
         self._refresh_file_env()
         self.config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
+        _secrets_changed()
         return self.config
 
     def reexpand(self) -> AppConfig:
@@ -2396,6 +2522,7 @@ class ConfigStore:
             config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
             self._guard(config)
             self.config = config
+        _secrets_changed()
         return self.config
 
     def _guard(self, config: AppConfig) -> None:
@@ -2436,6 +2563,7 @@ class ConfigStore:
             self.raw = before            # never keep a document that wasn't saved
             raise
         self.before_save, self.config = self.config, config
+        _secrets_changed()
         for cb in list(getattr(self, "on_saved", [])):
             try:
                 cb(before, self.raw)

@@ -473,6 +473,7 @@ def assigned(c, P, slot: str, actor: str, from_project: str = "", reseed: bool =
                 if k in ACCOUNT_KEYS} if (reseeds(c.store, P.id).get(slot) or {}).get(
                     "signin_id") else {}
         set_reseed(c.store, P.id, slot, state=None)     # a new move starts a new record
+        host_waits(c.store, P.id, slot, False)
         if sign:
             _start_signin(c.store, P.id, slot, sign[0], sign[1], sign[2], keep)
             set_reseed(c.store, P.id, slot, source=from_project)
@@ -518,6 +519,33 @@ def set_reseed(store, project: str, slot: str, **state) -> dict:
     return out
 
 
+REFUSED = "slot_refused:"        # meta slot_refused:<project>:<slot> = [first, last] refusal
+
+
+def host_waits(store, project: str, slot: str, refused: bool) -> bool:
+    """The slot's host was just asked and refused this PC's key, or let it in. True while a refusal
+    is waited for (slots.KEY_WAIT_S from the first one): the host asks the router every 5 minutes
+    whom it lets in, so nothing failed yet."""
+    key, now = f"{REFUSED}{project}:{slot}", time.time()
+    first, last = _refusals(store, project, slot)
+    if not refused:
+        if first:
+            store.set_meta(key, "")
+        return False
+    if not first or now - last > RETRY_ERROR_S * 2:       # an old refusal says nothing about this one
+        first = now
+    store.set_meta(key, json.dumps([first, now]))
+    return now - first < SL.KEY_WAIT_S
+
+
+def _refusals(store, project: str, slot: str) -> tuple:
+    try:
+        first, last = json.loads(store.meta(f"{REFUSED}{project}:{slot}") or "[0, 0]")
+        return float(first), float(last)
+    except (TypeError, ValueError):
+        return 0.0, 0.0
+
+
 def blocked(store, project: str, slot: str, profile=None) -> str:
     """Why the project must not use the slot now ("" = it may): released for another project,
     or not reseeded for this one yet, or (v0.181.324, with the project's `profile`) its
@@ -535,6 +563,9 @@ def blocked(store, project: str, slot: str, profile=None) -> str:
     if st.get("state") in NOT_READY:
         return (f"{slot} is not ready for {project} yet ({st.get('state')}: "
                 f"{str(st.get('detail') or '')[:200]})")
+    first = _refusals(store, project, slot)[0]
+    if first and time.time() - first < SL.KEY_WAIT_S:
+        return f"{slot}'s host does not let this PC in yet (it asks the router every 5 minutes whom it lets in)"
     # v0.181.355 (fix355): nor while its upgrade runs (the slot's own installer -Repair), as the
     # store keeps it (tracks create --slot, set-slot, the fill, the main Studio's gate)
     from . import slotkeep as SK
@@ -1069,6 +1100,8 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             return
         if rc != 0:
             box["error"] = "foundry-slot reseed: " + _host_error(rc, out, slot)
+            # (a Windows slot's sign-out reads the slot's scripts first and gives that answer in words)
+            box["refused"] = SL.key_refused(out) and (rc == 255 or out.startswith("the slot's scripts release"))
             return
         if acct.get("signout"):
             if "signed out" not in out or (win and not box.get("signout_done")):
@@ -1290,6 +1323,9 @@ def ask_host(slot: dict) -> dict:
         return {"state": "busy", "why": why[:300]}
     if rc == 0 and "SLOT-IDLE" in lines:
         return {"state": "idle", "why": "no lock, no live gate marker, no gate process"}
+    if rc == 255 and SL.key_refused(out):
+        return {"state": "unknown", "refused": True, "why": "the slot's host does not let this PC in. It asks the router "
+                "every 5 minutes whom it lets in: ask again then"}
     return {"state": "unknown", "why": ("the slot host could not be asked: "
                                         + (lines[-1] if lines else f"rc {rc}"))[:300]}
 
@@ -1713,6 +1749,7 @@ def _collect(c, P, sid: str, box: dict) -> list:
         return [c.store.event(P.id, "", "slot_needs_signin", detail={
             "slot": sid, "why": str(box["signin"])[:500]})]
     if box.get("ok"):
+        host_waits(c.store, P.id, sid, False)
         set_reseed(c.store, P.id, sid, state="ready", step="done", doctor=box.get("doctor") or [],
                    detail=f"ready for {P.id}: the slot doctor passed", tries=0)
         return [c.store.event(P.id, "", "slot_reseeded", detail={"slot": sid, "state": "ready"})]
@@ -1720,6 +1757,12 @@ def _collect(c, P, sid: str, box: dict) -> list:
         set_reseed(c.store, P.id, sid, state="busy", detail=f"the slot is busy: {box['busy']}")
         return []
     why = str(box.get("error") or "the reseed ended without an answer")
+    if host_waits(c.store, P.id, sid, bool(box.get("refused"))):
+        # no failed try: the order of a move comes before the host's next look at the router
+        set_reseed(c.store, P.id, sid, state="busy", tries=max(0, int(
+            (reseeds(c.store, P.id).get(sid) or {}).get("tries") or 0) - 1),
+            detail="waiting for its host, which lets this PC in within 5 minutes")
+        return []
     rec = set_reseed(c.store, P.id, sid, state="error", step=box.get("step") or "",
                      doctor=box.get("doctor") or [], detail=why[:500])
     out = [c.store.event(P.id, "", "slot_reseed_failed", detail={

@@ -54,6 +54,8 @@ class FakeRunner:
         self.path[name] = where
         self.files[where] = b"exe"
         self.versions[where] = version_out
+        if name == "node" and "npm" not in self.path:         # Node's own packages bring npm
+            self.program("npm", "", where.replace("node", "npm"))
         return where
 
     # -- the Runner API
@@ -115,8 +117,9 @@ class FakeRunner:
     def glob(self, pattern):
         return sorted(k for k in self.files if fnmatch.fnmatch(k, n(pattern)))
 
-    def read_text(self, path):
-        return self.files[n(path)].decode()
+    def read_text(self, path, most=0):
+        text = self.files[n(path)].decode()
+        return text[:most] if most else text
 
     def makedirs(self, path):
         pass
@@ -222,7 +225,7 @@ def test_the_projects_coding_client_picks_kilo_or_opencode():
 
 def test_detect_states_on_windows():
     r = windows_machine()
-    r.program("node", "v24.19.0")
+    r.program("node", "v20.11.0")
     ctx = Context(M, r)
     assert ctx.detect("git")["state"] == "ok"
     d = ctx.detect("node")
@@ -653,21 +656,18 @@ def test_a_forced_removal_travels_to_the_elevated_helper(tmp_path):
     assert CLI.main(["--uninstall", "--force-remove", "frob", "--no-elevate"], runner=windows_machine()) == 2
 
 
-def test_node_newer_than_the_pin_on_windows_says_exactly_what_to_do():
-    """Item 8: winget cannot put Node 22 over Node 24 (an MSI downgrade): no winget call, a
-    message that says to uninstall the newer Node, and the coding clients point at it."""
+def test_node_newer_than_the_pin_on_windows_works_and_blocks_nothing():
+    """Item 8: winget cannot put Node 22 over Node 24 (an MSI downgrade), and need not: any Node
+    22 or newer is good (v0.181.435). No winget call, and the coding clients do not wait."""
     r = windows_machine(admin=True)
     r.program("node", "v24.19.0")
-    events = []
-    ctx = Context(M, r, emit=events.append)
-    plan = ctx.plan(["kilo"], "install")
-    node = [s for s in plan["steps"] if s["component"] == "node"][0]
-    assert node["blocked"] and "Uninstall the newer one first" in node["blocked"]
-    res = ctx.apply(plan)
-    assert res["results"] == {"node": "failed", "kilo": "failed"}
+    ctx = Context(M, r)
+    assert [s["component"] for s in ctx.plan(["kilo"], "install")["steps"]] == ["kilo"]
+    res = ctx.apply(ctx.plan(["node"], "install"))
+    assert res["ok"] and res["results"] == {"node": "ok"}
+    res = ctx.apply(ctx.plan(["node"], "repair"))               # said, not tried
+    assert res["results"] == {"node": "failed"} and "nothing to do" in ctx.install_blocker("node")
     assert not [c for c in r.calls if c[0] == "winget"]
-    kilo = [e for e in events if e["component"] == "kilo"][-1]
-    assert "Node.js 22" in kilo["detail"] and "see Node.js 22 above" in kilo["detail"]
     # an older Node is upgraded the normal way
     r2 = windows_machine(admin=True)
     r2.program("node", "v20.11.0")

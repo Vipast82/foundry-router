@@ -48,7 +48,7 @@ import re
 from collections import defaultdict
 
 from .messages import canonical_text
-from .redact import scan
+from .redact import Redactor, scan
 from .schema import content_hash
 
 NEAR_DUP = 0.9
@@ -165,9 +165,16 @@ def requirements(ep: dict, cfg, known_secrets=()) -> list[str]:
     end = (oc.get("attempt_end") or {}).get("state")
     if end in ATTEMPT_NEGATIVE:
         reasons.append(ATTEMPT_NEGATIVE[end])
-    if scan({"m": ep.get("messages"), "d": (ep.get("diff") or {}).get("patch")},
-            known_secrets).count:
-        reasons.append("secret_exposure")
+    def texts():
+        return {"m": ep.get("messages"), "d": (ep.get("diff") or {}).get("patch")}
+    if scan(texts(), known_secrets).count:
+        # v0.181.430: a record is cleaned once more before it is used
+        clean = Redactor(known_secrets).obj(texts())[0]
+        ep["messages"] = clean["m"]
+        if clean["d"] is not None:
+            ep["diff"]["patch"] = clean["d"]
+        if scan(texts(), known_secrets).count:
+            reasons.append("secret_exposure")
     return sorted(set(reasons))
 
 

@@ -337,6 +337,15 @@ class FoundryClient:
         return self._req("POST", "/v1/foundry/control/pictures/withdraw",
                          {"project": project_id, "ids": ids}, timeout=20)[0]
 
+    # -- the big jobs of the watching Owner (router: owner_jobs.py; coordinator: owner_job_read.py) ---
+
+    def owner_jobs_wants(self, project_id: str) -> dict:
+        return self._req("GET", "/v1/foundry/control/owner-jobs", query={"project": project_id}, timeout=20)[0]
+
+    def owner_jobs_report(self, project_id: str, got: dict) -> dict:
+        return self._req("POST", "/v1/foundry/control/owner-jobs/report", {"project": project_id, **got},
+                         timeout=60)[0]
+
     def labels_ask(self, project_id: str, items: list) -> dict:
         return self._req("POST", "/v1/foundry/control/pictures/labels",
                          {"project": project_id, "items": items}, timeout=60)[0]

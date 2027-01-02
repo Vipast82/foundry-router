@@ -373,6 +373,21 @@ def test_forty_models_and_two_hundred_tools_stay_small(client):
     assert all(e[0] < n and e[1] < n for e in b["map"]["edges"])
 
 
+def test_what_does_not_fit_into_the_answer_is_counted(client):
+    """v0.181.427: requests and sprints past the fortieth, and those left out to keep the answer small."""
+    svc = client.app.state.services
+    _wait_for_day(client)
+    for i in range(50):
+        svc.pool._inflight_enter(f"m{i}", "b1")
+    d = svc._dash
+    d.sources["queue"].data = [{"id": f"S{i}", "state": "x", "project": "g", "why": "", "phase": "", "attempt": None} for i in range(60)]
+    out = d.build(svc)
+    assert len(out["requests"]) == len(out["queue"]) == D.MAX_ROWS and out["more"] == {"requests": 10, "queue": 20}
+    while D._shorten(out):
+        pass
+    assert out["more"]["requests"] + len(out["requests"]) == 50 and out["more"]["queue"] + len(out["queue"]) == 60
+
+
 def test_not_a_number_from_an_engine_does_not_break_the_page():
     out = json.loads(D._dump({"a": float("nan"), "b": [1.5, float("inf")], "c": {"d": (1, "x")}}))
     assert out == {"a": None, "b": [1.5, None], "c": {"d": [1, "x"]}}

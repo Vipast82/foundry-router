@@ -1,7 +1,7 @@
-"""python -m foundry_selfbuild <guarded|relcheck|count> ... : read-only; see the package's docstring.
+"""python -m foundry_selfbuild <guarded|relcheck|scan|count> ... : read-only; see the package's docstring.
 
-Exit code: 0 = the command ran (for relcheck: and every check holds), 1 = relcheck found a
-check that does not hold, 2 = the command could not run (a bad argument, no such commit, a
+Exit code: 0 = the command ran (for relcheck: and every check holds; for scan: and nothing was
+found), 1 = relcheck found a check that does not hold, or scan found something, 2 = the command could not run (a bad argument, no such commit, a
 fault of this program).
 
 Run it from a checkout you trust (the last release) and point `--repo` at the version to look
@@ -14,7 +14,7 @@ import argparse
 import json
 import sys
 
-from . import count, git, protected, relcheck
+from . import count, git, protected, relcheck, scan
 
 
 def main(argv=None) -> int:
@@ -29,6 +29,12 @@ def main(argv=None) -> int:
         c = sub.add_parser(name, help=text)
         c.add_argument("base", help="the release before (a tag or commit)")
         c.add_argument("head", help="the new version (a tag or commit)")
+    c = sub.add_parser("scan", help="secrets, private names and addresses in what would become public")
+    c.add_argument("base", help="what is public already (the release before)")
+    c.add_argument("head", help="what would be pushed (a tag or commit)")
+    c.add_argument("--names", default="", help="the private list, a file outside the repository (default: "
+                   f"{scan.NAMES_ENV}, else {scan.NAMES_FILE})")
+    c.add_argument("--allow", default="", help=f"the lines allowed knowingly (default: {scan.ALLOW_FILE} beside the list)")
     c = sub.add_parser("count", help="how often past releases touched a guarded file")
     c.add_argument("--last", type=int, default=50, help="how many releases back (default 50)")
     a = p.parse_args(argv)
@@ -37,6 +43,9 @@ def main(argv=None) -> int:
             rep, say, code = protected.report(a.repo, a.base, a.head), protected.text, 0
         elif a.cmd == "relcheck":
             rep, say = relcheck.check(a.repo, a.base, a.head), relcheck.text
+            code = 0 if rep["ok"] else 1
+        elif a.cmd == "scan":
+            rep, say = scan.check(a.repo, a.base, a.head, a.names, a.allow), scan.text
             code = 0 if rep["ok"] else 1
         else:
             if not 1 <= a.last <= 500:

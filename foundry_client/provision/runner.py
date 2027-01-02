@@ -7,6 +7,7 @@ import glob as _glob
 import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -81,6 +82,39 @@ class Runner:
             shutil.rmtree(self._tmp, ignore_errors=True)
             self._tmp = None
 
+    def pid_alive(self, pid) -> bool:
+        if self.os == "windows":
+            from ..components import pid_alive
+            return pid_alive(pid)
+        try:
+            pid = int(pid or 0)
+            if pid > 0:
+                os.kill(pid, 0)
+            return pid > 0
+        except PermissionError:
+            return True                          # another account's process
+        except (OSError, TypeError, ValueError):
+            return False
+
+    def studio_open(self) -> Optional[bool]:
+        """Does Roblox Studio run here? Only the names of the processes are looked at (Linux cuts
+        them short; under Vinegar it has the same name). None: it cannot be told."""
+        try:
+            import psutil
+            return any(str(p.info.get("name") or "").startswith("RobloxStudioBet")
+                       for p in psutil.process_iter(["name"]))
+        except Exception:                                        # noqa: BLE001
+            return None
+
+    def port_open(self, port: int) -> bool:
+        """Does a program on this PC listen there (127.0.0.1 only)?"""
+        import socket
+        try:
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=1.0):
+                return True
+        except (OSError, ValueError, OverflowError):
+            return False
+
     # ---------------------------------------------------------------- commands
     def run(self, argv: list, cwd: str = "", env: Optional[dict] = None,
             timeout: float = 3600) -> Result:
@@ -113,9 +147,16 @@ class Runner:
     def glob(self, pattern: str) -> list[str]:
         return sorted(_glob.glob(pattern))
 
-    def read_text(self, path: str) -> str:
-        with open(path, encoding="utf-8") as f:
-            return f.read()
+    def read_text(self, path: str, most: int = 0) -> str:
+        """`most`: no more than so many characters are read, and only of a plain file."""
+        if not most:
+            with open(path, encoding="utf-8") as f:
+                return f.read()
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        with open(fd, encoding="utf-8") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("not a plain file")
+            return f.read(most)
 
     def makedirs(self, path: str) -> None:
         os.makedirs(path, exist_ok=True)

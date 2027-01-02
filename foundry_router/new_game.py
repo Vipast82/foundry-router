@@ -44,9 +44,9 @@ from .control_api import ControlError, _err as _cerr, _op
 
 router = APIRouter()
 P = "/control/api/newgame"
-ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,40}$")
+ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,40}\Z")
 # no quotes, $, %, ;, `, backslashes, < > or control characters: the name goes into a command
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._,:+?#/-]{0,79}$")   # bash, PowerShell and cmd
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._,:+?#/-]{0,79}\Z")   # bash, PowerShell and cmd
 # a clone URL with no shell characters and no user:password part
 REPO_RE = re.compile(r"^(?:https://[A-Za-z0-9._~:/%+=-]{3,300}|ssh://[A-Za-z0-9._~:/%+=@-]{3,300}"
                      r"|git@[A-Za-z0-9._-]{1,200}:[A-Za-z0-9._~/%+=-]{1,200})$")
@@ -128,10 +128,15 @@ DATA_TABLES = ("cc_actions", "cc_alerts", "cc_artifacts", "cc_build_runs", "cc_c
                "cc_pending", "cc_project_status", "cc_sessions", "cc_snapshots", "cc_tasks",
                "cc_transitions", "helper_admissions", "work_sessions", "work_tasks",
                "work_events", "chat_threads", "agent_leases", "training_outcomes",
-               "session_grades", "sprint_files",
+               "session_grades", "sprint_files", "owner_compare_state", "owner_compare_cases",
+               "owner_compare_acts",
                "training_episodes", "automation_audit", "automation_applied",
                "automation_revisions", "walk_rows", "walk_log", "picture_asks",
-               "picture_labels", "owner_watch_log", "owner_watch_state")
+               "picture_labels", "owner_watch_log", "owner_watch_state", "owner_chat_msgs",
+               "owner_chat_memory", "owner_chat_pics", "owner_chat_turns",
+               "owner_acts", "owner_acts_stop",
+               "owner_acts_modes", "owner_orders",
+               "owner_jobs", "owner_job_sprints", "owner_job_asks")
 
 
 def _heartbeat_projects(svc) -> set:
@@ -185,6 +190,9 @@ def taken(svc, pid: str, ours: Optional[dict] = None) -> str:
         return f"a secret group named {pid} already exists"
     cfg = svc.config_store.config
     if any(pid in (getattr(c, "projects", None) or []) for c in cfg.clients or []):
+        return f"a key is already limited to a project named {pid}"
+    from . import owner_keys
+    if owner_keys.names_project(svc.db, pid):
         return f"a key is already limited to a project named {pid}"
     try:
         if any(a.project == pid for a in cfg.agent_leases.assignments):
@@ -364,7 +372,7 @@ def _clean_mirror(m, git_server: str, repo: str) -> dict:
 # the page from those the creator may use (an admin: every enabled persona; a user: their
 # allowed list, D45); a role left out keeps the kit's default
 ROLES = ("implementer", "planner", "reviewer", "deep_reviewer", "visual_reviewer")
-PERSONA_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,99}$")
+PERSONA_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,99}\Z")
 
 
 def allowed_personas(svc, kind: str, me: str) -> list:
@@ -1174,20 +1182,26 @@ async def newgame_remove(request: Request, project: str):
         raise GameError("unknown game", "not_found", 404)
     actor = str(s.get("actor") or s.get("client_id") or "")[:80]
 
-    def _rm():
-        from . import users as U
-        from .owners import clear_cache, first_admin, owner_of
-        st = svc.automation
-        with U.store_svc(svc)._wlock, st._lock:
-            _ensure(svc.db)
-            if not svc.db.query_one("SELECT 1 AS x FROM new_games WHERE project=?", (project,)):
+    def _may_go(st):
+        from .owners import first_admin, owner_of
+        _ensure(svc.db)
+        if not svc.db.query_one("SELECT 1 AS x FROM new_games WHERE project=?", (project,)):
+            raise GameError("unknown game", "not_found", 404)
+        if kind != "admin":
+            me = creator(request, s)
+            if owner_of(svc, project) != (me or first_admin(svc)):
                 raise GameError("unknown game", "not_found", 404)
-            if kind != "admin":
-                me = creator(request, s)
-                if owner_of(svc, project) != (me or first_admin(svc)):
-                    raise GameError("unknown game", "not_found", 404)
-            if st._latest(project):
-                raise GameError(f"{project} was deployed: an admin retires it", "deployed", 409)
+        if st._latest(project):
+            raise GameError(f"{project} was deployed: an admin retires it", "deployed", 409)
+
+    def _rm():
+        from . import owner_chat, users as U
+        from .owners import clear_cache
+        st = svc.automation
+        _may_go(st)
+        owner_chat.project_gone(svc, project)          # v0.181.428: its Owner's chat, memory and log; first,
+        with U.store_svc(svc)._wlock, st._lock:        # so that the game can be removed again when this fails
+            _may_go(st)
             svc.db.execute("DELETE FROM automation_drafts WHERE project=?", (project,))
             svc.db.execute("DELETE FROM new_games WHERE project=?", (project,))
             svc.db.execute("DELETE FROM project_owners WHERE project=?", (project,))

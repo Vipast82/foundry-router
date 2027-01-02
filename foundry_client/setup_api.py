@@ -15,7 +15,8 @@ workstation's GUI installer on Windows and Linux.
 Routes (127.0.0.1 only, the client token like every /api route):
   GET  /api/setup                 enrolled?, the enrolment (no keys), the running job
   POST /api/setup/enrol           {router, code, fingerprint?, root?}
-  POST /api/setup/apply           {components, autostart, full_copy}: the whole setup as one job
+  POST /api/setup/apply           {components, autostart, full_copy, anyway}: the whole setup as
+                                  one job (anyway: on a PC that runs Foundry already)
   GET  /api/setup/doctor          platform checks + component states
   GET  /api/provision/components  every component with its detected state (?fresh=1)
   POST /api/provision/plan        {components, action, force}
@@ -48,7 +49,8 @@ from . import config
 from . import release_git as RG
 from . import release_source as RS
 from .provision import elevate as EL
-from .provision.engine import ACTIONS, Context, default_selection, project_from
+from .provision import here as HERE
+from .provision.engine import ACTIONS, GOOD, Context, default_selection, project_from, vtuple
 from .provision.manifest import GROUP_LABELS, load_manifest
 from .provision.runner import Runner
 
@@ -192,22 +194,81 @@ class SetupService:
             d["summary"] = "the Foundry Client stopped while this ran; run it again"
         return d
 
+    # ---------------------------------------------------------------- this PC (v0.181.435)
+    def _here(self, r, runs_now: bool = True) -> HERE.Here:
+        """What the client's settings say of this PC, and what of the stack runs now."""
+        h = HERE.read(r, self.mgr.cfg, self._states() if runs_now else None, runs_now)
+        h.sessions = self._sessions(h.running)
+        return h
+
+    def _states(self) -> dict:
+        """What the manager says of the parts that use the tools: {component: (state, detail, why
+        it cannot run at all)}: its program was not found, that is what the error is about
+        (one that could not be stopped may run on, also without its program file), and no process
+        of it is known."""
+        out = {}
+        for n in HERE.USERS:
+            try:
+                st = self.mgr.status(n)
+                detail, problem = str(st.get("detail") or ""), str(st.get("problem") or "")
+                out[n] = (str(st.get("state") or ""), detail,
+                          "" if st.get("pid") or st.get("adopted") or detail != problem else problem)
+            except KeyError:
+                continue                         # a component this client does not have
+            except Exception as e:                               # noqa: BLE001
+                out[n] = ("", type(e).__name__, "")
+        return out
+
+    def _busy(self, r) -> tuple:
+        running, unsure = HERE.busy(r, self.mgr.cfg, self._states())
+        return running, unsure, self._sessions(running)
+
+    def _sessions(self, running: dict) -> str:
+        sessions = ""
+        if "coordinator" in running:
+            from . import components as C
+            cfg = self.mgr.cfg
+            free, why = C.safe_point((cfg.get("client") or {}).get("state_dir") or "",
+                                     config.expand((cfg.get("workspace") or {}).get("game") or ""))
+            sessions = "" if free else why
+        return sessions
+
+    def _context(self, m, r, emit=None) -> Context:
+        game = config.expand((self.mgr.cfg.get("workspace") or {}).get("game") or "")
+        return Context(m, r, game=game if game and os.path.isdir(game) else "", emit=emit,
+                       here=self._here(r), ask=lambda: self._busy(r))
+
+    def _runs_here(self, r, root: str) -> dict:
+        """{} on a PC without Foundry; else what the Setup page shows first. `same`: a setup with
+        `root` goes into the installation that is there, else it makes a second one."""
+        h = self._here(r, runs_now=False)
+        if not h.runs:
+            return {}
+        norm = lambda p: os.path.normcase(os.path.normpath(p))       # noqa: E731
+        return {**h.runs, "text": HERE.sentence(h), "same": bool(h.runs["checkout"]) and
+                norm(h.runs["checkout"]) == norm(os.path.join(root, "app"))}
+
     # ---------------------------------------------------------------- status
     def status(self) -> dict:
         st = self._enrolled()
         enr = self.enrolment()
         cfg = self.mgr.cfg
         job = self._last_job()
-        os_name = self.runner_factory().os
+        r = self.runner_factory()
+        os_name = r.os
+        root = enr.get("root") or default_root(os_name)
+        runs = self._runs_here(r, root)
         return {"enrolled": bool(st.get("enrolled")), "projects": st.get("projects") or [],
-                "show_wizard": not st.get("enrolled"),
+                # a PC that was set up by hand needs no wizard (v0.181.435)
+                "show_wizard": not st.get("enrolled") and not runs, "runs_here": runs,
                 "router": enr.get("router") or cfg["client"].get("backend_url") or "",
-                "root": enr.get("root") or default_root(os_name), "os": os_name,
+                "root": root, "os": os_name,
                 "enrolment": _public(enr),
                 "job": _job_brief(job), "running": bool(self.job and self.job.running)}
 
     # ---------------------------------------------------------------- enrolment
-    def enrol(self, router: str, code: str, fingerprint: str = "", root: str = "") -> dict:
+    def enrol(self, router: str, code: str, fingerprint: str = "", root: str = "",
+              anyway: bool = False) -> dict:
         from . import workstation
         router = (router or "").strip().rstrip("/")
         code = (code or "").strip()
@@ -224,6 +285,13 @@ class SetupService:
                                   "workstation on the router)")
         if self.job and self.job.running:
             raise SetupError(409, "a setup step is running; wait for it to finish")
+        r = self.runner_factory()
+        root = (root or self.enrolment().get("root") or
+                default_root(r.os)).replace("\\", "/").rstrip("/")
+        runs = self._runs_here(r, root)          # v0.181.435: asked before the code is used
+        if runs and not runs["same"] and not anyway:
+            raise SetupError(409, f"{runs['text']} Nothing was changed, and the code was not used. To "
+                                  "go on, press Set up anyway on the Setup page", runs_here=runs)
         connect = self.connect or workstation._connect               # noqa: SLF001
         try:
             try:
@@ -275,8 +343,6 @@ class SetupService:
         if not data.get("router_http") and router.startswith("http://"):
             data["router_http"] = router
         before = self._enrolled()
-        root = (root or self.enrolment().get("root") or
-                default_root(self.runner_factory().os)).replace("\\", "/").rstrip("/")
         try:
             res = workstation.apply(data, root, "auto", cfg_path=self.cfg_path)
         except workstation.OtherUser as e:                   # one user per machine (D28)
@@ -292,7 +358,7 @@ class SetupService:
         _strip_secrets(keep)
         _write_private(self.dir() / ENROLMENT_FILE, keep)
         cfg = self._cfg()                        # with the router's pin as apply() left it
-        if keep["fresh"]:
+        if keep["fresh"] and not runs:           # (what runs here already is left as it is)
             # nothing starts before the release, the venv and the game are in place: the
             # last setup step switches the stack on
             for n in STACK:
@@ -317,13 +383,18 @@ class SetupService:
     # ---------------------------------------------------------------- components
     def components(self, fresh: bool = False) -> dict:
         with self.lock:
-            if self._rows and not fresh and time.time() - self._rows[0] < 30:
-                return self._rows[1]
-        m = self.manifest()
-        r = self.runner_factory()
-        game = config.expand((self.mgr.cfg.get("workspace") or {}).get("game") or "")
-        ctx = Context(m, r, game=game if game and os.path.isdir(game) else "")
+            kept = self._rows if self._rows and not fresh and \
+                time.time() - self._rows[0] < 30 else None
+        if kept:                                 # what was found; what runs is asked every time
+            ctx = kept[1]
+            ctx.refresh()
+        else:
+            ctx = self._context(self.manifest(), self.runner_factory())
+        m, r = ctx.m, ctx.r
         enr = self.enrolment()
+        # ticked beforehand on a PC that is new to Foundry, and when a setup is done again
+        runs = self._runs_here(r, enr.get("root") or default_root(r.os))
+        tick = not runs or runs["same"]
         clients = enr.get("coding_clients") or _clients_from_cfg(self.mgr.cfg)
         pre = set(default_selection(m, r.os, clients, project_from(enr)))
         rows = []
@@ -333,6 +404,7 @@ class SetupService:
                 continue
             d = ctx.detect(cid)
             v = ctx.uninstall_verdict(cid)
+            good = d["state"] in GOOD
             rows.append({"id": cid, "label": c.label, "about": c.about, "group": c.group,
                          "group_label": GROUP_LABELS.get(c.group, c.group),
                          "needs": c.needs, "optional": c.optional, "client": c.client,
@@ -347,15 +419,29 @@ class SetupService:
                          "remove_forceable": bool(v.get("forceable")),
                          "remove_note": v["detail"],
                          "installed_by_foundry": bool(ctx.recorded(cid)),
-                         # e.g. Node 24 on Windows: what to do before Install can work
-                         "blocked": ctx.install_blocker(cid),
-                         "selected": cid in pre})
+                         # why Install cannot work as things stand, and why Repair cannot
+                         "blocked": "" if good else ctx.install_blocker(cid),
+                         "repair_blocked": ctx.install_blocker(cid),
+                         # v0.181.435: a calm word about what was found, what does not work
+                         # without it, what to do before an update, who uses it right now
+                         "note": d.get("note", ""), "version_wanted": c.version,
+                         "older": bool(d["version"]) and vtuple(d["version"]) < vtuple(c.version),
+                         "without": c.without if d["state"] == "missing" else "",
+                         "before_update": c.before_update if d["version"] and not
+                         d["version"] == c.version else "",
+                         "in_use": ctx.in_use(cid),
+                         # the project uses it
+                         "uses": cid in pre, "selected": cid in pre and tick})
         if hasattr(r, "cleanup"):
             r.cleanup()
-        out = {"os": r.os, "components": rows, "preselected": sorted(pre),
+        out = {"os": r.os, "components": rows,
+               "preselected": sorted(pre) if tick else [],
+               "runs_here": HERE.sentence(ctx.here), "running": sorted(ctx.here.running.values()),
+               "unsure": HERE.why_unsure(ctx.here.unsure),
                "coding_clients": clients, "groups": GROUP_LABELS}
-        with self.lock:
-            self._rows = (time.time(), out)
+        if not kept:
+            with self.lock:
+                self._rows = (time.time(), ctx)
         return out
 
     def plan(self, ids: list, action: str, force=()) -> dict:
@@ -363,8 +449,7 @@ class SetupService:
             raise SetupError(400, f"action must be one of {', '.join(ACTIONS)}")
         m = self.manifest()
         r = self.runner_factory()
-        game = config.expand((self.mgr.cfg.get("workspace") or {}).get("game") or "")
-        ctx = Context(m, r, game=game if game and os.path.isdir(game) else "")
+        ctx = self._context(m, r)
         unknown = [i for i in ids if i not in m.components]
         if unknown:
             raise SetupError(400, "unknown component(s): " + ", ".join(unknown))
@@ -419,8 +504,9 @@ class SetupService:
         if self.elevate:
             return lambda ids, act, force=(): self.elevate(ids, act, job.emit, force=force) \
                 if force else self.elevate(ids, act, job.emit)
-        return lambda ids, act, force=(): EL.run_elevated(ids, act, job.emit, game=ctx.game,
-                                                          os_name=ctx.os, force=force)
+        return lambda ids, act, force=(): EL.run_elevated(
+            ids, act, job.emit, game=ctx.game, os_name=ctx.os, force=force,
+            running=ctx.here.running, unsure=bool(HERE.why_unsure(ctx.here.unsure)))
 
     def start_components(self, ids: list, action: str, force=()) -> dict:
         if action not in ACTIONS:
@@ -434,9 +520,7 @@ class SetupService:
 
         def work(job: Job):
             r = self.runner_factory()
-            game = config.expand((self.mgr.cfg.get("workspace") or {}).get("game") or "")
-            ctx = Context(m, r, game=game if game and os.path.isdir(game) else "",
-                          emit=job.emit)
+            ctx = self._context(m, r, job.emit)
             ctx.stop = job.cancel.is_set
             try:
                 res = ctx.apply(ctx.plan(ids, action, force=_force(force, ids, action)),
@@ -479,10 +563,16 @@ class SetupService:
         return {**res, "must_accept": res["level"] == "red" and bool(enr.get("fresh", True))}
 
     def start_setup(self, ids: list, autostart: bool = True, specs_ok: bool = False,
-                    full_copy: bool = False) -> dict:
+                    full_copy: bool = False, anyway: bool = False) -> dict:
         enr = self.enrolment()
         if not enr.get("project"):
             raise SetupError(409, "enrol first (step 1: the router address and a one-time code)")
+        if not anyway:                           # v0.181.435
+            r = self.runner_factory()
+            runs = self._runs_here(r, enr.get("root") or default_root(r.os))
+            if runs and not runs["same"]:        # the same folder: that setup is done again
+                raise SetupError(409, f"{runs['text']} Nothing was changed. To go on, press Set up "
+                                      "anyway on the Setup page", runs_here=runs)
         from . import specs as S
         cfg_dir = self.cfg_path.parent if self.cfg_path else None
         last = S.load(cfg_dir)
@@ -518,7 +608,9 @@ class SetupService:
         r = self.runner_factory()
         root = enr.get("root") or default_root(r.os)
         L = workstation.layout(root, enr["project"])
-        ctx = Context(m, r, emit=job.emit)
+        here = self._here(r)
+        here.installing = True
+        ctx = Context(m, r, emit=job.emit, here=here, ask=lambda: self._busy(r))
         ctx.stop = job.cancel.is_set
         lift = self._elevate_fn(job, ctx)
         failed = []
@@ -758,6 +850,9 @@ class SetupService:
             if r.os == "windows":
                 base = r.which("py")
                 argv = [base, "-3.12", "-m", "venv", L["venv"]] if base else []
+                if not argv:                     # Python 3.12 without its launcher
+                    py12 = Context(self.manifest(), r).detect("python")
+                    argv = [py12["path"], "-m", "venv", L["venv"]] if py12["state"] == "ok" else []
             else:
                 base = r.which("python3")
                 argv = [base, "-m", "venv", L["venv"]] if base else []
@@ -916,12 +1011,15 @@ class SetupService:
                 {"id": "platform", "label": "platform", "status": "fail",
                  "detail": f"{type(e).__name__}: {e}"}]}
         comps = self.components(fresh=True)
-        bad = [c for c in comps["components"] if c["selected"] and c["state"] not in
-               ("ok", "unsupported")]
-        return {"ok": bool(plat.get("ok")) and not bad, "platform": plat,
+        bad = [c for c in comps["components"] if c["uses"] and c["state"] not in
+               (*GOOD, "unsupported")]
+        # one that is missing and that nothing of Foundry needs is named, and holds nothing up
+        return {"ok": bool(plat.get("ok")) and not [c for c in bad if not c["without"]],
+                "platform": plat,
                 "components": comps["components"],
                 "attention": [{"id": c["id"], "label": c["label"], "state": c["state"],
-                               "detail": c["detail"], "link": c.get("link", "")} for c in bad]}
+                               "detail": c["without"] or c["blocked"] or c["detail"],
+                               "link": c.get("link", "")} for c in bad]}
 
 
 # ------------------------------------------------------------------------------- helpers
@@ -1058,14 +1156,15 @@ def register(app: FastAPI, svc: SetupService) -> None:
         b = await body(request)
         return await run_in_threadpool(answer, svc.enrol, str(b.get("router") or ""),
                                        str(b.get("code") or ""), str(b.get("fingerprint") or ""),
-                                       str(b.get("root") or ""))
+                                       str(b.get("root") or ""), b.get("anyway") is True)
 
     @app.post("/api/setup/apply")
     async def setup_apply(request: Request):
         b = await body(request)
         return await run_in_threadpool(answer, svc.start_setup, ids_of(b),
                                        b.get("autostart", True) is not False,
-                                       b.get("specs_ok") is True, b.get("full_copy") is True)
+                                       b.get("specs_ok") is True, b.get("full_copy") is True,
+                                       b.get("anyway") is True)
 
     @app.get("/api/setup/specs")
     async def setup_specs():

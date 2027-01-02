@@ -42,7 +42,7 @@ def test_tracks_tab_draws_host_tunnel_and_the_lane_buttons():
     card = _between(s, "function trackCard(t, st)", "function studioTimeline")
     assert "hostPill(t, st)" in card and '"tr-home"' in card and '"tr-slot"' in card
     assert "lane_tunnels" in _between(s, "function hostPill", "function slotOptions")
-    assert "function laneTunnelsCard(st)" in s and "${st ? laneTunnelsCard(st) : \"\"}" in s
+    assert "function laneTunnelsCard(st)" in s and "${st && !st.plain ? laneTunnelsCard(st) : \"\"}" in s
     click = _between(s, "async function trackClick(a, b)", "$(\"#main\").addEventListener(\"change\"")
     # the buttons file the action kinds the router takes
     for kind in ("track_bring_home", "track_set_slot", "track_start"):

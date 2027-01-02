@@ -13,6 +13,8 @@ webhook as the "training" class, switchable on Admin -> Alerts & digest):
   training:spool_backlog      records other machines sent wait longer than
                               training_capture.alert_spool_hours to be folded in
   training:mirror_bad         a batch from another machine could not be read (kept as .bad)
+  training:clean_waits        a secret cannot be read, or rows are still cleaned once more, for
+                              more than a day (clean_again.py raises it)
   training:prune_held         retention kept rows because the archive is not reachable
   training:prune_failed:<kind> an archive copy failed, so that kind was not pruned
   training:media_cap_held     media tool outputs over their size cap wait for a copy
@@ -173,11 +175,12 @@ def check(svc, now: float = 0.0) -> dict:
     try:
         hours = int(getattr(cfg, "alert_spool_hours", 48) or 0)
         w = training_mirror.waiting(svc)
-        oldest = w.get("oldest")
+        oldest = w.get("oldest_other", w.get("oldest"))     # Claude Code's sessions wait for room, by design
+        n = int(w.get("files") or 0) - int(w.get("careful") or 0)
         if hours > 0 and oldest and now - float(oldest) > hours * 3600 and not training_prep.running():
-            out["spool"] = w.get("files")
+            out["spool"] = n
             raise_(svc, "training:spool_backlog", "warning",
-                   f"{w.get('files')} batch(es) from other machines waiting",
+                   f"{n} batch(es) from other machines waiting",
                    f"The oldest has waited {int((now - float(oldest)) // 3600)} h to be folded into "
                    "the prepared store. The dataset worker takes them in at the start of its run: "
                    "check that it runs (Logs -> Training -> Dataset).")

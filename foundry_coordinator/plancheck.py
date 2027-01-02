@@ -51,13 +51,33 @@ def _read(path: str) -> Optional[str]:
         return None
 
 
+class Folder:
+    """The files a plan is held against: a working folder. A commit with plans that are in no file yet
+    answers the same three questions (owner_job_plans.Tree)."""
+    def __init__(self, root: str):
+        self.root = root
+
+    def _at(self, rel: str) -> str:
+        return os.path.join(self.root, *rel.split("/")) if rel else self.root
+
+    def exists(self, rel: str) -> bool:
+        return os.path.exists(self._at(rel))
+
+    def isdir(self, rel: str) -> bool:
+        return os.path.isdir(self._at(rel))
+
+    def names(self, rel: str) -> list:
+        return os.listdir(self._at(rel))
+
+
 # ---------------------------------------------------------------------------- paths
 
-def check_paths(text: str, task_id: str, workspace: str, own_files: list) -> list:
+def check_paths(text: str, task_id: str, workspace: str, own_files: list, files=None) -> list:
     import fnmatch
     out, seen = [], set()
+    files = files or Folder(workspace)
     try:
-        tops = {d for d in os.listdir(workspace) if os.path.isdir(os.path.join(workspace, d))}
+        tops = {d for d in files.names("") if files.isdir(d)}
     except OSError:
         return out
     own = [str(f).replace("\\", "/").rstrip("/") for f in own_files or []]
@@ -76,22 +96,22 @@ def check_paths(text: str, task_id: str, workspace: str, own_files: list) -> lis
         if any(bare == o or bare.startswith(o + "/") or o.startswith(bare + "/")
                or fnmatch.fnmatchcase(bare, o) for o in own):
             continue                                 # in its file list: it may create it
-        if os.path.exists(os.path.join(workspace, *bare.split("/"))):
+        if files.exists(bare):
             continue
         # the first part of the path that is not there, and what is there instead
         parts = bare.split("/")
         k = 0
-        while k < len(parts) and os.path.isdir(os.path.join(workspace, *parts[:k + 1])):
+        while k < len(parts) and files.isdir("/".join(parts[:k + 1])):
             k += 1
         anc, rest = parts[:k], parts[k + 1:]
         hint = ""
         try:
-            there = os.listdir(os.path.join(workspace, *anc))
+            there = files.names("/".join(anc))
         except OSError:
             there = []
         near = difflib.get_close_matches(parts[k], there, 3, 0.5) if k < len(parts) else []
         for n in near:
-            if os.path.exists(os.path.join(workspace, *anc, n, *rest)):
+            if files.exists("/".join([*anc, n, *rest])):
                 hint = f"; {'/'.join(anc + [n] + rest)} exists"
                 break
         else:
@@ -103,14 +123,13 @@ def check_paths(text: str, task_id: str, workspace: str, own_files: list) -> lis
 
 # ---------------------------------------------------------------------------- sprints
 
-def check_sprints(c, P, text: str, task_id: str) -> list:
+def check_sprints(c, P, text: str, task_id: str, files=None) -> list:
     from .tracks import analysis as AN
     out = []
-    ws = P.profile.workspace
     known_fn = getattr(P.adapter, "is_known_task", None)
-    plan_dir = os.path.join(ws, "docs", "progress")
+    files = files or Folder(P.profile.workspace)
     try:
-        plans = sorted(n[:-len("_PLAN.md")] for n in os.listdir(plan_dir) if n.endswith("_PLAN.md"))
+        plans = sorted(n[:-len("_PLAN.md")] for n in files.names("docs/progress") if n.endswith("_PLAN.md"))
     except OSError:
         plans = []
     queued = [t["task_id"] for t in c.store.tasks(P.id)]
@@ -266,15 +285,18 @@ def _models_apply(P) -> bool:
         return False
 
 
-def check(c, P, task_id: str, text: str, own_files: Optional[list] = None) -> list:
-    """Every finding for one plan text. Never raises."""
+def check(c, P, task_id: str, text: str, own_files: Optional[list] = None, files=None) -> list:
+    """Every finding for one plan text. Never raises. `files`: what it is held against, when that is not
+    the working folder (see Folder); a part that fails is a finding then."""
     out = []
-    for fn in (lambda: check_paths(text, task_id, P.profile.workspace, own_files or []),
-               lambda: check_sprints(c, P, text, task_id), lambda: check_runs(text),
+    for fn in (lambda: check_paths(text, task_id, P.profile.workspace, own_files or [], files),
+               lambda: check_sprints(c, P, text, task_id, files), lambda: check_runs(text),
                lambda: check_models(text, own_files or []) if _models_apply(P) else []):
         try:
             out += fn()
         except Exception as e:                                   # noqa: BLE001
+            if files is not None:
+                out.append({"kind": "failed", "what": task_id, "text": f"a part of the plan check failed: {type(e).__name__}"})
             try:
                 c.log(f"{P.id}/{task_id}: plan check part failed: {type(e).__name__}: {e}")
             except Exception:                                    # noqa: BLE001

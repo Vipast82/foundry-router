@@ -17,7 +17,8 @@ What the file always holds, and doctor / preflight check:
   autoupdate false          (2.x also: update "disable") the version only changes by hand
   enabled_providers         only "foundry": no OpenCode Zen or other provider fallback
   provider.foundry          the router's OpenAI-compatible endpoint; the key is read from the
-                            server's environment ({env:FOUNDRY_KEY_OPENCODE}), never written
+                            server's environment ({env:FOUNDRY_KEY_OPENCODE}), never written;
+                            headers of the source are left out and named (`left_out`)
   subagent_depth 1          (2.x: experimental.subagent_depth) helpers start no helpers
   snapshot false            no snapshot question to a person
   automations false         (2.x, v0.181.298) OpenCode 2.4.0 runs automations (timer, cron,
@@ -52,11 +53,27 @@ class AgentConfigError(RuntimeError):
     pass
 
 
+def _without_headers(node, at: str, left_out: list):
+    """A copy without any block of HTTP headers, at any depth; their names (no values) go to `left_out`."""
+    if isinstance(node, list):
+        return [_without_headers(x, at, left_out) for x in node]
+    if not isinstance(node, dict):
+        return node
+    out = {}
+    for k, v in node.items():
+        if str(k).lower().endswith("headers"):
+            left_out += [f"{at}{k}.{n}" for n in v] if isinstance(v, dict) else [f"{at}{k}"]
+        else:
+            out[k] = _without_headers(v, f"{at}{k}.", left_out)
+    return out
+
+
 def provider_block(source_text: str = "", source_path: str = "",
-                   key_env: str = AB.OPENCODE.key_env) -> dict:
+                   key_env: str = AB.OPENCODE.key_env, left_out: Optional[list] = None) -> dict:
     """provider.foundry from a Kilo / OpenCode config or the router's export, with the API
     key pointed at OpenCode's own variable. Only an {env:...} reference is ever kept: a
-    literal key in the source is dropped, not copied."""
+    literal key in the source is dropped, not copied. Headers can hold a key too: they are
+    never copied, and their names are added to `left_out`."""
     if not source_text and source_path:
         with open(source_path, encoding="utf-8") as f:
             source_text = f.read()
@@ -67,7 +84,7 @@ def provider_block(source_text: str = "", source_path: str = "",
     prov = ((data or {}).get("provider") or (data or {}).get("providers") or {}).get("foundry")
     if not isinstance(prov, dict):
         raise AgentConfigError("the source has no provider.foundry block")
-    prov = copy.deepcopy(prov)
+    prov = _without_headers(copy.deepcopy(prov), "", left_out if left_out is not None else [])
     opts = dict(prov.get("options") or {})
     opts["apiKey"] = "{env:" + key_env + "}"
     prov["options"] = opts
@@ -221,7 +238,8 @@ def write(profile, *, provider_from: str = "", dialect: str = "", apply: bool = 
     if not src:
         raise AgentConfigError("pass --provider-from: a kilo.jsonc (its provider.foundry is "
                                "copied with the key reference changed) or the router's export")
-    prov = provider_block(source_path=src)
+    left_out: list = []
+    prov = provider_block(source_path=src, left_out=left_out)
     rules = role_rules if role_rules is not None else (
         (getattr(profile, "raw", None) or {}).get("role_rules"))
     impl = ""
@@ -251,7 +269,8 @@ def write(profile, *, provider_from: str = "", dialect: str = "", apply: bool = 
            + json.dumps(cfg, indent=2) + "\n"
     out = {"path": path, "dialect": dialect, "agents": list(cfg["agent"]), "applied": False,
            "skills_target": skills_install.settings(profile)["target"],
-           "models": sorted((prov.get("models") or {}).keys())}
+           "models": sorted((prov.get("models") or {}).keys()),
+           "left_out": left_out}           # headers of the source: whoever needs them writes them in
     if not apply:
         out["text"] = text                     # holds only the {env:...} key reference
         return out

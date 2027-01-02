@@ -386,10 +386,12 @@ Victor decided on 2026-10-21.
 | `picture_review_ends` | `false` | A picture review ends after two fix rounds; what is left goes to the owner with yes or no. |
 | `work_examples` | `"off"` | `off`, `record` or `on`: a worked example from an earlier sprint in a building session's first prompt (see "Worked examples"). |
 | `work_examples_personas` | `[]` | Only for sprints built by these personas. Empty: all. |
-| `checks_first` | `"off"` | `off`, `trial` or `on`. A code sprint's first session writes the sprint's checks; they are read once and recorded before the build (see "Checks first"). |
+| `memory_choice` | `"files"` | `files`, or `words_files`: how the notes of a session's first prompt are chosen (see "Notes and search"). |
+| `session_search` | `false` | Building sessions can search the project's worked examples and notes (see "Notes and search"). |
+| `checks_first` | `"off"` | `off`, `trial` or `on`. A code sprint's first session writes the sprint's checks; they are read once and recorded before the build, and with `on` the sprint is done only when they pass (see "Checks first"). |
 | `checks_first_persona` | `""` | Who reads the checks. Empty: the project's reviewer. Never the persona that wrote them. |
 | `checks_first_files` | `[]` | Files that are a sprint's checks, as patterns (`{task}`, `{task_}`). Added to what the project's adapter knows itself. |
-| `checks_first_command` | `[]` | For a project that is not a Roblox game: the command that runs a sprint's new checks. It must fail before the build. |
+| `checks_first_command` | `[]` | For a project that is not a Roblox game: the command that runs a sprint's new checks. It must fail before the build, and with `on` it must pass at the commit that goes to the review. |
 | `progress_limits` | `false` | A sprint goes on while it makes progress; when nothing moves, or at the ceiling, it asks the owner. |
 | `progress_ceiling_sessions` | `60` | Building sessions after which a sprint asks the owner even when it still moves (0 = never). |
 | `gate_faults` | `false` | Red Studio rows run once more, unchanged; sync faults are repaired first; flipping checks get an owner. |
@@ -401,6 +403,9 @@ Victor decided on 2026-10-21.
 | `player_walk_persona`, `player_walk_reader` | `""` | Who plays and who reads. Empty: the project's personas that see pictures. |
 | `replay_set` | `false` | Keeps past reviews with a known fault, to compare two personas or two sets of rules (see "The replay set"). |
 | `replay_cases`, `replay_runs` | `30`, `3` | How many cases it holds (3 to 100), and how often each side answers each case (1 to 10). |
+| `fixed_tasks` | `false` | Keeps small test tasks from finished sprints, to see whether a help really helps (see "Fixed test tasks"). |
+| `fixed_tasks_count`, `fixed_tasks_times` | `30`, `3` | How many tasks are kept (12 to 100), and how often each side does each (1 to 10). |
+| `fixed_tasks_minutes`, `fixed_tasks_attempts` | `30`, `3` | Working time of one try (5 to 180 minutes), and how often it may hand in (1 to 5). |
 | `short_rules` | `false` | The sessions read `docs/rules/short/` in place of the long rule files of the same name (see "Short rules"). |
 | `broken_lines` | `0` | Lines of a finished sprint broken in a copy, to see whether a fast test notices (0 = off, at most 10; see "Testing the testers"). |
 | `picture_labels` | `0` | Past judged pictures you label, to learn how often the picture reviewer is right (0 = off, at most 300). |
@@ -949,8 +954,8 @@ passes no mouse or keyboard input, so there is no walk there.
 ### Checks first (`checks_first.py`)
 
 `[automation] checks_first`: `off` (the default, also for a new Roblox game), `trial` or `on`.
-The plan is docs/plans/CHECKS_FIRST_PLAN.md; this is its part 2 (the step) and its part 3 (the
-lock, below). The measurement of its part 1 has not been run, so nothing says yet whether the
+The plan is docs/plans/CHECKS_FIRST_PLAN.md; this is its part 2 (the step), its part 3 (the
+lock) and its part 4 (what "done" asks for, below). The measurement of its part 1 has not been run, so nothing says yet whether the
 step pays for its wait.
 
 Who takes part: a sprint of tier A or B (every tier but C) whose plan has acceptance lines and of
@@ -1079,9 +1084,104 @@ What the lock does not do:
 - It reads git and the files in the checkout. A git hook or a filter set up inside the
   checkout by a session with a shell could still change what a commit holds.
 
+**What "done" asks for (`checks_done.py`).** When a session's work is verified, every label of
+the recorded acceptance lines is looked up in the agreed files, and the checks that name it must
+have passed at that commit. What is asked for comes from the record, not from the plan or the
+files as they are now. The setting is read each time, so it also holds for a sprint whose
+checks were agreed before it was switched on.
+
+- `on`: one more required row, `coordinator.checks_done`. A point whose check failed, printed
+  no result, or passed at another commit sends the sprint back, and the finding names the
+  point, the file and why. While the plan still has open steps the row is not asked.
+- `trial`: the same is recorded and shown on the sprint's page. There is no row, no session and
+  no reviewer is told, and nothing waits. `checks_first_command` is not run for it, because
+  that would take the sprint's time: those points say "not run".
+- `off`: nothing is read, written or said.
+
+Where a result comes from: in a Roblox game the log of the Lune run made for this commit (a negative
+control must have failed there; where the sprint's tier runs no Lune, the run is made for its agreed
+specs), and for the sprint's Studio check its own `PASS:` lines in the last gate that is bound to this
+commit. Any other file: `checks_first_command`, which must end with exit code 0 now. An adapter for
+another kind of project can answer itself (`checks_outcomes(spec, head, want, results, track, run_as)`).
+
+**A pass that was carried over** counts exactly as the gate counts it: both ask one function
+(`studio_gate.past_use`). It looks at the code in `src/` and `tests/` that the check uses, at what runs it
+(the runner, the test library, the index), at the packages and at `default.project.json`; at no other
+file. It says no more than the run it comes from printed: that run's own lines are read from the evidence
+log, now or as it was committed before, and a point without a line there, or a run whose lines are not at
+hand, goes to the reviewer. The page names the commit where the check really ran. What
+`checks_first_command` covers nobody can tell, so it runs at every commit.
+It runs in the checkout: a file it leaves or changes there that git does not ignore counts as the sprint's
+uncommitted work. The sprint's page names it. With `on` the sprint stops before its build and waits for you;
+where only such files make the checkout unclean later, it stops again instead of starting a session, and a
+`trial` stops there too. Only a file that is exactly as the command left it counts as the command's, also when it lay
+there uncommitted before the sprint; one that a session or you edited since is checked as without the command. Let git
+ignore them (a line in `.gitignore` or in `.git/info/exclude`), or have the command write elsewhere, then press
+Unblock. Foundry deletes none of them. What you change during such a stop outside the sprint's own files, committed or
+not, counts as yours: no session is sent for it, and a session that changes it later is sent back. (A merge you make then
+counts as before. A Python command leaves no `__pycache__`.)
+
+**A green file that shows nothing for a point** (no printed line names the label, or only a comment
+does) is no pass for it. The reviewer gets that point to judge, with the reason. The same for a FAIL
+line of a check that has failures by design. So a check should print its label also when it passes;
+the checks session is told so.
+
+The reviewer is told which checks were agreed, how each came out, which points have none, with
+the question whether the problem is really solved. It sees the lines that were added to an agreed file
+since (the agreed lines still stand, but an added one can switch them off), and it is told when a file
+that runs the checks changed: what the command names, the files named in those, a test runner's usual
+settings, and in a Roblox game the runner, the test library and the project file. Those files are not
+locked. With the rule on no review starts beside the checks. Before the approval, in the closeout and
+after a wait for a person, for a push or for the training record, the outcome must still be there for
+the reviewed commit: a repair after the review brings the sprint back to its checks.
+
+A check that **cannot be run** (no `lune`, a manual suite, no command, a checkout on a slot where the
+command is not run, no end in 15 minutes) is never a pass, and no session can settle it. The owner
+gets one question (kind `expectation_change`), answered on the page only: no phone button, chat, model
+or timeout answers it. The alert itself may go to the phone.
+
+- `review`: the code review judges these points at this commit, also where the project asks for no
+  review, and also at a track's merge. An approval from before the answer does not stand for it.
+- `wait`: the sprint stands still. No new session, no second question and no Lead case, until the
+  owner presses Unblock on it, the sprint itself has a new commit, or the cause is gone (the rule is
+  switched off, a command is set). It then goes back to its checks, not to another building session.
+
+A new commit is the sprint's own when its message begins with the sprint's id, as the sessions write
+it. Other work in the same checkout does not end a wait and does not use up an answer. A commit without
+the id cannot be told apart from other work: press Unblock after it.
+
+An answer holds for the sprint's work it was given about, those checks and those reasons; anything else
+is asked again. At a merge it holds for that very commit. A project that cannot run such checks at all
+(no `checks_first_command`) is asked once for all its sprints, now and later. That answer ends when a
+command is set; if the command is taken out again, the question comes again. A failed check always
+counts. Without the lifecycle part of the coordinator there are no such questions: the sprint is blocked,
+and its text says that the owner decides.
+
+A sprint on a track without Studio leaves its Studio checks to the merge. They are written down
+as owed, and before the track's merge is finished they are looked up in the merge's Studio run.
+Missing or failed: the sprint is repaired as after a red Studio batch. Cannot be run: the merge
+waits for the owner's answer and the track stays as it is. After `review` a reviewer judges those
+points in the merged work before the merge is finished, in parts when the sprint is too big for one
+packet. Three tries, and six hours at most: then the merge ends as failed and says why (an answer that
+could not be read, a used-up budget, a usage stop). What another try cannot change is said at once.
+
+A sprint that is opened again keeps the agreement, and its checks are asked for anew (with the
+setting off it starts without one, as before). Of a finished sprint, a check file that later
+work changed is taken as it is now (`checks_taken_again`). A cancelled sprint whose plan now
+has other acceptance lines agrees its checks anew.
+
+The rule looks at a sprint up to its close: an approval that comes after the close, and a track sprint
+that was finished while the setting was off, go as before. On `trial` two things differ from `off`: the checks session's prompt asks for
+the printed label, and a sprint that is opened again keeps its agreement and the lock on its check files.
+
+Event: `checks_done`, when the outcome differs from the last one. The Quality tab counts the sprints
+whose agreed checks had no pass yet when they were handed in. That is an observation: the
+sprints are not picked at random, and a check can be wrong too. A comparison is made on the
+fixed test tasks ("Checks first" there).
+
 The sprint's page (control center, section "Checks agreed before the build") shows what was
 recorded: the files, the commit, who read them and their remarks, each request to change a check
-with its answer, or why the sprint has none.
+with its answer, how the checks came out, or why the sprint has none.
 
 ### A picture review that ends (`pictures.py`)
 
@@ -1388,6 +1488,85 @@ one* (an admin's button). A session that has the card in its prompt keeps it.
 `--pairs 20` shows what the 20 newest would have got when they started, by their plan as it was then, `--sprint ID` one of
 them, `--out FILE` writes it to a file. Without `--write` the database is opened read-only.
 
+### Notes and search (`memory/choice.py`, `session_search.py`)
+
+**Which notes a session gets.** `[automation] memory_choice`: `files` (the default) or `words_files`.
+A session's first prompt holds the sprint's own notes, its track's, the newest decisions and, in the room that is
+left, notes that match. `files` counts the files and folders a note shares with the sprint. `words_files` looks at the words
+of title, goal and plan too: a word, a file or a sprint's name counts by how rare it is in all notes, a whole path
+more than a file's name and that more than its folder, a long note less, one under a heading "Resolved" half. Of equals the
+newer one wins, and notes that say much the same take one place. At most three places, a fifth of the
+room, go to notes about the files that many sprints change together. The budget is the same. A session keeps
+what it was given first: a later prompt adds only new notes of its own sprint and new decisions, and a change of
+the setting reaches new sessions only. When a note was written comes from one `git log` over `docs/memory`, read in a
+thread at the first use, and again at a start that finds notes without a day; until it is there the later note in a file
+counts as the newer. A note that comes while the coordinator runs, also one it writes itself, gets that moment.
+
+**Searching the past.** `[automation] session_search` (off as delivered) gives a session that builds, repairs or closes
+a sprint one tool, `foundry-past_find`: at most three hits of 600 characters from the worked examples and the notes, each with its
+source, its day, and which of its files changed since in the session's own checkout ("not checked" when git needs more than
+three seconds). A file is called "not there now" only when the commit of the note's day held it. Foundry writes the small server into the project's `kilo.jsonc` or `opencode.jsonc`, and the configs of its
+tracks on this computer, denies it to every agent there, and allows it in the new session's own rules; the project,
+the database and the folder are fixed in that command. It reads the database only, and ends with the agent server. A config that cannot
+be read, has another form, or would not read back as the same with only these entries added, is left as it is, and the
+Memory tab says why. The file is changed at once; the agent server is reloaded by Foundry Client at the next safe point. Until
+the client reports that, the Memory tab says what it waits for and no session may call the search; when the client gives up
+(after two hours without a safe point) it is asked again. With both Kilo and OpenCode each counts by itself. A server the client
+does not manage is asked for once; its sessions do not get the search, and the Memory tab says so. The Lead, reviewers, planners and helpers are denied it in their own
+session too. Lanes on another computer do not have it. Switched off, the config gets its old text back and the server is gone
+after the next reload: a session that had the tool and is used again after that pays once for its whole conversation, because
+its list of tools has changed. The same answer by hand:
+`python -m foundry_coordinator find PROJECT some words --files src/a.lua`.
+
+**Notes to look at.** The Memory tab's "Check the notes" (admins), or `python -m foundry_coordinator memory check PROJECT`,
+lists notes that say the same with the same numbers and names, notes of which every file they name was deleted, and on the page the
+approved lessons whose range fits the name of no unfinished sprint, each with what could be done. Only names are compared
+there; at work the range is looked for in the request's text, so a listed lesson may still be given. It changes nothing.
+
+### Fixed test tasks (`fixed_tasks.py`)
+
+`[automation] fixed_tasks` (off). Does a help, such as a worked example, make a model solve more? A
+finished sprint cannot tell, because no sprint is built twice. Fixed test tasks can: small steps of this
+game's past that the fast tests decide, done again many times with and without the help. For Roblox games
+with Lune tests, and for personas on the local model.
+
+1. **Collect tasks** (Automation -> Quality, for admins). By rule, without a model: steps where a commit
+   with failing tests was followed by the commit that makes them pass, then small sprints as a whole (up to
+   5 files and 200 lines of code, at most 2 tasks from one sprint). Each is proved in a small copy: at the
+   start the deciding tests fail, with the real code they pass, each twice the same.
+2. **Compare the model with itself** first: both sides without a help. Only when they come out equal is a
+   comparison worth anything. The page says how large a difference that check could show. The tasks that were
+   never or always solved are left out afterwards. After a change of the persona, its model, the limits or the
+   tasks, or with more tries for each side, it is asked again.
+3. **Compare with worked examples.** Each example is the one a session of that day would have got, never one
+   from the task's own sprint. At the end the page says "clear gain", "no clear gain" or "clear loss", and
+   how large a difference had to be. While it runs it shows no solved figures. A comparison made again under
+   the same conditions says so, with what the others said: each can say "gain" by luck alone. In a try the
+   example comes without the line that names its commit, because a try cannot read a whole commit; a real
+   sprint can, so the real help may be a little larger.
+4. **Compare with checks written first**, under the same rules. One side has a turn before its first attempt,
+   in the same working time, in which it writes checks of its own as new Lune specs and builds nothing.
+   Foundry records them. At each hand-in a check that was changed or does not pass goes back to the session
+   while it has attempts left. Whether the task is solved is decided by the task's own tests, for both
+   sides. A session that builds in that first turn loses an attempt. What this cannot show: in a try nobody
+   else reads the checks, and both sides know the task's own tests. So it says what more checks add, not what
+   the whole step is worth in a real sprint.
+
+The page says how many hours 3 and 5 tries for each side take: from the limit of a try at first, and from real
+tries as soon as there are ten.
+
+A try is one session in a small copy without history, plans or notes. It may change files there and run the
+one test command; everything else is refused. Its work is judged in a fresh copy with Foundry's own test
+files. **A sprint always goes first**: a try starts only while nobody needs the local model, and ends at once
+when a sprint asks for it. Such a try, and one that a usage stop, a restart or a broken server ended, is made
+again and never counts as "not solved". A try that reached outside its folder is void and made again too; after
+three the task is set aside. Six void tries in a row over different tasks are the model's own habit: the
+comparison ends with the reason, and no task is lost for it. The page shows both numbers for each side, and the
+verdict says when they differ. When another computer takes the project over, a try under way ends.
+
+The sprints the tasks come from are no longer shown as worked examples, are not found by the sessions'
+search and are left out of training exports, for good. No result switches a setting.
+
 ### Testing the testers (`broken_lines.py`, `picture_labels.py`)
 
 A checker that lets everything pass looks like a clean game. Three things keep watch:
@@ -1432,6 +1611,49 @@ checkout goes back.
 Events: `track_candidate`, `track_candidate_checkout`, `track_candidate_again`,
 `track_candidate_red`. Automation -> Quality counts the Studio checks of a merge that were red on
 main.
+
+### Tracks of a project that is not a game (`tracks/plain.py`)
+
+A project with a `[software]` table runs sprints side by side when `software.sprints_at_once` is 2 or more
+(as delivered 1); [Projects that are not games](OTHER_PROJECTS.md) says how it looks. Its tracks are always
+tested before main moves, on a copy of the commit, so nothing is checked out in the main folder for it.
+Moving main is written down first (`landing` in the track's record). A landing that stopped half way is made
+good by itself: only files that are exactly the track's are put back, never one that was changed since. A merge that
+waited for a file in its way has its turn at the next gap between two main sprints once the file is moved, as for a
+game below. Texts for such a project say
+"project" (`foundry_automation/project_words.py`); a game's are not changed by a byte.
+
+Events: `track_landing_settled`, `track_pushed`, `track_folder_not_removed`, and the ones of every track.
+
+### The step that moves main to a track (`tracks/landing.py`, v0.181.433)
+
+- Before git moves main's files to a track, the track's record says from which commit to which (`landing`). When
+  git stops half way (a program holds a file open, the PC goes off), the files of the track are put back at the next
+  quiet moment, and those that were not there before go; the landing is tried again a minute later. Files that are
+  neither main's nor the track's are not touched: you get one alert that names them.
+- After a stop of the coordinator nothing is touched until main has the track, or git's lock file has been gone for
+  20 seconds: the git it started may still be at work.
+- Until that is done no main sprint, walk or repo change starts and no other merge goes on. A main sprint that only
+  waits for this does not hold it up. What cannot be read or put back is named on the track, and after 15 minutes in
+  one alert.
+- A file that git ignores and the track brings is not written over, also when the merge is tested first, unless it has
+  the very same bytes. That merge waits and names it; main sprints go on meanwhile. Once it is moved, the merge has its
+  turn at the next gap between two main sprints after it has waited `landing_drain_minutes`.
+- With `merge_test_first` on (off as delivered, on for a new Roblox game) the files are compared with the track's
+  commit after the main checkout goes to the merged code, before its checks start, and with main's when it goes back.
+  When git left one as it was because a program holds it, the checkout gets main's files again, the track says git's
+  words and the merge is tried again a minute later. What cannot be put back at once is on record (`landing`), as
+  above. A project without the setting has no such step: main and its files move together.
+- A merge that git could not make, with no file known to stand in the way, starts again once main has moved on and has
+  its turn like one whose file was moved, with `merge_test_first` on or off.
+- A main sprint that comes to its checks while a landing is on record waits for it ("waiting for the merge gate of
+  track ..."), also one that was paused and is resumed.
+- When the main checkout's sprint and one of a track both wait for the local model, the main one goes first.
+- A merge that has waited `landing_drain_minutes` goes before the next main session. A main sprint that only has its
+  closing session left ends first; the merge goes right after it, before another main sprint starts. A queued repo
+  change goes before the closing session too.
+
+Event: `track_landing_settled`.
 
 ### Needs and services (`services.py`, Team Lead piece 5)
 

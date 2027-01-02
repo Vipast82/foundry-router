@@ -50,6 +50,8 @@ def set_auth_settings(db, url: str, token: Optional[str] = None) -> None:
             db.kv_set(AUTH_TOKEN_KEY, token)
         else:
             db.kv_del(AUTH_TOKEN_KEY)
+    from foundry_training.redact import changed
+    changed()
 
 
 def _origin(url: str) -> str:

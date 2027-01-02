@@ -713,8 +713,10 @@ def opencode_jsonc(project_toml_path: str, kilo_jsonc_path: str) -> dict:
         if os.path.isfile(target_path(prof)):
             return {"opencode_jsonc": target_path(prof), "opencode_written": False,
                     "problems": []}
-        write(prof, provider_from=kilo_jsonc_path, apply=True)
-        return {"opencode_jsonc": target_path(prof), "opencode_written": True, "problems": []}
+        left = write(prof, provider_from=kilo_jsonc_path, apply=True)["left_out"]
+        return {"opencode_jsonc": target_path(prof), "opencode_written": True, "problems": [
+            f"opencode.jsonc: not copied from {os.path.basename(kilo_jsonc_path)}, because they can hold a key: "
+            f"{', '.join(left)}. If the router needs them, write them in yourself"] if left else []}
     except (AgentConfigError, P.ProfileError, OSError, ValueError) as e:
         return {"opencode_written": False, "problems": [f"opencode.jsonc: {e}"]}
 

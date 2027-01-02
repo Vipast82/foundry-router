@@ -144,7 +144,16 @@ def test_foundry_endpoint_refuses_unsafe_or_inconsistent_uploads(client, app):
     url = "/v1/foundry/training/datasets/train-sft-x-12345678"
     secret = json.dumps({"messages": [{"role": "user", "content":
                                        "key sk-ant-api03-" + "A" * 40}]})
-    assert client.post(url, json={"manifest": m, "data": secret}, headers=h).status_code == 422
+    # v0.181.430: a record is cleaned once more before it is used, not refused for good
+    old = {"manifest": {**m, "dataset_id": "train-sft-x-87654321"}, "data": secret + "\n" + good}
+    r = client.post(url.replace("12345678", "87654321"), json=old, headers=h)
+    assert r.status_code == 200, r.text
+    with open(os.path.join(r.json()["path"], "data.jsonl"), encoding="utf-8") as f:
+        kept = f.read()
+    assert "A" * 20 not in kept and "[REDACTED:anthropic-key]" in kept and kept.endswith(good + "\n")
+    with open(os.path.join(r.json()["path"], "manifest.json"), encoding="utf-8") as f:
+        assert json.load(f)["lines_cleaned_again"] == 1
+    assert client.post(url.replace("12345678", "87654321"), json=old, headers=h).json()["duplicate"]
     assert client.post(url, json={"manifest": {**m, "purpose": "eval"}, "data": good},
                        headers=h).status_code == 400
     assert client.post(url, json={"manifest": m, "data": good, "sha256": "0" * 64},
@@ -232,6 +241,33 @@ def test_no_duplicate_dataset_after_several_distinct_exports(sprint, foundry, ap
     assert len(json.loads((lib / "INDEX.json").read_text())["datasets"]) == n
 
 
+def test_a_dataset_refused_for_a_secret_is_offered_once_more_when_the_rules_changed(sprint, foundry, monkeypatch):
+    p, spool, _tmp, _ = sprint
+    asked = []
+
+    def answer(entry, *a, **k):
+        asked.append(entry["dataset_id"])
+        return {"status": "refused", "reason": "HTTP 422: a secret"}
+    monkeypatch.setattr(A, "upload", answer)
+    lib = Path(run(p, spool)["library"]) / "INDEX.json"
+    first = list(asked)
+    assert first
+    run(p, spool)
+    assert asked == first                                      # refused by the rules of now: that stands
+    idx = json.loads(lib.read_text())
+    for d in idx["datasets"]:
+        del d["upload"]["rules"]                               # as an earlier version left it
+    lib.write_text(json.dumps(idx))
+    run(p, spool)
+    run(p, spool, upload=False)
+    run(p, spool)
+    assert asked == first * 2                                  # offered once more, not at every run
+    monkeypatch.setattr(A, "RULES", A.RULES + 1)
+    run(p, spool)
+    run(p, spool)
+    assert asked == first * 3                                  # and once for the next number
+
+
 def test_missing_library_folder_does_not_break_the_index(sprint, foundry):
     p, spool, *_ = sprint
     foundry["down"] = True
@@ -253,7 +289,7 @@ def test_permanent_refusal_is_not_retried(sprint, foundry, app, monkeypatch):
     real = A.upload
     def refusing(entry, url, key, timeout=120):
         calls.append(entry["dataset_id"])
-        return {"status": "refused", "reason": "HTTP 422: secret detected"}
+        return {"status": "refused", "reason": "HTTP 409: the same id, other data"}
     monkeypatch.setattr(A, "upload", refusing)
     run(p, spool)
     n = len(calls)

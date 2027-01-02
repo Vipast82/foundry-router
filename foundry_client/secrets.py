@@ -155,6 +155,13 @@ def status(names) -> dict:
     return {n: bool(get(n)) for n in sorted(set(names) | set(KNOWN))}
 
 
+def must_read() -> None:
+    """SecretsUnreadable when they lie in a file that cannot be read: for who must not take that for "none"."""
+    kr = _kr()
+    if isinstance(kr, _FileKeyring):
+        kr._read(to_change=True)
+
+
 def env_for(names) -> dict:
     """{name: value} for the names that are set (missing ones are left out)."""
     out = {}

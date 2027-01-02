@@ -8,14 +8,9 @@ from __future__ import annotations
 
 import re
 
-KEPT = ("Needs", "Read first", "Skills", "Stop conditions")
+from .plan_render import KEPT, check_file, section, whole
+
 MARK = "**Split:**"
-
-
-def _section(text: str, name: str) -> str:
-    """The section whose heading starts with `name`, with its heading; '' when there is none."""
-    m = re.search(r"^##[ \t]+%s\b[^\n]*\n.*?(?=^##[ \t]|\Z)" % re.escape(name), text, re.M | re.S | re.I)
-    return m.group(0).rstrip() + "\n" if m else ""
 
 
 def _paths(files: list) -> str:
@@ -24,41 +19,14 @@ def _paths(files: list) -> str:
 
 def part(text: str, tid: str, ids: list, n: int, size: dict, tier: str, high: bool = False) -> str:
     text = text.replace("\r\n", "\n")
-    sid, p = ids[n], size["parts"][n]
-    fid = re.sub(r"[^A-Za-z0-9]", "_", sid)
-    check = f"tests/checks/{fid}_check.lua"
-    parent = f"tests/checks/{re.sub(r'[^A-Za-z0-9]', '_', tid)}_check.lua"
-    files = [f for f in p["files"] if f != parent]
+    p = size["parts"][n]
     m = re.search(r"\*\*Depends on:\*\*[ \t]*([^\n]+)", text)
-    deps = ids[n - 1] if n else (m.group(1).strip() if m else "none")
-    out = [
-        f"# {sid} — {p['title']} — PLAN", "",
-        f"**Part {n + 1} of {len(ids)} of {tid}**, split by the coordinator before its start: {tid} was planned "
-        f"at about {size['lines']} source lines. {tid} runs after its parts, builds what is left and proves the "
-        f"whole. Its plan, `docs/progress/{tid}_PLAN.md`, says what the whole is; build only this part.",
-        f"**Tier:** {tier} · **Depends on:** {deps}", *(["**Risk:** risk: high"] if high else []), "",
-        "## Goal", p["goal"], "",
-        "## Files this sprint may change", *[f"- `{f}`" for f in files], f"- `{check}`", "",
-        *[x for x in (_section(text, k) for k in KEPT[:3]) if x],
-        "## Spec", p["build"], "",
-        "## Acceptance lines", *[f"{i}. C{i} {a}" for i, a in enumerate(p["acceptance"], 1)], "",
-        "## Steps (tick `[x]` + commit sha / evidence line as each finishes)",
-        "- [ ] STEP 0 (first session only): one read of each Read-first item; log `DRIFT:` lines in "
-        f"`docs/progress/{sid}_EVIDENCE_RAW.log`",
-        *[f"- [ ] {s}" for s in p["steps"]],
-        f"- [ ] `{check}`: one function per acceptance line + `negativeControl` (must FAIL)",
-        "- [ ] Lune specs for any pure module touched (`lune run tests/lune/run.luau`), §32",
-        f"- [ ] Gate: `tools\\gate.ps1 -Sprint {sid} -Files <...> -Suites {fid}_check -Tier {tier}` ... `-Finish` "
-        f"-> `GATE {sid} PASS`",
-        f"- [ ] Commit by explicit paths `{sid}: <title>`; check `git show --stat` + `git status --porcelain`",
-        f"- [ ] `python tools/guard/done_check.py {sid} --phase build` -> PASS (BUILD ends here)",
-        f"- [ ] (CLOSE) summary from shipped code + STATE row, committed as `{sid}: closeout`",
-        f"- [ ] (CLOSE) `python tools/guard/done_check.py {sid}` -> `DONE-CHECK {sid} PASS`", "",
-        _section(text, KEPT[3]) or "## Stop conditions\n- A file outside the list above -> a SCOPE_REQUEST, "
-        "never an edit (§3).\n",
-        "## Notes (facts verified this session, file:line - write here instead of re-reading)", "",
-        "## STUCK log (checkpoint.py STOP-AND-REPLAN entries)", ""]
-    return "\n".join(out)
+    above = (f"**Part {n + 1} of {len(ids)} of {tid}**, split by the coordinator before its start: {tid} was planned "
+             f"at about {size['lines']} source lines. {tid} runs after its parts, builds what is left and proves the "
+             f"whole. Its plan, `docs/progress/{tid}_PLAN.md`, says what the whole is; build only this part.")
+    return whole(ids[n], p["title"], above, tier, ids[n - 1] if n else (m.group(1).strip() if m else "none"), high,
+                 p["goal"], [f for f in p["files"] if f != check_file(tid)], {k: section(text, k) for k in KEPT},
+                 p["build"], p["acceptance"], p["steps"])
 
 
 def rest(text: str, ids: list, size: dict) -> str:

@@ -41,6 +41,8 @@ import json
 import re
 from typing import Optional
 
+from foundry_automation.project_words import say as project_say
+
 from . import checks_first as CF
 from . import model_calls as MC
 from . import states as S
@@ -674,7 +676,8 @@ def change_prompt(P, spec, req: dict) -> str:
             f"- What is wrong: {req['wrong']}\n- What it should say: {req['should']}\n\n"
             "Make exactly this change in that file and nothing else: no other check, no other "
             "file, nothing of the build. This session can edit only that file. "
-            f"Commit it (the message starts with `{tid}:`). Then stop.\n\n" + report_instructions())
+            f"Commit it (the message starts with `{tid}:`). Then stop.\n\n"
+            + project_say(P, report_instructions()))
 
 
 def start(c, P, t: dict, spec, st: dict, ended: bool, resumed: Optional[dict] = None) -> tuple:

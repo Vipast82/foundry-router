@@ -1,3 +1,369 @@
+## v0.181.435 - Training data that is ready to use, and a Setup page that finds your tools
+
+**Claude Code's own sessions become training data.** Off until you switch it on: Foundry Client, Settings, "Claude Code sessions".
+- Every six hours the client reads Claude Code's session files on this PC that nothing was written to for a day, for about ten minutes, and sends them to the router. The files are only read. Secrets are taken out on the PC and once more on the router. Pictures are not sent; a line stands in their place.
+- The client needs the coordinator's key on its Secrets tab, as for the coordinator. An enrolled PC's key can send them; an admin key with a list of projects cannot.
+- What arrives waits on the router until the next dataset run (Logs, Training, Dataset, "Prepare now", or a number of hours). The router takes these sessions only while its disk has room: at least the free GB its low-disk warning asks for (20 as delivered), and enough for the next dataset and the archive's next copy. And only while less than 500 MB of them wait. While its secret store is locked they wait too. Otherwise the client says why in its events and tries again later.
+- They go into datasets only: not into the past work other chats are shown, and not into the bench questions.
+- Claude Code removes its old sessions by itself after a while. What is not read until then is gone.
+
+**Each example keeps what cannot be added later:** the commit the work started at, the tools that were offered, how it ended, the grade, and who wrote each reply. Nothing to switch on; it is in the next dataset. (The start commit is known for sprints that are graded after this PC's update.)
+
+**What was shown from past work is marked.** When a conversation was shown a worked example, past work, rules, notes or a search, the example says so. So you can leave those out, and a model does not learn from its own examples. For Claude Code's own sessions it says "not looked at".
+
+**You decide whose work goes into a dataset:** Logs, Training, Dataset, "leave out the work of". Write names of models; `*` stands for anything, for example `*claude*`. A click on a model below the line adds it.
+- A reply nobody recorded counts as not known, so its conversation stays out as well while a name stands there. The page says how many conversations stayed out of the last dataset for that reason.
+- Empty means everybody, as before. Everything stays stored either way.
+- The page also says that the terms of the model makers limit training competing models on what their models wrote.
+
+**The fixed test tasks are in no dataset.** A Claude Code session that names one of their sprints stays out as a whole, with its helpers' sessions.
+
+**The archive's weekly copy of the prepared store** starts only when the router has room for its largest file, and says so otherwise.
+
+**The Setup and Components pages look for your tools where they are** (Foundry Client). So does `foundry-client provision`.
+- Blender from its own installer and Rojo's plugin under Rojo's own name are found. When a tool's state or version cannot be read, the page says "could not check" or "version not known".
+- The Studio MCP server is shown in the version that the coordinator, Kilo and OpenCode really start, also when `npx` brings it. You are told when the server and its Studio plugin are of different versions. Updating the server updates the plugin too, or neither.
+- With two Rojo plugins the page says which file to delete. It deletes none.
+- Node 22 or newer is fine; Node 24 gets a small note.
+- On a PC that already runs Foundry the Setup page says so first, and nothing is ticked. "Set up anyway" is there for a second one.
+- A tool that is in use is not changed: the page, the command and the installers say what to stop first. Uninstalling names such tools before anything is removed.
+
+Nothing is installed, updated or removed by itself: only a button or an installer does that, and a Foundry update does not touch these tools. Before you update Kilo, stop it and copy its database (`kilo.db`): a newer Kilo may change that file, and Foundry makes no copy of it.
+
+**Going back to an older release:** if you sent Claude Code's sessions, switch that off in the client first and press "Prepare now" once (Logs, Training, Dataset). An older release puts the sessions that are in the store into its datasets without the two rules above: leaving out a model's work, and leaving out sessions that name a test sprint.
+
+Update the router, and this PC. The slots do not need this release.
+
+Tests: TESTS_LINE v0.181.435
+Independent review: REVIEW_LINE v0.181.435
+Gate: GATE_LINE v0.181.435
+
+## v0.181.434 - The watching Owner helps along, nightly backups, and sprints side by side
+
+Nine parts. Each one is off as delivered, or waits for a press on its button.
+
+**Look before updating,** if you use an admin key that is limited to personas (Access, Clients & Keys) for the watching Owner: its settings and "Look now" are from now on for an admin whose sign-in or key is limited neither to projects nor to personas. Use your own sign-in, or an admin key without a list. Such a key still reads the Owner's card, without the settings. Keys without a list keep all they had.
+
+### The chat with a project's Owner, from other programs and with pictures
+
+What you write in another program and on the page is one conversation: the same messages, memory, models and usage stop. It reads and answers, and changes nothing.
+
+- **To switch it on:** Automation, Status, the project's card, Log and settings, "Other programs may join its chat". Then Access, Clients & Keys, "Keys for the chat with the Owner": a name, the projects it is for, Make the key.
+- **In any program that takes an OpenAI-compatible address:** the router's address with /v1 and that key. The model is called `Foundry-Owner-<project>`. For Kilo and OpenCode the same settings show a block to paste into your own config.
+- **The key opens this chat and nothing else.** To every other key these models do not exist. An admin makes, switches off and deletes the keys on the same card.
+- **Each key has a daily limit:** 200,000 tokens as delivered, 0 = none. New input and output of paid models count; cached input and local models do not. The chat's page has no such limit.
+- **A program's own requests** (a title, tags, a summary) do not land in the chat and ask no model, for Kilo, OpenCode, Cline and Open WebUI. With another program, switch titles off there or give them to another model.
+- **Pictures:** Add a picture, paste or drop, at most 4 in a message and 3 MB each (settings, 0 = none). Only a model of the project's own list that can see gets one. They stay in the conversation, go with its messages, and are not in the training data, the logs or the history file. Above 200 MB in one project (a setting, 0 = no cap) the oldest pictures go; the messages stay and say so.
+
+**Every chat with pictures:** a picture now counts by its width and height, about one token for 750 pixels, when Foundry estimates how long a call is. 1920 x 1080 is 2,765 tokens (1,568 on an older Claude). What was really used is still what the provider reports. In budgets a picture nearly always counts far less than before; on a small local model a chat with many large pictures is shortened earlier.
+
+### The watching Owner asks whether it may act
+
+- **Seven things it can ask for:** let a paused sprint go on, try a stopped sprint again, move a sprint in the queue, give a sprint a note, pause a sprint for 4 hours, start a ready sprint on a free slot, move a track to another free slot. Each question stands on its card with Yes and No, and in the alerts.
+- **To switch it on:** Automation, Status, Watching Owner, Log and settings, "What it may do". Each has its own switch: off, "Ask me", or "By itself". The last can be picked after two weeks on "Ask me" with 20 good cases and none that went another way; the page says what is missing. To try a stopped sprint again always asks.
+- **Nothing else is possible.** It cannot publish, push, merge, delete, approve, answer, give more time, change prices, keys, sign-in or settings, or lift a usage stop. The coordinator refuses it by a closed list of its own.
+- **Only a person says yes:** signed in under their name, or with a key that has only admin or operator, that is not named like a program, and that a person made. The web page must be protected, or users switched on. The card says before the click when your sign-in cannot, and why. Your keys and accounts of today count as they are.
+- **On a new router** no sign-in counts at first. Run `python -m foundry_router.usage_go_on --new-key` in the router's container, and make your key or set your password in the ten minutes after it. The setup page says so.
+- **"What it did"** shows every act, who said yes, what came of it, and an Undo for a day. It asks again after an Undo, when a person does the opposite within an hour, or when two did not last. "Stop acting" on the card stops it at once, standing orders too.
+- **Standing orders:** "When S-1 is done, pause S-2, then start the next three." Fill in the form, or write it in your own words and let the picked model fill it in. You see the order in plain words and say yes; then it runs without a model. When a step fails it stops and asks. It ends by its date, 14 days at most. What it paused, only that order or a person lets go on. After you put a backup back, every open order asks whether it still holds.
+- **What it said beside what was done:** "Compare what it says with what is really done" counts, for each kind of action, how often what the Owner said was really done afterwards. It only records. Every doubt is not counted. Ten cases are a first impression, twenty are enough to decide by.
+
+### Big jobs for the Owner: which plans are outdated?
+
+- **What it does:** one model reads each unfinished sprint with its files; a second one checks it and is not told what the first one said. At the end there is a list: outdated, not settled, current, left alone. Each "outdated" has quotes from your files that were looked up.
+- **It can also write new plans** for the outdated sprints of a game with the Roblox kit's plan form. You see each in full, with what was left out of the old one. Not every order in a plan can be found by a program: read it.
+- **It changes nothing.** No plan is written into the project, no sprint is cancelled, and the queue stays as it is.
+- **To switch it on:** Watching Owner, Log and settings, "Big jobs": tick "Allow big jobs for this project" and pick two different models. Then "Big jobs" on the card, "Prepare a job". You see the sprints, the models, who gets the files and what it can take, and press Start.
+- **What it costs:** at most the limit you set (500,000 tokens as delivered). During a usage stop the next model of the list goes on; when none is free the job waits and says why. Connections paid by the token are never used. Stopping a job is always possible.
+
+### Nightly backups: Logs, Data
+
+The router can make an encrypted backup of itself every night and bring it to a folder or a share on another machine. The coordinator's database of each PC goes with it. All of it: docs/BACKUPS.md.
+
+- **To switch it on:** choose the target and save, store the share's password, press "Use this target", set the backup password, tick "A backup every night". Write two things on paper: the backup password and the passphrase of the secret store. When the first file is there, press "Check my paper".
+- **Each file is read back before it counts.** Older ones go only after a new good one: 7 days, 4 weeks and 6 months are kept, never fewer than three files. Once a month the newest file is opened and checked.
+- **You are told** when a database is damaged, when a backup is much smaller than the ones before, when the share is away for three days, and a day after a night that was missed because the secret store is locked. In these cases nothing older is removed.
+- **Room:** empty space inside a database is not copied. When the disk is too full, the card says how much is needed and when shrinking a database helps.
+- **Not in it:** the `.env` file with the keys in it, the sign-ins of the Claude connections, media, training data, and the coordinator's stored evidence files of a PC (what each check printed). The card says so.
+- After a restore the router makes no backups until you say whether the other router still runs.
+
+**What does Kilo's own delete free?** `python -m foundry_coordinator kilo-delete-try` finds out on a copy and says which tables lost their rows and whether the file got smaller. The real database is only read, and Foundry deletes no Kilo session (docs/STORAGE.md).
+
+### Older files of the archive can be cleaned again
+
+On the Training page, in the Archive card: "Older files". "Look through the older files" reads them with today's rules and the secrets the router knows now, and says what it would take out. It changes nothing. "Write them again" then writes those files once more without it: the first ten first, and their older files stay beside them until you press again. Open a few of them before you do.
+
+- Each new file is read back whole before the older one goes, and what is gone from it is compared with the old one. A line in doubt stays as it was, and the page counts them.
+- It takes its time: about 5 to 8 hours to look through 10 GB (packed) and as long again to write, if all of it has something in it. The page says an estimate for your size. You can stop it at any time, and it goes on from there.
+- Pictures, datasets and the copies your share keeps itself are not looked at. If a password was found, change it.
+
+### Fixed test tasks: does a help really help?
+
+Foundry can keep small steps of your game's finished sprints as test tasks. A persona on the local model does them several times, with and without a help, and the page says whether it solved more.
+
+- **To switch it on:** Settings, Coordinator policy, `fixed_tasks`. Then Automation, Quality, "Fixed test tasks": "Collect tasks" (no model is used), then "Compare...". For Roblox games with Lune tests.
+- **First the model against itself.** Only when two equal sides come out equal may you compare. Then the page says "clear gain", "no clear gain" or "clear loss", and how large the difference had to be.
+- **Your sprints always go first,** and it costs no subscription and no paid model. The page says how many hours 3 and 5 tries for each side take.
+- The sprints the tasks come from are no longer shown as worked examples, are not found by the sessions' search, and are left out of training data, for good.
+- It can compare worked examples, and "checks written first".
+
+### "Done" asks for the agreed checks
+
+- **With `checks_first` on "on"** (project settings, Automation; off as delivered) a sprint is finished only when each check that was agreed before the build passed at exactly the commit that was reviewed. A check that is missing, failed, or passed at an earlier commit sends the sprint back. A project that is not a Roblox game also needs `checks_first_command`.
+- **A pass that the gate carried over counts as the gate counts it,** by the same rule as before, and the page says at which commit the check really ran.
+- **A check that cannot be run is never a pass.** You get one question on the page: does the code review judge these points, or does the sprint wait? No phone button, chat, model or timeout answers it.
+- **On "trial" nothing is held back.** The sprint's page shows what would have been missing.
+- **For every project, also without it:** a sprint that fails says on its page and in its alert what ended it and what the last try was sent back for, and its next step names what helps.
+
+### Several sprints at once in a project that is not a game
+
+- **To switch it on:** Automation, Settings, "Project that is not a game", `sprints_at_once` (2 or more; the sprint in the main folder counts), and `max_agents` 2 or more. Then start a track on the Tracks tab, from the chat or on the command line. Nothing starts one by itself.
+- **Each runs in a folder and on a branch of its own.** A finished track is tested on a copy of exactly the code that would be merged, with all checks of the project. Only when they pass does the main branch move. A red check or a conflict stops that track alone, and you are told.
+- **Your own files are never written over,** also not one that git ignores. The merge waits and names the file.
+- **A single sprint of such a project waits for its seat too:** one of the local model or of the Claude agents, whichever serves it. Set `resources.claude_backend` as in your games.
+- In prompts, alerts and on the pages such a project is called a project. For games nothing changes.
+
+### Projects and sprints by talking (off as delivered)
+
+An admin can ask the operator chat for a new Python program ("make me a program that ...") or for more sprints in a project that is not a game (docs/OTHER_PROJECTS.md, "By talking").
+
+- **You see all of it first:** the chat writes a plan, your PC puts it together without writing anything, and a card shows the folder, the files, the tests, the agents and every sprint with its full text. Nothing is made before your yes. After it exactly that is made; if anything is different by then, nothing is made.
+- **The yes** is for that card and the PC it names. The same rule holds as for the watching Owner: your own sign-in, or a key with only the admin and operator scopes that a person made, and the page must be protected. When yours does not count, the card says why and what to do.
+- **A new project** gets its own folder, its first commit and its settings. It has no remote and pushes nothing. A running coordinator starts anew when no agent is working; one that you stopped stays stopped. No sprint starts by itself.
+- **New sprints** land as one commit of their own, when no sprint is in the way. Sprints that cannot land hold up no new work and none of your other repo changes, and a file of yours is never written over.
+- **"What is finished, and how do I try it?"** is answered from the records. A project made this way starts with `python run.py`.
+- **Not by talking:** games, projects with commands of their own, and taking a project out.
+- **Also without the switch:** a project that has no remote can take repo changes. Headers in an agent file are not copied into a new `opencode.jsonc`, because they can hold a key; they are named, and you write them in yourself if your router needs them.
+
+**To switch it on:** Automation, Chat, Settings, Projects by talking. On the PC, in the Foundry Client: the OpenCode server and the coordinator switched on, and under Settings, Workspace the coordinator project chosen. New projects go to `foundry-projects` beside the game folder, unless you set another folder there.
+
+**Going back to an older release:** end the open standing orders and answer what they ask, or let the sprints they paused go on by hand. Stop a running comparison of fixed test tasks. Under Repo changes, let sprints from the chat that still wait there land, or remove them. End the tracks of projects that are not games. An older router does not know the keys for the chat with the Owner and refuses them, and it cannot read a backup file of the new kind; it reads the old ones.
+
+Update the router, and this PC. The slots do not need this release.
+
+Tests: TESTS_LINE v0.181.434
+Independent review: REVIEW_LINE v0.181.434
+Gate: GATE_LINE v0.181.434
+
+## v0.181.433 - Tracks of a game land whole, and wait for nothing that is gone
+
+**A track's work lands on the main branch whole, or not at all.** When git stops half way, because a program holds a file open or the PC goes off, the coordinator puts the files back by itself and tries again. Meanwhile no main sprint starts.
+- When it cannot do so for 15 minutes, you get one alert that says why. If it names a lock file of git, make sure no git program runs in that folder and delete the file.
+- A file that is neither the main branch's nor the track's is left alone, and you are told which.
+- With `merge_test_first` on (it is for a new Roblox game), the files in the folder are checked, too, before the tests start, and again when the folder goes back to the main branch. When a program holds one of them, the merge waits with git's words and is tried again every minute.
+- With or without `merge_test_first`, a merge that a program stopped goes before the next main sprint once the main branch has moved on, when it has waited `landing_drain_minutes` by then.
+
+**Files that git ignores are not written over.** When a track brings a file of the same name, the merge waits and names the file. Main sprints go on meanwhile. Once you have moved the file, the merge has its turn at the next gap between two main sprints, when it has waited `landing_drain_minutes` by then (30 as delivered).
+- A file with the very same content is no obstacle. If that merge then fails its tests, the file is gone from the main folder; its content is on the track's branch.
+
+**A main sprint that only has to close does so first.** A track's merge that has waited `landing_drain_minutes` goes right after that sprint has ended, before the next main sprint starts. A queued repo change goes before the closing session too.
+
+**The main sprint goes first for the local model,** also when a sprint of a track stands before it in the queue and both wait.
+
+Nothing to switch on. It counts from the coordinator's next start, also for a merge that waits at that moment. Files that were left half changed in the main folder before this update are not put back by it: look at `git status` there first. Update this PC. The router and the slots do not need this release.
+
+Tests: TESTS_LINE v0.181.433
+Independent review: REVIEW_LINE v0.181.433
+Gate: GATE_LINE v0.181.433
+
+## v0.181.432 - The History page, projects that are not games, and a way back
+
+Four parts. Nothing new here starts by itself.
+
+### Look back at weeks and months: Monitor, History
+
+The history file keeps the facts about every model call. Now you can ask it (docs/HISTORY.md).
+
+- **Five ready questions:** Does the cache work? What used up the week? What did a sprint cost? Is a model getting slower? What fails?
+- **Choose** the period (7 days to all there is, or your own days) and how to group: connection, model, persona, program, project, sprint, role. A click on a name shows only that one.
+- **Before and after:** put a second period beside any question. In the list of changes (a new version, a changed setting, a usage stop), one click compares the seven days from there with the seven days before.
+- **Each answer** has charts, a table and two downloads: the table, and the same per day. For the cache, days far below the usual are listed by themselves. The page's address holds the question, so you can keep it as a bookmark.
+- **What is not known is said, never shown as 0:** days before the history began, calls without token figures, a connection that never reports its cache, deleted single calls. Prices are an estimate at today's list prices, and the page says what part of the tokens has a price.
+- **The admin chat** answers the same questions. Ask it, for example: "What used up the week, and what was different from the week before?"
+- Only an admin who is not limited to projects sees the answers.
+
+Reading does not hold up requests: one question at a time, on a connection that can only read, 15 seconds at most. When the time is up, the page offers shorter periods, or you ask again.
+
+**A new panel for the dashboard: Cached share, 30 days.** One line per connection, how much came from the cache on each day, with gaps where nothing is known, and a count of low days. It is in no layout until you add it: Dashboard, Customize, Panels.
+
+### Projects that are not games
+
+Foundry can build a project that is not a game: a Python tool, or any repository for which you name the commands (docs/OTHER_PROJECTS.md). Games are unchanged.
+
+- **Start one** with `python -m foundry_coordinator new-project --kit python`, or with `--kit blank --check "test=npm test"`. It writes starter files, the first commit and a settings draft. Nothing is active until you rename the draft and restart the coordinator.
+- **A sprint is done** when the project's own checks pass and the review approves. The checks run on a copy of exactly the commit, in the coordinator's folder. They get none of Foundry's keys or variables and have a time limit, and what they started ends with them.
+- **A sprint that changes its own checks is sent back:** the settings files of the test programs, the scripts in package.json, a program a check starts, or acceptance tests that were there before. A sprint that has to change one says so in its entry (`changes_checks`) before you approve it, and the review is told what changed.
+- **Such a change is never installed or run,** also not by a later sprint that finds it in the history.
+- **Packages are ordinary work:** a sprint may add one or raise a version, and the review is always told. A package from a folder, an archive, git or an address needs `changes_checks`, in package lists and in lock files.
+- **This is not a locked box:** the checks run code a model wrote, as your Windows user and with the network.
+- `remove-project` takes such a project out of Foundry. Its folder and its history stay as they are.
+- The settings are on Automation, Settings, in a card only these projects have.
+
+### The training archive's nightly copy of the captured calls
+
+- **In steps:** the new copy is written under a name of its own, read back whole, and only then takes the place of the copy before. One whole copy is on the archive at every moment. A copy that broke off is finished the next time. It needs room for two copies there, and over the network it takes longer, because each copy is read back once.
+- **Another store's copy stays.** If the copy on the archive belongs to another capture store, or holds clearly more than yours does now, it stays there whole under a name with the date, and an alert tells you once. Only you remove it.
+- **A second one within 30 days stops the nightly copy** until you have looked, and the alert and the page say what to do: two routers need a folder each. Meanwhile nothing is pruned from the capture store, except on a low disk, where records go that were read back from the archive.
+
+### Back to the previous release, and a scan before publishing
+
+- **The Updates card of the Foundry Client shows "Back to v..."** when the client itself put the installed release there and the one before it is signed. It asks first and says what changes and what stays. It works like an update: the same checks, the same wait for a quiet moment, and it undoes itself when a step fails.
+- **Before anything changes,** the older release reads your settings, also those of the router's Automation page, and says whether it knows the database and can run every project. If not, nothing is changed and the card says why. A setting the older release does not know has to go back to its default first (the round arrow beside it) and be deployed; switching it off is not enough.
+- Settings, projects and the database stay. Automatic updates leave out the release you left. It works for releases installed from v0.181.372 on.
+- **A scan before publishing,** for whoever publishes this project: `python -m foundry_selfbuild scan <last public release> <new version>` looks through every commit that would become public for keys, passwords, the words of a private list, and addresses. It ends with an error when it finds something and shows where, not what (docs/SELFBUILD.md).
+
+**Nothing else to switch on.** The History page works as soon as the history file is filled (on since v0.181.428; Logs, Data, History file).
+
+**Going back to v0.181.429:** a project that is not a game does not run there; the way back says so and stops. A saved layout with the new panel is shown without it, in the sizes of v0.181.426 and without the arrangement for tall windows.
+
+Update the router, and this PC. The slots do not need this release.
+
+Tests: TESTS_LINE v0.181.432
+Independent review: REVIEW_LINE v0.181.432
+Gate: GATE_LINE v0.181.432
+
+## v0.181.431 - Keys with a list of projects, and slots that wait for their host
+
+**A key with a list of projects keeps to it in more places.** There is nothing to switch on. The keys an enrolled workstation got (Access → Machines), and keys without a list, work as before.
+
+**Look before updating,** if you made a key by hand and gave it a list of projects (Access → Clients & Keys):
+- A coordinator's key (scope orchestration): the list must name every project that PC runs. The PC's ssh key opens only the hosts of those projects' Studio slots from now on.
+- What the PC ran with that key in the last week before the update, and the list lacks, goes on for now. (A PC that was off for longer has nothing that goes on: add its projects first.) The router names it beside the key and in an alert, with two buttons: Add to the list, or Keep to the list. A project the PC only reports later is named there too, but not let in. The alert comes back until you answered. Add the projects before you change that key: a new key, off and on, other scopes or another name end what goes on for now, and the router then says so in a new alert.
+- A PC with a key for each project: its ssh key counts for the projects of the key that registered it, and for those it asked to run with its other keys in the last week. One key that names them all is simpler.
+- The Foundry Client gets no phone-service token with a key that has a list. A token it already has keeps working. Give the client a key of its own with the operator scope and without a list as FOUNDRY_CLIENT_KEY.
+- An admin and coordinator key with a list reads and posts only its projects' work and training data, and the training mirror needs a key without a list.
+- Or take the list off the key, or enroll the PC on Access → Machines: then nothing changes for it.
+
+Where such a key gets less than before, the answer says what to change. The coordinator and the client write it in their log once, when that PC is updated too.
+
+**A slot that moved waits for its host.** A slot's host learns every 5 minutes which PCs may come in. A coordinator whose slot is not ready for it yet waits and tries again every 5 minutes, for up to 15 minutes. A gate waits up to 7 minutes at its start. Before a forced move the router asks through another coordinator when the first one was not let in.
+
+**An admin key limited to projects** sees only its projects' rows: captured conversations, datasets and episodes, requests, interventions, tool calls, MCP calls and events, the Work page, and one request's record. The prepared dataset, the app log, the lessons, the insights, the daily digests and the diagnostic bundle are one for all projects, and media jobs name no project, so they need an admin key without a list. Where a page lists the calls of all projects, their error lines stay empty for such a key.
+
+**A report's datasets** of such a key are stored with each report.
+
+**Going back to v0.181.429 or v0.181.430:** nothing to do.
+
+Update the router and this PC. The slots do not need this release.
+
+Tests: TESTS_LINE v0.181.431
+Independent review: REVIEW_LINE v0.181.431
+Gate: GATE_LINE v0.181.431
+
+## v0.181.430 - Cleaner training data, and a command that counts
+
+Passwords and keys are taken out of what Foundry keeps for training. This release does it by more rules, and once more for what the router still holds. There is nothing to switch on.
+
+- **What is cleaned:** the logs, the captured calls, what the control center keeps of sessions, and every dataset. The cleaning goes by the name of a field as well as by the form of its value, also in nested values, in JSON inside a text and in commands. What was JSON stays JSON. Plain numbers, on and off, and everyday words are not taken for a secret, whatever the setting is called.
+- **What stays as it is:** everything a model or a session still gets. A tool's answer, a job's result, a message, a chat, a note and an order are not changed. docs/TRAINING_DATA.md has the list.
+- **After the update** the router cleans once more what it still holds, in the background. The start does not wait for it. Until it is done, the copies to the archive, the next dataset and the router's own clean-ups wait; with a large database that can take hours. Logs → Training says in one line what waits, how many and since when.
+- **While the secret store is locked,** Foundry goes on recording, marks what it records, and cleans it right after you unlock the store (Access → Secrets). Until then nothing is deleted by the clean-ups, and the archive and the next dataset wait. When something has waited for a day, one alert goes out. It is over when nothing waits any more.
+- **When something cannot be cleaned,** it stays as it is, and the line names it with the reason. Foundry tries again every hour.
+- **The archive:** what goes there from now on is cleaned first. What it already holds is not written again; the command that counts can look through it, too. A dataset is cleaned by every rule when it is built.
+- **Clear on the Data page** says first what would be lost when something still waits, and asks once more.
+- **A command that counts** what the cleaning would take out of what is stored, and names which of your own secrets were found. It shows no value, only reads, and sends nothing. You start it yourself (docs/CLEANING_COUNT.md).
+- **The coordinator's check results take less room:** the list of files a result belongs to is kept once, and the results point at it. Results that are already stored stay as they are. The file grows more slowly from now on; it does not get smaller by itself.
+- **The Data page** shows in grey what an admin key limited to projects may not use, and says which key can.
+
+**After the update:** unlock the secret store, and look at the line under Logs → Training: its number goes down to nothing. If it names an entry that cannot be opened, set that entry again or delete it.
+
+**Going back to v0.181.429:** unlock the secret store first and wait until the line is gone. The older version does not know what still waits. On this PC there is nothing to do: where the older coordinator does not find the list of files of a newer result, it asks git, and runs the check again if git no longer has that commit.
+
+Update the router first, then this PC: it cleans what it sends to the router, keeps its check results smaller, and has the command that counts. A set of training data the older router refused is offered only once more, and it should be the new router that answers. The slots do not need this release.
+
+Tests: TESTS_LINE v0.181.430
+Independent review: REVIEW_LINE v0.181.430
+Gate: GATE_LINE v0.181.430
+
+## v0.181.429 - Keys limited to projects, and new skills for running tracks
+
+A small release. There is nothing to switch on.
+
+- **An admin key limited to projects (scope admin alone) can change only what belongs to those projects:** their settings, as far as a project's owner may. Of the rest it reads the router's state. Every other change, and a look at keys, users, secrets and backups, needs an admin's sign-in, or an admin key without such a list. The answer is a plain sentence, and the pages show it (docs/CLIENTS.md).
+- **When a key gets a list of projects,** its open sign-ins follow at once. While the web UI is protected, the last admin key without a list stays as it is.
+- **Addresses with control characters** get no answer, and a configuration that is shown holds no hash of a client key; the diagnostics file hides logins in addresses as well.
+- **Project settings that hold `<redacted>`** in place of a value are not saved, imported or deployed. The message names the field: type the value there, or reload the page.
+- **An admin key without a list, an admin's sign-in, and a router whose page is not protected** work as before.
+- **A new skill reaches every running track,** also one without needs. The track's needs stay as they are.
+- **Automation, Settings:** the arrow back to the default is there whenever a value of its own is stored, also when it equals the default. Going back to an older release can ask for that.
+
+**Before you update:** if the only admin key of a protected router without users has a list of projects, make one without a list first, or take `projects` off that key in config.yaml on the router's machine.
+
+**Going back to v0.181.428:** nothing to do. This release adds no setting and no table.
+
+Update the router, and this PC for the skills. The slots do not need this release.
+
+Tests: every changing address of the admin pages with a key limited to projects, by the key and by a page's sign-in; the same answers as in v0.181.428 for an admin key without a list, an admin's sign-in, an open page, and the keys of coordinators, slots and operators. The update from v0.181.428 and back with made-up data: no setting, key or row lost. The changed pages in a real browser with made-up data, in three window sizes, dark and light. Not tried: a proxy in front of the router, and a real coordinator or slot. v0.181.429
+Independent review: one reviewer, three looks. The findings are fixed, with tests; the last look found no fault in the code. After it only words and tests changed. v0.181.429
+Gate: on 3f7087e. Linux at GitHub, the whole suite, on 175c5c8: 16798 passed, 359 skipped, none failed; from there to 3f7087e only CLIENTS.md and these notes changed. Windows, the whole suite in four parts: the first on 38a23c7 (4179 passed), the other three on 3f7087e (4488, 4642 and 3841 passed), and again on 3f7087e the 52 files of the first part that use what changed since (1449 passed). None failed. A first run of the third part was ended by this PC's limit of 60 minutes for one test job; it was run again whole, in two halves. After that only the release notes changed. Gate venv C:/t/gvenv. v0.181.429
+
+## v0.181.428 - The history file, a chat with the Owner, and search in past work
+
+Three parts. The history file fills by itself from the first start on. The chat is there where the Owner watches a project. Search and the new choice of notes are off until you switch them on.
+
+### The history file
+
+The router keeps the facts about every model call for good, in a file of their own (docs/HISTORY.md).
+
+- **What it holds:** for each call when it ran, its connection, model, persona, project and sprint, its tokens, its waiting time and how it ended; also the calls that failed or were refused. Each reading of your subscriptions. And what may explain a change: a new version, a changed setting, a usage stop and its end, a sprint's new state. Sums per day and group are worked out from it.
+- **What it never holds:** a prompt, an answer, the arguments of a tool, an error text, a key, an address, a user's name. A person is a number, and deleting the user deletes what the number stands for.
+- **The first start** takes over all that the router's database still has, and from the request records what was before that.
+- **Nothing is deleted before it is copied.** The router forgets single calls after two weeks and its ledger after three months, as before, but only what the history file has. This holds for every clean-up, by itself or by hand.
+- **Logs → Data, History file:** how large it is, from which day to which, when it was last filled. Two settings: keep a history (on), and delete single calls after a number of days (0 = never; the sums per day stay).
+- **An alert** when nothing was copied for an hour. Copying goes on when the disk is under its limit and stops below 2 GB free.
+
+Every backup of the router holds the file, and restoring one puts the file back to that day as well. A page to ask it comes with a later release.
+
+### A chat with the watching Owner
+
+Each project that the Owner looks at has a chat with it: **Chat** on its card (Automation → Status), or the small card on the Overview. Every screen shows the same conversation (docs/OWNER_WATCH.md).
+
+- **You write, and the model you picked for that project answers.** It never leaves that list. It reads the queue, open questions, recent actions, tracks and the project's memory, and changes nothing, also when you ask for it.
+- **Every look it makes by itself** writes into the chat what it said and what it would do.
+- **Memory:** lines it should always know about this project. Only people write them, and each project has its own.
+- **After a restart** the conversation is complete. An answer that was cut off is marked, and *Ask again* asks it again.
+- **Usage stop:** a stopped provider is not asked. The next model on the list answers; when there is none, your message stays with the reason.
+- **Local model beside a sprint:** your message waits for a pause of the sprint, 5 minutes at most as delivered. A working sprint seldom makes one; then the next model on the list is asked. An answer beside a sprint costs that sprint 4 to 6 minutes, and the chat says so.
+- **Users** write in their own projects, with the models you gave them and on their own limits, and do not see what can name your subscriptions' figures. While users are on, the Owner's looks in a user's project reach only what was given to that user.
+- **Kept** as many days as the Owner's log, at most 400 rows for each project, and 30 memory lines.
+
+There is no extra switch: where the Owner is off there is no chat.
+
+### Search in past work, and notes that fit the task
+
+- **Notes that fit** (`memory_choice` = `words_files`, as delivered `files`): the notes in a session's first prompt are chosen by the words of the sprint's title, goal and plan as well as by its files. A rare word or file counts more, and of equals the newer note wins. The prompt does not get longer.
+- **Sessions can search** (`session_search`, as delivered off): a session that builds, repairs or closes a sprint gets one search over its own project's worked examples and notes. It answers with at most three short hits, each with its source and date and whether its files changed since. Reviewers, planners, helpers, the Lead, and sessions on another computer's lanes do not get it. Foundry writes it into the project's Kilo or OpenCode config and asks Foundry Client for a reload at the next quiet moment; new sessions have it after that. By hand: `python -m foundry_coordinator find PROJECT some words`.
+- **Notes to look at:** Automation, Memory, *Check the notes* lists notes that say the same twice, notes about deleted files, and approved lessons whose range fits no open sprint's name, each with what could be done. It changes nothing.
+
+**Going back to v0.181.427:** it does not know the history file and the chat and leaves both alone. What it deletes meanwhile is missing in the history later. Before you go back, set `memory_choice` and `session_search` back to their default with the arrow beside them, if you changed them, and deploy. Then the search is taken out of the project's config, and the older version can read the project's settings.
+
+Update the router, and this PC for the search and the notes. The slots do not need this release.
+
+Tests: the history file with made-up calls: what it takes over, what it never holds, a stop in the middle, a full or nearly full disk, every clean-up, backup and restore; three million calls, each ready question under one second. The chat through the page's own addresses with a stand-in model: rights, usage stop, model list, restart. Search and notes on throwaway projects, also the config files it writes and takes back. The update from v0.181.427 and back with made-up data: no setting and no row lost. The new cards in a real browser with made-up data, in three window sizes, dark and light. Not tried: a real model in the chat, and the search with a real Kilo or OpenCode. v0.181.428
+Independent review: one reviewer for each of the three parts, and one for all three together. Their findings are fixed, with tests. The search was looked at a second time by its reviewer; the last fixes after that were read by two releasing sessions, not by an independent reviewer. v0.181.428
+Gate: on 5ac3ba1. Linux at GitHub, the whole suite: 16730 passed, 359 skipped, none failed. Windows, the whole suite in four parts, the first two on 65ad4b2 (8188 passed), the other two on 5ac3ba1 (4705 and 4187 passed), and again on 5ac3ba1 the 63 files of the first two that use what changed since (1466 passed). Two tests failed once: one in the third part, because another test file had left a name behind in the same process, and one among the 63 files, which allows one second for setting up two tracks and had more on the busy computer. Each passes alone. After that only the release notes changed. Gate venv C:/t/gvenv. v0.181.428
+
+## v0.181.427 - Dashboard cards of any size, without scroll bars
+
+You set the size of every card of the dashboard by hand, no card scrolls, and a tall window has an arrangement of its own (docs/DASHBOARD.md).
+
+- **Size:** drag a card's right edge, its lower edge or its corner, at any time, with the mouse or a finger. A frame shows the new size in columns and rows. Esc and *Undo* work as for moving, and a double click on an edge gives the height back to the content. Customize has the same steps as buttons, for the keyboard.
+- **No scroll bars:** a card is as high as its content, until you set a height. Cards beside each other end at the same line. A long list shows the rows that fit whole and then, for example, *9 more*, which opens the page with all of them. Where the card itself is the full list, as on Engines, Journey and Tools, *N more* opens it in place.
+- **Tall and wide windows:** every layout has an arrangement for each, and the shape of the window picks one. Changing one leaves the other alone. Your layouts stay as they are for a wide window. For a tall one, Live traffic stands across the top and the others fill the rows below, until you change it.
+- **A width you choose counts in every window where the card can still be read,** not only in large ones. On a phone every card has the whole width as before, and the map shows its boxes in lines below each other.
+- **The top of the page** in a tall or narrow window: the heading and the page tabs have the whole width, and the speed and the buttons stand in a row of their own below.
+- **Journey** lists up to 1,000 steps of a request (before: 200; while it runs, the last 200), **Tools** up to 200 servers (40), and the newest 200 calls of each (60).
+
+After the update the cards of your layouts are as high as their content. **Going back to v0.181.426** keeps the layouts for wide windows; the tall ones are not shown there. A layout that you save there counts from then on, also after you update again.
+
+**Also:** the client on Linux stops cleanly when the stop arrives while it is still starting, and ends what an earlier client had started.
+
+Update the router. The PC and the slots need this release only for the client's change on Linux.
+
+Tests: the pages in a stand-in for a browser, the router's answers with made-up data. Sizes by mouse, finger and keyboard, Esc and Undo; wide and tall arrangements, layouts from before, damaged ones; which rows are shown and how many are left out; lists that open in place; very long requests, running and ended. In a real browser with made-up data: 256 views (ten styles, four window sizes, little and much data, and the three detail pages). One view showed 3 pixels too few while its figures changed, and was clean in three repeats. Not tried: a real phone. v0.181.427
+Independent review: one reviewer read the whole change once and reported eleven points. All are fixed, with tests. The fixes were read once more by the releasing session, without new points, and not by a second independent reviewer. v0.181.427
+Gate: on 6fb2040. Linux at GitHub, the whole suite in three parts: 16516 passed, 359 skipped, none failed. Windows, the affected files and all of the client's (86 files) in two parts: 3124 passed, 9 skipped, none failed. After that only the release notes changed. Gate venv C:/t/gvenv. v0.181.427
+
 ## v0.181.426 - What each user may use
 
 While users are on, a user who is not an admin reaches only the connections and models you give them, with agents at once and limits of their own (docs/USER_ACCESS.md). With users off, nothing changes.

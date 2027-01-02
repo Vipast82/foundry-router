@@ -56,6 +56,7 @@ def capture_rows(path: str, after_id: int, pause: float, should_stop, unreadable
     """Capture records after `after_id`, oldest first, PAGE at a time: each page is
     its own short read, so the router's store is never held open for the run.
     `db` (v0.181.416): the router's own, for how each call ended and was rated."""
+    from foundry_training.adapters.foundry import before_unclean
     from foundry_training.blobs import BlobStore
 
     from .client_auth import private
@@ -65,7 +66,8 @@ def capture_rows(path: str, after_id: int, pause: float, should_stop, unreadable
         c.row_factory = sqlite3.Row
         try:
             rows = [dict(r) for r in c.execute(
-                "SELECT * FROM capture_records WHERE id > ? ORDER BY id LIMIT ?", (after_id, PAGE))]
+                f"SELECT * FROM capture_records WHERE id > ?{before_unclean(c)} ORDER BY id LIMIT ?",
+                (after_id, PAGE))]
             if not rows:
                 return
             unpack = lambda v: v                                  # noqa: E731
@@ -184,7 +186,7 @@ def _watch(base: Path, every: float = 2.0):
 def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "json",
                   today: str = "", leave_out: Optional[dict] = None,
                   bench: Optional[dict] = None, known_secrets=(), known=None,
-                  worked_examples: bool = True) -> dict:
+                  worked_examples: bool = True, leave_out_writers=()) -> dict:
     """v0.181.297: the dataset as a dated version, base/<yyyy-mm-dd>[.N]/, written
     under a temporary name and renamed when complete; an existing version is never
     written into. A build whose data files are the same as the newest version's is
@@ -199,6 +201,8 @@ def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "
     if tmp.exists():
         shutil.rmtree(tmp)
     lo = leave_out or {}
+    from foundry_training import fixed_sprints
+    fixed_sprints.keep(store, lo.get("tests"))
     gone = set(lo.get("projects") or [])
     # v0.181.331 (D43): each call is tested against the time a user owned its project or key
     test = training_prep.span_test(lo)
@@ -207,7 +211,8 @@ def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "
                             max_tokens=max_tokens, out_dir=str(tmp), nested=nested,
                             log=lambda s: None, leave_out_call=test, hide_projects=gone,
                             bench=bench, known_secrets=known_secrets, tick=_watch(base),
-                            known=known, worked_examples=worked_examples)
+                            known=known, worked_examples=worked_examples,
+                            leave_out_writers=leave_out_writers)
         calls = int((m.get("skipped") or {}).get("left_out_user", 0))
         if test is not None and (gone or lo.get("clients") or calls):
             # how much was left out, never whose
@@ -260,15 +265,17 @@ def main(argv=None) -> int:
                     help="JSON file {projects, clients} the dataset leaves out (D15)")
     ap.add_argument("--no-worked-examples", action="store_true",
                     help="leave out the worked example a first prompt may hold")
+    ap.add_argument("--leave-out-writer", action="append", default=[],
+                    help="a model whose replies stay out of the dataset, * = anything")
     ap.add_argument("--take-in-only", action="store_true",
                     help="read what is new into the store and write no dataset version")
     ap.add_argument("--secrets-stdin", action="store_true",
                     help="read a JSON list of known secrets to blank from standard input")
     a = ap.parse_args(argv)
     try:
-        known = json.loads(sys.stdin.buffer.read() or b"[]") if a.secrets_stdin else []
+        known = json.loads(sys.stdin.buffer.read()) if a.secrets_stdin else []
     except (OSError, ValueError):
-        known = []
+        known = None                     # said below, in the status
     try:
         os.nice(10)
     except (AttributeError, OSError):
@@ -298,6 +305,8 @@ def main(argv=None) -> int:
 
     save(True)
     try:
+        if not isinstance(known, list):
+            raise ValueError("the list of known secrets did not arrive, so nothing is built")
         leave_out = None
         if a.leave_out:
             # v0.181.326 (D15): read first; a list that cannot be read stops the run before
@@ -319,11 +328,12 @@ def main(argv=None) -> int:
         if a.incoming:
             # v0.181.162: what other machines sent (training_mirror.py). First, so a run
             # that is stopped later has still taken in what was waiting.
-            from foundry_router import training_mirror
+            from foundry_router import training_mirror, training_prep
             st["phase"] = "records from other machines"
             save(True)
             st["mirror"] = training_mirror.ingest(store, Path(a.incoming), log=lambda s: None,
-                                                  stop=should_stop)
+                                                  stop=should_stop,
+                                                  build=training_prep.needs(Path(a.out) / a.name, st.get("dataset")))
             st["phase"] = "reading"
             save(True)
         ing = Ingestor(store)
@@ -370,11 +380,16 @@ def main(argv=None) -> int:
         m = write_version(store, Path(a.out) / a.name, a.name, a.max_tokens, a.nested,
                           leave_out=leave_out, bench=bench_sources(a.bench), known_secrets=known,
                           known=Known(rdb) if rdb is not None else None,
-                          worked_examples=not a.no_worked_examples)
+                          worked_examples=not a.no_worked_examples,
+                          leave_out_writers=a.leave_out_writer)
         st.update(state="done", phase="", finished=time.time(), built=time.time(),
                   dataset={k: m.get(k) for k in ("path", "sessions", "conversations", "examples",
                                                  "tokens", "tiers", "skipped", "files", "version",
                                                  "unchanged")})
+        # who wrote what is in it, for the page (the most turns first)
+        st["dataset"]["models"] = dict(list((m.get("models") or {}).items())[:60])
+        if a.leave_out_writer:             # how many that costs which nobody asked for by name
+            st["dataset"]["writer_not_known"] = m.get("conversations_with_a_writer_not_known", 0)
         if m.get("left_out"):
             st["dataset"]["left_out"] = m["left_out"]
         save(True)

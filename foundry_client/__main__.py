@@ -130,6 +130,9 @@ def _set_rojo_project(cfg, project: str) -> int:
 
 
 def cmd_run(cfg, headless: bool, no_start: bool, setup: bool = False) -> int:
+    stopped, going = [], []
+    if headless:                            # v0.181.427: first of all. A stop during the start would end
+        _on_sigterm(stopped, going)         # this process alone, and leave what an earlier client started
     from . import api, config
     from .manager import Manager
     from .tray import run_tray
@@ -162,6 +165,12 @@ def cmd_run(cfg, headless: bool, no_start: bool, setup: bool = False) -> int:
     # v0.181.372: the port first. A second client that found it taken only after it had started
     # its components supervised the same stack and ran the same update journal
     sock = _take_port(bind, port)
+    if stopped:                             # nothing is started yet; an earlier client's components may run
+        if sock is not None:
+            sock.close()
+        if autostart.is_service():
+            autostart.end_the_rest()
+        return 0
     if sock is None:
         if _running(cfg):
             webbrowser.open(url)
@@ -193,10 +202,10 @@ def cmd_run(cfg, headless: bool, no_start: bool, setup: bool = False) -> int:
     from . import mcp_relay as _mcp_relay
     _mcp_relay.follow_setting(mgr, cfg)
     _mcp_relay.keep(mgr, stop)               # tried again while it is on and not running
-    stopped = []
-    if headless:
-        _on_sigterm(stopped)
     try:
+        going.append(1)
+        if stopped:                         # it came while the client started
+            raise KeyboardInterrupt
         if headless or not run_tray(mgr, url, stop):
             print(f"Foundry Client running headless; settings: http://127.0.0.1:{port}/ "
                   f"(token in {api.token_path()})", flush=True)
@@ -238,13 +247,15 @@ def _take_port(host: str, port: int, wait: float = 20.0):
             time.sleep(0.5)
 
 
-def _on_sigterm(stopped: list) -> None:
-    """`systemctl stop` (and a container's stop): end like Ctrl+C, with the components."""
+def _on_sigterm(stopped: list, going: list) -> None:
+    """`systemctl stop` (and a container's stop): end like Ctrl+C, with the components. Until the
+    client is `going` a stop is only noted, so that no start is cut off half done."""
     import signal
 
     def end(*_):
         stopped.append(1)
-        raise KeyboardInterrupt
+        if going and len(stopped) == 1:
+            raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, end)
 
 

@@ -154,13 +154,13 @@ def test_foundry_training_view_holds_summaries_only(ledgered, client, tmp_path):
             "status": "excluded", "turns": [{"role": "tool", "text":
                                             "token ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"}]}]
     r = client.post("/v1/foundry/training/episodes/ws1", headers=COORD, json={"episodes": eps})
-    assert r.json()["recorded"] == 1                    # the secret-looking card is refused
+    assert r.json()["recorded"] == 2                    # the secret-looking card is cleaned
     assert client.put("/v1/foundry/training/status/ws1", json=status).status_code in (401, 403)
     v = client.get("/admin/api/training").json()
     assert v["pipelines"][0]["pipeline_id"] == "ws1"
-    assert [e["episode_id"] for e in v["episodes"]] == ["ep1"]
+    assert {e["episode_id"] for e in v["episodes"]} == {"ep1", "ep2"} and "A1b2C3d4" not in json.dumps(v)
     assert "capture" in v and v["capture"]["enabled"] is False
-    assert client.get("/admin/api/training/episodes/ep2").status_code == 404
+    assert "[REDACTED:github-token]" in client.get("/admin/api/training/episodes/ep2").text
 
 
 # regressions found by the live pilot ---------------------------------------------------

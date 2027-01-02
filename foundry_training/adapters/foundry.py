@@ -132,6 +132,17 @@ def normalize_outcome(r: dict, project_id: str, raw_ref: str, redaction: dict) -
                          "evidence": r.get("evidence")})]
 
 
+# v0.181.430: the reading ends before the first record that is to be cleaned once more
+BEFORE_UNCLEAN = (" AND id < (SELECT COALESCE(MIN(x), 9223372036854775807) FROM (SELECT MIN(id) AS x FROM clean_again "
+                  "UNION ALL SELECT v FROM clean_rules WHERE k='lo'))")
+
+
+def before_unclean(c) -> str:
+    """BEFORE_UNCLEAN for a store that a router of this version has opened, "" for one it has not:
+    its records are cleaned as they are read."""
+    return BEFORE_UNCLEAN if c.execute("SELECT 1 FROM sqlite_master WHERE name='clean_rules'").fetchone() else ""
+
+
 def from_db(path: str, after_id: int = 0, unreadable=None) -> Iterator[dict]:
     c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
@@ -146,7 +157,7 @@ def from_db(path: str, after_id: int = 0, unreadable=None) -> Iterator[dict]:
         unpack = BlobStore(_Ro()).unpack
     from foundry_router.client_auth import private
     try:
-        for r in c.execute("SELECT * FROM capture_records WHERE id > ? ORDER BY id", (after_id,)):
+        for r in c.execute(f"SELECT * FROM capture_records WHERE id > ?{before_unclean(c)} ORDER BY id", (after_id,)):
             d = dict(r)
             if private(d):               # the player walk's list is for nobody but the walk
                 continue

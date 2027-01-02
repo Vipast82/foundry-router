@@ -314,9 +314,10 @@ def refresh_kilo(engine, P, out: dict) -> dict:
             names = []
         for name in names:
             try:
-                row = engine.store.track(pid, name) or {}
-                tm.set_needs(P, name, list(row.get("needs") or []) or ["none"],
-                             actor=f"skills_install ({', '.join(changed)[:200]})")
+                row = engine.store.track(pid, name)
+                if row is None:                                  # (ended meanwhile)
+                    continue
+                tm.config_again(tm.main_of(P), row)              # its needs stay as they are, also none at all
                 res["tracks"].append(name)
             except Exception as e:                               # noqa: BLE001
                 _event(engine.store, pid, "skills_kilo_skipped",

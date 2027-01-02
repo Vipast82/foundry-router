@@ -36,6 +36,7 @@ from .. import states as S
 from ..adapters import Project, load_adapter
 from ..adapters.git import Workspace
 from . import analysis as AN
+from . import plain
 from .resources import OBSERVE_EVERY_S, ResourceManager, needs_locks
 
 STATES = ("planned", "running", "merging", "merged", "stopped", "failed")
@@ -56,9 +57,9 @@ WORKTREE_ADD_TIMEOUT_S = 3600
 
 
 def _git(cwd: str, *args, check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess:
-    from ..adapters.git import git_env
+    from ..adapters.git import git_env, hooks_env
     # track worktrees sit one level under the workspace: core.longpaths (see git_env)
-    env = git_env(None, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
+    env = git_env(None, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", **hooks_env(cwd))
     r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, env=env,
                        encoding="utf-8", errors="replace", timeout=timeout)
     if check and r.returncode != 0:
@@ -73,6 +74,7 @@ class TrackManager:
         self.c = c
         self.store = c.store
         self.clock = clock
+        plain._PC["projects"] = lambda: list(c.projects.values())
         self.resources = ResourceManager(c, clock)
         from .merge import MergeManager
         self.merger = MergeManager(self)
@@ -237,6 +239,8 @@ class TrackManager:
     def writer_slots(self, P, t: Optional[dict] = None) -> range:
         """Writer slots this task may take: the main checkout any of 0..n-1, a
         track 1..n-1 (the main sprint is counted first)."""
+        if plain.full(self.c, P, t):         # [software] sprints_at_once, never for a game
+            return range(0)
         lent = self.waiting_in_a_gate()
         if self.agents_running(lent) >= self.max_agents():
             # by count, not by seat number: a sprint that took a seat past the cap while
@@ -330,7 +334,7 @@ class TrackManager:
         The slot is read from the store (2026-11-02: `set-slot none` from the CLI runs in
         another process, so the live engine's cached track profile still names the slot)."""
         d = getattr(P.profile, "__dict__", {})
-        if not d.get("track"):
+        if not d.get("track") or plain.on(P):    # not a game: its tracks do all of their checks
             return False
         try:
             row = self.store.track(P.id, d["track"])
@@ -362,6 +366,7 @@ class TrackManager:
             raise TrackError(f"track {row['name']}: adapter for the worktree: {e}") from None
         TP = Project(profile=tp, adapter=adapter, client=P.client, foundry=P.foundry,
                      ws=self._workspace(P, row))
+        self.c.tell_approvals(TP)
         self._projects[key] = TP
         return TP
 
@@ -618,6 +623,9 @@ class TrackManager:
         [slots.<id>] Studio slot the track's Studio gate and Studio MCP run in (2026-10-31)."""
         P = self.main_of(P)
         name = self._check_name(name)
+        if plain.on(P):
+            plain.refuse(self, P, sprints or [], slot)
+            needs = []
         if slot:
             from .. import slots as SL
             if slot not in SL.configured(P.profile):
@@ -1001,6 +1009,8 @@ class TrackManager:
             raise TrackError(f"no track {name}")
         if row["state"] != "planned":
             raise TrackError(f"track {name} is {row['state']}, not planned")
+        if plain.on(P):
+            plain.refuse(self, P, row["sprints"])
         prev = ""
         for s in row["sprints"]:
             t = self.store.task(P.id, s)
@@ -1050,10 +1060,19 @@ class TrackManager:
         row = self.store.track(P.id, name)
         if row is None:
             raise TrackError(f"no track {name}")
+        if plain.on(P):
+            raise TrackError("a track of a project that is not a game has no needs to set")
         new = SM.normalize_needs(needs)
         if not new:
             raise TrackError(f"no valid needs in {needs!r} (one of {', '.join(SM.NEEDS)})")
-        row = self.store.update_track(P.id, name, needs=new)
+        row = self.config_again(P, self.store.update_track(P.id, name, needs=new))
+        self.store.event(P.id, "", "track_needs_changed", detail={
+            "track": name, "needs": new, "kilo_config": row["data"]["kilo_config"], "actor": actor})
+        return row
+
+    def config_again(self, P, row: dict) -> dict:
+        """The track's agent config written again from the main one, for the needs it has."""
+        name = row["name"]
         kc = self._kilo_config(P, row)
         slot = str((row.get("data") or {}).get("slot") or "")
         if slot and kc:
@@ -1064,11 +1083,8 @@ class TrackManager:
         # Kilo caches each folder's config: the engine reloads this worktree's instance
         # before the track's next session (2026-11-01: set-needs only took effect after a
         # Kilo restart, which cut 4 running turns)
-        row = self.store.update_track(P.id, name, data={**(row.get("data") or {}),
-                                                        "kilo_config": kc, "kilo_reload": True})
-        self.store.event(P.id, "", "track_needs_changed", detail={
-            "track": name, "needs": new, "kilo_config": kc, "actor": actor})
-        return row
+        return self.store.update_track(P.id, name, data={**(row.get("data") or {}),
+                                                         "kilo_config": kc, "kilo_reload": True})
 
     def _refuse_workstation_only(self, P, sprints: list, slot: str) -> None:
         """[automation] workstation_only_sprints: a sprint whose Studio checks measure frames
@@ -1116,6 +1132,8 @@ class TrackManager:
         if row is None:
             raise TrackError(f"no track {name}")
         unbind = str(slot or "").strip().lower() in ("", "none", "-")
+        if plain.on(P) and not unbind:
+            raise TrackError("a project that is not a game runs its tracks on this PC, without a slot")
         if not unbind and slot not in SL.configured(P.profile):
             raise TrackError(f"no enabled Studio slot {slot!r} in [slots] "
                              f"({', '.join(SL.configured(P.profile)) or 'none configured'})")
@@ -1177,9 +1195,10 @@ class TrackManager:
             "track": name, "from": old, "to": slot, "servers": changed, "actor": actor})
         return row
 
-    def stop(self, P, name: str, actor: str = "operator", reason: str = "") -> dict:
+    def stop(self, P, name: str, actor: str = "operator", reason: str = "", cancel: bool = True) -> dict:
         """Cancel the track's unfinished sprints (their sessions aborted), release
-        its resources; the worktree and branch are kept for inspection."""
+        its resources; the worktree and branch are kept for inspection. `cancel` False: the track
+        never ran, and its sprints are left as they are (owner_acts.py)."""
         P = self.main_of(P)
         row = self.store.track(P.id, name)
         if row is None:
@@ -1187,7 +1206,7 @@ class TrackManager:
         if row["state"] in ("merged", "stopped"):
             raise TrackError(f"track {name} is already {row['state']}")
         cancelled = []
-        for s in row["sprints"]:
+        for s in row["sprints"] if cancel else ():
             t = self.store.task(P.id, s)
             if t and t["state"] not in S.TERMINAL:
                 try:
@@ -1345,6 +1364,8 @@ class TrackManager:
                                                                "ts": self.clock()})
         row = self.store.update_track(P.id, row["name"], state="failed")
         self.store.event(P.id, "", "track_failed", detail={"track": row["name"], "why": why[:500]})
+        if plain.on(P):
+            plain.failed(self.c, P, row, why)
         return row
 
     # ------------------------------------------------------------------ the tick
@@ -1352,7 +1373,12 @@ class TrackManager:
     def tick(self, P) -> None:
         if self.is_track(P):
             return
-        from . import candidate
+        from . import candidate, landing
+        landing.moved(self.merger, P)              # v0.181.434: for both kinds of project
+        if plain.on(P):
+            plain.tick(self.c, P)
+        else:
+            landing.tick(self.merger, P)
         candidate.settle(self.merger, P)
         from . import settle
         try:
@@ -1503,6 +1529,9 @@ class TrackManager:
         # was proposed and listed on the main chain again; only an explicit start reopens one
         done = [t["task_id"] for t in self.store.tasks(P.id)
                 if t["state"] in (S.COMPLETE, S.CANCELLED)]
+        if plain.on(P):                  # its task file says what there is, and no list is shared
+            return AN.analyze_project(P, done=done, append_safe=[], main_sprint=self.main_running_sprint(P),
+                                      plain=True)
         return AN.analyze_project(P, done=done, append_safe=self.setting(P, "track_append_safe"),
                                   main_sprint=self.main_running_sprint(P))
 
@@ -1510,6 +1539,8 @@ class TrackManager:
         P = self.main_of(P)
         n = int(max_agents) if max_agents else self.max_agents()
         n = max(1, min(MAX_AGENTS_LIMIT, n))
+        if plain.on(P):
+            n = min(n, plain.number(P))
         an = self.analyze(P)
         running = [t["task_id"] for t in self.store.tasks(P.id) if t["state"] not in S.TERMINAL]
         existing = {s for r in self.store.tracks(P.id) if r["state"] in LIVE_STATES
@@ -1582,7 +1613,9 @@ class TrackManager:
                                                          "merge_head", "merge_base", "failed",
                                                          "stopped", "merge_requested_by",
                                                          "candidate",
-                                                         "delivered", "settled", "leftover")
+                                                         "delivered", "settled", "leftover",
+                                                         # a project that is not a game (plain.py)
+                                                         "after", "folder_stays")
                                    if d.get(k) is not None},
                          "kilo_config": d.get("kilo_config") or "",
                          # Distributed Foundry phase b: where the worktree is ('' = here)
@@ -1600,4 +1633,4 @@ class TrackManager:
                 "waiting_in_a_gate": self.waiting_in_a_gate(),
                 "main": {"sprint": self.main_running_sprint(P), "quiescent": quiet, "why": why},
                 "tracks": rows, "studio": self.resources.studio_view(P),
-                "lane_tunnels": tunnels}
+                "lane_tunnels": tunnels, **plain.view(P)}

@@ -97,6 +97,7 @@ ALLOWED = {                      # what each file may import: the standard libra
     "guards.py": {"__future__", "ast", "collections", "configparser", "warnings", "typing", "tomllib"},
     "protected.py": {"__future__", "re"},
     "relcheck.py": {"__future__", "re"},
+    "scan.py": {"__future__", "codecs", "hashlib", "ipaddress", "os", "re", "unicodedata"},
 }
 
 
@@ -228,6 +229,7 @@ def test_which_paths_are_guarded_and_in_which_group():
     assert g("install/slot.ps1") == ["install"] and g("install/git-server.sh") == ["install", "version"]
     assert g("contrib/studio-slot/proxmox/setup-host.sh") == ["install"] and g("contrib/other/x.sh") == []
     assert g("foundry_router/owner_door.py") == ["answer"] and g("foundry_coordinator/repair.py") == ["answer"]
+    assert g("foundry_coordinator/projects/software/judges.py") == g("foundry_automation/project_kind.py") == ["answer"]
     assert g("foundry_router/__init__.py") == ["install", "version"] and g("docs/RELEASE_NOTES.md") == ["version"]
     assert g("foundry_router/proxy.py") == [] and g("docs/OWNER.md") == [] and g("tests/test_x.py") == []
     assert g("installer/x") == [] and g("xinstall/y") == [] and g("foundry_router\\users.py") == ["answer"]

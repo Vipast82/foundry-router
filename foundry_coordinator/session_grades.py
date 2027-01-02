@@ -410,7 +410,7 @@ class Records:
             r["base"] = d.get("task_base") or r["base_sha"] or ""
             # not this sprint's: the coordinator's own ones, and what landed from tracks and repo
             # changes while it was open (tracks/merge.py). Those are some other sprint's work
-            r["not_its"] = set(d.get(BK.KEY) or [])
+            r["not_its"] = set(d.get(BK.KEY) or []) | set(d.get(BK.OWNER_KEY) or [])
             self.tasks[r["task_id"]] = r
         for r in q("SELECT ts, detail FROM events WHERE kind='coordinator_commit' AND project_id=?",
                    (project,)):
@@ -901,7 +901,8 @@ class Sprint:
                 "reason": WHY.get(why, ""), "at_once": at_once, "repaired_by": by,
                 "made": len(mine), "in_result": len(kept),
                 "commits": [[c.sha, main] for c, _, main, _ in fates[:MAX_COMMITS]],
-                "approved_head": self.approved, "approved_main": approved}
+                "approved_head": self.approved, "approved_main": approved,
+                **({"start": s["start"]} if s["start"] else {})}
 
 
 # ---- a sprint's files, for its summary -------------------------------------------------------------
@@ -942,7 +943,7 @@ def summary_files(store, P, t: dict, base: str, head: str) -> tuple:
     try:
         # its own list: the coordinator's commits, and what landed while it was open. Never another
         # sprint's list, which names this one's work when its track landed in that time
-        skip = BK.commits(t) | BK.cleared(store, P, t)
+        skip = BK.commits(t) | BK.by_hand(t) | BK.cleared(store, P, t)
         known = {r["task_id"] for r in store.q("SELECT task_id FROM tasks WHERE project_id=?", (P.id,))}
         said = {_line(_js(r["detail"], {}).get("message")) for r in store.q(
             "SELECT detail FROM events WHERE project_id=? AND task_id=? AND kind='coordinator_commit'",

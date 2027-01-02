@@ -854,9 +854,9 @@ def _answer(git, f: str, c: dict, own: set) -> Optional[dict]:
 
 def _secret(lines: list) -> list:
     """For each line whether a secret is in it, or it is part of one."""
-    from foundry_training.redact import Redactor
+    from foundry_training.redact import Redactor, known_here
     text = "\n".join(lines)
-    clean = Redactor().text(text)
+    clean = Redactor(known_here()).text(text)
     if clean == text:
         return [False] * len(lines)
     left = set(clean.split("\n"))
@@ -958,8 +958,8 @@ _SHORTER = ((7, 2, True, 2, True, False), (5, 2, True, 1, True, False), (5, 1, T
 def render(card: dict, p: Optional[dict], why: str, fresh: float, others: list, common: Iterable[str] = ()) -> str:
     """The card in at most TEXT_MAX characters: what is least needed goes first, its goal and the
     files changed together last. `common`: files that say nothing, for every sprint changes them."""
-    from foundry_training.redact import Redactor
-    clean = Redactor().text
+    from foundry_training.redact import Redactor, known_here
+    clean = Redactor(known_here()).text
     task, common = card["task"], set(common)
     card = {**card, "title": clean(card.get("title") or ""), "goal": clean(card.get("goal") or "")}
     quotes = [f"- ({c['weight']}) " + (f"`{c['file']}`: " if c.get("file") else "") + c["text"]
@@ -1221,12 +1221,15 @@ def cards(q: Callable, project: str) -> list:
         return []
     got = [SG._js(r["data"], {}) for r in q("SELECT data FROM work_cards WHERE project_id=? AND hidden=0 AND "
                                             "version=? ORDER BY task_id", (project, VERSION))]
-    return [c for c in got if c.get("task")]
+    from .fixed_tasks import sprints
+    apart = sprints(q, project)               # a test task's answer is no example
+    return [c for c in got if c.get("task") and c["task"] not in apart]
 
 
 def tick(c, P) -> None:
     """Once a minute, and only while the setting is not off: a card for each graded sprint, in a thread."""
-    if mode(P) == "off":
+    from .automation import get
+    if mode(P) == "off" and not get(P, "session_search"):        # the sessions' search looks in them too
         return
     st = c.__dict__.setdefault("_work_cards", {"at": {}, "live": {}, "bad": {}, "said": {}})
     now = time.time()

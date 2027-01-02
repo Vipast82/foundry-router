@@ -970,7 +970,7 @@ def keys_from_the_user(cfg: dict, name: str) -> set:
         root = expand((cfg.get("workspace") or {}).get("profiles") or "")
         for f in (sorted(Path(root).glob("*/project.toml")) if root else []):
             out |= KEYS.named(_toml(f))
-        return KEYS.but(out, OA.KEY_ENV)
+        return KEYS.but(out, OA.KEY_ENV, OA.CHAT_KEY_ENV)
     if name not in ("kilo", "opencode"):
         return set()
     env = {**os.environ, **((comps.get(name) or {}).get("env") or {})}
@@ -999,7 +999,7 @@ def keys_from_the_user(cfg: dict, name: str) -> set:
         out |= set(_ENV_REF.findall(text))
         if any(m in text.lower() for m in ADAPTER_MARKERS):
             out.add("FOUNDRY_KEY")
-    return KEYS.but(out, OA.KEY_ENV)
+    return KEYS.but(out, OA.KEY_ENV, OA.CHAT_KEY_ENV)
 
 
 def _toml(f: Path) -> dict:

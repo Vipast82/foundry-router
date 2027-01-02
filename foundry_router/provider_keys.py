@@ -28,7 +28,7 @@ from fastapi.responses import JSONResponse
 log = logging.getLogger(__name__)
 
 FILE = "provider-keys.env"
-NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}\Z")
 MAX_VALUE = 4096
 _REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 # Shown even before config.yaml refers to them (the wizard's backend cards).

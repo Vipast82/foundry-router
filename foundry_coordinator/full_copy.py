@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 import foundry_platform as _plat
+from foundry_automation.project_words import say as project_say
 
 from . import procjob
 from .automation import get as auto_get
@@ -196,7 +197,7 @@ def tick(c, P, start=None) -> list:
                 return out
             st.pop("box")
             if box["ok"] is None:      # it says nothing about the copy: what is known of it stays
-                d = {"why": box["why"], "digest": True, "text": f"the full copy of the game on this machine: {box['why']}; "
+                d = {"why": box["why"], "digest": True, "text": project_say(P, "the full copy of the game on this machine: ") + f"{box['why']}; "
                      "tried again in a day"}
                 c.store.set_meta(f"full_copy:{P.id}", json.dumps({**record(c.store, P.id), "tried": now}))
                 c.store.event(P.id, "", "full_copy_checked", detail=d)
@@ -206,13 +207,13 @@ def tick(c, P, start=None) -> list:
             rec["last_ok"] = now if rec["ok"] else last.get("last_ok")
             rec["same"] = not rec["ok"] and last.get("ok") is False and last.get("why") == rec["why"]
             c.store.set_meta(f"full_copy:{P.id}", json.dumps(rec))
-            d = {**rec, "digest": True, "text": f"the full copy of the game on this machine: "
+            d = {**rec, "digest": True, "text": project_say(P, "the full copy of the game on this machine: ")
                  + ("checked, nothing wrong" if rec["ok"] else f"the check failed: {rec['why']}")}
             c.store.event(P.id, "", "full_copy_checked", detail=d)
             out.append(d)
             # told once, until it is sound again; one that was partial and is not complete yet has no fault
             if not rec["ok"] and last.get("ok") is not False and not (st.get("was") and not last.get("last_ok")):
-                d = {"kind": "full_copy", "alert_class": "watch", "title": f"{P.id}: the full copy of the game has a fault",
+                d = {"kind": "full_copy", "alert_class": "watch", "title": f"{P.id}: " + project_say(P, "the full copy of the game has a fault"),
                      "text": f"git's weekly check of {P.profile.workspace} failed: {rec['why']}. This copy is meant to "
                              "hold the whole history (Fleet shows whether another machine does too). Nothing was changed. Do "
                              "not run git gc or repack there; fetch what is missing from the project's git server, or from a "

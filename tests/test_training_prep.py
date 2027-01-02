@@ -213,7 +213,7 @@ def test_routes_and_page():
     from foundry_router.ui import routes
     src = inspect.getsource(routes)
     for needle in ('@router.post("/admin/api/training/prep")', '@router.get("/admin/api/training/prep/file/{name}")',
-                   '@router.post("/admin/api/training/capture/sweep")', '"prep": await asyncio.to_thread(training_prep.page, svc)',
+                   '@router.post("/admin/api/training/capture/sweep")', 'prep = await asyncio.to_thread(training_prep.page, svc)',
                    '("prep_hours", 0, 8760)'):
         assert needle in src, needle
     msrc = inspect.getsource(main)

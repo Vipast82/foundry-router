@@ -33,6 +33,8 @@ import re
 import time
 from typing import Optional
 
+from foundry_automation.project_kind import is_software
+
 from .automation import get as _auto_get
 from .profile import matches_any
 
@@ -102,6 +104,9 @@ def _default_skills(P) -> dict:
     """The project's default lane skills (agent_names.skills): {lane: {skills, ui_skills}}.
     AnimalUprising and a project on the generic adapter keep LANE_DEFAULTS' au-* names."""
     from . import agent_names
+    if is_software(P):                   # no skill of a game's
+        return {"proposer": {"skills": [], "ui_skills": []},
+                "prework": {"skills": [], "ui_skills": []}, "visual": {"skills": []}}
     try:
         n = agent_names.skills(P)
     except Exception:                                             # noqa: BLE001
@@ -145,7 +150,9 @@ def settings(P, task_id: str = "") -> dict:
     }
     sk = _default_skills(P)
     out["code_skills"] = list((sk.get("proposer") or {}).get("skills")
-                              or LANE_DEFAULTS["proposer"]["skills"])
+                              or ([] if is_software(P) else LANE_DEFAULTS["proposer"]["skills"]))
+    if is_software(P):
+        out["own_skills_only"] = True
     for lane, dflt in LANE_DEFAULTS.items():
         sec = dict(raw.get(lane) or {})
         merged = {**dflt, **sk.get(lane, {}), **sec}

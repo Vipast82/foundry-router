@@ -55,6 +55,8 @@ GET_DENY = [
     # was set) need an admin's own sign-in or admin key, never the chat's in-process calls
     (re.compile(r"^/admin/api/machines/[^/]+/studio-password"), "a slot's Studio password and "
      "its facts are shown on Access -> Machines (the slot's Settings)"),
+    # v0.181.432: answered for an admin only, which the tool checks and this call could not
+    (re.compile(r"^/admin/api/history/ask"), "ask with the `history` tool"),
 ]
 # v0.181.357 (R1): the release source (releases.py) is set by an admin only, never the chat
 RELEASES_WHY = ("the release source decides what code every machine runs: an admin sets it "
@@ -63,6 +65,8 @@ RELEASES_WHY = ("the release source decides what code every machine runs: an adm
 WRITE_DENY = [
     (re.compile(r"^/admin/api/setup/clients/?$"), "creating a client key shows the key; make it "
      "in Access -> Clients & Keys"),
+    (re.compile(r"^/admin/api/setup/owner-chat-keys"), "a key for the chat with the Owner is made, switched and "
+     "deleted in Access -> Clients & Keys"),
     (re.compile(r"^/admin/api/setup/clients/[^/]+/rotate"), "rotating a key shows the new key; do "
      "it in Access -> Clients & Keys"),
     (re.compile(r"^/admin/api/meridian/(signin|auth_config)"), "a Claude account is signed in "
@@ -96,6 +100,8 @@ WRITE_DENY = [
      "Logs -> Data -> Backup"),
     (re.compile(r"^/admin/api/ollama/push"), "sending a model to a server outside this network is "
      "done in Dashboard -> Ollama"),
+    (re.compile(r"^/admin/api/training/archive/rewrite"), "older archive files are cleaned again only by "
+     "the button on Logs -> Training -> Archive"),
     (re.compile(r"^/admin/api/mcp_servers/?$"), "an MCP server's URL and headers can carry "
      "credentials; edit it in MCP Servers"),
     (re.compile(r"^/admin/api/gateway/(add|config_set)"), "adding gateway servers or writing "
@@ -210,6 +216,7 @@ WRITE_ALLOW = """
 /admin/api/config/evals
 /admin/api/config/guardrails
 /admin/api/config/health
+/admin/api/config/history
 /admin/api/config/lessons
 /admin/api/config/logging
 /admin/api/config/machine_specs
@@ -304,8 +311,9 @@ _ALLOWED = [re.compile("^" + re.sub(r"\\\{\w+\\\}", "[^/]+", re.escape(p)) + "/?
 # v0.181.360, Full admin: what WRITE_DENY refuses, a Full admin chat may call (always a card,
 # as the admin themself) - except these: a file goes up or comes down, or a typed tool does it
 FULL_ADMIN_KEEP = re.compile(
-    r"^/admin/api/(import|branding/logo|backup|personas/?$|personas/clone|backends/enabled|"
-    r"config/cutoffs|eval/run|models/research$|automation/|usage-guard|update/|config/updates)")
+    r"^/admin/api/(import|branding/logo|setup/owner-chat-keys|backup|personas/?$|personas/clone|backends/enabled|"
+    r"config/cutoffs|eval/run|models/research$|automation/|usage-guard|update/|config/updates|"
+    r"training/archive/rewrite)")
 # config.yaml sections set_router_config never writes, and the route that does (its page's own
 # checks: the address you are on, the last admin, the release repository's typed confirm)
 ADMIN_SECTIONS = {
@@ -355,9 +363,12 @@ _ADMIN_SETTINGS = ("meridian.quota_path", "media.model_viewer_url", "media.attac
                    "training_capture.archive_dir",
                    "registry.research.search", "registry.research.fetch",
                    "backend_pool.olla.url", "a2a", "mcp_aggregator",
-                   "operator_chat.full_admin_minutes", "owner_tools", "owner_watch",
+                   "operator_chat.full_admin_minutes", "operator_chat.projects_by_talk",
+                   "owner_tools", "owner_watch",
                    # who gets the alerts, and the link that stands in each of them
-                   "alerts.ways", "alerts.page_url")
+                   "alerts.ways", "alerts.page_url",
+                   # where the router's backups go, and how many stay
+                   "backups")
 # routes that keep text in the database, where ${name} is never a reference (a prompt, a template)
 _TEXT_ROUTES = re.compile(r"^/admin/api/(ollama/|eval/prompts|eval/pairwise|lessons/|bench/|"
                           r"feedback|recall/|pricing/?$)")
@@ -688,7 +699,8 @@ def _admin_path_problem(path: str, method: str, full: bool = False, body: Any = 
     # v0.181.333: the deny lists read the path exactly as the router routes it, so nothing
     # that a URL library would rewrite (%-escapes, backslashes, "." segments, "//") gets by
     if "%" in path or "\\" in path or "//" in path or \
-            any(seg in (".", "..") for seg in path.split("/")):
+            any(seg in (".", "..") for seg in path.split("/")) or \
+            any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
         return "give the path as it is, with no %-escapes, backslashes, . segments or //"
     if _takes_away(path, method, body):
         return ""
@@ -1692,6 +1704,41 @@ def _register(eng) -> None:                   # noqa: C901 - the catalog in one 
               "performance' and to recommend changes.", "read", {"hours": {"type": "number"}})
     async def performance_report(ctx: Ctx, a: dict):
         return await perf_report(eng, float(a.get("hours") or 24))
+
+    # ---- the history file (history_ask.py, v0.181.432): for an admin only --------------
+    from . import history_ask as HA
+
+    def _history_args(a: dict) -> dict:
+        return {"compare": "before" if a.get("compare") else "", "q": a.get("question"),
+                **{k: v for k, v in a.items() if k not in ("question", "compare")}}
+
+    def _history_check(a: dict, ctx: Ctx) -> str:
+        if ctx.projects or "admin" not in (ctx.scopes or []):
+            return HA.NOT_YOU
+        try:
+            HA.parse(_history_args(a), HA.day_of(ctx.svc.history.clock()))
+        except HA.Bad as e:
+            return str(e)
+        return ""
+
+    @eng._add("history", "Look back over weeks and months of model calls (the history file; for an admin). "
+              "question: cache = does the prompt cache work, tokens = what used up the week, sprint = what "
+              "did a sprint cost, speed = is a model getting slower, errors = what fails. Period: days (0 = "
+              "all there is), or from and to (YYYY-MM-DD). by = how to group. compare = also the same number "
+              "of days right before, or give before_from and before_to. conn, model, persona, client, "
+              "project, sprint, role: only this one, by its exact name. null means not known, never 0; "
+              "pass the notes on. The same with charts: Monitor, History.", "read",
+              {"question": {"type": "string", "enum": list(HA.QUESTIONS)}, "days": {"type": "number"},
+               "by": {"type": "string", "enum": list(HA.GROUPS)}, "compare": {"type": "boolean"},
+               **{k: {"type": "string", "max": 10} for k in ("from", "to", "before_from", "before_to")},
+               **{k: {"type": "string", "max": 200} for k in HA.FILTERS}}, ("question",),
+              check=_history_check)
+    async def history(ctx: Ctx, a: dict):
+        import asyncio
+        try:
+            return HA.short(await asyncio.to_thread(HA.answer, ctx.svc, _history_args(a)))
+        except HA.NotNow as e:
+            raise ChatError(str(e), "not_now", 503) from None
 
     # ---- recall: the work that passed before -------------------------------------------
     @eng._add("find_similar_work", "Search the recall index: requests this router answered "

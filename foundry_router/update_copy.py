@@ -377,9 +377,9 @@ def limits_of(data: Path, config: Path, version: str = "") -> dict:
     out: dict = {"rows": [list(r) for r in read_kept(data / MAIN)] if _regular(data / MAIN) else []}
     try:
         import yaml
-        from .config import AppConfig, _expand_env, migrate_raw
+        from .config import AppConfig, _expand_env, migrate_raw, only_known
         from .usage_stop import plan_cutoffs
-        raw = yaml.safe_load((config / "config.yaml").read_text(encoding="utf-8")) or {}
+        raw = only_known(yaml.safe_load((config / "config.yaml").read_text(encoding="utf-8")) or {})
         cfg = AppConfig.model_validate(_expand_env(migrate_raw(raw)[0]))
         out["usage_guard"] = cfg.usage_guard.model_dump()
         if version and not _knows_gpt(version):

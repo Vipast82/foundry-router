@@ -242,6 +242,7 @@ BUDGET_MODES = ("normal", "save_claude", "save_all")
 PLAN_CHECK_MODES = ("warn", "block", "off")
 CHECKS_FIRST_MODES = ("off", "trial", "on")
 WORK_EXAMPLE_MODES = ("off", "record", "on")
+MEMORY_CHOICES = ("files", "words_files")
 DEFAULT_SCOPE_RULES = [
     {"name": "gate_runner_boot_and_mounted_rows", "path": "tests/GateRunner.lua",
      "blocks": ["EXPECTED_BOOT", "MOUNTED_TESTS"]},
@@ -357,6 +358,13 @@ AUTOMATION_DEFAULTS: dict = {
     "replay_set": False,
     "replay_cases": 30,
     "replay_runs": 3,
+    # fixed_tasks.py: small steps of this game's past that a fast test decides, done again by a local
+    # persona with and without a help; nothing starts by itself
+    "fixed_tasks": False,
+    "fixed_tasks_count": 30,
+    "fixed_tasks_times": 3,
+    "fixed_tasks_minutes": 30,
+    "fixed_tasks_attempts": 3,
     # broken_lines.py: lines of a finished sprint broken on purpose in a scratch copy, to see whether
     # a fast test notices (0 = off)
     "broken_lines": 0,
@@ -454,6 +462,10 @@ AUTOMATION_DEFAULTS: dict = {
     "project_memory": True,
     "memory_slice_tokens": 3000,
     "memory_decisions": 8,
+    # v0.181.428: which notes fit a task (memory/choice.py), and a search over the worked examples
+    # and the notes for building sessions (session_search.py)
+    "memory_choice": "files",
+    "session_search": False,
     "memory_note_max_chars": 400,          # 2026-10-28 audit: long notes bloat every resume read
     # A1 playbook (2026-10-23): the cross-project knowledge base; both keys are
     # inert until the coordinator is started with a playbook path
@@ -627,6 +639,9 @@ def automation_table(path: str, raw) -> dict:
     if out["work_examples"] not in WORK_EXAMPLE_MODES:
         raise SettingsError(f"{path}: automation.work_examples must be one of "
                             f"{WORK_EXAMPLE_MODES}", "automation.work_examples")
+    if out["memory_choice"] not in MEMORY_CHOICES:
+        raise SettingsError(f"{path}: automation.memory_choice must be one of {MEMORY_CHOICES}",
+                            "automation.memory_choice")
     for pat in out["checks_first_files"]:
         p = str(pat).replace("\\", "/")
         if not p.strip() or p.startswith("/") or ":" in p or ".." in p.split("/") \
@@ -1220,7 +1235,7 @@ _AUTO_ENUMS = {"helpers": HELPER_MODES, "scope_unlisted_default": SCOPE_DEFAULTS
                "ref_views_images": ("ask", "allow"), "budget_mode": BUDGET_MODES,
                "media_gen_3d": ("allow", "all", "deny"),
                "plan_check": PLAN_CHECK_MODES, "checks_first": CHECKS_FIRST_MODES,
-               "work_examples": WORK_EXAMPLE_MODES}
+               "work_examples": WORK_EXAMPLE_MODES, "memory_choice": MEMORY_CHOICES}
 _AUTO_DESC = {
     "helpers": "on_demand: proactive helper lanes are off; a helper starts only when the "
                "primary asks for one and that primary consumes it. proactive: [lanes] apply.",
@@ -1262,6 +1277,19 @@ _AUTO_DESC = {
                     "fault, one third without.",
     "replay_runs": "How often each side answers each case in one comparison (1 to 10). One answer "
                    "says little: a model does not answer twice the same.",
+    "fixed_tasks": "Keeps small steps of this game's finished sprints as test tasks that a fast test "
+                   "decides. Automation -> Quality can then let a persona on the local model do them with "
+                   "and without a help (worked examples, checks written first) and count how many it solves. Nothing starts by "
+                   "itself, only while no sprint needs the local model, and no result switches anything. "
+                   "The sprints the tasks come from are no longer shown as worked examples and are left "
+                   "out of training data, for good.",
+    "fixed_tasks_count": "How many test tasks are kept (12 to 100). Some fall out because a model always or "
+                         "never solves them; about 24 that are left give a useful answer.",
+    "fixed_tasks_times": "How often each side does each task (1 to 10). With 24 tasks, 3 times show a gain of "
+                         "20 points in 3 of 4 cases and 5 times in 9 of 10; each takes hours of the local model.",
+    "fixed_tasks_minutes": "How long a session may work on one test task (5 to 180 minutes). The same for both sides.",
+    "fixed_tasks_attempts": "How often a session may hand in a test task (1 to 5): after a failed check it gets "
+                            "the failing tests and goes on. The same for both sides.",
     "broken_lines": "After a sprint is done, this many of the lines it changed (0 = off, at most 10) "
                     "are broken one after the other in a copy, and the fast tests run on each. The "
                     "Quality tab shows how many a test noticed and lists those none did. No sprint "
@@ -1294,7 +1322,14 @@ _AUTO_DESC = {
                     "cannot edit them with its edit tools, they are compared with the agreed text "
                     "when a session's work is verified (adding is allowed), and a session that finds one wrong asks for "
                     "a change: one more model call for each request, and for one that is "
-                    "agreed a short checks session and one more building session.",
+                    "agreed a short checks session and one more building session. What 'done' asks: "
+                    "on: each acceptance line that an agreed check names needs that check's pass at "
+                    "the commit under review; missing, failed or passed at another commit sends the "
+                    "sprint back, also after a repair, and the reviewer is told how the checks came "
+                    "out. A pass that the gate carried over counts as the gate counts it. A check that "
+                    "cannot be run is no pass: you are asked on the page who judges it. trial: "
+                    "the same is looked at and shown on the sprint's page, and nothing is held back. On and trial: files that the check "
+                    "command itself leaves in the checkout can stop the sprint until you settled them.",
     "checks_first_persona": "Who reads a sprint's checks before the build. Empty: the project's "
                             "reviewer. Never the persona that wrote them.",
     "checks_first_files": "For 'Checks first': the files that are a sprint's checks, as patterns; "
@@ -1310,7 +1345,9 @@ _AUTO_DESC = {
                             "session that the coordinator's own look found in order, and must "
                             "fail then: any exit code but 0 counts as failing. "
                             "It has 15 minutes. Empty: the new checks are not run before the "
-                            "build.",
+                            "build. With 'Checks first' on it is run again at the commit that goes to "
+                            "the review, and must end with exit code 0 there; empty: nothing can run "
+                            "the agreed checks, and you are asked once for the project who judges them.",
     "work_examples": "A building session gets one worked example from an earlier sprint of this "
                      "project in its first prompt: the goal, the files that changed together, a "
                      "piece of the approved code, what the review sent back about it and what "
@@ -1401,7 +1438,8 @@ _AUTO_DESC = {
     "landing_drain_minutes": "A finished track's merge or a prep-queue landing that has waited "
                              "this many minutes for a quiet main checkout stops new main-sprint "
                              "sessions from starting until it lands (0 = never drain). Back-to-"
-                             "back main sprints otherwise starve merges and landings.",
+                             "back main sprints otherwise starve merges and landings. A main "
+                             "sprint that only has to close does so first when a merge waits.",
     "reword_commits": "Before verification, rewrite the sprint's unpushed commits that lack its "
                       "id prefix. Off: an unprefixed commit is an advisory note. Rewording "
                       "rewrites the main checkout's history and orphans branches cut from it "
@@ -1601,6 +1639,17 @@ _AUTO_DESC = {
     "memory_slice_tokens": "Token budget of the memory slice an implementer prompt gets (lead and "
                            "review prompts get half).",
     "memory_decisions": "Most recent DECISIONS.md entries every slice includes.",
+    "memory_choice": "How the notes for a session's first prompt are chosen, beside the sprint's own "
+                     "notes and the newest decisions. files: by the files the sprint may change, as "
+                     "before. words_files: by the words of the sprint's title, goal and plan too, a "
+                     "rare word or file counting more than a common one, and of equals the newer note. "
+                     "The prompt does not get longer. A session keeps the notes it was given first.",
+    "session_search": "A building, repairing or closing session can search this project's worked "
+                      "examples and notes itself: at most three short answers with their source, and "
+                      "whether their files changed since. Foundry writes the search into the project's "
+                      "Kilo or OpenCode config and denies it to every other agent there; it works from "
+                      "the next reload on, for new sessions on this computer (not for lanes on another "
+                      "one). The Memory page shows whether it is in place. Off: taken out again.",
     "memory_note_max_chars": "Longest MEMORY_NOTE text a session may record.",
     "playbook": "Cross-project playbook slices in this project's prompts (inert without a "
                 "configured playbook path: --playbook / $FOUNDRY_PLAYBOOK).",
@@ -2486,6 +2535,7 @@ FIELDS: list[Field] = [
         if isinstance(v, list) else None,
         min=0 if isinstance(v, int) and not isinstance(v, bool) else None,
         max={"opencode_port": 65535, "blind_review_percent": 100, "broken_lines": 10,
+             "fixed_tasks_count": 100, "fixed_tasks_times": 10, "fixed_tasks_minutes": 180, "fixed_tasks_attempts": 5,
              "picture_labels": 300}.get(k),
         since="revamp",
         role_binding="deep_reviewer" if k in ("second_look_persona", "blind_review_persona",
@@ -2661,6 +2711,90 @@ FIELDS.extend(
       item_type="str" if isinstance(v, list) else None,
       min=1 if isinstance(v, int) and not isinstance(v, bool) else None)
     for k, v in PREP_QUEUE_DEFAULTS.items())
+
+# --------------------------------------------------------------------------- not a game (v0.181.432)
+
+# [software]: a project that is not a game (project_kind.py reads and checks it). The settings
+# page draws this table only for a project that has it.
+SOFTWARE_CHOICES = {"kind": ("python", "blank"), "env": ("none", "python"),
+                    "git_hooks": ("run", "off"), "acceptance": ("off", "report", "require")}
+SOFTWARE_BOUNDS = {"setup_timeout_seconds": (1, 86400), "output_max_kb": (16, 65536),
+                   "sprints_at_once": (1, 8)}
+SOFTWARE_DEFAULTS = {
+    "kind": "python", "env": "none", "setup_command": [], "setup_files": [],
+    "setup_timeout_seconds": 900, "check_env": [], "git_hooks": "run", "fresh_copy": True,
+    "locked_files": [
+        # Python
+        "conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini",
+        "setup.cfg", "setup.py", "sitecustomize.py", "usercustomize.py", "noxfile.py", "mypy.ini",
+        ".mypy.ini", "ruff.toml", ".ruff.toml", ".flake8", ".coveragerc", "pyproject.toml",
+        # JavaScript
+        "package.json", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "pnpm-workspace.yaml",
+        "bunfig.toml", "deno.json", "deno.jsonc", "tsconfig*.json", "jest.config.*", "jest.setup.*",
+        "vitest.config.*", "vitest.workspace.*", "vite.config.*", "playwright.config.*",
+        "cypress.config.*", "karma.conf.*", ".mocharc.*", "ava.config.*", "eslint.config.*", ".eslintrc*",
+        "node_modules/",
+        # everything else
+        "Makefile", "GNUmakefile", "*.mk", "justfile", ".justfile", "Taskfile.y*ml", "Rakefile",
+        ".rspec", "CMakeLists.txt", "Cargo.toml", ".cargo/", "build.gradle*", "settings.gradle*",
+        "gradle.properties", "pom.xml", "composer.json", "phpunit.xml*"],
+    "acceptance": "report", "acceptance_dir": "tests/acceptance", "output_max_kb": 1024,
+    "try_text": "", "sprints_at_once": 1,
+}
+_SW_DESC = {
+    "kind": "What kind of project this is: python, or blank (you name the commands). Set when the "
+            "project is made; it stays.",
+    "env": "python: every run of the checks gets a Python environment, in the coordinator's folder, "
+           "and {python} in a check is that Python. none: {python} is the coordinator's.",
+    "setup_command": "Runs before the checks, one word per line (e.g. {python}, -m, pip, install, "
+                     "-r, requirements.txt). With env = python: once per new environment. Otherwise "
+                     "before every run of the checks. Empty: nothing.",
+    "setup_files": "The files the setup reads (e.g. requirements.txt). When one of them changes, a "
+                   "new environment is made.",
+    "setup_timeout_seconds": "The longest the setup may take.",
+    "check_env": "More variables a check may see, by name. A check sees only the few every program "
+                 "needs; names that look like a key are refused.",
+    "git_hooks": "run: the coordinator's commits run the repository's git hooks, as for games. A "
+                 "hook is code a sprint can write, and it runs with the coordinator's access. off: "
+                 "the coordinator's own git commands run none.",
+    "fresh_copy": "The checks run on a copy of exactly the commit, in the coordinator's folder: "
+                  "files that are ignored or not committed cannot change a result. Off: they run "
+                  "in the working folder.",
+    "locked_files": "Files that decide what the checks do: a sprint that changes, removes or adds "
+                    "one is sent back, unless its entry in the task file named it under "
+                    "changes_checks when it was approved. A name without a folder means that file in "
+                    "any folder; a folder ends with /. Of package.json, pyproject.toml, "
+                    "composer.json and Cargo.toml only the parts that can change a check count. "
+                    "A program or settings file that a check's command names is always one of them. "
+                    "Package lists and lock files are not: the review is told what changed there.",
+    "acceptance": "A sprint's own tests in the acceptance folder, under its id. report: the review "
+                  "is told when there are none. require: a sprint without them is sent back. off: "
+                  "not looked at.",
+    "acceptance_dir": "The folder with a folder of acceptance tests per sprint. Tests that are "
+                      "there when a sprint starts cannot be changed by it.",
+    "output_max_kb": "How much of a check's output is kept; the middle of a longer one is left out.",
+    "try_text": "How to try the result, in your own words.",
+    "sprints_at_once": "How many sprints of this project may run at the same time, the one in the "
+                       "main folder included. 1: one after the other. From 2 on you can start others "
+                       "beside it on the Tracks page, each in a folder of its own under .tracks; "
+                       "nothing starts by itself. It only lowers what this PC allows: max_agents "
+                       "(all projects together) must be 2 or more, and the limits for Claude agents "
+                       "and the local model hold as before. Back to 1: what runs is finished, one "
+                       "after the other, and no new one can be started.",
+}
+TABLES.append(Table("software", "Project that is not a game", "identity",
+                    "How the coordinator runs this project's own checks. The commands themselves "
+                    "are under Verification checks.", strict=True))
+TABLES_BY_NAME["software"] = TABLES[-1]
+FIELDS.extend(
+    Field(f"software.{k}", "enum" if k in SOFTWARE_CHOICES else
+          {bool: "bool", int: "int", str: "str", list: "list"}[type(v)], v,
+          _SW_DESC[k], "identity", "coordinator.software_adapter",
+          enum=list(SOFTWARE_CHOICES[k]) if k in SOFTWARE_CHOICES else None,
+          item_type="str" if isinstance(v, list) else None,
+          min=SOFTWARE_BOUNDS.get(k, (None, None))[0], max=SOFTWARE_BOUNDS.get(k, (None, None))[1],
+          locked=k == "kind", since="0.181.432")
+    for k, v in SOFTWARE_DEFAULTS.items())
 
 # --------------------------------------------------------------------------- admin-only (D17)
 

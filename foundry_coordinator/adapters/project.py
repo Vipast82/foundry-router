@@ -23,6 +23,8 @@ import re
 import tomllib
 from typing import Optional
 
+from foundry_automation.project_words import say as project_say
+
 from .base import (FAIL, PASS, ReviewContractDefaults, TaskSpec, VerificationResult,
                    bound_text, duty_bullets, evidence_item, report_instructions,
                    report_pointer, safe_rel, sha256_file)
@@ -196,7 +198,7 @@ class GenericAdapter(ReviewContractDefaults):
                           spec=(spec.spec + ("\n\n" + extra if extra else "")).strip(),
                           scope="\n".join(f"- {s}" for s in spec.scope) or "- (none)",
                           findings=findings or "- (none)", rules=self.rules_text(spec),
-                          report=report_instructions())
+                          report=project_say(self.p, report_instructions()))
 
     def implement_prompt(self, spec: TaskSpec, ctx: dict) -> str:
         return self._fill(self._template("implement", DEFAULT_IMPLEMENT), spec)

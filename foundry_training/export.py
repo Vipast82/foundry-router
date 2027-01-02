@@ -59,9 +59,11 @@ import uuid
 from collections import defaultdict
 from typing import Optional
 
+from . import fixed_sprints
 from . import SCHEMA_VERSION
 from .labels import is_target
 from .messages import canonical_text, pairing
+from .redact import Redactor, scan
 from .schema import content_hash
 from .worked_examples import find as worked_example
 
@@ -269,7 +271,8 @@ def export(store, projects: list, kind: str, target: str, cfgs: dict, purpose: s
     out_dir.mkdir(parents=True)
     os.chmod(out_dir, 0o700)
     lines, members, skipped = [], defaultdict(int), defaultdict(int)
-    eval_guard = _eval_groups(store) if purpose == "train" else set()
+    # (and the sprints the fixed test tasks were cut from)
+    eval_guard = _eval_groups(store) | fixed_sprints.groups(store, projects) if purpose == "train" else set()
     train_guard = _training_groups(store) if purpose == "eval" else set()
     token_method = None
     reasoning_on = target != "dpo" and any(
@@ -279,7 +282,7 @@ def export(store, projects: list, kind: str, target: str, cfgs: dict, purpose: s
         lines = _preference_lines(store, projects, target, cfgs, eval_guard, skipped)
         for ln in lines:
             keep = cfgs[ln["project_id"]].export.get("worked_examples") is not False
-            ln["prompt"], ln["worked_example"] = worked_example(ln["prompt"], not keep)
+            ln["prompt"], ln["worked_example"] = worked_example(ln["prompt"], not keep or fixed_sprints.of(store, ln["project_id"]))
             members[ln["_episode"]] += 1
     elif kind == "calls":
         if target == "dpo":
@@ -301,7 +304,8 @@ def export(store, projects: list, kind: str, target: str, cfgs: dict, purpose: s
             limit = int((cfg.policy.get("sft") or {}).get("max_tokens") or 32768)
             for r in rows:
                 ep = json.loads(r["data"])
-                ep["messages"], shows = worked_example(ep["messages"], cfg.export.get("worked_examples") is False)
+                ep["messages"], shows = worked_example(ep["messages"], cfg.export.get("worked_examples") is False
+                                                       or fixed_sprints.of(store, pid))
                 if purpose == "train" and (r["group_id"] in eval_guard or
                                            r["content_hash"] in eval_guard):
                     skipped["eval_leakage_blocked"] += 1
@@ -365,6 +369,8 @@ def export(store, projects: list, kind: str, target: str, cfgs: dict, purpose: s
     with open(data_path, "w", encoding="utf-8") as f:
         for ln in lines:
             ln = {k: v for k, v in ln.items() if k != "_episode"}
+            if scan(ln, known_secrets).count:          # a record is cleaned once more before it is used
+                ln = Redactor(known_secrets).obj(ln)[0]
             f.write(json.dumps(ln, ensure_ascii=False) + "\n")
     os.chmod(data_path, 0o600)
     val = validate_dataset(str(data_path), target, known_secrets,
@@ -516,7 +522,7 @@ def call_lines(store, pid: str, cfg, target: str, purpose: str, tok, guard: set,
                     "already_in_training"] += 1
             continue
         msgs, shows = worked_example([neutral(m) for m in f["messages"] if isinstance(m, dict)],
-                                     cfg.export.get("worked_examples") is False)
+                                     cfg.export.get("worked_examples") is False or fixed_sprints.of(store, pid))
         final = neutral({"role": "assistant", "content": f.get("content") or "",
                          "tool_calls": f.get("tool_calls")}, author)
         if f.get("reasoning"):

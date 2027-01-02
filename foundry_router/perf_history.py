@@ -529,7 +529,10 @@ def clear_samples(db: Database, model: Optional[str] = None,
                   backend: Optional[str] = None,
                   run_label: Optional[str] = None) -> int:
     """Delete perf samples — everything, or narrowed to a model / backend / run
-    label (all given filters must match). Returns the number of rows removed."""
+    label (all given filters must match). Returns the number of rows removed. What the history
+    file does not have yet is copied first (v0.181.428), and stays when that does not work."""
+    if db.history is not None:
+        db.history.catch_up()
     clause, params = _filters(None, model, backend, run_label)
     return db.delete_in_steps("perf_samples", clause, params)
 

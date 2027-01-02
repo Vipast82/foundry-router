@@ -29,6 +29,8 @@ import os
 import re
 import time
 
+from foundry_automation.project_words import say as project_say
+
 from . import lanes as L
 from .store import fit_json
 
@@ -111,8 +113,9 @@ class AdvisoryMixin:
             "sources": len(srcs), "official": official[:6],
             "ok": bool(official)}
         if not official:
-            cur["limitations"] = ((cur.get("limitations") or "") + " No official Roblox/Luau "
-                                  "documentation source was cited: treat as unverified.").strip()
+            cur["limitations"] = ((cur.get("limitations") or "") + project_say(
+                P, " No official Roblox/Luau "
+                   "documentation source was cited: treat as unverified.")).strip()
         self.store.x("UPDATE helper_units SET envelope=? WHERE unit_id=?",
                      (fit_json(json.dumps(cur, default=str), 80000), u["unit_id"]))
         if official:

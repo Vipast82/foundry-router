@@ -1135,6 +1135,21 @@ if ($Uninstall) {
         if ($ans -ne "UNINSTALL") { Die "stopped, nothing changed" }
     }
     if (Test-Client) { Die "quit the Foundry Client first (tray icon -> Quit), then run this again" }
+    if ((Test-Path $py) -and -not $SkipTools) {
+        # v0.181.435: a tool in use is never removed, and without Foundry nothing removes it later:
+        # said before anything is deleted (the plan; exit 3 = a tool is in use)
+        Push-Location $app
+        & $py -m foundry_client provision --uninstall --dry-run --components $Components
+        $inUse = $LASTEXITCODE -eq 3
+        $global:LASTEXITCODE = 0
+        Pop-Location
+        if ($inUse) {
+            Warn "the tools marked 'stays' above are still in use. They would stay on this PC, and Foundry could not remove them later"
+            $ans = ""
+            if (-not $Yes) { $ans = Read-Host "Type KEEP to go on and leave them here" }
+            if ($ans -ne "KEEP") { Die "stopped, nothing was deleted. Start the Foundry Client, press Stop at what runs (Status), quit it and run this again, or add -SkipTools to keep the tools" }
+        }
+    }
     if (Test-Path $py) {
         Push-Location $app
         & $py -m foundry_client remove-autostart | Out-Null
@@ -1481,12 +1496,20 @@ try {
 
     # ------------------------------------------------------------------------------- 4. tools
     Say "4/5 the tools (install\components.toml)"
+    $toolsLeft = @()                   # v0.181.435: what stayed as it was, for the last words
     if (-not $SkipTools) {
         # machine-wide steps (Node, PowerShell) through one short elevated helper: Windows asks
         # once; the per-user ones (Kilo, OpenCode, the Studio MCP server, rokit and the game's
         # tools, the Studio plugins, Blender in your tools folder) run as you
+        $env:FOUNDRY_PROVISION_LEFT = Join-Path $work "tools-left.txt"
         & $py -m foundry_client provision --apply --components $Components --enrollment $enrollFile --game $game
-        Test-Exit "the tools (run 'foundry-client provision --apply' again, or Components in the Foundry Client)" -Soft
+        if ($LASTEXITCODE -ne 0) {
+            if (Test-Path $env:FOUNDRY_PROVISION_LEFT) { $toolsLeft = @([IO.File]::ReadAllLines($env:FOUNDRY_PROVISION_LEFT) | Where-Object { $_ }) }
+            if (-not $toolsLeft.Count) { $toolsLeft = @("failed`tsome tools (the FAIL lines above name them)") }
+            Warn "some tools were not installed or changed (the FAIL lines above): the end of this run says what to do"
+            $global:LASTEXITCODE = 0
+        }
+        Remove-Item Env:FOUNDRY_PROVISION_LEFT -ErrorAction SilentlyContinue
         Update-SessionPath
     } else {
         Warn "-SkipTools: no tools installed or checked"
@@ -1565,5 +1588,21 @@ if (-not $NoStart) {
 & $py -m foundry_client doctor --platform
 Test-Exit "doctor --platform" -Soft
 Pop-Location
-Write-Host "`nDone. On Access -> Machines -> Workstations: if another workstation still runs $($en.project), this one is on standby until you press Make active there." -ForegroundColor White
+Write-Host "`nDone$(if (@($toolsLeft).Count) { ', but not with all tools (see the end)' }). On Access -> Machines -> Workstations: if another workstation still runs $($en.project), this one is on standby until you press Make active there." -ForegroundColor White
+# ---- v0.181.435: the tools that stayed as they were, and the way to change them
+function Show-ToolsLeft([string[]]$Left) {
+    if (-not @($Left).Count) { return }
+    Write-Host "`nNot everything is at this release. These tools stayed as they were:" -ForegroundColor Yellow
+    foreach ($l in $Left) { Write-Host "   - $(($l -split "`t", 2)[1])" }
+    if (@($Left | Where-Object { $_ -like "use*" }).Count) {
+        Write-Host "   Foundry runs on this PC, and a tool in use is not changed. At a quiet moment, and after"
+        Write-Host "   an update that is still under way, press Stop at what runs (Foundry Client, Status), run"
+        Write-Host "   this installer again with -Repair, then press Start there."
+    }
+    if (@($Left | Where-Object { $_ -like "failed*" }).Count) {
+        Write-Host "   What failed: the FAIL lines above say why. Then run this installer again with -Repair."
+    }
+}
+# ---- end
+Show-ToolsLeft @($toolsLeft)
 exit 0                  # a soft warning above (doctor) is not the installer failing

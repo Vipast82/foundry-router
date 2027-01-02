@@ -28,10 +28,13 @@ import socket
 import time
 from typing import Callable, Optional
 
+from . import owner_acts as OA
+from . import owner_job_read as OJ
 from . import session_grades as SG
 from . import work_cards as WC
 from . import slot_pool as SP
 from . import states as S
+from . import talk_sprint as TS
 from .adapters.foundry import FoundryClient, FoundryError
 
 RETRY_UNRECORDED_S = 120      # wait this long for the engine to record a Kilo question
@@ -121,9 +124,14 @@ REPLAY_FEATURE = "replay_set"
 # v0.181.421 (session_grades.py): grade_work {op: count | write | stop}: the counted report on every
 # finished sprint, or the grades of those that finished before. An admin's, from the Training page
 GRADE_KINDS = SG.KINDS
+# v0.181.428: the list of double notes and of notes about files that are gone (memory/care.py)
+CARE_KINDS = ("memory_check",)
 # v0.181.422 (work_cards.py): example_hide {card, hidden}: that sprint is never shown as a worked
 # example again, or may be. An admin's, from the page of a sprint that got it
 EXAMPLE_KINDS = WC.KINDS
+# v0.181.434 (fixed_tasks.py): the Quality tab's fixed test tasks, an admin's. fixed_tasks {op: collect |
+# start | pause | go_on | stop | task}: start {what itself|examples, persona?}; task {key, state on|off}
+FIXED_KINDS = ("fixed_tasks",)
 KIT_FEATURE = "kit"
 # v0.181.368: checks a repo change of a user who is not an admin (prep_queue.limited_problem)
 PREP_LIMITED_FEATURE = "prep_limited"
@@ -174,7 +182,7 @@ class ControlChannel:
         now = self.clock()
         if now - self._last_beat >= self.heartbeat_every_s:
             try:
-                self.foundry.heartbeat(self._beat())
+                OJ.heard(self, self.foundry.heartbeat(self._beat()))     # v0.181.434
                 self._last_beat = now
             except FoundryError as e:
                 self.log(f"control: heartbeat failed: {e}")
@@ -198,6 +206,10 @@ class ControlChannel:
             SP.retry_queued(self.c, self._report)        # v0.181.336: queued slot releases
         except Exception as e:                           # noqa: BLE001
             self.log(f"control: queued slot releases: {type(e).__name__}: {e}")
+        try:
+            TS.report_ended(self.c, self._report)        # v0.181.434: sprints that landed since
+        except Exception as e:                           # noqa: BLE001
+            self.log(f"control: sprints from the chat: {type(e).__name__}: {e}")
 
     def _memory_on(self) -> bool:
         mem = getattr(self.c, "memory", None)
@@ -313,6 +325,7 @@ class ControlChannel:
         lead_on = self._lead_on()
         mem_on = self._memory_on()
         pb_on = self._playbook_on()
+        software = TS.status(self.c)
         return {"source": {"id": self.source_id, "kind": "coordinator", "host": socket.gethostname(),
                            "version": _version(), "capabilities": {
                                "actions": ["answer_question", "reply_permission", "approve_review",
@@ -322,7 +335,7 @@ class ControlChannel:
                                            *PROJECT_KINDS, *ASSISTANT_KINDS,
                                            *TRACK_KINDS, *QUEUE_KINDS, *PREP_KINDS,
                                            *ORDER_KINDS, *SP.KINDS, *EDITS_KINDS, *KIT_KINDS, *REPLAY_KINDS, *GRADE_KINDS,
-                                           *EXAMPLE_KINDS,
+                                           *EXAMPLE_KINDS, *CARE_KINDS, *FIXED_KINDS,
                                            *(LEAD_KINDS if lead_on else ()),
                                            *(MEMORY_KINDS if mem_on else ()),
                                            *(PLAYBOOK_KINDS if pb_on else ())]}},
@@ -336,13 +349,16 @@ class ControlChannel:
                              ["decision_answer"] if lead_on else [])
                 + ["project_pause", "tracks", TRACK_LANES_FEATURE, "queue", "prep_queue",
                    "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE, SP.ASK_FEATURE,
-                   "studio_edits", KIT_FEATURE, REPLAY_FEATURE, SG.FEATURE, WC.FEATURE, PREP_LIMITED_FEATURE, SP.STUDIO_RESET_FEATURE,
+                   "studio_edits", KIT_FEATURE, REPLAY_FEATURE, SG.FEATURE, WC.FEATURE, OJ.FEATURE, *CARE_KINDS, *FIXED_KINDS, PREP_LIMITED_FEATURE, SP.STUDIO_RESET_FEATURE,
                    # v0.181.354 (D62): a Windows slot's change of user resets both profiles
                    # (the router moves a Windows slot to another user only with it)
-                   SP.PROFILE_RESET_FEATURE]
+                   SP.PROFILE_RESET_FEATURE, OA.FEATURE, OA.MORE]
                 + (["lead_manager"] if lead_on else [])
                 + (["project_memory"] if mem_on else [])
-                + (["playbook"] if pb_on else []),
+                + (["playbook"] if pb_on else [])
+                + ([TS.FEATURE] if software else []),
+                # v0.181.434: the projects that are not games: how to try them, what is finished
+                **({"software": software} if software else {}),
                 # Team Lead tracks per project (the Tracks tab reads it from the
                 # coordinator source's heartbeat): max_agents, tracks, Studio timeline
                 "tracks": self._tracks_status(),
@@ -366,6 +382,8 @@ class ControlChannel:
                 "board": self._board_status(),
                 # the Quality page's measures per project (quality.py; {on: false} while off)
                 "quality": self._quality_status(),
+                # the fixed test tasks (a block of its own: only an admin's page shows it)
+                "fixed_tasks": self._fixed_status(),
                 # the last pass over the finished sprints' sessions (the Training page)
                 "grades": SG.status(self.c),
                 # how the worked examples of new sprints stand (the same page)
@@ -436,7 +454,8 @@ class ControlChannel:
             r = prior["result"] or {}
             return self._report(a, r.get("status") or "failed", r.get("detail") or "",
                                 r.get("result"))
-        if prior and prior["status"] == "started" and a["action_id"] not in self._waiting:
+        if prior and prior["status"] == "started" and a["action_id"] not in self._waiting and a["kind"] != OA.KIND:
+            # (the watching Owner's gate knows by the act's number what became of it, and does nothing twice)
             # we crashed while applying it: don't guess, and don't redo it
             return self._report(a, "failed", "outcome uncertain: the coordinator stopped while "
                                              "applying this action; check the task's history "
@@ -447,6 +466,8 @@ class ControlChannel:
         if pid not in self.c.projects:
             return self._report(a, "rejected", f"{pid or '(no project)'} is not run by this "
                                                f"coordinator")
+        if a["kind"] == OA.KIND:             # the watching Owner's, with a closed list of its own
+            return self._report(a, *OA.carry_out(self.c, self.c.projects[pid], a))
         if a["kind"] in ASSISTANT_KINDS:
             return self._assistant_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in PROJECT_KINDS:
@@ -463,6 +484,9 @@ class ControlChannel:
             return self._queue_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in PREP_KINDS:
             return self._prep_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in TS.KINDS:                            # v0.181.434: agreed in the chat
+            return self._report(a, *TS.handle(self.c, self.c.projects[pid], a,
+                                              f"{a.get('actor') or 'operator'} (control center)"))
         if a["kind"] in ORDER_KINDS:
             return self._order_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in SP.KINDS:
@@ -473,10 +497,14 @@ class ControlChannel:
             return self._kit_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in REPLAY_KINDS:
             return self._replay_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in FIXED_KINDS:
+            return self._fixed_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in GRADE_KINDS:
             return self._grade_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in EXAMPLE_KINDS:
             return self._example_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in CARE_KINDS:
+            return self._care_action(a)
         t = self.store.task(pid, tid)
         if not t:
             return self._report(a, "rejected", f"{pid}/{tid} is not on this coordinator's queue")
@@ -750,6 +778,21 @@ class ControlChannel:
         from . import quality
         return quality.status(self.c)
 
+    def _fixed_status(self) -> dict:
+        from . import fixed_tasks, quality
+        out, mem = {}, quality._mem(self.c)
+        for pid, P in sorted(self.c.projects.items()):
+            now = self.c.clock()
+            at, got = mem.get(("fixed", pid), (None, None))
+            if got is None or now - at >= quality.REPLAY_EVERY_S:
+                try:
+                    got = fixed_tasks.status(self.c, P)
+                except Exception as e:                           # noqa: BLE001
+                    got = {"on": fixed_tasks.on(P), "error": type(e).__name__}
+                mem[("fixed", pid)] = (now, got)
+            out[pid] = got
+        return out
+
     def _watch_log(self) -> list:
         try:
             from . import watchlog
@@ -909,6 +952,37 @@ class ControlChannel:
         quality._mem(self.c).pop(("replay", P.id), None)         # the page shows it with the next heartbeat
         return self._report(a, "applied", said[:500])
 
+    def _fixed_action(self, a, actor):
+        """fixed_tasks {op, ...} (fixed_tasks.py)."""
+        from . import fixed_tasks as FT
+        from . import quality
+        P, p = self.c.projects.get(a.get("project_id") or ""), a.get("payload") or {}
+        if P is None:
+            return self._report(a, "rejected", "unknown project")
+        op = str(p.get("op") or "")
+        try:
+            if not FT.on(P):
+                raise ValueError(f"the fixed test tasks are off for this project (Settings, {FT.SETTING})")
+            if op == "collect":
+                said = FT.collect(self.c, P)
+            elif op == "start":
+                said = FT.start(self.c, P, str(p.get("what") or ""), str(p.get("persona") or ""), actor)
+            elif op in ("pause", "go_on"):
+                said = FT.pause(self.c, P, op == "go_on", actor)
+            elif op == "stop":
+                said = FT.stop(self.c, P, f"stopped by {actor}")
+            elif op == "task":
+                said = FT.set_task(self.c, P, str(p.get("key") or ""), str(p.get("state") or ""))
+            else:
+                raise ValueError(f"unknown op {op!r}")
+        except FT.Kept:                          # others than admins read an action's answer
+            quality._mem(self.c).pop(("fixed", P.id), None)
+            return self._report(a, "rejected", "this cannot be compared now; Quality, Fixed test tasks says why")
+        except ValueError as e:
+            return self._report(a, "rejected", str(e)[:500])
+        quality._mem(self.c).pop(("fixed", P.id), None)          # the page shows it with the next heartbeat
+        return self._report(a, "applied", said[:500])
+
     def _example_action(self, a, actor):
         """example_hide {card, hidden} (work_cards.py)."""
         P = self.c.projects.get(a.get("project_id") or "")
@@ -931,6 +1005,16 @@ class ControlChannel:
         except ValueError as e:
             return self._report(a, "rejected", str(e)[:500])
         return self._report(a, "applied", said)
+
+    def _care_action(self, a):
+        """memory_check: looks the notes through in a thread and changes none."""
+        from .memory import care
+        P = self.c.projects.get(a.get("project_id") or "")
+        if P is None:
+            return self._report(a, "rejected", "unknown project")
+        if not self.c.memory.enabled(P):
+            return self._report(a, "rejected", "this project has no memory (docs/memory), or it is off")
+        return self._report(a, "applied", care.start(self.c, P))
 
     def _edits_action(self, a, actor):
         """studio_edits_answer {id, choice accept|merge|discard, confirm: [paths]}
@@ -1255,6 +1339,11 @@ class ControlChannel:
                             {"task_state": after["state"]})
 
     def _do_pause(self, a, t, actor):
+        kept = OA.kept_paused(self.c, a["project_id"], a["task_id"],
+                              (a.get("payload") or {}).get("reason") or "operator", actor)
+        if kept:
+            return self._report(a, "applied", "the Owner had paused it: it stays paused now until a person "
+                                              "lets it go on", {"task_state": kept["state"]})
         if t["state"] in S.TERMINAL or t["state"] == S.PAUSED:
             return self._report(a, "rejected", f"{a['task_id']} is {t['state']}")
         after = self.c.pause(a["project_id"], a["task_id"],
@@ -1459,7 +1548,9 @@ class ControlChannel:
         progress_limits.owner_unblocked(self.c, a["project_id"], a["task_id"], actor, "control")
         after = self.c.unblock(a["project_id"], a["task_id"], p.get("resolution") or "",
                                reset_attempts=bool(p.get("reset_attempts")), actor=actor)
-        return self._report(a, "applied", "back to READY", {"task_state": after["state"]})
+        return self._report(a, "applied", "back to READY" if after["state"] == S.READY else
+                            "back to its checks" if after["state"] == S.VERIFYING else
+                            "goes to its checks when the checkout is free", {"task_state": after["state"]})
 
     def _do_decision_answer(self, a, t, actor):
         """An operator's answer to an open coordinator decision (obligations.
@@ -1482,6 +1573,11 @@ class ControlChannel:
         if p.get("via") == "chat" and checks_lock.is_mine(self.c.obligations.decision(did) or {}):
             # its question holds a session's own words: never answered by a chat for the owner
             return self._report(a, "rejected", f"{a['task_id']}: " + checks_lock.ONLY_YOU.format(did),
+                                {"decision_id": did})
+        from . import checks_done
+        if (p.get("via") == "chat" or str(actor).startswith("phone")) and checks_done.is_mine(
+                self.c.obligations.decision(did) or {}):
+            return self._report(a, "rejected", f"{a['task_id']}: " + checks_done.ONLY_YOU.format(did),
                                 {"decision_id": did})
         try:
             res = self.c.decision_answer(a["project_id"], a["task_id"], did,

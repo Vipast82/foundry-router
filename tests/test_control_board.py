@@ -90,6 +90,7 @@ const main = {addEventListener: () => {}};
 const $ = sel => sel === "#main" ? main : el;
 const store = {};
 const localStorage = {getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; }};
+globalThis.notGame = () => false;      // automation.html has it for a project that is not a game
 let reply = {board: {}, models: {requests: 0, served: {}, fallbacks: 0}, source: null, age_s: null};
 async function api() { return reply; }
 """

@@ -225,14 +225,40 @@ if [ "$MODE" = uninstall ]; then
     fi
     if id "$USER_NAME" >/dev/null 2>&1; then
         UID_N=$(id -u "$USER_NAME")
+        WAS_ACTIVE=0; if client_active; then WAS_ACTIVE=1; fi
         uctl systemctl --user stop foundry-client.service 2>/dev/null || true
+        if [ -x "$FPY" ] && [ "$TOOLS" = 1 ]; then
+            # v0.181.435: a tool in use is never removed, and without Foundry nothing removes it
+            # later: said before anything is deleted (the plan; exit 3 = a tool is in use)
+            USE_RC=0
+            (cd "$ROOT" && as_user "$FPY" -m foundry_client provision --uninstall --dry-run \
+                --components "$COMPONENTS") || USE_RC=$?
+            if [ "$USE_RC" = 3 ]; then
+                warn "the tools marked 'stays' above are still in use, also without the service. They would stay"
+                warn "on this machine, and Foundry could not remove them later"
+                start_again() {
+                    [ "$WAS_ACTIVE" = 0 ] || uctl systemctl --user start foundry-client.service \
+                        || warn "the Foundry Client could not be started again: start the service foundry-client of $USER_NAME yourself"
+                }
+                ANS=""
+                trap 'echo; start_again; die "stopped, nothing was deleted"' INT TERM
+                [ "$YES" = 0 ] && [ "$HAVE_TTY" = 1 ] && read -r -p "Type KEEP to go on and leave them here: " ANS < "$TTY" || true
+                trap - INT TERM
+                if [ "$ANS" != KEEP ]; then
+                    start_again
+                    die "stopped, nothing was deleted. Stop what uses them and run this again, or add --skip-tools to keep the tools"
+                fi
+            fi
+        fi
         if [ -x "$FPY" ]; then
             uctl "$FPY" -m foundry_client remove-service >/dev/null 2>&1 || true
             if [ "$TOOLS" = 1 ]; then
                 (cd "$ROOT" && as_user "$FPY" -m foundry_client provision --uninstall --user-only --no-elevate \
                     --components "$COMPONENTS") || warn "removing the per-user tools did not finish"
                 if [ -f "$ROOT_SRC/foundry_client/provision/cli.py" ]; then
-                    (src_py provision --uninstall --machine-only \
+                    # (the settings of $USER_NAME say what runs now, as in the install step)
+                    (FOUNDRY_CLIENT_CONFIG="$HOME_DIR/.config/foundry-client/client.toml" \
+                        src_py provision --uninstall --machine-only \
                         --components "$COMPONENTS") || warn "removing the tools did not finish"
                 else
                     # an install before v0.181.366 has no root-owned copy; the checkout's code is
@@ -1377,22 +1403,29 @@ if [ "$MOVE" = 1 ]; then
         warn "this machine still uses its old address: run this installer again with the same options"
     fi
 fi
+# v0.181.435: what stayed as it was (`use` or `failed`, a tab, the tool), for the last words below
+TOOLS_LEFT=""
 if [ "$TOOLS" = 1 ]; then
+    TOOLS_RC=0
     # the release's install/components.toml: machine-wide steps as root (apt, /usr/local,
     # /opt), then the per-user ones (the game's rokit.toml tools, Studio plugins) as $USER_NAME
     bold "the tools (install/components.toml)"
     if [ "$HAVE_RSRC" = 1 ]; then
         # from / and without the game: the game's own tools are the foundry user's (below), and
         # a folder that user owns gives root no settings (a project's .npmrc, a rokit.toml)
-        (src_py provision --apply --machine-only --components "$COMPONENTS" \
+        # (the settings of $USER_NAME say what runs now: root changes no tool in use)
+        (FOUNDRY_PROVISION_LEFT="$RWORK/left" FOUNDRY_CLIENT_CONFIG="$HOME_DIR/.config/foundry-client/client.toml" \
+            src_py provision --apply --machine-only --components "$COMPONENTS" \
             --enrollment "$ENROLL") \
-            || warn "some tools did not install (see the FAIL lines above): run this installer again with --repair"
+            || { TOOLS_RC=1; warn "some tools were not installed or changed (the FAIL lines above): the end of this run says what to do"; }
     else
         warn "the machine-wide tools were not installed or checked (root has no copy of v$VERSION): run this installer again with --repair later"
     fi
-    (cd "$ROOT" && as_user "$FPY" -m foundry_client provision --apply --user-only --no-elevate \
+    (cd "$ROOT" && as_user env FOUNDRY_PROVISION_LEFT="$WORK/left" "$FPY" -m foundry_client provision --apply --user-only --no-elevate \
         --components "$COMPONENTS" --enrollment "$UENROLL" --game "$GAME") \
-        || warn "some of the game's tools did not install: run 'foundry-client provision --apply' as $USER_NAME"
+        || { TOOLS_RC=1; warn "some of $USER_NAME's tools were not installed or changed (the FAIL lines above): the end of this run says what to do"; }
+    TOOLS_LEFT=$({ cat "$RWORK/left"; as_user head -c 20000 "$WORK/left"; } 2>/dev/null | tr -d '\000-\010\013-\037' || true)
+    [ -n "$TOOLS_LEFT" ] || [ "$TOOLS_RC" = 0 ] || TOOLS_LEFT=$(printf 'failed\tsome tools (the FAIL lines above name them)')
 else
     warn "--skip-tools: no tools installed or checked"
 fi
@@ -1478,7 +1511,24 @@ elif [ -f "$ROOT_SRC/install/foundry-workstation.sh" ] && case "$ROOT" in *"'"*)
         warn "could not write /usr/local/bin/foundry-workstation"
     fi
 fi
+# --- v0.181.435: the tools that stayed as they were, and the way to change them
+tools_left() {
+    [ -n "$TOOLS_LEFT" ] || return 0
+    echo
+    printf '\033[1mNot everything is at this release. These tools stayed as they were:\033[0m\n'
+    printf '%s\n' "$TOOLS_LEFT" | cut -f2- | sed 's/^/   - /'
+    if printf '%s\n' "$TOOLS_LEFT" | grep -q '^use'; then
+        echo "   Foundry runs here, and a tool in use is not changed. At a quiet moment stop it, as root:"
+        echo "      runuser -u $USER_NAME -- env XDG_RUNTIME_DIR=/run/user/$UID_N systemctl --user stop foundry-client"
+        echo "   then run this installer again with --repair. It changes them and starts the service again."
+    fi
+    if printf '%s\n' "$TOOLS_LEFT" | grep -q '^failed'; then
+        echo "   What failed: the FAIL lines above say why. Then run this installer again with --repair."
+    fi
+}
+# --- end
 if [ "$START" = 0 ]; then
+    tools_left
     echo "--no-start: stopped before the service. Start it with:"
     echo "   loginctl enable-linger $USER_NAME; runuser -l $USER_NAME -c '$FPY -m foundry_client install-service'"
     exit 0
@@ -1517,7 +1567,7 @@ CPORT=$(uctl "$FPY" -c 'from foundry_client import config; print(int(config.peek
 case "$CPORT" in ''|*[!0-9]*) CPORT=47811 ;; esac
 cat <<EOF
 
-$(printf '\033[1m')Done: $NAME is installed for $PROJECT.$(printf '\033[0m')
+$(printf '\033[1m')$([ -z "$TOOLS_LEFT" ] && echo "Done:" || echo "Done, but not with all tools (see the end):") $NAME is installed for $PROJECT.$(printf '\033[0m')
 
   Client page   ssh -L $CPORT:127.0.0.1:$CPORT $USER_NAME@${IP:-this-machine}, then http://localhost:$CPORT/
   Status        runuser -l $USER_NAME -c '$FPY -m foundry_client status'
@@ -1526,3 +1576,4 @@ $(printf '\033[1m')Done: $NAME is installed for $PROJECT.$(printf '\033[0m')
   Repair        run this installer again and press Enter at the code (no code needed)
   Reinstall     run it with a new code (Access → Machines → New code): fresh keys
 EOF
+tools_left

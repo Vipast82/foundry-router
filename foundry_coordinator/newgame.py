@@ -27,6 +27,7 @@ store (game.toml [secrets], [workspace] repo_key_secret).
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import fnmatch
 import hashlib
@@ -247,11 +248,12 @@ def has_commits(path: Path) -> bool:
     return _git(path, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode == 0
 
 
-def prepare_checkout(repo: str, dest: Optional[str], branch: str) -> tuple:
+def prepare_checkout(repo: str, dest: Optional[str], branch: str,
+                     why: str = "new-game only starts a new game") -> tuple:
     """(checkout path, remote url or ''). Refuses anything that already has commits."""
     if _is_url(repo):
         if remote_has_commits(repo):
-            raise SeedError(f"{repo} already has commits: new-game only starts a new game")
+            raise SeedError(f"{repo} already has commits: {why}")
         path = Path(dest) if dest else None
         if path is None:
             from foundry_automation.roblox_settings import source_root
@@ -263,17 +265,24 @@ def prepare_checkout(repo: str, dest: Optional[str], branch: str) -> tuple:
         url = repo
     else:
         path = Path(repo)
-        if not path.exists():
+        ours = not path.exists()
+        if ours:
             path.mkdir(parents=True)
         if not (path / ".git").exists():
             if any(path.iterdir()):
                 raise SeedError(f"{path} is not empty and not a git repo")
-            _git(path, "init", "-q")
+            try:
+                _git(path, "init", "-q")
+            except SeedError:
+                if ours:                     # the folder this command made goes too
+                    with contextlib.suppress(OSError):
+                        path.rmdir()
+                raise
         url = _git(path, "remote", "get-url", "origin", check=False).stdout.strip()
         if url and remote_has_commits(url):
-            raise SeedError(f"{url} already has commits: new-game only starts a new game")
+            raise SeedError(f"{url} already has commits: {why}")
     if has_commits(path):
-        raise SeedError(f"{path} already has commits: new-game only starts a new game")
+        raise SeedError(f"{path} already has commits: {why}")
     others = [p.name for p in path.iterdir() if p.name != ".git"]
     if others:
         raise SeedError(f"{path} already holds files ({', '.join(sorted(others)[:5])})")
@@ -289,9 +298,10 @@ def _undo_render(path: Path, keep=frozenset(), drop_git: bool = False) -> None:
     import stat
 
     def _writable(fn, p, _exc):                  # git's pack files are read-only (Windows)
-        os.chmod(p, stat.S_IWRITE)
-        fn(p)
-    if has_commits(path):
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError):     # gone is taken back
+            os.chmod(p, stat.S_IWRITE)
+            fn(p)
+    if not path.is_dir() or has_commits(path):
         return                                   # never touch a repo with history
     if drop_git:
         for p in path.iterdir():
@@ -301,7 +311,7 @@ def _undo_render(path: Path, keep=frozenset(), drop_git: bool = False) -> None:
                 else:
                     shutil.rmtree(p, onerror=_writable)
             else:
-                p.unlink()
+                p.unlink(missing_ok=True)
         return
     for p in path.iterdir():
         if p.name == ".git" or p.name in keep:

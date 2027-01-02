@@ -17,7 +17,7 @@ from foundry_platform import keys as KEYS
 from . import __version__, secrets
 from . import components as _components
 from .components import (Spec, build, kilo_config_path, project_ids, safe_point, stack_argv)
-from .config import COMPONENTS, OWNER_KEY, config_path, expand, validate
+from .config import COMPONENTS, OWNER_KEYS, config_path, expand, validate
 from .link import RouterLink
 from .probe import pid_alive
 from .release_source import SourceList
@@ -174,6 +174,9 @@ class Manager:
         from .cleanup import Cleanup
         self.cleanup = Cleanup(lambda: self.cfg, lambda: expand(self.cfg["client"]["state_dir"]), self.updater.busy,
                                self.stop_evt, clock, event=self._event, broken_fn=self.updater.not_put_back)
+        # v0.181.435: Claude Code's sessions for the training data (off as delivered)
+        from .claude_sessions import ClaudeSessions
+        self.claude_sessions = ClaudeSessions(lambda: self.cfg, self.stop_evt, clock, event=self._event)
         from .resources import ResourceWatch
         self.resources = ResourceWatch(
             lambda: self.cfg.get("resources") or {},
@@ -315,6 +318,7 @@ class Manager:
                 self.router_watch.tick()
                 self.disk.maybe_start()
                 self.cleanup.maybe_start()
+                self.claude_sessions.maybe_start()
                 cl = self.cfg["client"]
                 if cl.get("update_check", True) and self.clock() >= next_update:
                     self.update.poll()
@@ -365,14 +369,19 @@ class Manager:
             pr.fails, pr.next_try = 0, 0.0
         return self.status(name)
 
-    def restart(self, name: str, force: bool = False) -> dict:
-        """Ask for a restart; the safe-point kind waits (see `result` in the answer)."""
+    def restart(self, name: str, force: bool = False, only_wanted: bool = False) -> dict:
+        """Ask for a restart; the safe-point kind waits (see `result` in the answer). `only_wanted`: one that
+        is stopped stays stopped (`want` in the answer says which)."""
         with self.lock:
             pr = self.procs[name]
-            pr.want = True
-            pr.restart_result = ""
-            pr.pending_restart = "now" if force or not pr.spec.safe_restart else "safe"
-            pr.pending_since, pr.pending_reason = self.clock(), ""
+            go = pr.want or not only_wanted
+            if go:
+                pr.want = True
+                pr.restart_result = ""
+                pr.pending_restart = "now" if force or not pr.spec.safe_restart else "safe"
+                pr.pending_since, pr.pending_reason = self.clock(), ""
+        if not go:
+            return self.status(name)
         self.step()
         return self.with_result(name)
 
@@ -685,7 +694,7 @@ class Manager:
         # every key this user has set; the log says which were left out (names, never a value)
         keep = _components.keys_from_the_user(self.cfg, s.name)
         env = {**KEYS.without(keep=keep), **s.env, **secrets.env_for(s.secrets)}
-        env = {k: env[k] for k in KEYS.but(env, OWNER_KEY)}     # also when old settings name it
+        env = {k: env[k] for k in KEYS.but(env, *OWNER_KEYS)}   # also when old settings name it
         left = sorted(k for k in os.environ if KEYS.is_key(k) and k not in env)
         path = self.log_dir / f"{s.name}.log"
         try:

@@ -27,7 +27,9 @@ from foundry_automation import document as D
 from foundry_automation import role_rules as RR
 from foundry_automation.schema import schema_json
 
-_PROJECT = re.compile(r"^(_router|[a-z0-9][a-z0-9._-]{0,63})$")
+from .configops import REDACTED
+
+_PROJECT = re.compile(r"^(_router|[a-z0-9][a-z0-9._-]{0,63})\Z")
 
 DDL = (
     """CREATE TABLE IF NOT EXISTS automation_drafts (
@@ -89,6 +91,25 @@ def check_project(project: str) -> str:
     if not _PROJECT.match(p):
         raise StoreError(f"bad project id {p[:40]!r}", "bad_project")
     return p
+
+
+def _marks(old: Any, new: Any, path: str = "") -> list[str]:
+    """Where `new` holds the mark of a hidden value and `old` does not have that same text."""
+    if isinstance(new, dict):
+        old = old if isinstance(old, dict) else {}
+        return [p for k, v in new.items() for p in _marks(old.get(k), v, f"{path}.{k}" if path else str(k))]
+    if isinstance(new, list):
+        old = old if isinstance(old, list) else []
+        return [p for i, v in enumerate(new)
+                for p in _marks(old[i] if i < len(old) else None, v, f"{path}[{i}]")]
+    return [path] if isinstance(new, str) and REDACTED in new and new != old else []
+
+
+def _refuse_marks(old: Any, new: Any) -> None:
+    at = _marks(old, new)
+    if at:
+        raise StoreError(f"{', '.join(at[:5])}: this holds {REDACTED}, the mark of a hidden value, so "
+                         "nothing was stored. Type the value there, or reload the page", "hidden_value", 422)
 
 
 class AutomationStore:
@@ -219,6 +240,28 @@ class AutomationStore:
             doc.setdefault("role_rules", RR.all_defaults())
         return doc
 
+    @staticmethod
+    def _same_kind(project: str, was: Any, now: Any) -> None:
+        """A project keeps its kind (v0.181.432): a game's settings never get [software], and a
+        project that has it never loses it."""
+        from foundry_automation import project_kind as PK
+        why = "" if project == ROUTER_DOC else PK.change_problem(
+            (was or {}).get("settings"), (now or {}).get("settings") or {})
+        if why:
+            raise StoreError(why, "project_kind", 422, validation={
+                "ok": False, "errors": [{"path": PK.TABLE, "message": why, "code": "project_kind"}],
+                "warnings": []})
+
+    def software_projects(self) -> list[str]:
+        """The projects that are not games (v0.181.432), by their deployed settings or their draft."""
+        from foundry_automation.project_kind import is_software
+        out = []
+        for p in self.projects():
+            dep, row = self._latest(p["project"]), self._draft_row(p["project"])
+            if any(is_software(((x or {}).get("doc") or {}).get("settings") or {}) for x in (dep, row)):
+                out.append(p["project"])
+        return out
+
     def save_draft(self, project: str, doc: Any, etag: str, actor: str, guard=None) -> dict:
         """guard(before, after), when given, runs under the store's lock once the etag
         matched and may raise to refuse the save (v0.181.318: a project owner's limits)."""
@@ -234,8 +277,10 @@ class AutomationStore:
             if not etag or etag != cur["etag"]:
                 raise StoreError("the draft changed since you loaded it", "etag_mismatch", 409,
                                  current_etag=cur["etag"])
+            self._same_kind(project, cur["doc"], doc)
             if guard is not None:
                 guard(cur["doc"], doc)
+            _refuse_marks(cur["doc"], doc)
             new = self._write_draft(project, doc, cur["base_rev"], actor)
         val = self.validate(project, doc)
         self._audit(project, actor, "draft_saved", cur["base_rev"],
@@ -275,7 +320,7 @@ class AutomationStore:
         return v
 
     def import_profile(self, project: str, toml_text: str, actor: str,
-                       dry_run: bool = False) -> dict:
+                       dry_run: bool = False, guard=None) -> dict:
         project = check_project(project)
         if project == ROUTER_DOC:
             raise StoreError("import a project profile into a project document", "bad_project")
@@ -296,7 +341,12 @@ class AutomationStore:
             raise StoreError("the profile has secrets in it", "invalid", 422,
                              validation={"ok": False, "errors": hard, "warnings": []})
         with self._lock:
+            live = self._latest(project)
+            self._same_kind(project, live["doc"] if live else None, doc)
             cur = self._draft_row(project)
+            if guard is not None:
+                guard(self.draft(project, actor)["doc"], doc)
+            _refuse_marks(cur["doc"] if cur else None, doc)
             out["etag"] = self._write_draft(project, doc, cur["base_rev"] if cur else None, actor)
         self._audit(project, actor, "import", None, {"dropped_local": dropped, "ok": val["ok"]})
         return out
@@ -337,15 +387,17 @@ class AutomationStore:
             if not etag or etag != cur["etag"]:
                 raise StoreError("the draft changed since you loaded it", "etag_mismatch", 409,
                                  current_etag=cur["etag"])
+            live = self._latest(project)
             if guard is not None:
-                live = self._latest(project)
                 guard(live["doc"] if live else None, cur["doc"])
+            _refuse_marks(live["doc"] if live else None, cur["doc"])
             val = self.validate(project, cur["doc"])
             if not val["ok"]:
                 self._audit(project, actor, "validate_failed", None,
                             {"errors": val["errors"][:20]})
                 raise StoreError("the draft does not validate", "invalid", 422, validation=val)
             dep = self._latest(project)
+            self._same_kind(project, dep["doc"] if dep else None, cur["doc"])
             if dep and D.canonical(dep["doc"]) == D.canonical(cur["doc"]):
                 return {"rev": dep["rev"], "hash": dep["hash"], "ts": dep["ts"],
                         "unchanged": True}

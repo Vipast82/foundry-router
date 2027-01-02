@@ -39,8 +39,7 @@ A checks session that ended for a reason that costs the sprint no attempt (a los
 busy model) is started once more. What the owner queued for the sprint reached the checks
 session; the first building session is told it too.
 
-Not here yet: what "done" asks for (part 4), and the trial's figures (part 5; `trial` already
-picks every second sprint and stores its group).
+What "done" asks for, and what the trial shows of it, is checks_done.py (parts 4 and 5).
 """
 
 from __future__ import annotations
@@ -48,8 +47,11 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import os
 import re
 from typing import Optional
+
+from foundry_automation.project_words import say as project_say
 
 from . import model_calls as MC
 from . import states as S
@@ -331,6 +333,9 @@ def prompt(P, spec, pats: list) -> str:
         "## What to write\n"
         "- One check for every acceptance line. Name the line's label in the check (in its name "
         "or its message, as a word of its own: `C1`), so each line can be found.\n"
+        + ("- Where a check prints its result, put the label into that line too: that is how its "
+           "result is found. Print it also when the check passes: a message that only appears on a "
+           "failure shows nothing when all is well.\n" if mode(P) != "off" else "") +
         "- The edge cases a quick fix would miss.\n"
         "- At least one negative control: a check that shows the checks fail when the thing is "
         "broken (its file or its name says `negative`).\n"
@@ -344,7 +349,8 @@ def prompt(P, spec, pats: list) -> str:
         "pass, and do not weaken an existing check.\n\n"
         + (extra.rstrip() + "\n\n" if extra.strip() else "")
         + f"Commit the check files (the message starts with `{tid}:`). Then stop. In your "
-        "report's summary say which checks fail today and why.\n\n" + report_instructions())
+        "report's summary say which checks fail today and why.\n\n"
+        + project_say(P, report_instructions()))
 
 
 def rules(c, P, spec, got: list, pats: list) -> list:
@@ -396,14 +402,17 @@ def _exempt(P, spec) -> list:
     return list(P.adapter.exempt_paths(spec)) + [MEMORY_DIR]
 
 
-def _not_asked_about(P, spec) -> list:
-    """Uncommitted files nobody blames a session for (as the main flow's own check has it)."""
+def _inbox(P) -> list:
     from .automation import get
     try:
-        inbox = [str(x) for x in (get(P, "owner_inbox") or []) if x]
+        return [str(x) for x in (get(P, "owner_inbox") or []) if x]
     except Exception:                                             # noqa: BLE001
-        inbox = []
-    return _exempt(P, spec) + list(MANAGED) + inbox + [".plan/tmp/*", ".plan/tmp/**"]
+        return []
+
+
+def _not_asked_about(P, spec) -> list:
+    """Uncommitted files nobody blames a session for (as the main flow's own check has it)."""
+    return _exempt(P, spec) + list(MANAGED) + _inbox(P) + [".plan/tmp/*", ".plan/tmp/**"]
 
 
 def _not_the_sessions(c, P, t: dict, spec, st: dict, head: str, paths: list) -> set:
@@ -448,6 +457,8 @@ def own_check(c, P, t: dict, spec, st: dict, head: str) -> Optional[list]:
         | set((t.get("data") or {}).get("baseline_dirty") or {})
     from .profile import matches_any
     dirty = [str(p).replace("\\", "/") for _, p in P.ws.status() if str(p).replace("\\", "/") not in before]
+    its = left(c, P, t["task_id"], dirty)
+    dirty = [p for p in dirty if p not in its]               # the check command's: the owner is told
     loose = [p for p in dirty if is_check(p, pats)]
     if loose:
         out.append("these check files are not committed: " + ", ".join(loose[:8]))
@@ -476,7 +487,7 @@ def own_check(c, P, t: dict, spec, st: dict, head: str) -> Optional[list]:
         return [str(x)[:900] for x in (st.get("red") or [])]
     run = getattr(P.adapter, "checks_red_first", None)
     if not callable(run):
-        run = _command_red_first(P)
+        run = _command_red_first(c, P)
     if run is None:
         return []
     got = c._bg_checks(P, t, BG_KIND, head, lambda: list(run(spec, st.get("base"), head, mine) or []))
@@ -484,18 +495,139 @@ def own_check(c, P, t: dict, spec, st: dict, head: str) -> Optional[list]:
         return None
     red = [str(x)[:900] for x in got if isinstance(x, str)]
     cur = _now(c, P, t["task_id"])
+    files = left_now(c, P, t["task_id"])
+    also = f". The command left or changed files in the checkout: {left_named(files)}" if files else ""
     if len(red) != len(got):                           # the run itself broke: not the session's fault
         why = "; ".join(str(getattr(x, "detail", "") or x)[:200] for x in got if not isinstance(x, str))
         c.store.merge_data(P.id, t["task_id"], **{KEY: {**cur, "red_at": head,
-                                                       "red_first": f"not run: {why}"[:400]}})
+                                                       "red_first": f"not run: {why}"[:400] + also}})
         return []
     c.store.merge_data(P.id, t["task_id"], **{KEY: {**cur, "red_at": head, "red": red[:8], "red_first": (
         "the new checks were run before the build and fail, as they must" if not red else
-        "the new checks were run before the build: some pass that must fail")}})
+        "the new checks were run before the build: some pass that must fail") + also}})
     return red
 
 
-def _command_red_first(P):
+def command_env() -> dict:
+    """What the project's check command runs with. It runs in the checkout: a Python one must not leave its
+    __pycache__ there, which would count as an uncommitted file of the sprint."""
+    return {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+# What the project's check command does to the checkout besides running the checks. Such a file counts as
+# uncommitted work of the sprint, and no session can settle that: the next run makes it again. It is named
+# to the owner, and never hidden or deleted here (it could be somebody's work).
+
+COMMAND_STOP = "check_command_files"         # the stop before the build
+LEFT_MAX, LEFT_SAID, LEFT_TEXTS = 2000, 5, 50
+
+
+def _left_key(pid: str, tid: str) -> str:
+    return f"check_command_left:{pid}:{tid}"
+
+
+def _dirty(P, hashed: bool = False) -> Optional[dict]:
+    """{path: what git and the disk say about it} of every uncommitted file, with the hash of its text
+    (`hashed`); None = it cannot be told."""
+    try:
+        how = {str(p).replace("\\", "/"): xy for xy, p in P.ws.status()}
+        disk = P.ws.stat(list(how)) if how else {}
+        return {p: ((xy, (disk.get(p) or {}).get("size"), (disk.get(p) or {}).get("mtime_ns")),
+                    P.ws.file_hash(p) if hashed else "") for p, xy in how.items()}
+    except Exception:                                             # noqa: BLE001
+        return None
+
+
+class command_files:
+    """`with command_files(c, P, tid, argv, when):` around a run of the command: the files that it left or
+    changed are written down when it ends (also when it broke off), each with the hash of what it left there
+    and whether somebody's uncommitted text was in the file before. It runs on a worker thread, so they
+    are kept apart from the sprint's own data, which the tick writes."""
+
+    def __init__(self, c, P, tid: str, argv: list, when: str):
+        self.c, self.P, self.tid, self.argv, self.when = c, P, tid, argv, when
+
+    def __enter__(self):
+        self.was = _dirty(self.P, hashed=True)
+        return self
+
+    def __exit__(self, *_exc):
+        try:
+            self._note()
+        except Exception as e:                                    # noqa: BLE001 (the run's own result stands)
+            self.c.store.event(self.P.id, self.tid, "warning", detail={
+                "check_command_files": f"{type(e).__name__}: {e}"[:300]})
+        return False
+
+    def _note(self) -> None:
+        from .profile import matches_any
+        now = _dirty(self.P)
+        if self.was is None or now is None:
+            return
+        ours = list(MANAGED) + _inbox(self.P)
+        new = {p for p, x in now.items() if (self.was.get(p) or ("",))[0] != x[0] and not matches_any(p, ours)}
+        new -= set(self.c.tracks.merger.batch_files(self.P, self.tid, sorted(new))) if new else set()
+        old = _left(self.c, self.P, self.tid).get("files") or {}
+        rec = dict(old)
+        for p in sorted(new):
+            text, before, had = self.P.ws.file_hash(p), (self.was.get(p) or ("", ""))[1], old.get(p) or {}
+            if before == text:
+                continue                 # written again with the same text
+            # what an earlier run left there is nobody's text; anything else that was uncommitted is somebody's
+            somebody = bool(before) and (bool(had.get("somebody")) or before not in (had.get("left") or []))
+            own = [] if somebody or had.get("somebody") else (had.get("left") or [])[-LEFT_TEXTS:]
+            rec[p] = {"left": own + [text], "somebody": somebody}
+        fresh = sorted(set(rec) - set(old))
+        if rec != old:
+            self.c.store.set_meta(_left_key(self.P.id, self.tid), json.dumps({
+                "files": dict(sorted(rec.items())[:LEFT_MAX]), "command": " ".join(self.argv)[:160]}))
+        if fresh:
+            self.c.store.event(self.P.id, self.tid, "check_command_files", detail={
+                "files": fresh[:20], "count": len(fresh), "command": " ".join(self.argv)[:160], "when": self.when})
+
+
+def _left(c, P, tid: str) -> dict:
+    try:
+        got = json.loads(c.store.meta(_left_key(P.id, tid)) or "{}")
+    except ValueError:
+        got = {}
+    return got if isinstance(got, dict) and isinstance(got.get("files") or {}, dict) else {}
+
+
+def left(c, P, tid: str, paths) -> set:
+    """Those of `paths` that are exactly as a run of the command left them, also where it wrote over
+    somebody's uncommitted text. A file that a session or a person edited since is theirs."""
+    rec = _left(c, P, tid).get("files") or {}
+    return {p for p in paths if p in rec and P.ws.file_hash(p) in rec[p]["left"]}
+
+
+def left_now(c, P, tid: str) -> list:
+    """Those of them that git sees as uncommitted."""
+    return sorted(left(c, P, tid, _dirty(P) or {})) if _left(c, P, tid) else []
+
+
+def left_named(files: list) -> str:
+    return ", ".join(files[:LEFT_SAID]) + (f" and {len(files) - LEFT_SAID} more" if len(files) > LEFT_SAID else "")
+
+
+def left_text(c, P, tid: str, files: list) -> str:
+    got = _left(c, P, tid)
+    other = [p for p in files if ((got.get("files") or {}).get(p) or {}).get("somebody")]
+    return (f"the project's check command ({got.get('command') or '?'}) left or changed files in the "
+            f"checkout: {left_named(files)}. They count as uncommitted work, and no session can settle that, because "
+            "the next run makes them again. Let git ignore them: a line in .gitignore (committed or not) or in "
+            ".git/info/exclude of this checkout. Or have the command write outside the checkout and take them away. Then "
+            "press Unblock. Foundry deletes none of them" + (
+                f". These were there uncommitted before the command changed them: {left_named(other)}. Is a text of yours "
+                "in them, copy it elsewhere first" if other else ""))[:1400]
+
+
+def count_stop(st: dict, files: list) -> dict:
+    """The sprint's record with one more stop for such files: its page says so, also in a trial."""
+    return {**st, "file_stops": int(st.get("file_stops") or 0) + 1, "stop_files": files[:12]}
+
+
+def _command_red_first(c, P):
     """A project without checks of its own kind: `[automation] checks_first_command` runs the new
     checks. It must fail before the build (any exit code other than 0)."""
     from .automation import get
@@ -518,8 +650,9 @@ def _command_red_first(P):
             return [RuntimeError("the sprint's id cannot be given to a command")]
         cmd = [x.replace("{python}", sys.executable).replace("{task}", tid) for x in argv]
         try:
-            r = procjob.run(cmd, cwd=P.profile.workspace, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, timeout=COMMAND_S)
+            with command_files(c, P, tid, argv, "before the build"):
+                r = procjob.run(cmd, cwd=P.profile.workspace, stdout=subprocess.DEVNULL, env=command_env(),
+                                stderr=subprocess.DEVNULL, timeout=COMMAND_S)
         except (OSError, subprocess.TimeoutExpired) as e:
             return [RuntimeError(f"the check command could not be run: {e}"[:300])]
         return (["the project's check command passes although nothing is built yet "
@@ -767,6 +900,16 @@ def _hand_on(c, P, t: dict, st: dict, head: str, good: bool, why: str) -> None:
     cur = c.store.task(pid, tid) or t
     c._release_session(P, cur)
     cur = c.store.task(pid, tid) or cur
+    files = left_now(c, P, tid) if mode(P) == "on" else []         # a trial says it and holds nothing back
+    if files:                            # before a building session meets them, or commits them
+        from . import checks_done
+        text, stop = left_text(c, P, tid, files), checks_done.at_stop(c, P, tid, files)
+        c.store.release(pid, tid)
+        c.store.transition(pid, tid, S.BLOCKED, {"blocker": text, "blocker_class": COMMAND_STOP}, blocker=text,
+                           head_sha=head, next_action="waits for the owner; the build starts after Unblock",
+                           data={**(cur.get("data") or {}), KEY: count_stop(st, files), "findings": None,
+                                 "free_retry": True, "blocker_class": COMMAND_STOP, checks_done.LEFT_STOP: stop})
+        return
     c.store.transition(pid, tid, S.CHANGES_REQUIRED, {
         "head_sha": head, "session_id": t.get("session_id") or "", KEY: st["stage"],
         "findings": ["the sprint's checks are written; the build starts" if good else
@@ -808,7 +951,8 @@ def owner_notes(c, P, t: dict) -> tuple:
     try:
         rows = c.store.q("SELECT * FROM operator_messages WHERE project_id=? AND task_id=? AND "
                          "status='delivered' AND scope='task' ORDER BY created_ts", (P.id, t["task_id"]))
-        rows = [m for m in rows if str(m.get("delivered_session") or "") in sids
+        from .owner_acts import is_note          # (the watching Owner's note is no instruction)
+        rows = [m for m in rows if not is_note(m) and str(m.get("delivered_session") or "") in sids
                 and str(m.get("msg_id")) not in told]
     except Exception:                                             # noqa: BLE001
         return "", []
@@ -836,9 +980,12 @@ def view(t: dict) -> Optional[dict]:
            "reader": str(st.get("reader") or "")[:80], "note": str(st.get("note") or "")[:200],
            "answered": bool(st.get("answered")),
            "remarks": [str(x)[:REMARK_CHARS] for x in (st.get("remarks") or [])[:REMARKS_MAX]],
-           "sent_back": int(st.get("sent_back") or 0), "red_first": str(st.get("red_first") or "")[:200],
-           "retried": bool(st.get("retried"))}
+           "sent_back": int(st.get("sent_back") or 0), "red_first": str(st.get("red_first") or "")[:700],
+           "retried": bool(st.get("retried")), "file_stops": int(st.get("file_stops") or 0),
+           "stop_files": [str(x)[:300] for x in st.get("stop_files") or []][:12]}
     from . import checks_lock
     out["requests"] = checks_lock.view(st)
     out["locked"] = st.get("stage") in ("agreed", CHANGING)      # this coordinator holds a session to them
+    from . import checks_done
+    out["done"] = checks_done.view(st) or ""
     return {k: v for k, v in out.items() if v not in ("", [], 0, False)}

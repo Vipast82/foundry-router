@@ -18,7 +18,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
-from .. import alert_buttons
+from .. import alert_buttons, client_auth
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -93,12 +93,27 @@ def _setup(svc) -> dict:
 
 def may_have_place(svc, client: dict) -> bool:
     """A key that may do a Foundry Client's work (operator, orchestration or admin scope, as for its
-    stack actions) and is no slot's."""
+    stack actions) and is no slot's. The admin scope of a key limited to projects is not enough."""
     from ..machines import is_lanes_key
-    if not {"operator", "orchestration", "admin"} & set(client.get("scopes") or []):
+    has = set(client.get("scopes") or [])
+    if not {"operator", "orchestration", "admin"} & has or (
+            client_auth.limited_admin(client) and not {"operator", "orchestration"} & has):
         return False
     c = next((c for c in svc.config_store.config.clients or [] if c.name == client.get("client_id")), None)
     return c is None or not (c.slots or is_lanes_key(c))
+
+
+PLACE_WHY = ("this key is limited to projects, so the router does not give it its phone service: give this PC "
+             "a key of its own with the operator scope and without that list (Access → Clients & Keys) as "
+             "FOUNDRY_CLIENT_KEY, or enroll it on Access → Machines")
+
+
+def place_held(svc, client: dict) -> bool:
+    """A key made by hand with a list of projects: a client that reports with it keeps the phone
+    service's token it has and gets no new one. An enrolled workstation's two keys do."""
+    from ..machines import enrolled_workstation
+    name = str(client.get("client_id") or "")
+    return bool(client.get("projects")) and not enrolled_workstation(svc, name.removesuffix("-relay"))
 
 
 def client_place(svc, watch: dict) -> dict | None:
@@ -142,7 +157,13 @@ def view(svc) -> dict:
     ntfy, may = dict(svc.alerts._get("ntfy") or {}), _may_change_places(svc) or who["code"] == "admin_key_needed"
     if not may:
         ntfy.pop("proxy_header", None)
-    return {"settings": svc.alerts.settings_view(), "classes": list(ALERT_CLASSES),
+    if client_auth.held_to():                # who knows the topic may write to the phone
+        found = {k: v for k, v in found.items() if k == "router_token"}
+        ntfy.pop("topic", None)
+    settings = svc.alerts.settings_view()
+    if client_auth.held_to():                # titles of every project's alerts: its own are on the control center
+        settings.update(outbox=[], unread=[])
+    return {"settings": settings, "classes": list(ALERT_CLASSES),
             # what is ticked in a place that is added
             "first": {k: {c: AlertWay(kind=k).class_on(c) for c in ALERT_CLASSES} for k in ("ntfy", "json", "email")},
             "client": _client_view(svc), "labels": CLASS_LABELS, "rev": _rev(svc),
@@ -563,7 +584,6 @@ async def usage_guard_every_account(request: Request):
 @router.get("/admin/api/usage-guard/box")
 async def usage_guard_box(request: Request):
     """What is stopped, for the box at the top of every page (static/stopbox.js)."""
-    from .. import client_auth
     from ..usage_stop import the_owner, who_may
     svc = _svc(request)
     stops = await asyncio.to_thread(svc.usage_guard.boxes)

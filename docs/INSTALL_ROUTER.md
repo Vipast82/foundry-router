@@ -63,6 +63,8 @@ be changed there.
 
 ## 3. Backups
 
+The router can do this by itself every night, onto another machine: [BACKUPS.md](BACKUPS.md).
+
 **Logs → Data → Backup & restore → Make a backup** downloads one file
 (`foundry-router-<host>-<date>.fbak`) holding:
 - config.yaml and provider-keys.env;

@@ -104,8 +104,10 @@ def score(entry: dict, q: dict[str, float], scope: list[str]) -> float:
 
 
 def select(entries: list[dict], spec, track: str = "", budget_tokens: int = DEFAULT_BUDGET,
-           last_decisions: int = DEFAULT_DECISIONS, needs: Iterable[str] = ()) -> dict:
-    """{"entries": [entry + why], "tokens": n, "budget": n, "dropped": n}."""
+           last_decisions: int = DEFAULT_DECISIONS, needs: Iterable[str] = (), pick=None) -> dict:
+    """{"entries": [entry + why], "tokens": n, "budget": n, "dropped": n}. `pick(skip, room,
+    cost)` (v0.181.428, choice.py): the notes that match, best first as [(score, entry)], in place
+    of the tag score; `entries` then needs to hold only those a session always gets."""
     tid = getattr(spec, "task_id", "") or ""
     scope = [str(g).lower() for g in (getattr(spec, "scope", None) or [])]
     q = query_tags(spec, track, needs)
@@ -122,7 +124,7 @@ def select(entries: list[dict], spec, track: str = "", budget_tokens: int = DEFA
             always.append((1, e, "track notes"))
         elif e["entry_id"] in recent:
             always.append((2, e, "recent decision"))
-        else:
+        elif pick is None:
             s = score(e, q, scope)
             if s > 0:
                 scored.append((s + _file_base(e["file"]), e))
@@ -142,6 +144,8 @@ def select(entries: list[dict], spec, track: str = "", budget_tokens: int = DEFA
             continue
         out.append({**e, "why": why})
         used += n
+    if pick is not None:
+        scored = pick({e["entry_id"] for _, e, _ in always}, budget - used, cost)
     for s, e in scored:
         n = cost(e)
         if used + n > budget:

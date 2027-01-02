@@ -19,6 +19,7 @@ from typing import Any, Optional
 
 from . import FORMAT, ROUTER_DOC
 from . import profile_checks as PC
+from . import project_kind as PK
 from . import role_rules as RR
 from .schema import (KNOWN_LANES, LOCAL_KEYS, PROFILE_SCHEMA, SettingsError, TABLES_BY_NAME,
                      automation_table, check_value, fast_lane_table, find_field, is_local_key,
@@ -337,7 +338,8 @@ def validate(doc: Any, project: str = "") -> dict:
                   ("slots", lambda: slots_table(where, settings.get("slots"))),
                   ("studio_calls", lambda: studio_calls_table(where,
                                                               settings.get("studio_calls"))),
-                  ("automation", lambda: automation_table(where, settings.get("automation")))]
+                  ("automation", lambda: automation_table(where, settings.get("automation"))),
+                  ("software", lambda: PK.validate(where, settings))]
         for table, fn in checks:
             if table not in settings and table != "roles":
                 continue

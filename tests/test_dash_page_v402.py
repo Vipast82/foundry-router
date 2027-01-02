@@ -75,7 +75,7 @@ def test_from_every_state_the_buttons_on_screen_lead_back_to_everything(tmp_path
     looks for the shortest way back with buttons that are on screen."""
     out = run(tmp_path, """
 let seed = 5; const rnd = n => (seed = seed * 16807 % 2147483647) % n;
-const open = S => !S.bare && !S.lay.gone.length && !S.lay.mini.length && !S.lay.off.length && S.lay.panels.length === 14;
+const open = S => !S.bare && !S.lay.gone.length && !S.lay.mini.length && !S.lay.off.length && D.FULL.every(f => S.lay.panels.some(p => p[0] === f[0]));
 let worst = 0, states = new Set(), stuck = [];
 for (let r = 0; r < 60; r++) {
   let S = D.state();
@@ -207,7 +207,7 @@ S = D.act(S, "panel:flow", saved); const dirty = S.dirty;
 S = D.act(S, "undo", saved);
 out({got, dirty, back: S.lay.panels.length, name: S.name, clean: !S.dirty, none: D.act(S, "load:other", saved) === S});
 """)
-    assert out["got"]["panels"] == [["log", 12, 3]] and out["got"]["mini"] == []
+    assert out["got"]["panels"] == [["log", 12, 0]] and out["got"]["mini"] == []
     assert out["dirty"] and out["back"] == 1 and out["name"] == "Mine" and out["clean"] and out["none"]
 
 
@@ -641,7 +641,8 @@ def test_a_layout_is_saved_shared_replaced_and_deleted(client):
     assert r.status_code == 200
     x = client.get(url).json()["layouts"]
     assert [i["name"] for i in x] == ["Wall by the door"]
-    assert x[0]["layout"] == {**GOOD, "off": ["model:opus", "t"]}
+    # a page from before v0.181.427 sent it: the heights in it were nobody's choice
+    assert x[0]["layout"] == {**GOOD, "panels": [["flow", 12, 0], ["log", 3, 0]], "tall": None, "off": ["model:opus", "t"]}
     other = {**GOOD, "mini": []}
     assert client.post(url, json={"name": "wall by the door", "layout": other}).status_code == 409
     assert client.post(url, json={"name": "wall by the door", "layout": other, "replace": True}).status_code == 200

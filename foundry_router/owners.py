@@ -403,6 +403,8 @@ def forget(svc, user: str) -> list:
     if rs:
         svc.db.execute("UPDATE machines SET roblox_owner='(gone)' WHERE roblox_owner=?", (user,))
         gone += [f"slot {m}'s Roblox sign-in (signs out at its next move)" for m in rs]
+    from . import owner_keys                  # v0.181.434
+    owner_keys.user_gone(svc.db, user)
     clear_cache()
     if gone:
         svc.db.log_event("info", "owners", f"new user {user}: cleared the owner on "

@@ -49,6 +49,7 @@ from foundry_automation import schema as SCH
 
 from .automation_store import StoreError
 from .control_center import ControlError, _hash, _j, _s, _uj
+from .person import NOBODY
 
 log = logging.getLogger(__name__)
 
@@ -324,6 +325,10 @@ class Tool:
                 "args": self.args, "required": list(self.required)}
 
 
+# alerts about what the shared subscriptions have used or cost
+USAGE_ALERTS = ("usage", "usage_over", "money", "owner_watch")
+
+
 @dataclass
 class Ctx:
     engine: "ChatEngine"
@@ -339,6 +344,12 @@ class Ctx:
     fill: dict = field(default_factory=dict)     # what the admin typed on the card, one call
     reveals: list = field(default_factory=list)  # answers shown once to the admin, never stored
     draft_etag: str = ""                      # v0.181.399: the draft a confirmed deploy is for
+    plain: bool = False                       # v0.181.428: only what belongs to `projects` (a user's own page)
+    # v0.181.434, talk_tools.py: an admin signed in, whether Full admin is on or not; why it is no person
+    # (person.py, "" = it is one); and what the card showed
+    real_admin: bool = False
+    nobody: str = NOBODY
+    shown: dict = field(default_factory=dict)
 
     @property
     def svc(self):
@@ -445,6 +456,7 @@ class ChatEngine:
             self.db.execute("ALTER TABLE chat_threads ADD COLUMN admin_until REAL")
         self.tools: dict[str, Tool] = {}
         self.door_only: frozenset = frozenset()   # the Owner door's own tools (owner_door.py)
+        self.talk_only: frozenset = frozenset()   # projects and sprints by talking (talk_tools.py)
         self._build_catalog()
         self._catalog_text = self._render_catalog()
 
@@ -784,7 +796,9 @@ class ChatEngine:
                             "external_service", 409)
         return row["component"], row
 
-    def _block_pending(self, projects: list) -> dict:
+    def _block_pending(self, projects: list, plain: bool = False) -> dict:
+        """`plain` (v0.181.428): the alerts of these projects only, as a user's own page lists them, and
+        none of those about what the subscriptions have used."""
         cc = self.svc.control
         ov = cc.overview(projects, hours=24 * 30)
         decisions = []
@@ -804,7 +818,10 @@ class ChatEngine:
                                     for q in ((p.get("data") or {}).get("questions") or [])][:4]}
                      for p in (ov.get("pending") or [])[:10]]
         alerts = [{"kind": a.get("kind"), "severity": a.get("severity"),
-                   "title": _s(a.get("title"), 120)} for a in cc.alerts(projects, "open", 6)]
+                   "title": _s(a.get("title"), 120)}
+                  for a in (cc.alerts(projects, "open", 6) if not plain else
+                            [a for a in cc.alerts(projects, "open", 100, own_only=True)
+                             if a.get("kind") not in USAGE_ALERTS][:6])]
         return {"decisions": decisions[:10], "questions": questions, "alerts": alerts}
 
     async def context_blocks(self, projects: list) -> dict:
@@ -837,15 +854,19 @@ class ChatEngine:
 
     # ------------------------------------------------------------------ prompt
 
+    @staticmethod
+    def _tool_line(t: Tool) -> str:
+        a = ", ".join(f"{k}{'' if k in t.required else '?'}: {v.get('type', 'any')}"
+                      + (f" in {v['enum']}" if v.get("enum") else "")
+                      for k, v in t.args.items())
+        return f"- {t.name}({a}) [{t.cls}]: {t.description}"
+
     def _render_catalog(self) -> str:
         lines = ["Tools (name(args) [class]: what it does):"]
         for t in self.tools.values():
-            if t.name in self.door_only:
+            if t.name in self.door_only or t.name in self.talk_only:
                 continue
-            a = ", ".join(f"{k}{'' if k in t.required else '?'}: {v.get('type', 'any')}"
-                          + (f" in {v['enum']}" if v.get("enum") else "")
-                          for k, v in t.args.items())
-            lines.append(f"- {t.name}({a}) [{t.cls}]: {t.description}")
+            lines.append(self._tool_line(t))
         lines.append("Classes: read/draft/preview/ask run at once; " + ", ".join(CONFIRM_CLASSES)
                      + " need the operator's confirmation unless switched to auto (irreversible "
                      "admin calls, and everything only Full admin reaches, always need it).")
@@ -991,8 +1012,11 @@ class ChatEngine:
     def validate_call(self, call: dict, ctx: Ctx) -> tuple[Optional[dict], str]:
         """(clean call, reason-if-dropped). Deterministic: tool exists, args fit
         the schema, project allowed, settings keys allowed."""
+        from . import talk_tools
         tool = self.tools.get(call.get("tool") or "")
         if tool is None or (tool.name in self.door_only and ctx.thread_id != OWNER_DOOR):
+            return None, f"unknown tool {call.get('tool')!r}"
+        if tool.name in self.talk_only and not talk_tools.usable(self, tool.name, ctx):
             return None, f"unknown tool {call.get('tool')!r}"
         if ctx.projects and (tool.cls == "cutoffs" or tool.name in self.router_wide):
             return None, (f"{tool.name} reads or changes the whole router; this sign-in is limited "
@@ -1016,7 +1040,7 @@ class ChatEngine:
                 why = self._settings_path_problem(path)
                 if why:
                     return None, f"{path}: {why}"
-        if len(_compact(args, 10 ** 6)) > 8000:
+        if len(_compact(args, 10 ** 6)) > (talk_tools.ARGS_MAX if tool.name in self.talk_only else 8000):
             return None, "arguments are too large"
         if tool.check is not None:
             try:
@@ -1059,7 +1083,7 @@ class ChatEngine:
     # ------------------------------------------------------------------ the turn
 
     async def turn(self, thread_id: str, text: str, actor: str, projects: list,
-                   scopes: Optional[list] = None, admin: Optional[dict] = None) -> dict:
+                   scopes: Optional[list] = None, admin: Optional[dict] = None, nobody: str = NOBODY) -> dict:
         text = (text or "").strip()
         if not text:
             raise ChatError("say something")
@@ -1068,14 +1092,15 @@ class ChatEngine:
         self._thread_row(thread_id, actor)
         async with self._lock(thread_id):
             return await self._turn(thread_id, text, actor, projects, scopes or ["operator"],
-                                    admin)
+                                    admin, nobody)
 
-    async def _turn(self, thread_id, text, actor, projects, scopes, admin=None) -> dict:
+    async def _turn(self, thread_id, text, actor, projects, scopes, admin=None, nobody=NOBODY) -> dict:
         th = self._thread_row(thread_id, actor)
         turn_id = "chu-" + uuid.uuid4().hex[:12]
         seq = int(th.get("turns") or 0) + 1
         ctx = Ctx(self, actor, list(projects or []), list(scopes or []), thread_id, turn_id,
-                  admin=self._admin_now(thread_id, actor, admin))
+                  admin=self._admin_now(thread_id, actor, admin), real_admin=admin is not None,
+                  nobody=nobody)
         self._audit(thread_id, turn_id, "turn", actor, f"operator message, {len(text)} chars")
         # context: only blocks whose hash changed since this thread's last turn
         try:
@@ -1098,7 +1123,9 @@ class ChatEngine:
                                  "calls": [c.get("summary") for c in _uj(p["calls"], []) or []]}
                                 for p in pending], 1000) \
                     + ". Do not repeat those calls; the operator confirms or declines the card."
-        messages = [{"role": "system", "content": self._system(ctx.admin)}, *self._history(thread_id),
+        from . import talk_tools
+        messages = [{"role": "system", "content": self._system(ctx.admin) + talk_tools.prompt(self, ctx)},
+                    *self._history(thread_id),
                     {"role": "user", "content": user}]
         executed: list[dict] = []
         confirm_calls: list[dict] = []
@@ -1394,7 +1421,7 @@ class ChatEngine:
     async def decide(self, confirm_id: str, actor: str, projects: list, picked: Optional[list],
                      decision: str, scopes: Optional[list] = None,
                      admin: Optional[dict] = None, fills: Optional[dict] = None,
-                     door: bool = False) -> dict:
+                     door: bool = False, nobody: str = NOBODY) -> dict:
         """`door` (v0.181.382): a card of the Owner door, decided on the page by an admin (the
         caller checked that). Such a card was asked for under a key's name, so the one who
         decides is somebody else; it never has Full admin, and no chat can decide it."""
@@ -1435,7 +1462,8 @@ class ChatEngine:
                 raise ChatError("none of the picked calls is on this card")
             ctx = Ctx(self, actor, list(projects or []), list(scopes or ["operator"]),
                       c["thread_id"], c["turn_id"],
-                      admin=None if door else self._admin_now(c["thread_id"], actor, admin))
+                      admin=None if door else self._admin_now(c["thread_id"], actor, admin),
+                      real_admin=admin is not None and not door, nobody=NOBODY if door else nobody)
             # both refuse before the card is used up: it can be confirmed again
             if ctx.admin is None and any(x.get("admin_only") for x in run):
                 raise ChatError("this card needs Full admin, which the Owner door never has"
@@ -1469,7 +1497,7 @@ class ChatEngine:
                                         ", which the Owner door never has" if door else "")})
                     continue
                 clean["id"] = x["id"]
-                ctx.fill = typed[x["id"]]
+                ctx.fill, ctx.shown = typed[x["id"]], x.get("preview") or {}
                 r = await self._execute(clean, ctx, f"{confirm_id}-{i + 1}")
                 if r["ok"] and clean["tool"] in ("deploy_settings", "rollback_settings"):
                     # what that call itself left, not the draft as it is by now: somebody may
@@ -1528,8 +1556,10 @@ class ChatEngine:
 
     def catalog(self) -> list[dict]:
         classes = self.auto_classes()
+        from . import talk_tools
+        hide = self.door_only if talk_tools.on(self.svc) else self.door_only | self.talk_only
         return [{**t.to_json(), "mode": "auto" if t.cls in AUTO_CLASSES or classes.get(t.cls)
-                 else "confirm"} for t in self.tools.values() if t.name not in self.door_only]
+                 else "confirm"} for t in self.tools.values() if t.name not in hide]
 
     def _add(self, name, description, cls, args=None, required=(), project_arg="", summary=None,
              check=None, force_confirm=None, preview=None, admin_only=None, fills=False):
@@ -1576,7 +1606,7 @@ class ChatEngine:
         @self._add("list_pending", "What waits on the operator: open decisions (with ids, question, "
                    "options, recommended default), open Kilo questions, open alerts.", "read")
         async def list_pending(ctx: Ctx, a: dict):
-            return eng._block_pending(ctx.projects)
+            return eng._block_pending(ctx.projects, plain=ctx.plain)
 
         @self._add("get_usage", "Live subscription usage per backend (5-hour and weekly percent "
                    "used), the cutoff in force and the headline Claude/GPT cutoffs.", "read")
@@ -1666,8 +1696,9 @@ class ChatEngine:
         async def search_settings(ctx: Ctx, a: dict):
             words = [w for w in re.split(r"\W+", a["text"].lower()) if w]
             hits = []
+            others = eng.svc.automation.software_projects()     # [software]: only where it is used
             for f in SCH.FIELDS:
-                if f.scope == "local":
+                if f.scope == "local" or (f.table == "software" and not others):
                     continue
                 hay = f"{f.key} {f.description} {f.label}".lower()
                 score = sum(1 for w in words if w in hay)
@@ -2293,6 +2324,8 @@ class ChatEngine:
         chat_router_tools.register(self)
         from . import owner_door            # v0.181.382: the Owner door's own tools
         owner_door.register(self)
+        from . import talk_tools            # v0.181.434: projects and sprints by talking
+        talk_tools.register(self)
 
         @self._add("ask_operator", "Ask the operator one question and end the turn; options are "
                    "shown as buttons.", "ask", {"text": {"type": "string", "max": 1000},

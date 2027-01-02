@@ -250,7 +250,9 @@ def regenerate(profile, role_rules: Optional[dict] = None, apply: bool = False,
             text = f.read()
     except OSError as e:
         raise KiloConfigError(f"cannot read {path}: {e}") from None
+    from .session_search_config import with_deny
     try:
+        rules = with_deny(text, rules)
         p = plan(text, rules, profile.workspace,
                  extra_agents(profile, rules, profile.workspace))
     except jsonc.JsoncError as e:
@@ -598,6 +600,12 @@ def track_kilo_config(track, *, profile=None, role_rules: Optional[dict] = None,
             text = f.read()
     except OSError as e:
         raise KiloConfigError(f"cannot read {source}: {e}") from None
+    from .session_search_config import for_track
+    try:
+        text, role_rules = for_track(text, role_rules, workspace or wt,
+                                     lane=bool(isinstance(data, dict) and data.get("host")))
+    except jsonc.JsoncError as e:
+        raise KiloConfigError(f"{source}: {e}") from None
     official = True
     if profile is not None and "studio" in needs:
         from .automation import get as auto_get

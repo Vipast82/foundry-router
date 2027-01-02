@@ -88,7 +88,7 @@ CLASS_LABELS = {
     "usage": "Subscription usage: history read again, the week used up too fast",
     "money": "Calls paid per use: the first of a day, and shares of the limit",
     "router": "The router itself: its updates and where its releases come from",
-    "storage": "Disks: one is nearly full or will be soon, or something is over its limit",
+    "storage": "Disks: one is nearly full or will be soon, something is over its limit, or the history file is not being filled",
     "goal": "A goal of yours is reached (Automation, Chat, Owner)",
 }
 MAX_ATTEMPTS = 6
@@ -296,7 +296,7 @@ class AlertService:
             return "money"
         if kind in ("router_update", "release_copy", "release_source"):
             return "router"
-        if kind == "storage":                      # v0.181.411: disks.py
+        if kind in ("storage", "history", "backup"):   # v0.181.411: disks.py, history.py; v0.181.434: nightly.py
             return "storage"
         if kind == "goal":                         # v0.181.413: owner_goals.py
             return "goal"

@@ -123,8 +123,11 @@ def _not_found(name: str) -> JSONResponse:
 async def list_models(request: Request) -> dict:
     """Enabled personas, in OpenAI's model-list shape (same policy-only set the
     Ollama /api/tags advertises), with context/output/modality metadata."""
+    from .. import owner_model
     from .ollama_api import _visible_personas, embedding_models, openai_model_entry
     svc = _svc(request)
+    if owner_model.mine():                 # v0.181.434: a key for the chat with the Owner alone
+        return owner_model.models(svc)
     created = _now()
     return {"object": "list",
             "data": [openai_model_entry(svc, p, created) for p in _visible_personas(svc)]
@@ -146,6 +149,9 @@ def _embedding_entry(svc, model_id: str, created: int) -> dict:
 async def retrieve_model(request: Request, model: str):
     from .ollama_api import _visible_personas, embedding_models, openai_model_entry
     svc = _svc(request)
+    from .. import owner_model
+    if owner_model.mine():
+        return owner_model.one(svc, model)
     if model in embedding_models(svc):
         return _embedding_entry(svc, model, _now())
     persona = svc.personas.resolve(model)
@@ -399,7 +405,9 @@ def _error_envelope(resp) -> JSONResponse:
 @router.post("/v1/chat/completions")
 async def chat_completions(request: Request):
     svc = _svc(request)
-    from .. import request_context
+    from .. import owner_model, request_context
+    if owner_model.mine():                 # v0.181.434: it joins the project's conversation
+        return await owner_model.chat(svc, request)
     request_context.capture(request.headers)
     body = await request.json()
     if isinstance(body, dict):

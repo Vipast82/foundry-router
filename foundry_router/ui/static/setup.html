@@ -256,6 +256,7 @@ VIEWS.admin = () => {
       `<span class="pill warn">not protected</span>${s.admins.length ? ` Admin keys exist: ${s.admins.map(esc).join(", ")}.` : ""}`}</div>
     ${s.protect_admin ? "" : `<div class="card"><h3>1. Make your admin key</h3>
       <p class="hint">The router shows it <b>once</b> and keeps only a hash. Save it in your password manager. This browser remembers it.</p>
+      <p class="hint">Only the watching Owner asks who made a key. If you want to answer its questions with this one, run <code>docker compose exec foundry-router python -m foundry_router.usage_go_on --new-key</code> on the router's own machine first, and make the key in the ten minutes after it.</p>
       <div class="row"><label>name</label><input id="ad-name" value="${s.admins.includes("admin") ? "admin-2" : "admin"}" style="width:160px">
         <button class="act primary" id="ad-make">Make the admin key</button></div>
       <div id="ad-key"></div></div>

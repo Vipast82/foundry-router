@@ -21,7 +21,10 @@ import re
 import sqlite3
 import time
 import uuid
+from functools import partial
 from typing import Callable, Optional
+
+from foundry_automation.project_words import say as project_say
 
 from . import review as R
 from . import states as S
@@ -30,8 +33,9 @@ from . import handoff
 from . import selfheal
 from . import studio_reserve  # noqa: F401  (registers the studio_reserve hold owner)
 from . import crashguard
-from . import build_journal, checks_first, checks_lock, packet_tokens, pictures, quality, work_cards
-from . import skills_install, slot_clean
+from . import build_journal, checks_done, checks_first, checks_lock, packet_tokens, pictures, quality, work_cards
+from . import session_search_config
+from . import fixed_tasks, skills_install, slot_clean
 from .adapters import Project
 from .adapters.clientset import worker_client_of
 from .adapters.base import (FAIL, PASS, UNKNOWN, SessionState, VerificationResult,
@@ -43,6 +47,8 @@ from .adapters.project import AdapterError, failed_findings
 from .profile import matches_any
 from . import scope as scope_rules
 from .store import OwnerLost, Store
+from .tracks import landing as track_landing
+from .tracks import plain
 
 REVIEW_ERRORS_BEFORE_BLOCK = 3
 DB_ERRORS_MAX = 5        # this many ticks in a row ending on a database error end the process
@@ -165,6 +171,8 @@ class Coordinator:
                  log: Callable[[str], None] = lambda m: None, playbook_path: str = ""):
         self.store = store
         self.projects = {p.id: p for p in projects}
+        for p in projects:
+            self.tell_approvals(p)
         self.state_dir = state_dir
         from . import plan_reading
         # v0.181.380: sprints that an earlier version started keep the plan reading they started with
@@ -279,8 +287,11 @@ class Coordinator:
             # track='' and silently took it off the lane `tracks start` had just put it
             # on; a re-approval keeps the sprint's lane unless a new one is given
             track = (self.store.queue_entry(project_id, task_id) or {}).get("track") or ""
+        allowed = self._approval_of(P, task_id)
         with self.store.tx():
             entry = self.store.approve(project_id, task_id, deps, approver, note, track=track)
+            if allowed:
+                self.store.merge_data(project_id, task_id, **allowed)
             if adopted:
                 self.store.merge_data(project_id, task_id, inherited_work=adopted)
                 self.store.event(project_id, task_id, 'work_adopted', detail=adopted)
@@ -300,7 +311,9 @@ class Coordinator:
                 raise ValueError(f"dependency {d} is not on {project_id}'s queue")
         from . import bookkeeping as BK
         keep = {k: v for k, v in (t.get("data") or {}).items()
-                if k in ("baseline_dirty", "task_base", BK.KEY)}
+                if k in ("baseline_dirty", "task_base", BK.KEY, BK.OWNER_KEY)}
+        keep.update(self._approval_of(self.projects.get(project_id), task_id))
+        keep.update(checks_done.keep(self, project_id, t))       # its agreed checks (not when off)
         with self.store.tx():
             self.store.transition(project_id, task_id, S.QUEUED,
                                   {"reopened_by": approver, "reason": reason or "reopened"},
@@ -313,6 +326,18 @@ class Coordinator:
                                                               "ts": self.clock()}})
             entry = self.store.approve(project_id, task_id, deps, approver, reason, track=track)
         return entry
+
+    def tell_approvals(self, P: Project) -> None:
+        """Lets an adapter that asks (projects/software) read what was kept at the approval."""
+        if hasattr(getattr(P, "adapter", None), "approved_checks"):
+            P.adapter.approved_checks = lambda tid: ((self.store.task(P.id, tid) or {}).get("data") or {}).get(
+                "approved_checks")
+
+    def _approval_of(self, P: Optional[Project], task_id: str) -> dict:
+        """v0.181.432 (projects/software): what the sprint's entry allows now, kept with its
+        approval. {} for every other project."""
+        ask = getattr(getattr(P, "adapter", None), "at_approval", None)
+        return ask(task_id) if ask else {}
 
     def repair_reopen(self, project_id: str, task_id: str, deps: list[str], actor: str,
                       repair_of: str, assignment: str, track: str = "", base: str = "") -> dict:
@@ -327,7 +352,7 @@ class Coordinator:
         deps = [d for d in deps if d != task_id and self.store.task(project_id, d)]
         from . import bookkeeping as BK
         keep = {k: v for k, v in (t.get("data") or {}).items()
-                if k in ("baseline_dirty", "task_base", BK.KEY)}
+                if k in ("baseline_dirty", "task_base", "approved_checks", BK.KEY, BK.OWNER_KEY)}
         if base and keep.get("task_base"):
             try:
                 kept = self.projects[project_id].ws.is_ancestor(keep["task_base"], base)
@@ -335,6 +360,7 @@ class Coordinator:
                 kept = False
             if not kept:
                 keep["task_base"] = base
+        keep.update(checks_done.keep(self, project_id, t, base, repair=True))
         keep["repair"] = {"of": repair_of, "by": actor, "ts": self.clock()}
         keep["lead_assignment"] = {
             "case_id": f"repair:{repair_of}"[:120], "assignment": assignment[:4000],
@@ -444,7 +470,8 @@ class Coordinator:
             # they were started in (cancelled, paused, unblocked, head moved on)
             # (a Lead repair candidate's validation: while its case still validates it)
             want = {"verify": S.VERIFYING, "closeout": S.CLOSING,
-                    checks_first.BG_KIND: S.IMPLEMENTING}     # the new checks, run before the build
+                    checks_first.BG_KIND: S.IMPLEMENTING,     # the new checks, run before the build
+                    checks_done.BG_KIND: S.VERIFYING}         # and after it, at the commit to review
             from .lead import TRACK_REVIEW_JOB_KIND, VALIDATE_JOB_KIND
             self.bg_checks.drop(lambda k: self.tracks.merger.keeps_check(k) if k[2] == "merge"
                                 else (self.lead is not None and self.lead.keeps_validation(k))
@@ -478,6 +505,7 @@ class Coordinator:
             if gate is not None and gate.on_standby(pid):
                 # its copy of the game may be a full one too (full_copy.py)
                 __import__(f"{__package__}.full_copy", fromlist=["tick"]).tick(self, P)
+                fixed_tasks.rest(self, P)
                 continue          # another workstation holds this project (workstation_gate.py)
             self._queue_approved_followups(P)
             try:
@@ -493,6 +521,8 @@ class Coordinator:
                 self._orphan_studio_lock(P)
             except Exception as e:                                # noqa: BLE001
                 self.log(f"{pid}: studio lock sweep failed: {type(e).__name__}: {e}")
+            with crashguard.step("agreed checks", pid):
+                checks_done.tick(self, P)
             with crashguard.step("self-repair sweep", pid):
                 selfheal.sweep(self, P)      # self-repair sweep (never raises; once a minute)
             # standing orders (orders.py): an owner's order runs as a rule until its end
@@ -501,6 +531,8 @@ class Coordinator:
             # which model serves each working session (modelwatch.py; every 5 min)
             __import__(f"{__package__}.modelwatch", fromlist=["sweep"]).sweep(self, P)
             __import__(f"{__package__}.budget_mode", fromlist=["tick"]).tick(self, P)
+            # what the watching Owner paused goes on when its time is over (owner_acts.py)
+            __import__(f"{__package__}.owner_acts", fromlist=["tick"]).tick(self, P)
             # a free slot starts ready work (slotfill.py; off unless slot_auto_fill)
             __import__(f"{__package__}.slotfill", fromlist=["step"]).step(self, P)
             # the slots' copies, disks and versions (slotkeep.py; its work runs in threads)
@@ -535,6 +567,7 @@ class Coordinator:
                 pictures.sweep(self, P)
                 __import__(f"{__package__}.broken_lines", fromlist=["tick"]).tick(self, P)
                 __import__(f"{__package__}.picture_labels", fromlist=["tick"]).tick(self, P)
+                fixed_tasks.tick(self, P)            # small test tasks, while nobody needs the local model
             except Exception as e:                                # noqa: BLE001
                 self.log(f"{pid}: quality records failed: {type(e).__name__}: {e}")
             try:
@@ -546,6 +579,10 @@ class Coordinator:
                 work_cards.tick(self, P)          # a card for each graded sprint (in a thread)
             except Exception as e:                                # noqa: BLE001
                 self.log(f"{pid}: worked examples failed: {type(e).__name__}: {e}")
+            try:
+                session_search_config.tick(self, P)      # the sessions' own search, when it is on
+            except Exception as e:                                # noqa: BLE001
+                self.log(f"{pid}: the search for sessions failed: {type(e).__name__}: {e}")
             # Foundry-shipped Kilo skills into the game's local skill folder (gap 7; off
             # while [skills] install is empty; never raises)
             skills_install.tick(self, P)
@@ -721,6 +758,8 @@ class Coordinator:
             st = t["state"]
         if st == S.BLOCKED and self._lc(P):
             return self._lc_blocked(P, t)
+        if st == S.BLOCKED:
+            checks_done.resume(self, P, t)
         if st in S.TERMINAL or st in (S.BLOCKED, S.FAILED):
             return
         proj = self.store.project(P.id)
@@ -1176,6 +1215,7 @@ class Coordinator:
         # task's own earlier session left them (then the repair session is told
         # to commit them). Work that was there before the task began is never
         # touched or attributed to the task.
+        t = checks_done.start_after_stop(self, P, t)
         before_task = t["data"].get("task_baseline_dirty")
         inherited = t['data'].get('inherited_work') or {}
         adopted = set(inherited.get('files') or {})
@@ -1274,9 +1314,10 @@ class Coordinator:
         if self.tracks.is_track(P) and not getattr(P.adapter, "TRACK_AWARE", False):
             # an adapter whose prompts are track-aware (AU) states this itself, at the top
             from foundry_automation.studio_sync import owner_words
-            prompt += TRACK_BRIEF.format(track=self.tracks.track_name(P),
-                                         workspace=P.profile.workspace,
-                                         studio=owner_words(P.profile))
+            prompt += plain.brief(self, P) if plain.on(P) else \
+                TRACK_BRIEF.format(track=self.tracks.track_name(P),
+                                   workspace=P.profile.workspace,
+                                   studio=owner_words(P.profile))
         prompt += self._images_brief(P, spec)
         prompt += self._models3d_brief(P, spec)
         prompt += pictures.prompt_section(self, P, t, spec, first=not findings)
@@ -1317,6 +1358,7 @@ class Coordinator:
             prompt = cf_prompt + self._skills_block(P, tid, spec)
         data = dict(t["data"])
         data.pop("pending_start", None)
+        data.pop(checks_done.LEFT_STOP, None)
         data.pop(self.LC_PENDING, None)          # a continuation belongs to its own session
         if data.get("lead_assignment") and not cf_prompt:
             # [lead_manager] a lead assignment rides in exactly one session start
@@ -1637,6 +1679,10 @@ class Coordinator:
 
     def _session_rules(self, P: Project, spec, phase: str, role: str) -> list[dict]:
         from foundry_automation import service_map as SM
+        if spec is not None and getattr(P.adapter, "WANTS_BASE", False):
+            # v0.181.432 (projects/software): its rules name files that were there at the start
+            row = self.store.task(P.id, spec.task_id) or {}
+            spec.data["sprint_base"] = (row.get("data") or {}).get("task_base") or row.get("base_sha") or ""
         rules = [dict(r) for r in (P.adapter.session_permissions(spec, phase) or [])]
         rules += self._media_gen_rules(P, spec, role)
         # the ChatGPT image path (foundry-media tools + foundry-images skill) is gated by
@@ -1664,7 +1710,7 @@ class Coordinator:
             pend = ((self.store.task(P.id, spec.task_id) or {}).get("data") or {}).get("pending_start") or {}
             rules = checks_first.rules(self, P, spec, rules,
                                        checks_first.session_patterns(pend.get(checks_first.KEY) or {}))
-        return rules
+        return rules + session_search_config.rules(self, P, role, phase != checks_first.PHASE)
 
     def _images_allowed(self, P: Project, spec, role: str) -> bool:
         """May this session generate 2D images? Only an implementer of a sprint that
@@ -2189,7 +2235,7 @@ class Coordinator:
         if not (checks_first.writing(t) or pictures.looking(t)):     # these turns end on their own terms
             keep("asked")                # first: a restart in between waits, then asks again
             try:
-                if self._prompt_primary(P, t, self._wrapup_text(w, True),
+                if self._prompt_primary(P, t, self._wrapup_text(w, True, P),
                                         self._wrapup_key(w), running=True):
                     stage = "asked"
             except Exception as e:                                # noqa: BLE001
@@ -2198,14 +2244,15 @@ class Coordinator:
             P.client.abort(sid, directory=P.profile.workspace)
         return keep(stage)
 
-    def _wrapup_text(self, w: dict, ask: bool) -> str:
+    def _wrapup_text(self, w: dict, ask: bool, P=None) -> str:
         from . import context_window as CW
+        say = partial(project_say, P)
         if w.get("reason") == "timeout":
             f = {"minutes": int(w.get("minutes") or 0), "timeout": int(w.get("timeout") or 0)}
-            return CW.ASK + self.TIMEOUT_WRAPUP_ASK.format(**f) if ask \
-                else self.TIMEOUT_WRAPUP_PROMPT.format(**f)
+            return CW.ASK + say(self.TIMEOUT_WRAPUP_ASK).format(**f) if ask \
+                else say(self.TIMEOUT_WRAPUP_PROMPT).format(**f)
         f = {"ctx": int(w.get("context") or 0), "usable": int(w.get("usable") or 0)}
-        return CW.ASK + self.WRAPUP_ASK.format(**f) if ask else self.WRAPUP_PROMPT.format(**f)
+        return CW.ASK + say(self.WRAPUP_ASK).format(**f) if ask else say(self.WRAPUP_PROMPT).format(**f)
 
     @staticmethod
     def _wrapup_key(w: dict) -> str:
@@ -2331,7 +2378,7 @@ class Coordinator:
             return False
         sent = False
         try:
-            sent = self._prompt_primary(P, t, self._wrapup_text(w, False), self._wrapup_key(w))
+            sent = self._prompt_primary(P, t, self._wrapup_text(w, False, P), self._wrapup_key(w))
         except Exception as e:                                    # noqa: BLE001
             self.log(f"{P.id}/{t['task_id']}: context wrap-up prompt failed: {e}")
         self.store.merge_data(P.id, t["task_id"], context_wrapup={**w, "stage": "prompted"})
@@ -2849,6 +2896,9 @@ class Coordinator:
 
     def _verifying(self, P: Project, t: dict) -> None:
         pid, tid = P.id, t["task_id"]
+        name = "" if self.tracks.is_track(P) else track_landing.on_record(self.store, P)
+        if name:                         # v0.181.433: these files are put back first (landing._quiet: this waits)
+            return self._note(P, t, f"waiting for the merge gate of track {name} (its landing is made good first)")
         if self._lc(P) and self._lc_resume_continuation(P, t):
             return                       # a pending continuation at this head: never re-verified
         spec = P.adapter.describe(tid)
@@ -2863,11 +2913,17 @@ class Coordinator:
             return
         if not self.fast_lane.on(P, tid):
             # 0.147.0: the project's checks run in the background; the tick goes on
-            heavy = self._bg_checks(P, t, "verify", head,
-                                    lambda: self._verify_heavy(P, t, spec, head))
+            heavy = checks_done.kept(self, P, t, head)      # their results, while the agreed checks run
+            if heavy is None:
+                heavy = self._bg_checks(P, t, "verify", head,
+                                        lambda: self._verify_heavy(P, t, spec, head))
             if heavy is None:
                 self._review_beside_checks(P, t, spec, head)
                 return
+        if checks_done.running(self, P, t, head):        # the agreed checks' command is at work in the checkout
+            if not self.fast_lane.on(P, tid):
+                checks_done.keep_results(self, P, t, head, heavy)
+            return self._note(P, t, f"the project's check command runs in the background at {head[:12]}")
         results = self._generic_checks(P, t, spec, head, phase="verify")
         if self.fast_lane.on(P, tid):
             # [fast_lane] (UI-T0): the studio_gate runner is this task's verify step
@@ -2880,6 +2936,18 @@ class Coordinator:
             results += extra
         else:
             results += heavy
+        if checks_done.stands_on_left(self, P, t, spec, head, results):
+            return                       # only files of the project's check command are in the way
+        asked = checks_done.rows(self, P, t, spec, head, results)
+        if asked is None:                # the project's own command runs the agreed checks
+            if not self.fast_lane.on(P, tid):
+                checks_done.keep_results(self, P, t, head, heavy)
+            return
+        results += asked                 # [] unless [automation] checks_first asks for them
+        if checks_done.applies(P, t):
+            t = self.store.task(pid, tid) or t       # with what was just recorded
+            if checks_done.stands_on_left(self, P, t, spec, head, results):
+                return                   # it left them in this very run
         # only findings the checks themselves raised can be seen to have cleared; a
         # code review's findings are not in `results`, so they still need a change
         last_cr = next((h for h in reversed(self.store.history(pid, tid))
@@ -2942,6 +3010,8 @@ class Coordinator:
                 "verification_id": vid, "findings": findings},
                 verification_id=vid, head_sha=head, data_was=t["data"],
                 data={**t["data"], "findings": findings})
+        if unknown and checks_done.owner_question(self, P, t, head, vid, unknown):
+            return
         if unknown:
             self.store.release(pid, tid)
             return self._stop(P, t, S.BLOCKED, {
@@ -3233,6 +3303,8 @@ class Coordinator:
                 return False
         except KeyError:
             return False
+        if checks_done.applies(P, t) == "on":
+            return False                      # the reviewer is told how the agreed checks came out
         k = (pid, tid, head)
         if k in (getattr(self, "_early_reviews", None) or {}):
             return True
@@ -3464,7 +3536,8 @@ class Coordinator:
             # FAIL only a history rewrite could clear (UI-02b lost a 6.7 h lead session to
             # exactly that)
             from . import commits as CM
-            bad, exempt_commits = CM.unprefixed(P, commits, prefix, CM.operator(P, base, head))
+            from .bookkeeping import by_hand
+            bad, exempt_commits = CM.unprefixed(P, commits, prefix, CM.operator(P, base, head) | by_hand(t))
             fixable = CM.rewordable(P, t, [c[0] for c in bad]) if bad else ""
             try:
                 from . import automation as A
@@ -3566,10 +3639,6 @@ class Coordinator:
                 + " — inspect and commit it before final verification",
                 required=False)
             in_scope_dirty = [p for p in in_scope_dirty if p not in pending_task]
-        add("clean", FAIL if in_scope_dirty else PASS,
-            ("uncommitted changes in task files: " + ", ".join(in_scope_dirty[:10])
-             + (f"; {note}" if note and not intermediate else ""))
-            if in_scope_dirty else "task files are committed and clean")
         # a file this task's own earlier session left uncommitted (not dirty when the
         # task began; in its scope or its exempt paths) is task work, not someone
         # else's: a session that died mid-work (GF-GATE1 21:45, context overflow) left
@@ -3604,12 +3673,19 @@ class Coordinator:
         if running:
             touched = [p for p in touched if p not in running]
             new_dirty = [p for p in new_dirty if p not in running]
+        settled = checks_done.settled_left(self, P, t, touched, dirty, baseline)
+        touched = [p for p in touched if p not in settled]
+        command_left = checks_done.dirty_found(self, P, t, in_scope_dirty + touched + new_dirty)
+        add("clean", FAIL if in_scope_dirty else PASS,
+            ("uncommitted changes in task files: " + ", ".join(in_scope_dirty[:10])
+             + (f"; {note}" if note and not intermediate else ""))
+            + command_left if in_scope_dirty else "task files are committed and clean")
         add("unrelated_preserved", FAIL if touched or new_dirty else PASS,
             "; ".join(x for x in (
                 ("pre-existing uncommitted changes were modified: " + ", ".join(touched[:8]))
                 if touched else "",
                 ("new uncommitted files outside the task: " + ", ".join(new_dirty[:8]))
-                if new_dirty else "") if x)
+                if new_dirty else "") if x) + (command_left if touched or new_dirty else "")
             or f"{len(baseline)} pre-existing uncommitted change(s) untouched"
             + (f"; being written by a merge Studio run: {', '.join(sorted(running)[:8])}"
                if running else ""))
@@ -3674,7 +3750,7 @@ class Coordinator:
         any earlier review or of a budget (review_rule.py)."""
         pid, tid = P.id, t["task_id"]
         spec, spec_from, spec_notes = self._reviewed_spec(P, tid, head)
-        if not P.profile.review.get("required", True):
+        if not P.profile.review.get("required", True) and not checks_done.left_to_review(P, t, head):
             if early:
                 return None
             self.store.transition(pid, tid, S.APPROVED, {
@@ -3692,7 +3768,7 @@ class Coordinator:
         # E (2026-10-28): a review started beside Lune for a revision that then failed
         # its checks is never reused
         again |= set(t["data"].get("early_review_discarded") or [])
-        valid = [r for r in valid if r["review_id"] not in again]
+        valid = [r for r in valid if r["review_id"] not in again and checks_done.told(P, t, head, r)]
         # 2026-11-20 split review: a part review is this commit's verdict only once every
         # part is APPROVED (or as soon as one part asks for changes)
         parts = [r for r in valid if self._split_of(r)]
@@ -3701,31 +3777,31 @@ class Coordinator:
             return None if early else {"apply": whole[-1]}
         if parts:
             of = int(self._split_of(parts[-1])["of"])
-            seen = self._split_parts_reviewed(pid, tid, head, of)
+            seen = self._split_parts_reviewed(P, t, head, of)
             if len(seen) >= of:
                 return None if early else {"apply": self._split_verdict(seen)}
-            if early:
+            if early and not isinstance(early, checks_done.AtMerge):
                 return None              # the next part is the normal REVIEWING step's
         older = [r for r in prior if r["valid"]]
         invalid = len([r for r in prior if not r["valid"]])
         n = len(prior)                                  # call index at this head (op key)
         if invalid >= INVALID_REVIEWS_BEFORE_BLOCK:
             if early:
-                return None
+                return checks_done.not_now(early, "the reviewer's answer could not be read twice")
             self.store.release(pid, tid)
             self._stop(P, t, S.BLOCKED, {
                 "blocker": f"the reviewer returned {invalid} invalid results for {head[:12]}: "
                            f"{prior[-1]['error']}"}, cls="review_invalid")
             return None
         if self._held(P, t, "review"):
-            return None                  # a paused project starts no new paid review
+            return checks_done.not_now(early, "the project is paused", True)   # no new paid review
         from . import review_rule
         all_reviews = [r for r in self.store.reviews(pid, tid) if not review_rule.is_blind(r)]
         cap = P.profile.limit("max_review_calls", 4)
         lc_calls = self._lc(P, "obligations") and not blind
         if not lc_calls and not blind and len(all_reviews) >= cap:
             if early:
-                return None
+                return checks_done.not_now(early, "the sprint's review budget is used up")
             self.store.release(pid, tid)
             self._stop(P, t, S.BLOCKED, {
                 "blocker": f"review budget used ({len(all_reviews)}/{cap} review calls)"},
@@ -3759,12 +3835,12 @@ class Coordinator:
                     self._block(P, t, f"no independent reviewer: {persona} also authored helper "
                                       f"proposals integrated into this revision; configure a "
                                       f"different reviewer persona")
-                return None
+                return checks_done.not_now(early, "no reviewer is left that did not work on it")
             role, persona = alt, P.profile.persona(alt, tid)
         if P.foundry is None:
             if not early:
                 self._block(P, t, "review needs Foundry ([foundry] url) and none is configured")
-            return None
+            return checks_done.not_now(early, "no [foundry] url is set")
         key = f"review:{pid}:{tid}:{head}:{role}:{n}:p{R.PACKET_VERSION}"
         if blind:
             key = f"blind-{key}:{blind}"
@@ -3775,7 +3851,7 @@ class Coordinator:
         if why:
             if not early:
                 usage_hold.pause(self, P, t, persona)
-            return None
+            return checks_done.not_now(early, why, True)
         if lc_calls and not self._lc_charged(P, tid, "review_calls", key):
             # [lifecycle] the budget ledger's limit (base + authorized extensions);
             # a call already charged under this key (a retried error) is not refused
@@ -3795,7 +3871,7 @@ class Coordinator:
                         "blocker": f"review budget used ({lim['used']}/{lim['max']} review "
                                    f"calls, budget ledger)"}, "review_budget",
                         f"its last {lim['base_max']} reviews moved nothing", S.VERIFYING)
-                return None
+                return checks_done.not_now(early, "the sprint's review budget is used up")
         base = t["data"].get("task_base") or t["base_sha"]
         ver = self.store.verification(t["verification_id"], pid, tid)
         limits, limits_from = self._reviewer_limits(P, persona)
@@ -3896,6 +3972,9 @@ class Coordinator:
         judged = self._judged_note(P, t, rv_commits)
         if judged:
             dnotes.append(judged)
+        agreed = "" if blind == "replay" else checks_done.review_note(P, t, head)
+        if agreed:
+            dnotes.append(agreed)
         rv_mixed = self._review_mixed_files(P, tid, dbase, head)
         if rv_mixed:
             dnotes.append(f"{len(rv_mixed)} file(s) also changed by other sprints in this range "
@@ -3925,7 +4004,7 @@ class Coordinator:
             budget=budget, lfs_sizes=review_rule.on(P),
             earlier=earlier, authors=authors, question=P.profile.review.get("question") or "")
         split = None
-        if info["insufficient"] and not early and \
+        if info["insufficient"] and (not early or isinstance(early, checks_done.AtMerge)) and \
                 P.profile.review.get("split_when_too_big", True):
             split = self._review_split(P, t, head, dbase, rv_files, priority, rv_mixed, info)
             if split:
@@ -3950,7 +4029,7 @@ class Coordinator:
                     question=P.profile.review.get("question") or "")
         if info["insufficient"]:
             if early:
-                return None
+                return checks_done.not_now(early, str(info["insufficient"]))
             # never a partial-code review: the reviewer isn't called at all
             self.store.event(pid, tid, "review_insufficient", detail={
                 "reviewed_commit_sha": head, "packet_version": R.PACKET_VERSION,
@@ -3975,6 +4054,8 @@ class Coordinator:
                        "omitted": cov["omitted"][:50], "evidence": cov["evidence"][:30],
                        "incremental_from": dbase if dbase != base else None,
                        "early": bool(early), "operator_messages": info["operator_ids"]}
+        if agreed and (left := checks_done.judge_key(P, t, head)):
+            meta_packet["agreed"] = left          # what the agreed checks left to this review
         if split:
             meta_packet["split"] = {"part": split[1] + 1, "of": split[2], "files": len(split[3])}
         rsid = f"review-{t['run_id']}-{'b-' + blind[-12:] if blind else n}"
@@ -4461,15 +4542,15 @@ class Coordinator:
     def _split_of(rev: dict) -> dict:
         return ((rev.get("result") or {}).get("packet") or {}).get("split") or {}
 
-    def _split_parts_reviewed(self, pid: str, tid: str, head: str, of: int) -> dict:
+    def _split_parts_reviewed(self, P: Project, t: dict, head: str, of: int) -> dict:
         """{0-based part index: its latest valid review} of an `of`-part split at `head`.
         Every part is reviewed at the same commit before the verdict applies, so a later
         incremental re-review never skips a part nobody read."""
         seen = {}
-        for r in self.store.reviews(pid, tid, head):
+        for r in self.store.reviews(P.id, t["task_id"], head):
             sp = self._split_of(r)
             if r["valid"] and int(sp.get("of") or 0) == of \
-                    and R.packet_version(r) == R.PACKET_VERSION:
+                    and R.packet_version(r) == R.PACKET_VERSION and checks_done.told(P, t, head, r):
                 seen[int(sp["part"]) - 1] = r
         return seen
 
@@ -4527,7 +4608,7 @@ class Coordinator:
                 "head": head, "base": dbase, "budget": room, "parts": [len(p) for p in parts],
                 "bytes": sum(sizes.values())})
         n = len(plan["parts"])
-        done = self._split_parts_reviewed(pid, tid, head, n)
+        done = self._split_parts_reviewed(P, t, head, n)
         i = next((k for k in range(n) if k not in done), None)
         if i is None:
             return None
@@ -4542,7 +4623,7 @@ class Coordinator:
         rev = self._track_review_owed_only(P, t, rev)
         sp = self._split_of(rev)
         if sp:
-            seen = self._split_parts_reviewed(pid, tid, rev["reviewed_sha"], int(sp["of"]))
+            seen = self._split_parts_reviewed(P, t, rev["reviewed_sha"], int(sp["of"]))
             if len(seen) < int(sp["of"]):
                 # one part of a split review is in: the next part follows (REVIEWING)
                 self.store.event(pid, tid, "review_split_part", detail={
@@ -4566,6 +4647,7 @@ class Coordinator:
         if self._lc(P) and self._lc_apply_review(P, t, rev):
             return
         if rev["verdict"] == "APPROVED":
+            checks_done.approved(self, P, t, rev)
             return self.store.transition(pid, tid, S.APPROVED, {
                 "review_id": rev["review_id"], "reviewed_commit_sha": rev["reviewed_sha"],
                 "verdict": "APPROVED"}, reviewed_sha=rev["reviewed_sha"],
@@ -4606,6 +4688,9 @@ class Coordinator:
         rs = t["reviewed_sha"]
         if not rs:
             return "no review recorded"
+        open_checks = checks_done.unsettled(P, t, rs, head)
+        if open_checks:
+            return open_checks
         if rs == head:
             return None
         if not P.ws.is_ancestor(rs, head):
@@ -4644,6 +4729,14 @@ class Coordinator:
 
     def _closing(self, P: Project, t: dict) -> None:
         pid, tid = P.id, t["task_id"]
+        if t["data"].get("training_hold") or t["data"].get("push_wait"):
+            # the way out of these two asks nothing more: the agreed checks are asked here
+            why = checks_done.unsettled(P, t, t["reviewed_sha"] or "", P.ws.head())
+            if why:
+                self.store.revoke_approvals(pid, tid, why)
+                return self.store.transition(pid, tid, S.VERIFYING, {"invalidated": why}, data={
+                    **t["data"], "closeout_session": None, "closeout_done": None, "training_hold": None,
+                    "push_wait": None})
         held = t["data"].get("training_hold")
         if held:
             # capture policy `hold`: closeout already passed at this head; only
@@ -4677,7 +4770,7 @@ class Coordinator:
                 note = infra.closeout_waiting(self, P, t)
                 if note:
                     return self._note(P, t, note)
-                landing = self._landing_drain(P)
+                landing = self._landing_drain(P, closing=True)
                 if landing:
                     # 2026-10-29 AS-R8: its CLOSE session waited for `gpu` (an asset track
                     # held it) while keeping the main checkout, so pq-8755b41e44 could not
@@ -5031,7 +5124,7 @@ class Coordinator:
                   "closeout_done": None, "closeout_attempts": 0})
 
     def _publish(self, P: Project, t: dict, head: str, results: list,
-                 push: bool = False, attempt: int = 0) -> str:
+                 push: bool = False, attempt: int = 0, exact: bool = False) -> str:
         """Push exactly once per commit, after closeout verification. A push is
         a backup, not a verdict: it is the last step after every check.
 
@@ -5091,7 +5184,8 @@ class Coordinator:
                 if m and m["bytes"] is not None and m["bytes"] > chunk_mb * pushjob.MB:
                     chunked = True
                 else:
-                    out = P.ws.push(remote, branch)
+                    # exact: `head` itself, whatever the checkout has by now (tracks/plain.py)
+                    out = P.ws.push(remote, branch, **({"sha": head} if exact else {}))
                     self.store.op_update(key, "done", {"output": out[-500:]})
             except GitError as e:
                 self.store.op_update(key, "failed", {"error": str(e)[:500]})
@@ -5377,6 +5471,10 @@ class Coordinator:
         if owner or minutes:
             # an owned / expiring pause is a hold (selfheal resumes it)
             return self.hold(project_id, task_id, owner or actor, reason, minutes, actor=actor)
+        from . import owner_acts
+        kept = owner_acts.kept_paused(self, project_id, task_id, reason, actor)
+        if kept:                         # the Owner had paused it: now it is this one's pause
+            return kept
         P = self._task_project(project_id, task_id)
         t = self.store.task(project_id, task_id)
         if t["state"] in S.WRITING and t["session_id"]:
@@ -5449,7 +5547,9 @@ class Coordinator:
         return out
 
     def unblock(self, project_id: str, task_id: str, resolution: str, reset_attempts: bool = False,
-                actor: str = "operator") -> dict:
+                actor: str = "operator", quiet: bool = False) -> dict:
+        """`quiet`: the watching Owner asked (owner_acts.py), so the resolution is no operator's word:
+        it goes to no session, and the repeat guard asks as it would have."""
         t = self.store.task(project_id, task_id)
         fields = {"attempt": 0, "sessions": 0, "started_ts": None} if reset_attempts else {}
         lc_on = project_id in self.projects and self._lc(self.projects[project_id])
@@ -5485,7 +5585,7 @@ class Coordinator:
             # re-parked on "lead repair and different approach used" with rounds left).
             from .decision_policy import LOG_KEY as _SR_LOG
             data.pop(_SR_LOG, None)
-        if lc_on and str(resolution or "").strip() and \
+        if lc_on and not quiet and str(resolution or "").strip() and \
                 project_id in self.projects and self._lead_on(self.projects[project_id]):
             # the operator's resolution IS the materially different strategy for the
             # next start: it rides like a lead assignment (one session, crosses the
@@ -5497,6 +5597,8 @@ class Coordinator:
                 "extra_attempts": 0, "authorized": [], "via": "operator_unblock"}
         evidence = {"resolution": resolution, "reset_attempts": bool(reset_attempts)}
         S.check(t["state"], S.READY, evidence)        # a refused unblock leaves no note
+        P = self.projects.get(project_id)
+        checks = checks_done.unblocks(self, P, t)     # it stands on agreed checks: to them, not to a session
         with self.store.tx():
             if reset_attempts and lc_on:
                 # The old wait was explicitly resolved by this reset. Leaving
@@ -5511,7 +5613,7 @@ class Coordinator:
                     self.store.event(project_id, task_id, "decision_withdrawn", detail={
                         "decision_id": d["decision_id"], "by": actor,
                         "reason": "operator-authorized fresh-session budget reset"})
-            if str(resolution or "").strip():
+            if str(resolution or "").strip() and not quiet:
                 # one note per unblock (keyed on the transition it belongs to)
                 n = self.store.q("SELECT COUNT(*) AS n FROM transitions WHERE project_id=? "
                                  "AND task_id=?", (project_id, task_id))[0]["n"]
@@ -5528,7 +5630,8 @@ class Coordinator:
                                  "AND task_id=?", (project_id, task_id))[0]["n"]
                 self._lc_backfill(P, t)
             out = self.store.transition(project_id, task_id, S.READY, evidence,
-                                        actor=actor, data_was=t["data"], data=data, **fields)
+                                        actor=actor, data_was=t["data"], data=data, **fields) \
+                if not checks else checks_done.let_go(self, P, t, data, evidence, actor, fields)
             lead = self._lead_any() if case_id else None
             if lead is not None and hasattr(lead, "cancel"):
                 lead.cancel(case_id, f"operator unblock by {actor}: {resolution}"[:300],
@@ -5553,8 +5656,12 @@ class Coordinator:
                 fresh = self.store.task(project_id, task_id) or t
                 for counter in dict.fromkeys(v[0] for v in LIMITS.values()):
                     self.obligations.reset(P, fresh, counter, f"unblock: {resolution}"[:300],
-                                           actor, f"unblock:{n}")
-            return out
+                                           actor, f"unblock:{n}" if not checks else
+                                           checks_done.reset_ref(self, project_id, task_id))
+        if checks:
+            checks_done.resume(self, P, out)
+            return self.store.task(project_id, task_id)
+        return out
 
     def approve_human(self, project_id: str, task_id: str, kind: str, approver: str,
                       note: str = "") -> str:
@@ -5852,6 +5959,11 @@ class Coordinator:
             return prompt, []
         ids = [n["msg_id"] for n in notes]
         self.store.mark_operator_messages(ids, "delivering", session_id)
+        from . import owner_acts             # a note of the watching Owner is no instruction
+        mine, notes = owner_acts.note_section(notes)
+        prompt += mine
+        if not notes:
+            return prompt, ids
         body = "\n\n".join(
             f"[{n['actor']}, {time.strftime('%Y-%m-%d %H:%M', time.localtime(n['created_ts']))}]"
             f"\n{n['text']}" for n in notes)
@@ -6333,6 +6445,8 @@ class Coordinator:
             return bool(case and case["project_id"] == project and case["task_id"] == task
                         and case["state"] in OPEN_STATES and (case.get("proposed_action") or {})
                         .get("kind") in ("assign_game_repair", "victor_answer", "operate"))
+        if ref.startswith(checks_done.RESET_REF):
+            return checks_done.reset_ok(self, project, task, ref, actor)
         return self._obligations._unblock_applied(project, task, ref, actor)
 
     def _lead_authority_ok(self, project: str, task: str, actor: str) -> bool:
@@ -6576,6 +6690,8 @@ class Coordinator:
             if data.get("lc_stop"):
                 from . import progress_limits
                 progress_limits.resume_parked(self, P, t)
+            elif data.get("blocker_class") == checks_done.CLS:
+                checks_done.resume(self, P, t)
             return
         ids = list(dw.get("ids") or [])
         # Repair the older behavior that treated a transient usage-source 429
@@ -6662,6 +6778,8 @@ class Coordinator:
                 self._lead_from_wait(P, self.store.task(pid, tid), stalls)
             return
         answered = [d for d in decs if d]
+        if checks_done.said_wait(self, P, t, answered):
+            return                       # the owner said wait: the sprint stays where it is
         stop = self._lc_stop_answer(answered)
         if stop:
             d, val = stop
@@ -6686,7 +6804,7 @@ class Coordinator:
         if resume == S.VERIFYING:
             head = P.ws.head()
             if t.get("head_sha") and head != t["head_sha"] and \
-                    any(d["kind"] != "commit_owner" for d in answered):
+                    any(d["kind"] != "commit_owner" and not checks_done.is_mine(d) for d in answered):
                 # the gate / review decision was about another commit: the normal
                 # path (READY -> a session) instead of verifying a moved head
                 self.store.transition(pid, tid, S.READY, {
@@ -7400,7 +7518,8 @@ class Coordinator:
                                              self.obligations, spec=spec,
                                              evidence_items=self._review_evidence(P, spec, head),
                                              deferred=(self.tracks.merge_gate_owns
-                                                       if self.tracks.is_track(P) else None))
+                                                       if self.tracks.is_track(P)
+                                                       and not plain.on(P) else None))
         if not gate:
             self.store.event(pid, tid, "submission_gate", detail={"head": head, "ok": True})
             return False
@@ -7594,7 +7713,8 @@ class Coordinator:
             return ""
         from .tracks.resources import capacity
         held = [l for l in self.store.locks() if l["resource"].split("#", 1)[0] == "gpu"
-                and not (l["project_id"] == P.id and l["task_id"] == t["task_id"])]
+                and not (l["project_id"] == P.id and l["task_id"] == t["task_id"])
+                and l["task_id"] != fixed_tasks.HOLDER]           # (a test try gives way)
         if len(held) < capacity(P, "gpu"):          # a free local stream: no need to switch
             return ""
         default = str((P.profile.roles or {}).get("implementer") or "")
@@ -7839,6 +7959,12 @@ class Coordinator:
             picked = option if _one.match(option or "") else text if _one.match(text) else ""
             if not picked:
                 raise ValueError(f"choose \"{checks_lock.ALLOW}\" or \"{checks_lock.KEEP}\"; what you "
+                                 "want to add can stand beside it")
+            value = {"option": picked, **({"note": text} if text and text != picked else {})}
+        if checks_done.is_mine(d):
+            picked = option if checks_done.choice(option) else text if checks_done.choice(text) else ""
+            if not picked:
+                raise ValueError(f"choose \"{checks_done.REVIEW}\" or \"{checks_done.WAIT}\"; what you "
                                  "want to add can stand beside it")
             value = {"option": picked, **({"note": text} if text and text != picked else {})}
         if value in ("", None, {}):
@@ -9071,12 +9197,15 @@ class Coordinator:
     MAIN_IN_FLIGHT = (S.READY, S.IMPLEMENTING, S.VERIFYING, S.REVIEWING, S.CHANGES_REQUIRED,
                       S.APPROVED, S.CLOSING)
 
-    def _landing_drain(self, P: Project) -> str:
+    def _landing_drain(self, P: Project, closing: bool = False) -> str:
         """What must land before a new main-checkout session starts ('' = nothing): a finished
         track waiting to merge, or a ready prep-queue entry, that has waited longer than
         [automation] landing_drain_minutes. 2026-10-29: with main sprints back to back the
         assets-local merge and two prep landings waited from 21:50 on, never finding a quiet
-        main checkout."""
+        main checkout.
+        `closing` (v0.181.433): before the session that closes a sprint only a prep entry goes
+        first. A track's merge goes after that sprint has ended (main_quiescent), before the
+        next main session."""
         if self.tracks.is_track(P):
             return ""
         from . import automation as A
@@ -9088,7 +9217,7 @@ class Coordinator:
             window = bool(A.get(P, "merge_window"))
         except Exception:                                         # noqa: BLE001
             window = False
-        if window:
+        if window and not closing:
             # NATIVE_OPERATOR_HELPERS 1: lane merges on their own stable clock, bounded
             got = self._merge_window_hold(P)
             if got:
@@ -9097,8 +9226,9 @@ class Coordinator:
             return ""
         cutoff = self.clock() - minutes * 60
         try:
-            for row in self.store.q("SELECT name, updated_ts, data FROM tracks WHERE "
-                                    "project_id=? AND state='merging'", (P.id,)):
+            for row in [] if closing else self.store.q(
+                    "SELECT name, updated_ts, data FROM tracks WHERE project_id=? AND "
+                    "state='merging'", (P.id,)):
                 raw = row.get("data")
                 d = (json.loads(raw) if isinstance(raw, str) and raw else raw) or {}
                 if window and d.get("merge_stage") in (None, "", "wait"):
@@ -9106,15 +9236,19 @@ class Coordinator:
                 since = float(d.get("merge_wait_since") or row.get("updated_ts") or 0)
                 # a merge that waits for a person (ff_blocked, gate_wait) holds nobody up. The
                 # gate needs a quiet main as the merge did (v0.181.372)
-                if d.get("merge_stage") in (None, "", "wait", "gate", "studio_batch") and since \
-                        and since < cutoff and not d.get("gate_wait") and not d.get("main_dirty"):
+                turn = d.get("ff_names") == []       # nothing stands in its way any more (landing.moved)
+                if (turn or d.get("merge_stage") in (None, "", "wait", "gate", "studio_batch")) and since \
+                        and since < cutoff and not d.get("gate_wait") and not d.get("main_dirty") \
+                        and (turn or not d.get("ff_blocked")):
                     return f"track {row['name']}'s merge"
         except Exception:                                         # noqa: BLE001
             pass
         try:
+            from .talk_sprint import holds_up_nobody
+            but, vals = holds_up_nobody(self.clock())
             r = self.store.q("SELECT id FROM prep_queue WHERE project_id=? AND status='pending' "
                              "AND (condition IS NULL OR condition='' OR condition='{}') AND "
-                             "created_ts < ? ORDER BY ord LIMIT 1", (P.id, cutoff))
+                             f"created_ts < ? AND {but} ORDER BY ord LIMIT 1", (P.id, cutoff, *vals))
             if r:
                 return f"prep entry {r[0]['id']}"
         except Exception:                                         # noqa: BLE001
@@ -9420,6 +9554,8 @@ class Coordinator:
         implementer persona is one of resources.claude_personas (Victor 2026-11-02: at most
         4-5 Claude agents, 2 once Claude usage reaches 75%)."""
         from .tracks.resources import claude_settings
+        if plain.on(P):                  # not a game: the router says who serves its persona
+            return plain.serves(P, t["task_id"]) == "claude"
         cfg = claude_settings(P.profile)
         if cfg["agents"] <= 0:
             return False
@@ -9643,6 +9779,9 @@ class Coordinator:
         what it is waiting for (and keeps nothing it newly took)."""
         pid, tid = P.id, t["task_id"]
         before = set(self.store.holds(pid, tid))
+        asks = plain.no_answer(self, P, t) if writer and plain.on(P) else None
+        if asks:                         # nobody can say which seat this track's session needs
+            return asks
         if (any(r.split("#", 1)[0] == "gpu" for r in resources)
                 and not any(r.split("#", 1)[0] == "gpu" for r in before)
                 and self.tracks.is_track(P)):
@@ -9667,7 +9806,7 @@ class Coordinator:
         for res in ("gpu", "claude"):
             if (any(r.split("#", 1)[0] == res for r in resources)
                     and not any(r.split("#", 1)[0] == res for r in before)):
-                first = self._gpu_first_in_line(pid, tid, res)
+                first = self._gpu_first_in_line(pid, tid, res, **track_landing.line(self, P, res))
                 if first:
                     self._note(P, t, f"waiting for {res} ({first} is first in line)")
                     return {"resource": res, "project_id": pid, "task_id": first}
@@ -9686,12 +9825,15 @@ class Coordinator:
                              f"for {lead['task_id']} goes first)")
             return lead
         held = self.store.acquire(resources, pid, tid)
+        if fixed_tasks.wanted(self, held):          # a test try gives way at once
+            held = self.store.acquire(resources, pid, tid)
         if held and self._stale_fallback_gpu(P, held):
             held = self.store.acquire(resources, pid, tid)
         if held:
             slot_clean.wanted(self, held)           # a clean-up of an idle slot gives way
             self._note(P, t, f"waiting for {held['resource']} (held by "
                              f"{held['project_id']}/{held['task_id']})")
+            plain.waits(self, P, t, held)
             return held
         if writer and not self.tracks.is_track(P):
             busy = self.tracks.merger.checks_busy(P)
@@ -9708,11 +9850,15 @@ class Coordinator:
             for i in self.tracks.writer_slots(P, t):
                 if self.store.acquire([f"writer:{i}"], pid, tid) is None:
                     self._journal_locks(P, t, [r for r in resources if r not in before], "acquire")
+                    plain.waits(self, P, t, None)
                     return None
             self.store.release(pid, tid, [r for r in resources if r not in before])
             busy = [l for l in self.store.locks() if l["resource"].startswith("writer:")]
             cap = self.tracks.max_agents()      # the live cap, not the static --max-writers
-            if not busy and self.tracks.is_track(P) and cap < 2:
+            own = plain.full(self, P, t)        # a project that is not a game has its own number
+            if own:
+                self._note(P, t, f"waiting for a writer slot ({own})")
+            elif not busy and self.tracks.is_track(P) and cap < 2:
                 self._note(P, t, f"waiting for a writer slot: a track needs max_agents 2 or "
                                  f"more (now {cap}; the main checkout counts first)")
             else:
@@ -9759,7 +9905,7 @@ class Coordinator:
     GPU_LINE_STATES = (S.READY, S.CHANGES_REQUIRED, S.IMPLEMENTING, S.CLOSING)
 
     def _gpu_first_in_line(self, pid: str, tid: str, res: str = "gpu",
-                           states: tuple = ()) -> str:
+                           states: tuple = (), skip=None) -> str:
         """The task ahead of `tid` in queue order that already waits for the gpu unit ("" when
         none). 2026-11-02 AS-A02: the releasing sprint frees Strata during its own step, and
         the sprint stepped right after it in the same tick took it; AS-A02 (queue position
@@ -9780,6 +9926,8 @@ class Coordinator:
         for r in rows:
             if r["state"] not in (states or self.GPU_LINE_STATES):
                 continue                      # a stale note on a stopped task
+            if skip and skip(r["task_id"]):
+                continue
             if any(str(h).split("#", 1)[0] == res for h in self.store.holds(pid, r["task_id"])):
                 continue
             return r["task_id"]

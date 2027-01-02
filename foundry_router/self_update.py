@@ -175,7 +175,7 @@ def busy(svc) -> dict:
         log.warning("the running sprints were not read", exc_info=True)
     from . import backup, release_copy, training_lock
     who = training_lock.holder()
-    if who:
+    if who and who != "rewrite":         # older archive files: it ends after the one in hand, see _start
         out["other"].append(f"the training data is being written ({who})")
     if release_copy.running():
         out["other"].append("a release is being copied to the git server")
@@ -269,6 +269,8 @@ def _start(svc, who: str, version: str, when: str, anyway: bool, auto: bool) -> 
     b = busy(svc)
     if not is_gap(b) and not anyway:
         raise UpdateError("something is running that the restart would interrupt", "busy", busy=b)
+    from . import archive_rewrite
+    archive_rewrite.stop("an update of the router began")
     nonce = secrets.token_hex(16)
     out = _keep(svc, gap=None, asked={"version": version, "by": who, "at": time.time(), "id": nonce,
                                       "auto": auto, "from": here()})

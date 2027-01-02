@@ -215,8 +215,9 @@ def _cost(db, project: str, task: str, hours: float) -> dict:
 
 
 def build(db, project: str = "", task: str = "", hours: float = 24 * 14,
-          limit: int = 100) -> dict:
-    """Scorecard rows for the project's sprints active in the window (newest first)."""
+          limit: int = 100, only: Optional[list] = None) -> dict:
+    """Scorecard rows for the project's sprints active in the window (newest first). `only`: of these
+    projects."""
     since = time.time() - hours * 3600 if hours else 0.0
     where, args = ["updated_ts >= ?"], [since]
     if project:
@@ -225,6 +226,9 @@ def build(db, project: str = "", task: str = "", hours: float = 24 * 14,
     if task:
         where.append("task_id=?")
         args.append(task)
+    if only:
+        where.append(f"project_id IN ({','.join('?' * len(only))})")
+        args += only
     tasks = db.query("SELECT project_id, task_id, state, data, updated_ts FROM work_tasks WHERE "
                      + " AND ".join(where) + " ORDER BY updated_ts DESC LIMIT ?",
                      (*args, max(1, min(500, int(limit)))))

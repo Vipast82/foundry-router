@@ -455,6 +455,8 @@ def test_a_gate_says_why_the_host_refuses(state, monkeypatch):
     monkeypatch.setattr(SL, "_quiet", refused)
     monkeypatch.setattr(SL.subprocess, "run", lambda argv, *a, **k: asked.append(argv[0]) or SimpleNamespace(
         returncode=255, stdout=b"", stderr=b"Permission denied (publickey)."))
+    # a refused key is tried again for some minutes (test_slot_host_waits_v431k): not here
+    monkeypatch.setattr(SL, "GATE_KEY_WAIT_S", 0.0)
     state(limited=True)
     ok, why = SL.push_sources(REMOTE, ".", "S1", "HEAD")
     assert not ok and "does not allow this PC's own key" in why

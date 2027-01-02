@@ -33,6 +33,9 @@ import time
 import uuid
 from typing import Callable, Optional
 
+from foundry_automation.project_words import say as project_say
+
+from . import session_search_config
 from . import states as S
 from .adapters.foundry import FoundryError, admitted_routes, pinned_meta
 from .adapters.clientset import for_role, worker_client_of
@@ -808,7 +811,8 @@ class HelperManager:
                 metadata={"project": pid, "task": tid, "run": t["run_id"], "role": "helper",
                           "purpose": u["kind"], "unit": u["unit_id"],
                           **lane_host_meta(P)},
-                permissions=P.adapter.helper_permissions(spec))
+                permissions=[*P.adapter.helper_permissions(spec),
+                             *session_search_config.rules(self.c, P, "helper", False)])
             res = {"session_id": sid}
             self.store.op_update(key, "started", res)
             self.store.add_session(sid, pid, tid, t["run_id"], "helper", "helper", t["attempt"],
@@ -855,7 +859,7 @@ class HelperManager:
                                  detail={"unit": u["unit_id"], "what": "prompt response was "
                                          "lost; Kilo has the prompt, not resent"})
         if not res.get("prompted"):
-            text = self.lanes.prompt(P, spec, u) if u.get("lane") else self.prompt(spec, u)
+            text = self.lanes.prompt(P, spec, u) if u.get("lane") else self.prompt(spec, u, P)
             text += self._playbook_text(P, spec, u, sid)
             self.store.op_update(key, "bound", {**res, "prompting": True})
             P.client.prompt(sid, text, directory=directory, persona=persona, agent=h["agent"])
@@ -876,18 +880,18 @@ class HelperManager:
         return True
 
     @staticmethod
-    def prompt(spec, u: dict) -> str:
+    def prompt(spec, u: dict, P=None) -> str:
         return (f"You are a read-only {u['kind'].replace('_', ' ')} helper for task "
                 f"{spec.task_id} ({spec.title}). Responsibility: {u['responsibility']}.\n"
                 + (f"Relevant files: {', '.join(u['files'])}\n" if u["files"] else "")
                 + (f"\n{u['prompt']}\n" if u["prompt"] else "")
-                + "\nRules: you may read files. You must not edit or write files, run shell "
+                + project_say(P, "\nRules: you may read files. You must not edit or write files, run shell "
                   "commands or Studio, delegate to other agents, commit, push, approve a patch "
                   "or declare the task done. Another session (the primary) decides what to "
                   "integrate and tests it; an independent reviewer checks the result.\n"
                   "Return ONE final message: a concise proposal (unified diff or test code "
                   "where relevant), the evidence it rests on, and how the primary should "
-                  "verify it.")
+                  "verify it."))
 
     def _playbook_text(self, P, spec, u: dict, sid: str) -> str:
         """The playbook slice for a helper prompt (A1: all lanes get it; helpers

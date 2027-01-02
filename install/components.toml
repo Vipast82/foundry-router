@@ -11,7 +11,12 @@
 #   needs               components that must be installed first
 #   version             the version Foundry wants ("" = any); pins names the install/pins.env
 #                       key it must equal (tests/test_components_manifest.py checks every one)
-#   match               exact | minimum | any: how a found version is judged
+#   match               exact | minimum | tested | line | any: how a found version is judged.
+#                       tested (v0.181.435): the version this release was tested with; a newer one
+#                       is fine with a note, an older one is a gap, except down to `oldest`.
+#                       line: any patch of the same major.minor is fine
+#   without             what does not work on a PC that does not have it
+#   before_update       what to do before a newer version goes over the old one
 #   detect              the command whose output carries the version (version_regex, group 1)
 #   needs_game          runs in the game checkout (the game's rokit.toml), after it is cloned
 #   when                ticked by default only when the project uses it (v0.181.314): "rojo" =
@@ -27,6 +32,8 @@
 #               component's own folder: emptied before unpacking, removed on uninstall)
 #     npm:      package, integrity (checked against the registry before installing)
 #     winget:   id, version (winget checks the installer's own hash)
+#     places    where the program's own installer puts it (* = any): found there, it counts
+#     names     a plugin's file names in Studio's Plugins folder, whoever put it there
 #     uninstall = "keep" leaves it installed and says why (uninstall_note), even when forced
 #
 # Remove (Components tab, provision --uninstall) only touches what Foundry itself installed: the
@@ -42,7 +49,7 @@
 # Placeholders: {version} the component's version, {version_mm} its major.minor, {tools}
 # (Windows %LOCALAPPDATA%\Foundry\tools), {home}, {localappdata}, {appdata}, {plugins} (Roblox
 # Studio's Plugins folder: %LOCALAPPDATA%\Roblox\Plugins, or the Vinegar prefix's on Linux),
-# {npm_root} (npm root -g), {game} (the game checkout), {tmp} (this run's scratch folder),
+# {programfiles}, {programfiles_x86}, {npm_root} (npm root -g), {game} (the game checkout), {tmp} (this run's scratch folder),
 # {dest} (the recipe's own dest).
 
 schema = 1
@@ -62,6 +69,7 @@ version_regex = '(\d+\.\d+\.\d+)'
 kind = "winget"
 id = "Git.Git"
 version = "2.56.1.2"
+places = ["{programfiles}/Git/cmd/git.exe"]
 scope = "machine"
 pins = { version = "GIT_WINDOWS_VERSION" }
 uninstall = "keep"
@@ -88,6 +96,8 @@ version_regex = 'Python (\d+\.\d+\.\d+)'
 kind = "winget"
 id = "Python.Python.3.12"
 version = "3.12.10"
+places = ["{programfiles}/Python312/python.exe",
+          "{localappdata}/Programs/Python/Python312/python.exe"]
 scope = "machine"
 pins = { version = "PYTHON_WINDOWS_VERSION" }
 uninstall = "keep"
@@ -104,12 +114,13 @@ uninstall_note = "the system's Python stays installed: the system itself needs i
 
 [components.node]
 label = "Node.js 22"
-about = "Runs Kilo, OpenCode and the Studio MCP server. Foundry needs exactly this version."
+about = "Runs Kilo, OpenCode and the Studio MCP server. Version 22 or newer."
 group = "basics"
 default = true
 version = "22.21.0"
 pins = { version = "NODE_VERSION" }
-match = "exact"
+match = "tested"
+oldest = "22"
 detect = ["node", "--version"]
 version_regex = 'v?(\d+\.\d+\.\d+)'
 
@@ -119,6 +130,7 @@ kind = "winget"
 # winget package
 id = "OpenJS.NodeJS.22"
 version = "22.21.0"
+places = ["{programfiles}/nodejs/node.exe"]
 scope = "machine"
 # the official zip of the same release (nodejs.org/dist/v22.21.0/SHASUMS256.txt,
 # node-v22.21.0-win-x64.zip): install/slot.ps1 unpacks it; winget checks the MSI it installs
@@ -158,6 +170,7 @@ version_regex = '(\d+\.\d+\.\d+)'
 kind = "winget"
 id = "Microsoft.PowerShell"
 version = "7.6.9.0"
+places = ["{programfiles}/PowerShell/7/pwsh.exe"]
 scope = "machine"
 
 [components.pwsh.linux]
@@ -182,7 +195,8 @@ client = "kilo"
 needs = ["node"]
 version = "7.8.40"
 pins = { version = "KILO_VERSION" }
-match = "exact"
+match = "tested"
+before_update = "Kilo keeps its sessions in one file, kilo.db (its data folder: .local/share/kilo in your home folder). A newer Kilo may change that file so that the old version cannot read it any more: stop Kilo and copy the file first. Foundry does not copy it for you."
 detect = ["kilo", "--version"]
 version_regex = '(\d+\.\d+\.\d+)'
 
@@ -209,7 +223,7 @@ client = "opencode"
 needs = ["node"]
 version = "2.5.1"
 pins = { version = "OPENCODE_VERSION" }
-match = "exact"
+match = "tested"
 detect = ["opencode", "--version"]
 version_regex = '(\d+\.\d+\.\d+)'
 
@@ -259,9 +273,11 @@ label = "luau-lsp"
 about = "The Luau language server: type checks and code navigation for the game's scripts."
 group = "coding"
 default = true
+optional = true
 version = "1.70.1"
 pins = { version = "LUAU_LSP_VERSION" }
-match = "exact"
+match = "tested"
+without = "Foundry's sprints, its gates and the router's code checks do not use this copy. Missing on this PC: a type check of the game's scripts from a terminal, and what an editor or a coding client shows about them. Install puts it here."
 detect = ["luau-lsp", "--version"]
 version_regex = '(\d+\.\d+\.\d+)'
 
@@ -430,7 +446,7 @@ scope = "user"
 
 [components.studio-mcp-plugin]
 label = "Studio MCP plugin"
-about = "The Studio side of the Studio MCP server, copied into Studio's Plugins folder."
+about = "The Studio side of the Studio MCP server, copied into Studio's Plugins folder. Server and plugin must be the same version."
 group = "roblox"
 default = true
 needs = ["studio-mcp"]
@@ -442,30 +458,34 @@ match = "exact"
 kind = "plugin"
 source = "{npm_root}/@chrrxs/robloxstudio-mcp/studio-plugin/MCPPlugin.rbxmx"
 dest = "{plugins}/MCPPlugin.rbxmx"
+names = ["MCPPlugin.rbxmx", "MCPPlugin.rbxm"]
 scope = "user"
 
 [components.studio-mcp-plugin.linux]
 kind = "plugin"
 source = "{npm_root}/@chrrxs/robloxstudio-mcp/studio-plugin/MCPPlugin.rbxmx"
 dest = "{plugins}/MCPPlugin.rbxmx"
+names = ["MCPPlugin.rbxmx", "MCPPlugin.rbxm"]
 scope = "user"
 
 [components.rojo-plugin]
 label = "Rojo Studio plugin"
-about = "The Studio side of Rojo, at the same version as the Rojo the slots run (optional, with Rojo)."
+about = "The Studio side of Rojo, at the same version as the Rojo the slots run (optional, with Rojo). One installed from the Creator Store is not seen here."
 group = "roblox"
 default = true
 optional = true
 when = "rojo"
 version = "7.7.1"
 pins = { version = "ROJO_VERSION" }
-match = "exact"
+match = "tested"
 
 [components.rojo-plugin.windows]
 kind = "plugin"
 url = "https://github.com/rojo-rbx/rojo/releases/download/v{version}/Rojo.rbxm"
 sha256 = "50a8d83db87deab4d65fd6100eb74396de232355b1ae89c641035d02c49db6f4"
 dest = "{plugins}/Rojo.rbxm"
+# RojoManagedPlugin.rbxm is the name `rojo plugin install` uses and keeps up to date
+names = ["RojoManagedPlugin.rbxm", "Rojo.rbxm", "Rojo.rbxmx"]
 scope = "user"
 pins = { sha256 = "ROJO_PLUGIN_SHA256" }
 
@@ -474,6 +494,8 @@ kind = "plugin"
 url = "https://github.com/rojo-rbx/rojo/releases/download/v{version}/Rojo.rbxm"
 sha256 = "50a8d83db87deab4d65fd6100eb74396de232355b1ae89c641035d02c49db6f4"
 dest = "{plugins}/Rojo.rbxm"
+# RojoManagedPlugin.rbxm is the name `rojo plugin install` uses and keeps up to date
+names = ["RojoManagedPlugin.rbxm", "Rojo.rbxm", "Rojo.rbxmx"]
 scope = "user"
 pins = { sha256 = "ROJO_PLUGIN_SHA256" }
 
@@ -487,7 +509,7 @@ default = true
 when = "assets"
 version = "4.5.12"
 pins = { version = "BLENDER_VERSION" }
-match = "exact"
+match = "line"
 detect = ["blender", "-b", "--version"]
 version_regex = 'Blender (\d+\.\d+\.\d+)'
 client_component = "blender"
@@ -502,6 +524,8 @@ dest = "{tools}/blender"
 clean = true
 strip = 1
 bins = ["{tools}/blender/blender.exe"]
+places = ["{programfiles}/Blender Foundation/Blender */blender.exe",
+          "{programfiles_x86}/Steam/steamapps/common/Blender/blender.exe"]
 scope = "user"
 pins = { sha256 = "BLENDER_WINDOWS_SHA256" }
 

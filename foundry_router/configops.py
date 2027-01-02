@@ -45,7 +45,7 @@ _SECRET_KEY_RE = re.compile(r"(^|_)(api_?key|key|token|secret|password|passwd|cr
 _ENV_REF_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
 _SECRET_ENV_RE = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD)", re.I)
 _BEARER_RE = re.compile(r"(?i)(bearer\s+|x-api-key[\"':=\s]+)([A-Za-z0-9._\-]{8,})")
-_KEYLIKE_RE = re.compile(r"\b(sk-[A-Za-z0-9_\-]{12,}|sk-ant-[A-Za-z0-9_\-]{12,})\b")
+_KEYLIKE_RE = re.compile(r"\b(sk-[A-Za-z0-9_\-]{12,}|sk-ant-[A-Za-z0-9_\-]{12,}|fnd_[A-Za-z0-9_\-]{20,})")
 # secrets inside an address: user:password@, a token as the user of an http address, ?token=...
 # (a ${VAR} stays)
 _URL_SECRETS = (
@@ -65,27 +65,92 @@ def is_secret_key(key: str) -> bool:
     return bool(_SECRET_KEY_RE.search(str(key)))
 
 
-def redact(obj: Any) -> Any:
+def redact(obj: Any, hashes: bool = False) -> Any:
     """Replace secret values (by key name) with <redacted>; ${VAR} references
-    are kept (they hold no secret themselves)."""
+    are kept (they hold no secret themselves). `hashes`: a client key's hash too, where the
+    configuration is only shown (an export keeps it: the key works after an import)."""
     if isinstance(obj, dict):
         out = {}
         for k, v in obj.items():
-            if is_secret_key(k) and isinstance(v, str) and v and not _ENV_REF_RE.match(v):
+            if (is_secret_key(k) or hashes and k == "key_hash") and isinstance(v, str) and v and not _ENV_REF_RE.match(v):
                 out[k] = REDACTED
             elif str(k).lower() == "headers" and isinstance(v, dict):
                 # v0.181.360: an MCP server's headers carry its key under any name
                 out[k] = {h: REDACTED if isinstance(x, str) and x and not _ENV_REF_RE.match(x)
                           else x for h, x in v.items()}
             else:
-                out[k] = redact(v)
+                out[k] = redact(v, hashes)
         return out
     if isinstance(obj, list):
-        return [redact(v) for v in obj]
-    if isinstance(obj, str) and "://" in obj:
+        return [redact(v, hashes) for v in obj]
+    return _no_login(obj) if isinstance(obj, str) else obj
+
+
+def _no_login(text: str) -> str:
+    if "://" in text:
         for rx in _URL_SECRETS:
-            obj = rx.sub(lambda m: m.group(1) + REDACTED, obj)
-    return obj
+            text = rx.sub(lambda m: m.group(1) + REDACTED, text)
+    return text
+
+
+# -- what an admin key that is limited to projects is shown (client_auth.held_to) --------
+
+def _for_limited(obj: Any, empty: tuple = ()) -> Any:
+    if isinstance(obj, dict):
+        return {k: "" if k in empty and isinstance(v, str)
+                else REDACTED if k == "key_hash" and isinstance(v, str) and v and not v.endswith("***")
+                else _place(v) if k == "webhook_url" and isinstance(v, str) else _for_limited(v, empty)
+                for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_for_limited(v, empty) for v in obj]
+    return _no_login(obj) if isinstance(obj, str) else obj
+
+
+def _place(url: str) -> str:
+    """An address whose path is the secret (an ntfy topic, a chat hook): its host only."""
+    m = re.match(r"([a-z][a-z0-9+.-]*://)(?:[^/@]*@)?([^/?#]*)[/?#]", url, re.I)
+    return f"{m[1]}{m[2]}/{REDACTED}" if m else _no_login(url)
+
+
+def without_logins(send, empty: tuple = ()):
+    """An answer's `send` that cuts a user and password out of every address in a JSON or text
+    answer, hides the hash of a client's key, and shows only the host of an alert's address. The text
+    fields named in `empty` are left empty."""
+    held: dict = {}
+
+    async def out(message):
+        if message["type"] == "http.response.start":
+            h = {k.lower(): v for k, v in message.get("headers") or []}
+            kind = h.get(b"content-type", b"").lower()
+            if kind.startswith((b"application/json", b"text/")) and b"event-stream" not in kind \
+                    and b"content-encoding" not in h:
+                held.update(start=message, body=b"")
+                return None
+        elif message["type"] == "http.response.body" and "start" in held:
+            held["body"] += message.get("body") or b""
+            if message.get("more_body"):
+                return None
+            start, old = held.pop("start"), held.pop("body")
+            new = _clean_body(old, empty)
+            if new != old:
+                start = {**start, "headers": [(k, v) for k, v in start["headers"]
+                                              if k.lower() != b"content-length"]
+                         + [(b"content-length", str(len(new)).encode())]}
+            await send(start)
+            return await send({"type": "http.response.body", "body": new})
+        return await send(message)
+    return out
+
+
+def _clean_body(body: bytes, empty: tuple = ()) -> bytes:
+    if not any(x in body for x in (b"://", b"key_hash", b"webhook_url", *(k.encode() for k in empty))):
+        return body
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        return _no_login(body.decode("utf-8", "replace")).encode()
+    clean = _for_limited(obj, empty)
+    return body if clean == obj else json.dumps(clean, ensure_ascii=False).encode()
 
 
 # what a secret of an entry is sent to
@@ -174,39 +239,79 @@ def merge_redacted(new: Any, current: Any, lost: Optional[list] = None, path: st
     return new
 
 
-def secret_values(svc) -> set[str]:
-    """Every secret value Foundry knows (resolved config secrets, client keys,
-    secret-looking environment variables) — scrubbed from diagnostic text."""
-    vals: set[str] = set()
+def named_secrets(config: dict, kv=()) -> list:
+    """(where it stands, value) of every secret in the settings, the environment and
+    provider-keys.env, and in `kv`: the (name, value) pairs of the router's kv table, where the
+    tokens of MCP servers and companion services are (KV_SECRETS)."""
+    vals: list = []
 
-    def walk(o):
+    def walk(o, at=""):
         if isinstance(o, dict):
             for k, v in o.items():
+                p = f"{at}.{k}" if at else str(k)
                 if is_secret_key(k) and isinstance(v, str) and len(v) >= 6:
-                    vals.add(v)
+                    vals.append((p, v))
                 elif str(k).lower() == "headers" and isinstance(v, dict):    # v0.181.360
-                    for x in v.values():
+                    for h, x in v.items():
                         x = x.split(" ", 1)[-1] if isinstance(x, str) else ""   # "Bearer <key>"
                         if len(x) >= 12:          # shorter is "application/json", not a key
-                            vals.add(x)
+                            vals.append((f"{p}.{h}", x))
                 else:
-                    walk(v)
+                    walk(v, p)
         elif isinstance(o, list):
-            for v in o:
-                walk(v)
+            for i, v in enumerate(o):
+                walk(v, f"{at}[{(v.get('name') if isinstance(v, dict) else None) or i}]")
         elif isinstance(o, str) and "://" in o:
             # shorter ones are words that stand elsewhere too
-            vals.update(m.group(2) for rx in _URL_SECRETS for m in rx.finditer(o)
+            vals.extend((at, m.group(2)) for rx in _URL_SECRETS for m in rx.finditer(o)
                         if len(m.group(2)) >= 8)
-    walk(svc.config_store.config.model_dump())
-    for k, v in os.environ.items():
-        if _SECRET_ENV_RE.search(k) and v and len(v) >= 6:
-            vals.add(v)
+    walk(config)
+    for k, v in kv:
+        try:
+            o = json.loads(v)
+        except (TypeError, ValueError):
+            o = v
+        if isinstance(o, (dict, list)):
+            walk(o, str(k))
+        elif isinstance(v, str) and len(v) >= 8 and not v.isdigit():
+            vals.append((str(k), v))
+    vals += [(k, v) for k, v in os.environ.items() if _SECRET_ENV_RE.search(k) and v and len(v) >= 6]
+    from foundry_training.redact import everyday
+
     from .config import _FILE_ENV                       # provider-keys.env (provider_keys.py)
-    vals |= {v for v in _FILE_ENV.values() if v and len(v) >= 6}
+    vals += [(k, v) for k, v in _FILE_ENV.items() if v and len(v) >= 6]
+    return [(k, v) for k, v in vals if not everyday(v)]    # a limit of tokens, a switch: no secret
+
+
+KV_SECRETS = ("SELECT key, value FROM kv WHERE key LIKE '%secret%' OR key LIKE '%token%' OR key LIKE '%password%' "
+              "OR key LIKE '%api_key%'")
+
+
+def secret_values(svc) -> set[str]:
+    """Every secret value Foundry knows (resolved config secrets, client keys,
+    secret-looking environment variables, tokens in the router's database, the secret store) —
+    scrubbed from diagnostic text. `missing` on it names what is not in it: the secret store while it
+    is locked and holds some, an entry that cannot be opened."""
+    from foundry_training.redact import Known
+    kv, missing = [], []
+    if hasattr(getattr(svc, "db", None), "query"):
+        try:
+            kv = [(r["key"], r["value"]) for r in svc.db.query(KV_SECRETS)]
+        except Exception as e:                                   # noqa: BLE001
+            missing.append(f"the tokens in the router's database cannot be read ({type(e).__name__})")
+    vals = Known(v for _, v in named_secrets(svc.config_store.config.model_dump(), kv))
     store = getattr(svc, "secret_store", None)          # the central store, while unlocked
     if store is not None:
-        vals |= store.known_values()
+        # asked before and after: it can be locked or unlocked in between
+        unread = getattr(store, "unread", list)
+        before = unread()
+        got = store.known_values()
+        vals |= got
+        if before or unread():
+            missing.insert(0, "the secret store is locked (Access, Secrets)")
+        elif getattr(got, "missing", ""):
+            missing.append(got.missing)
+    vals.missing = "; ".join(missing)
     return vals
 
 
@@ -299,15 +404,15 @@ class ConfigHistory:
 
     def redacted_yaml(self, vid: int) -> Optional[str]:
         row = self.get(vid)
-        return _dump(redact(yaml.safe_load(row["yaml"]) or {})) if row else None
+        return _dump(redact(yaml.safe_load(row["yaml"]) or {}, hashes=True)) if row else None
 
     def diff(self, vid: int) -> Optional[str]:
         """Unified diff (redacted) from version `vid` to the current config."""
         row = self.get(vid)
         if row is None:
             return None
-        old = _dump(redact(yaml.safe_load(row["yaml"]) or {})).splitlines(keepends=True)
-        new = _dump(redact(self.svc.config_store.raw)).splitlines(keepends=True)
+        old = _dump(redact(yaml.safe_load(row["yaml"]) or {}, hashes=True)).splitlines(keepends=True)
+        new = _dump(redact(self.svc.config_store.raw, hashes=True)).splitlines(keepends=True)
         return "".join(difflib.unified_diff(old, new, f"version {vid}", "current", n=2))
 
     async def restore(self, vid: int) -> dict:
@@ -591,12 +696,12 @@ async def diagnostics_zip(svc) -> bytes:
         "excludes": "secrets (by key name and by value), prompts and replies, request "
                     "summaries, images and media artifacts, the auth/token store",
     }
-    files["config.redacted.yaml"] = _dump(redact(svc.config_store.raw))
+    files["config.redacted.yaml"] = _dump(redact(svc.config_store.raw, hashes=True))
     hist = getattr(svc, "config_history", None)
     files["config_versions.json"] = hist.versions(30) if hist else []
     files["status.json"] = {
         "pool_mode": svc.config_store.config.backend_pool.mode,
-        "backends": [{k: v for k, v in b.items() if k not in ("api_key",)}
+        "backends": [{k: redact(v) for k, v in b.items() if k not in ("api_key",)}
                      for b in svc.pool.backend_status()],
         "queues": getattr(svc.pool, "queue_status", lambda: [])(),
         "breakers": getattr(svc.pool, "breaker_status", lambda: [])(),

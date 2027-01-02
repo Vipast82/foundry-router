@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -117,6 +118,12 @@ def _session(request: Request):
         _cc(request).logout(tok)          # the key was rotated or replaced (v0.181.319)
         s = None
     if s:
+        # v0.181.429: the projects its key is limited to now, not when it signed in
+        now = next((list(getattr(c, "projects", None) or [])
+                    for c in request.app.state.services.config_store.config.clients or []
+                    if c.name == s.get("client_id")), [])
+        if now:
+            s = {**s, "projects": now}
         try:
             return _owner_limit(request, s)
         except ControlError:
@@ -258,6 +265,13 @@ async def session_info(request: Request):
                                              s["projects"])
     except Exception:                                            # noqa: BLE001
         out["web"] = {}
+    try:                              # v0.181.434: which of them are not games, only when one is not
+        other = [p for p in await asyncio.to_thread(request.app.state.services.automation.software_projects)
+                 if not s["projects"] or p in s["projects"]]
+        if other:
+            out["software"] = other
+    except Exception:                                            # noqa: BLE001
+        pass
     return out
 
 
@@ -412,6 +426,18 @@ async def memory(request: Request, project: str):
                 "coordinator is offline)")}
 
 
+@router.get("/control/api/memory/lessons")
+@_guard
+async def memory_lessons(request: Request):
+    """v0.181.428: approved lessons whose range fits no open sprint's name."""
+    s = _op(request)
+    _not_for_users(s, "the lessons")
+    if s["projects"]:                              # they are of all projects, and name their sprints
+        raise ControlError("the lessons are for a sign-in to all projects", "admin_only", 403)
+    from .note_care import unmatched
+    return unmatched(_cc(request).db)
+
+
 @router.get("/control/api/memory/search")
 @_guard
 async def memory_search(request: Request, project: str, q: str = "", file: str = "",
@@ -471,7 +497,7 @@ async def quality(request: Request, project: str = ""):
     s = _op(request)
     if project and s["projects"] and project not in s["projects"]:
         raise ControlError("unknown project", "not_found", 404)
-    return _cc(request).quality_view(s["projects"], project)
+    return _cc(request).quality_view(s["projects"], project, admin=s.get("role") != "user")
 
 
 @router.get("/control/api/orders")
@@ -690,7 +716,7 @@ async def put_settings(request: Request):
     if not {"admin", "operator"} & set(s["scopes"]):
         raise ControlError("operator scope required", "forbidden", 403)
     _not_for_users(s, "changing the control center's settings")
-    if s["projects"] and "admin" not in s["scopes"]:
+    if s["projects"]:
         raise ControlError("the control center's settings are every project's; this session is "
                            "restricted to projects", "forbidden", 403)
     return {"settings": _cc(request).update_settings(await _body(request), s["actor"])}
@@ -981,6 +1007,13 @@ def _relay_only(c: dict) -> bool:
     return not ({"telemetry", "orchestration", "admin"} & set(c.get("scopes") or []))
 
 
+def _told(b: dict, c: dict) -> list:
+    """The projects a heartbeat names that this key may act for."""
+    from .project_limits import allowed
+    named = b.get("projects")
+    return [p for p in named[:50] if isinstance(p, str) and allowed(None, p, c)] if isinstance(named, list) else []
+
+
 @router.post("/v1/foundry/telemetry/heartbeat")
 @_guard
 async def telemetry_heartbeat(request: Request):
@@ -999,14 +1032,25 @@ async def telemetry_heartbeat(request: Request):
         from . import git_repos                # v0.181.371: the LAN copy syncs after a push
         git_repos.note_pushes(request.app.state.services, b["pushes"],
                               c.get("projects") or [])
+    if (b.get("source") or {}).get("kind") == "coordinator":
+        from . import owner_jobs               # v0.181.434: a big job of the watching Owner wants to read
+        try:
+            jobs = await asyncio.to_thread(owner_jobs.hint, request.app.state.services, _told(b, c))
+        except Exception:                                        # noqa: BLE001 (it never costs a heartbeat)
+            logging.getLogger(__name__).exception("the big jobs of the watching Owner could not be asked for")
+            jobs = []
+        if jobs:
+            out = {**out, "owner_jobs": jobs}
     if (b.get("source") or {}).get("kind") == "client" and isinstance(b.get("router_watch"), dict):
         # v0.181.407: the workstation tells the owner when this router is down, through the same
         # ntfy with a write token of its own. Only a key that may act as the Foundry Client gets it
-        from .ui.alerts_routes import client_place, may_have_place
+        from .ui.alerts_routes import PLACE_WHY, client_place, may_have_place, place_held
         svc = request.app.state.services
         place = await asyncio.to_thread(client_place, svc, b["router_watch"]) \
             if may_have_place(svc, c) else None
-        if place is not None:
+        if place and place.get("token") and place_held(svc, c):
+            out = {**out, "alert_place_why": PLACE_WHY}
+        elif place is not None:
             out = {**out, "alert_place": place}
     return out
 
@@ -1026,7 +1070,8 @@ async def control_claim(request: Request):
             raise ControlError("claiming stack actions needs the operator or orchestration scope",
                                "forbidden", 403)
         return {"actions": _cc(request).claim_client(str(b.get("source_id") or ""),
-                                                     int(b.get("limit") or 20))}
+                                                     int(b.get("limit") or 20),
+                                                     client_id=str(c.get("client_id") or ""))}
     if not {"orchestration", "admin"} & set(c.get("scopes") or []):
         raise ControlError("claiming operator actions needs the orchestration scope", "forbidden", 403)
     projects = [str(p) for p in (b.get("projects") or [])][:50]
@@ -1038,7 +1083,7 @@ async def control_claim(request: Request):
     return {"actions": _cc(request).claim(str(b.get("source_id") or ""), projects,
                                           c.get("projects") or [], int(b.get("limit") or 20),
                                           exclude=SLOT_POOL_ACTIONS if c.get("owner_limited")
-                                          else ())}
+                                          else (), client_id=str(c.get("client_id") or ""))}
 
 
 @router.post("/v1/foundry/control/actions/{action_id}/status")
@@ -1057,13 +1102,13 @@ async def control_status(request: Request, action_id: str):
         if not cc._own_source(str(b.get("source_id") or ""), c):
             raise ControlError("that source reports for another client key", "forbidden", 403)
     if _relay_only(c):
-        from .control_center import CLIENT_ACTIONS
+        from .control_center import CLIENT_ACTIONS, TALK_CLIENT_ACTIONS
         a = cc.action_view(action_id, with_log=False)
-        if not a or a["kind"] not in CLIENT_ACTIONS:
+        if not a or a["kind"] not in CLIENT_ACTIONS + TALK_CLIENT_ACTIONS:
             raise ControlError("an operator key reports stack actions only", "forbidden", 403)
     elif not {"orchestration", "admin"} & set(c.get("scopes") or []):
         raise ControlError("reporting operator actions needs the orchestration scope", "forbidden",
                            403)
     return cc.report(action_id, str(b.get("source_id") or ""), str(b.get("status") or ""),
                      str(b.get("detail") or ""), b.get("result") if isinstance(
-                         b.get("result"), dict) else None)
+                         b.get("result"), dict) else None, client_id=str(c.get("client_id") or ""))

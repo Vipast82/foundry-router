@@ -119,6 +119,9 @@ def base(res: str) -> str:
 def pick_unit(store, P, task_id: str, res: str) -> str:
     """The unit row a task takes: the one it already holds, else the first free one, else the
     first (it waits there and picks again on its next try)."""
+    from . import plain
+    if plain.on(P) and res in plain.SEATS:
+        return plain.pick_unit(store, P, task_id, res)
     names = unit_names(res, capacity(P, res))
     mine = set(store.holds(P.id, task_id)) if task_id else set()
     for n in names:

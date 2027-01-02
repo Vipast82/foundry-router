@@ -129,7 +129,8 @@ the example; any older release works the same way.
    if the update had changed it. It reads no signature. To go back later, first turn
    `client.auto_update` off (an older client would take v0.181.365 again at its next check), then follow
    CLIENT_MANAGER.md, "Rolling back an update". **Update now** and Setup of v0.181.365 refuse an older
-   release.
+   release. (For the release installed just before, and from v0.181.372 on, the Updates card has a button:
+   CLIENT_MANAGER.md, "Back to the previous release".)
 3. **A Linux slot.** Its Foundry code follows the workstation before the next gate: nothing to do. Its
    image can stay: v0.181.365 changes nothing in it. To build the older image too, on the slot:
    `FOUNDRY_ALLOW_UNVERIFIED=1 foundry-slot update --version 0.181.363`. Without the variable, the

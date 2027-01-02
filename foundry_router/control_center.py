@@ -33,7 +33,9 @@ when its own stream fails.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
+import functools
 import hashlib
 import hmac
 import json
@@ -227,7 +229,7 @@ ACTION_KINDS = ("answer_question", "reply_permission", "approve_review", "reject
                 "build_rerun",
                 "order_add", "order_cancel", "extend_time",
                 "studio_edits_answer", "kit_status", "kit_upgrade", "replay", "grade_work",
-                "example_hide")
+                "example_hide", "memory_check", "fixed_tasks")
 # v0.181.368: what a caller who is not an admin may send for their own project: {kind: fields},
 # None = every field the kind has. Being the project's owner says which project, not what an
 # action may hold: what runs a command, reads a path of the coordinator's machine, or changes
@@ -252,7 +254,7 @@ USER_ACTIONS: dict = {
 }
 ADMIN_ACTIONS = ("client_restart", "client_reload_kilo_config", "client_service_enable",
                  "playbook_add", "playbook_edit", "set_max_agents", "replay", "grade_work",
-                 "example_hide")
+                 "example_hide", "memory_check", "fixed_tasks")
 USER_PREP_KINDS = ("patch", "branch")
 USER_AFTER_ACTIONS = ("kilo_config_apply",)
 USER_AFTER_PREFIX = ("resume:", "release_hold:")
@@ -320,6 +322,11 @@ KIT_FEATURE = "kit"
 REPLAY_ACTIONS = ("replay",)
 REPLAY_FEATURE = "replay_set"
 REPLAY_OPS = ("collect", "start", "stop", "case", "label")
+# v0.181.434: the same tab's fixed test tasks (foundry_coordinator/fixed_tasks.py): fixed_tasks {op}. An
+# admin's, and only admins see them: the block is in no list of what a user's page gets
+FIXED_ACTIONS = ("fixed_tasks",)
+FIXED_FEATURE = "fixed_tasks"
+FIXED_OPS = ("collect", "start", "pause", "go_on", "stop", "task")
 # v0.181.421: what became of each session of the finished sprints (foundry_coordinator/
 # session_grades.py): grade_work {op}, the Training page's button. An admin's: it changes what the
 # exports and the past work may use
@@ -331,6 +338,9 @@ GRADE_OPS = ("count", "write", "stop")
 # admin's: it changes the prompts of every later sprint of the project
 EXAMPLE_ACTIONS = ("example_hide",)
 EXAMPLE_FEATURE = "work_examples"
+# v0.181.428: memory_check {}: the coordinator lists double notes and notes about files that are
+# gone (foundry_coordinator/memory/care.py); the list comes with the memory snapshot
+CARE_ACTIONS = ("memory_check",)
 PREP_LIMITED_FEATURE = "prep_limited"
 ORDER_KINDS = ("keep_going", "pause_all", "claude_agents")
 ORDER_ID_RE = re.compile(r"^so-[0-9a-f]{10}$")
@@ -369,6 +379,13 @@ TRACK_LANES_FEATURE = "track_lanes"
 # v0.181.371: slot_ask {slot: {...}} asks another project's coordinator whether the slot's host
 # shows it in use (Force move), handed only to one that declares `slot_ask`
 SLOT_POOL_ACTIONS = ("slot_release", "slot_assigned", "slot_ask")
+# v0.181.434: orders of a plan agreed in the operator chat (talk_tools.py). Not in ACTION_KINDS: no
+# route and no key can file one, only talk_action below, which the chat's card calls. Each is for the
+# one source, with the one key, that the plan was checked on.
+TALK_CLIENT_ACTIONS = ("talk_project_check", "talk_project_make")
+TALK_SPRINT_ACTIONS = ("talk_sprint_check", "talk_sprint_add")
+TALK_ACTIONS = TALK_CLIENT_ACTIONS + TALK_SPRINT_ACTIONS
+TALK_TTL_S = 600
 SLOT_ASK_FEATURE = "slot_ask"
 SLOT_POOL_FEATURE = "slot_pool"
 TRACK_SLOT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
@@ -491,11 +508,14 @@ FEATURE_GATED_ACTIONS = {"decision_answer": "decision_answer", "project_pause": 
                          **{k: "orders" for k in ORDER_ACTIONS},
                          **{k: SLOT_POOL_FEATURE for k in SLOT_POOL_ACTIONS},
                          "slot_ask": SLOT_ASK_FEATURE,
+                         "owner_act": "owner_acts",
                          **{k: EDITS_FEATURE for k in EDITS_ACTIONS},
                          **{k: KIT_FEATURE for k in KIT_ACTIONS},
                          **{k: REPLAY_FEATURE for k in REPLAY_ACTIONS},
+                         **{k: FIXED_FEATURE for k in FIXED_ACTIONS},
                          **{k: GRADE_FEATURE for k in GRADE_ACTIONS},
                          **{k: EXAMPLE_FEATURE for k in EXAMPLE_ACTIONS},
+                         **{k: k for k in CARE_ACTIONS},
                          # build replay R4: re-run a journal entry on a slot
                          "build_rerun": "build_rerun"}
 # observation types that only make sense inside a project: an empty project_id
@@ -548,8 +568,9 @@ def key_fp(token: str, key_ref: str) -> str:
                     hashlib.sha256).hexdigest()[:24]
 
 
-# alerts with the owner's own words: not for a sign-in or key that is limited to projects
-OWNER_ALERTS = ("goal",)
+# alerts with the owner's own words or the names of other projects: not for a sign-in or key that
+# is limited to projects
+OWNER_ALERTS = ("goal", "key_projects")
 
 
 class ControlError(ValueError):
@@ -571,8 +592,36 @@ def _uj(v, default=None):
         return default
 
 
+# v0.181.430: the center that stores something now. While not every secret is known to it, a long
+# text is cut so that no half of one stays: it would not be found any more when all are known
+_center: contextvars.ContextVar = contextvars.ContextVar("foundry_center", default=None)
+
+
+def _storing(fn):
+    """A method of the center that stores what was sent to it."""
+    @functools.wraps(fn)
+    def run(self, *args, **kw):
+        t = _center.set(self)
+        try:
+            return fn(self, *args, **kw)
+        finally:
+            _center.reset(t)
+    return run
+
+
+def _cut(s: str, n: int) -> str:
+    c = _center.get()
+    if len(s) <= n or c is None or not getattr(c._secrets[1], "missing", ""):
+        return s[:n]
+    from foundry_training.redact import cut
+    if n >= 200:
+        return cut(s, n)
+    # a name or an id: of one that is too long and has no end of a word, the same sign every time
+    return cut(s, n).rstrip() or ("…" + hashlib.sha256(s.encode("utf-8", "replace")).hexdigest()[:40])[:n]
+
+
 def _s(v, n: int = 160) -> str:
-    return str(v if v is not None else "")[:n]
+    return _cut(str(v if v is not None else ""), n)
 
 
 def _f(v) -> Optional[float]:
@@ -614,7 +663,7 @@ def _hash(v) -> str:
 
 def _cap(text, n: int) -> tuple[str, bool]:
     s = "" if text is None else str(text)
-    return (s, False) if len(s) <= n else (s[:n], True)
+    return (s, False) if len(s) <= n else (_cut(s, n), True)
 
 
 def _semver(v) -> Optional[tuple]:
@@ -792,6 +841,8 @@ class ControlCenter:
         # called with (action row, status, result) after a coordinator reports an action
         # (slot_pool.py finishes a slot move on its slot_release); errors are swallowed
         self._report_hooks: list[Callable[[dict, str, dict], None]] = []
+        # owner_acts.may_go: asked inside the claim, for each act of the watching Owner (None = none goes)
+        self.owner_act_check: Optional[Callable] = None
         for sql in SCHEMA:
             db.execute(sql)
         cols = {r["name"] for r in db.query("PRAGMA table_info(cc_op_sessions)")}
@@ -907,14 +958,17 @@ class ControlCenter:
     # ------------------------------------------------------------------ redaction
 
     def _redactor(self):
-        from foundry_training.redact import Redactor
+        from foundry_training.redact import Redactor, SecretsUnknown, fresh, newest
         now = self.clock()
-        if now - self._secrets[0] > 60:
+        if not fresh(self._secrets[1], now - self._secrets[0]):
             try:
-                vals = set(self._secrets_fn() or ())
-            except Exception:                                    # noqa: BLE001
-                vals = set()
-            self._secrets = (now, vals)
+                # the last list that could be read; with none yet the sender keeps it and tries again
+                self._secrets = (now, newest(self._secrets_fn, self._secrets[1] if self._secrets[0] else None))
+            except SecretsUnknown as e:
+                raise ControlError(f"not taken in: {e}", "secrets_unknown", 503) from None
+        if getattr(self._secrets[1], "missing", ""):
+            from . import clean_again
+            clean_again.mark_from_now(self.db)       # v0.181.430: these rows are cleaned once more
         return Redactor(self._secrets[1])
 
     def redact(self, obj):
@@ -923,6 +977,7 @@ class ControlCenter:
 
     # ------------------------------------------------------------------ ingest
 
+    @_storing
     def heartbeat(self, payload: dict, client: dict, transport: Optional[dict] = None) -> dict:
         """`transport` (v0.181.354, fix R354-3): {scheme, loopback} as the route saw the
         socket (slot_pool.transport_facts), kept in the source's detail; never from the
@@ -939,7 +994,7 @@ class ControlCenter:
             "contract", "coordinator_version", "foundry_version", "boot_id", "store_schema",
             "features", "overall", "client_version", "manager_version", "tracks", "prep_queue",
             "orders", "watch_log", "board", "slot_pool", "studio_edits", "games", "quality", "grades",
-            "examples",
+            "examples", "software", "fixed_tasks",
             # v0.181.337: slots a gate holds or a track is bound to (Access → Machines)
             "slot_use")
             if payload.get(k) is not None})
@@ -1037,7 +1092,7 @@ class ControlCenter:
             # keys keep what they had
             if isinstance(detail.get("projects"), list):
                 detail["projects"] = [p for p in detail["projects"] if p in allowed]
-            for k in self._PER_PROJECT + ("slot_pool",):
+            for k in self._PER_PROJECT + ("slot_pool", "fixed_tasks"):
                 if isinstance(detail.get(k), dict):
                     detail[k] = {p: x for p, x in detail[k].items() if p in allowed}
             if isinstance(detail.get("checks"), list):
@@ -1168,6 +1223,7 @@ class ControlCenter:
         d = (_uj(r.get("detail"), {}) or {}) if r else {}
         return {str(x) for x in (d.get("features") or []) if isinstance(x, str)}
 
+    @_storing
     def ingest(self, batch: dict, client: dict) -> dict:
         if not isinstance(batch, dict) or batch.get("contract") != CONTRACT:
             raise ControlError(f"expected contract {CONTRACT!r}", "contract_mismatch")
@@ -1372,7 +1428,7 @@ class ControlCenter:
                             "output_truncated": cut_out, "error": _cap(tool.get("error"), 4000)[0],
                             "mcp_server": _s(tool.get("mcp_server"), 80),
                             "child_session": _s(tool.get("child_session"), 160)}
-            text = f"{data['tool']['name']} {data['tool']['title']} {inp[:2000]} {out[:4000]}"
+            text = f"{data['tool']['name']} {data['tool']['title']} {_cut(inp, 2000)} {_cut(out, 4000)}"
         else:
             for k in ("tokens", "cost", "reason", "attempt", "error", "files", "filename",
                       "mime", "agent", "description", "prompt", "hash", "auto"):
@@ -1469,6 +1525,19 @@ class ControlCenter:
                 "enabled": bool(o.get("enabled", True)),
                 "fingerprint": _s(o.get("fingerprint"), 40),
                 "files": files, "entries": ents, "slices": sl, "notes": notes}
+        if isinstance(o.get("search_tool"), dict):      # v0.181.428: the sessions' own search
+            data["search_tool"] = {"on": bool(o["search_tool"].get("on")),
+                                   "why": _s(o["search_tool"].get("why"), 300)}
+        if isinstance(o.get("care"), dict):             # v0.181.428: notes to look at (memory/care.py)
+            care, note = o["care"], lambda x: {k: _s((x if isinstance(x, dict) else {}).get(k), 300)
+                                               for k in ("file", "heading", "text")}
+            data["care"] = {
+                "ts": _f(care.get("ts")), "error": _s(care.get("error"), 300), "notes": int(care.get("notes") or 0),
+                "doubles_total": int(care.get("doubles_total") or 0), "gone_total": int(care.get("gone_total") or 0),
+                "doubles": [{"drop": note(x.get("drop")), "keep": note(x.get("keep")), "why": _s(x.get("why"), 80)}
+                            for x in (care.get("doubles") or [])[:100] if isinstance(x, dict)],
+                "gone": [{"note": note(x.get("note")), "files": [_s(f, 200) for f in (x.get("files") or [])[:5]]}
+                         for x in (care.get("gone") or [])[:100] if isinstance(x, dict)]}
         if o.get("candidates") is not None:
             # the playbook snapshot (project @playbook): promotion candidates
             data["candidates"] = [
@@ -1629,7 +1698,7 @@ class ControlCenter:
                                 "resolved"))
         if state == "FAILED":
             out.append(("raise", f"failed:{pid}:{tid}:{o.get('attempt')}", "failure", "high",
-                        f"{tid} FAILED", _s(o.get("reason") or o.get("next_action"), 600), ref))
+                        f"{tid} FAILED", _s(o.get("blocker") or o.get("reason") or o.get("next_action"), 600), ref))
         if state == "COMPLETE" and prev != "COMPLETE":
             out.append(("raise", f"complete:{pid}:{tid}", "completion", "info",
                         f"{tid} COMPLETE (coordinator verdict)", _s(o.get("published"), 300), ref))
@@ -1976,7 +2045,7 @@ class ControlCenter:
                     # no new "new" badge or sound); a worse severity is new again
                     c.execute("UPDATE cc_alerts SET status='acknowledged', title=?, detail=?, "
                               "updated_ts=?, resolved_ts=NULL, resolution=NULL, seq=? WHERE "
-                              "alert_id=?", (title[:300], detail[:2000], now, seq, aid))
+                              "alert_id=?", (_cut(title, 300), _cut(detail, 2000), now, seq, aid))
                     c.execute("INSERT INTO cc_alert_log (alert_id, ts, event, actor, detail) "
                               "VALUES (?,?,?,?,?)", (aid, now, "reopened", "foundry",
                                                      f"{key} (still acknowledged by "
@@ -1986,7 +2055,7 @@ class ControlCenter:
                     c.execute("UPDATE cc_alerts SET status='new', severity=?, title=?, detail=?, "
                               "updated_ts=?, ack_by=NULL, ack_ts=NULL, resolved_ts=NULL, "
                               "resolution=NULL, seq=?, facts=? WHERE alert_id=?",
-                              (severity, title[:300], detail[:2000], now, seq, facts, aid))
+                              (severity, _cut(title, 300), _cut(detail, 2000), now, seq, facts, aid))
             else:
                 aid = f"al-{uuid.uuid4().hex[:16]}"
                 seq = self._feed(c, "alert", ref.get("project_id"), ref.get("session_id"), aid)
@@ -1996,7 +2065,7 @@ class ControlCenter:
                           (aid, key, kind, severity if severity in SEVERITIES else "warning",
                            _s(ref.get("project_id"), 120), _s(ref.get("task_id"), 120),
                            _s(ref.get("session_id"), 160), _s(ref.get("request_id"), 160),
-                           title[:300], detail[:2000], "new", now, now, seq, facts))
+                           _cut(title, 300), _cut(detail, 2000), "new", now, now, seq, facts))
             if not reopened:
                 c.execute("INSERT INTO cc_alert_log (alert_id, ts, event, actor, detail) VALUES "
                           "(?,?,?,?,?)", (aid, now, "raised", "foundry", key))
@@ -2243,7 +2312,7 @@ class ControlCenter:
 
     # per-project blocks of a coordinator heartbeat, cut to the session's projects
     _PER_PROJECT = ("board", "tracks", "orders", "prep_queue", "event_stream", "studio_edits",
-                    "games", "quality", "grades", "examples")
+                    "games", "quality", "grades", "examples", "software")
     # what a session limited to projects sees of a source besides those (v0.181.317)
     _SAFE_DETAIL = ("contract", "coordinator_version", "foundry_version", "client_version",
                     "manager_version", "features", "overall", "tick", "uptime_s",
@@ -2552,6 +2621,28 @@ class ControlCenter:
              "ts": x["ts"] if type(x.get("ts")) in (int, float) and 0 < x["ts"] < 1e11 else None} for x in files]}
 
     CHECKS_FIRST_STAGES = ("writing", "revising", "agreed", "not_agreed", "skipped", "changing")
+    CHECKS_DONE_RESULTS = ("PASS", "FAIL", "UNKNOWN", "OWED", "NOT RUN")
+
+    @classmethod
+    def _checks_done_view(cls, v) -> Optional[dict]:
+        """How a sprint's agreed checks came out (checks_done.view): known keys only, each bounded."""
+        if not isinstance(v, dict) or not v:
+            return None
+        rows = lambda x, n: x[:n] if isinstance(x, list) else []                     # noqa: E731
+        res = lambda x: x if x in cls.CHECKS_DONE_RESULTS else "UNKNOWN"             # noqa: E731
+        n = v.get("looks")
+        return {"mode": "on" if v.get("mode") == "on" else "trial", "result": res(v.get("result")),
+                "commit": _s(v.get("commit"), 64), "held": v.get("held") is True,
+                "looks": n if type(n) is int and 0 <= n < 1000 else 0,
+                "none": [_s(x, 20) for x in rows(v.get("none"), 40)],
+                **({"none_why": why} if (why := {_s(k, 20): _s(x, 300) for k, x in rows(
+                    list(v["none_why"].items()) if isinstance(v.get("none_why"), dict) else 0, 40)}) else {}),
+                **{k: got for k in ("added", "behind") if (got := [_s(x, 300) for x in rows(v.get(k), 12)])},
+                "points": [{"label": _s(p.get("label"), 20), "result": res(p.get("result")),
+                            "why": _s(p.get("why"), 300), "waived": p.get("waived") is True,
+                            **({"from": _s(p["from"], 12)} if p.get("from") else {}),
+                            "files": [_s(f, 300) for f in rows(p.get("files"), 4)]}
+                           for p in rows(v.get("points"), 40) if isinstance(p, dict)]}
 
     @staticmethod
     def _example_view(v) -> Optional[dict]:
@@ -2603,7 +2694,10 @@ class ControlCenter:
                 "retried": v.get("retried") is True, "requests": reqs,
                 "why": text("why", 400), "commit": text("commit", 64), "files": many("files", 20, 300),
                 "labels": many("labels", 40, 20), "reader": text("reader", 80), "note": text("note", 200),
-                "remarks": many("remarks", 12, 400), "sent_back": back, "red_first": text("red_first", 200)}
+                "remarks": many("remarks", 12, 400), "sent_back": back, "red_first": text("red_first", 700),
+                **({"file_stops": min(n, 99), "stop_files": many("stop_files", 12, 300)}
+                   if type(n := v.get("file_stops")) is int and n > 0 else {}),
+                **({"done": done} if (done := cls._checks_done_view(v.get("done"))) else {})}
 
     def task_view(self, task: dict) -> dict:
         """The v0.122 sprint-management fields the bridge reported, normalized
@@ -3498,14 +3592,21 @@ class ControlCenter:
         if kind in REPLAY_ACTIONS and pid and not self.coordinator_online(pid, REPLAY_FEATURE):
             raise ControlError(f"{pid}'s coordinator does not run, or is older than v0.181.374 and has "
                                "no replay set", "no_replay_feature", 409)
+        if kind in FIXED_ACTIONS and pid and not self.coordinator_online(pid, FIXED_FEATURE):
+            raise ControlError(f"{pid}'s coordinator does not run, or is older than v0.181.434 and has "
+                               "no fixed test tasks", "no_fixed_feature", 409)
         if kind in GRADE_ACTIONS and pid and not self.coordinator_online(pid, GRADE_FEATURE):
             raise ControlError(f"{pid}'s coordinator does not run, or is older than v0.181.421 and "
                                "cannot grade its finished sprints", "no_grade_feature", 409)
         if kind in EXAMPLE_ACTIONS and pid and not self.coordinator_online(pid, EXAMPLE_FEATURE):
             raise ControlError(f"{pid}'s coordinator does not run, or is older than v0.181.422 and has "
                                "no worked examples", "no_example_feature", 409)
+        if kind in CARE_ACTIONS and pid and not self.coordinator_online(pid, kind):
+            raise ControlError(f"{pid}'s coordinator does not run, or is older than v0.181.428 and "
+                               "cannot check its notes", "no_care_feature", 409)
         if kind in PREP_ACTIONS or kind in KIT_ACTIONS or kind in REPLAY_ACTIONS or \
-                kind in GRADE_ACTIONS or kind in EXAMPLE_ACTIONS:
+                kind in GRADE_ACTIONS or kind in EXAMPLE_ACTIONS or kind in CARE_ACTIONS or \
+                kind in FIXED_ACTIONS:
             return self._create_prep_action(actor, projects, body, scopes, kind, idem, pid,
                                             limited)
         if kind in ORDER_ACTIONS:
@@ -4013,7 +4114,7 @@ class ControlCenter:
     def _prep_payload(kind: str, body: dict) -> dict:
         """The validated payload of a prep_* action (the coordinator checks again:
         files, task ids, after-action syntax); ControlError otherwise."""
-        if kind == "prep_run_now" or kind in KIT_ACTIONS:
+        if kind == "prep_run_now" or kind in KIT_ACTIONS or kind in CARE_ACTIONS:
             return {}
         if kind in EXAMPLE_ACTIONS:
             card = _s(body.get("card"), 160).strip()
@@ -4025,6 +4126,21 @@ class ControlCenter:
             if op not in GRADE_OPS:
                 raise ControlError(f"op must be one of {', '.join(GRADE_OPS)}")
             return {"op": op}
+        if kind in FIXED_ACTIONS:
+            op = _s(body.get("op"), 10)
+            if op not in FIXED_OPS:
+                raise ControlError(f"op must be one of {', '.join(FIXED_OPS)}")
+            if op == "task":
+                key, state = _s(body.get("key"), 40), _s(body.get("state"), 5)
+                if not key or state not in ("on", "off"):
+                    raise ControlError("key and state (on or off) are required")
+                return {"op": op, "key": key, "state": state}
+            if op != "start":
+                return {"op": op}
+            what = _s(body.get("what"), 10)
+            if what not in ("itself", "examples", "checks"):
+                raise ControlError("what must be itself, examples or checks")
+            return {"op": op, "what": what, "persona": _s(body.get("persona"), 120).strip()}
         if kind in REPLAY_ACTIONS:
             op = _s(body.get("op"), 10)
             if op not in REPLAY_OPS:
@@ -4113,6 +4229,9 @@ class ControlCenter:
         if projects and pid not in projects:
             raise ControlError("this operator may not act on that project", "forbidden", 403)
         payload = self._prep_payload(kind, body)
+        # a session or key that is limited to projects, an admin's too: no command on the
+        # coordinator's machine (v0.181.429)
+        limited = limited or (kind == "prep_add" and bool(projects) and scopes is not None)
         why = user_action_problem(kind, payload) if limited else ""
         if why:
             raise ControlError(why, "admin_only", 403)
@@ -4429,6 +4548,17 @@ class ControlCenter:
                 best = s
         return out, best, by
 
+    def test_sprints(self) -> dict:
+        """{project: [sprint]}: what the fixed test tasks were cut from, as every coordinator said last
+        (for the training data, which leaves them out)."""
+        out: dict = {}
+        for s in self.sources():
+            d = s.get("detail") if isinstance(s.get("detail"), dict) else _uj(s.get("detail"), {})
+            for pid, x in ((d or {}).get("fixed_tasks") or {}).items() if s.get("kind") == "coordinator" else ():
+                if isinstance(x, dict) and isinstance(x.get("apart"), list):
+                    out.setdefault(pid, set()).update(str(t) for t in x["apart"])
+        return {k: sorted(v) for k, v in out.items()}
+
     def board_view(self, projects: list, project: str = "") -> dict:
         """The `board` block of the freshest coordinator heartbeat, per project (every
         seat, the stopped sprints, open decisions, done, orders, machine), plus what only
@@ -4442,11 +4572,12 @@ class ControlCenter:
                 "source": (best or {}).get("source_id"),
                 "age_s": (round(self.clock() - (best.get("last_seen") or 0)) if best else None)}
 
-    def quality_view(self, projects: list, project: str = "") -> dict:
+    def quality_view(self, projects: list, project: str = "", admin: bool = False) -> dict:
         """The `quality` block of the coordinator heartbeats, per project: the measures of the
         newest finished sprints beside those of the sprints before them, and the models that
         served each role. {on: false} where the project keeps no quality records."""
         out, best, _by = self._coord_blocks(projects, "quality")
+        fixed = self._coord_blocks([], "fixed_tasks")[0] if admin and not projects else {}
         rows = lambda x: x if isinstance(x, list) else []          # noqa: E731
         num = lambda v: (round(float(v), 2) if isinstance(v, (int, float))   # noqa: E731
                          and not isinstance(v, bool) and abs(v) < 1e15 else None)
@@ -4475,6 +4606,7 @@ class ControlCenter:
                                         "cache_read", "cache_write")}}
                                    for m in rows(v.get("models"))[:40] if isinstance(m, dict)],
                         "replay": self._replay_view(v.get("replay")),
+                        **({"fixed": self._fixed_view(fixed[k])} if k in fixed else {}),
                         "broken_on": v.get("broken_on") is True,
                         "broken": [{**{n: _s(m.get(n), 200) for n in ("task", "path", "was", "now")},
                                     **{n: num(m.get(n)) for n in ("line", "ts")}}
@@ -4521,6 +4653,9 @@ class ControlCenter:
                              "commits": [_s(x, 12) for x in rows(d.get("commits"))[:6]]}
                             for d in rows(c.get("dropped"))[:60] if isinstance(d, dict)],
                 "problems": [_s(p, 300) for p in rows(c.get("problems"))[:20]]}
+        for k in self._coord_blocks([], "software")[0]:
+            if k in out:
+                out[k]["software"] = True      # not a game: the page says "project" there
         return out
 
     @staticmethod
@@ -4533,6 +4668,48 @@ class ControlCenter:
             {"model": _s(m.get("model"), 160), "persona": _s(m.get("persona"), 160),
              **{n: num(m.get(n)) for n in ("passed", "passed_wrong", "faulted", "faulted_wrong")}}
             for m in ms[:20] if isinstance(m, dict)]}
+
+    @staticmethod
+    def _fixed_view(r) -> dict:
+        """The fixed test tasks of a project (fixed_tasks.status) for an admin, every value cut and typed."""
+        obj = lambda x: x if isinstance(x, dict) else {}           # noqa: E731
+        rows = lambda x: [y for y in x if isinstance(y, dict)] if isinstance(x, list) else []   # noqa: E731
+        num = lambda v: (round(float(v), 1) if isinstance(v, (int, float))   # noqa: E731
+                         and not isinstance(v, bool) and abs(v) < 1e15 else None)
+        two = lambda x: {k: num(obj(x).get(k)) for k in ("now", "new")}   # noqa: E731
+        r = obj(r)
+
+        def outcome(x) -> dict:
+            return {**{k: num(x.get(k)) for k in ("of", "now", "new", "diff", "margin")}, "says": _s(x.get("says"), 20),
+                    "text": _s(x.get("text"), 1200),
+                    **{k: two(x.get(k)) for k in ("attempts", "minutes", "tokens", "interrupted", "void")},
+                    "tasks": [{**{k: _s(t.get(k), 200) for k in ("key", "sprint", "title")},
+                               **{k: num(t.get(k)) for k in ("now", "new", "now_of", "new_of")}}
+                              for t in rows(x.get("tasks"))[:100]]}
+
+        def live(x) -> dict:
+            return {**{k: num(x.get(k)) for k in ("done", "of", "attempt", "pace", "hours")},
+                    "wait": _s(x.get("wait"), 300), "task": _s(x.get("task"), 300),
+                    **{k: two(x.get(k)) for k in ("interrupted", "void")}}
+        return {"on": bool(r.get("on")), "able": r.get("able") is True, "error": _s(r.get("error"), 80),
+                "persona": _s(r.get("persona"), 120), "note": _s(r.get("note"), 300), "waits": _s(r.get("waits"), 200),
+                "compare": _s(r.get("compare"), 300),
+                "cost": {"real": obj(r.get("cost")).get("real") is True,
+                         **{k: num(obj(r.get("cost")).get(k)) for k in ("each", "tasks")},
+                         "times": [{k: num(x.get(k)) for k in ("times", "hours")}
+                                   for x in rows(obj(r.get("cost")).get("times"))[:5]]},
+                "collecting": r.get("collecting") is True, "left": num(r.get("left")),
+                "limits": {k: num(obj(r.get("limits")).get(k)) for k in ("count", "times", "minutes", "attempts")},
+                "aside": [{"why": _s(x.get("why"), 300), "n": num(x.get("n"))} for x in rows(r.get("aside"))[:8]],
+                "tasks": [{**{k: _s(x.get(k), 200) for k in ("key", "sprint", "kind", "title", "state")},
+                           **{k: num(x.get(k)) for k in ("lines", "tests")}, "text": _s(x.get("text"), 8000)}
+                          for x in rows(r.get("tasks"))[:200]],
+                "runs": [{**{k: _s(x.get(k), 300) for k in ("run_id", "kind", "persona", "backend", "model", "state", "note",
+                                                            "by_who")},
+                          **{k: num(x.get(k)) for k in ("times", "minutes", "attempts", "tasks", "started", "ended")},
+                          **({"result": outcome(obj(x.get("result")))} if x.get("state") == "done" else {}),
+                          **({"live": live(obj(x.get("live")))} if isinstance(x.get("live"), dict) else {})}
+                         for x in rows(r.get("runs"))[:10]]}
 
     @staticmethod
     def _replay_view(r) -> dict:
@@ -5030,7 +5207,7 @@ class ControlCenter:
         self._notify()
         return self.action_view(aid)
 
-    def claim_client(self, source_id: str, limit: int = 20) -> list[dict]:
+    def claim_client(self, source_id: str, limit: int = 20, client_id: str = "") -> list[dict]:
         """Hand pending stack actions to a Foundry Client. Only a source whose
         last heartbeat was kind `client` and declared stack_control gets them;
         an action this source claimed but never reported is offered again."""
@@ -5051,6 +5228,7 @@ class ControlCenter:
                                  f"'accepted' AND expires_ts >= ?) OR (claimed_by=? AND status="
                                  f"'claimed' AND claimed_ts < ?)) ORDER BY created_ts LIMIT ?",
                               (*CLIENT_ACTIONS, now, source_id, now - 60, max(1, min(50, limit))))
+            rows += self._talk_rows(c, TALK_CLIENT_ACTIONS, [""], source_id, client_id, now)
             for r in rows:
                 if r["status"] == "accepted":
                     c.execute("UPDATE cc_actions SET status='claimed', claimed_by=?, claimed_ts=?, "
@@ -5212,9 +5390,14 @@ class ControlCenter:
             return {"count": "count what became of the sessions of the finished sprints",
                     "write": "grade the sessions of the finished sprints",
                     "stop": "stop grading the finished sprints"}.get(p.get("op"), "grades") + f" ({tid})"
+        if kind == "memory_check":
+            return f"look the notes through ({tid})"
         if kind == "example_hide":
             return (f"never show {p.get('card')} as a worked example" if p.get("hidden") else
                     f"{p.get('card')} may be shown as a worked example again") + f" ({tid})"
+        if kind == "fixed_tasks":
+            return "fixed test tasks: " + {"collect": "collect tasks", "start": f"compare ({p.get('what')})", "pause": "pause",
+                                           "go_on": "go on", "stop": "stop", "task": "one task in or out"}[p["op"]] + f" ({tid})"
         if kind == "replay":
             return f"replay set: {p.get('op')}" + (
                 f" (checks agreed before the build, built by {p['now']['persona'] or 'its own builder'})"
@@ -5333,8 +5516,22 @@ class ControlCenter:
 
     # coordinator side (orchestration scope)
 
+    def _talk_rows(self, c, kinds: tuple, projects: list, source_id: str, client_id: str, now: float) -> list:
+        """v0.181.434: the orders of agreed plans that are for this source and this key, open or
+        claimed by it and never reported. Called inside a transaction."""
+        rows = self._rows(c, f"SELECT * FROM cc_actions WHERE kind IN ({','.join('?' * len(kinds))}) AND "
+                             f"project_id IN ({','.join('?' * len(projects))}) AND ((status='accepted' AND "
+                             "expires_ts >= ?) OR (claimed_by=? AND status='claimed' AND claimed_ts < ?)) "
+                             "ORDER BY created_ts LIMIT 20", (*kinds, *projects, now, source_id, now - 60))
+        return [r for r in rows if self._talk_for(r, source_id, client_id)]
+
+    @staticmethod
+    def _talk_for(row: dict, source_id: str, client_id: str) -> bool:
+        want = _uj(row.get("expected"), {}) or {}
+        return bool(client_id) and (want.get("source"), want.get("client_id")) == (source_id, client_id)
+
     def claim(self, source_id: str, projects: list, allowed: list, limit: int = 20,
-              exclude: tuple = ()) -> list[dict]:
+              exclude: tuple = (), client_id: str = "") -> list[dict]:
         """Hand pending actions to the coordinator that owns the engine. A claim
         is atomic; an action claimed but never reported back is offered again
         to the same source so it can reconcile (never re-applied blindly: the
@@ -5356,7 +5553,7 @@ class ControlCenter:
         feats = self.source_feature_set(source_id)
         withheld = [k for k, f in FEATURE_GATED_ACTIONS.items() if f not in feats]
         # v0.181.324: kinds this caller never gets (a user's key: the slot pool's orders)
-        skip = withheld + [k for k in exclude if k not in withheld]
+        skip = withheld + [k for k in (*exclude, *TALK_ACTIONS) if k not in withheld]
         wq = (f" AND kind NOT IN ({','.join('?' * len(skip))})") if skip else ""
         noted = False
         with self._tx() as c:
@@ -5384,7 +5581,27 @@ class ControlCenter:
                                  f"('answer_question','reply_permission') AND expires_ts >= ?)))){wq} "
                                  f"ORDER BY created_ts LIMIT ?",
                               (*projects, now, source_id, now - 60, now, *skip, limit))
+            rows += self._talk_rows(c, TALK_SPRINT_ACTIONS, projects, source_id, client_id, now)
             for r in rows:
+                if r["kind"] == "owner_act":
+                    try:
+                        why = self.owner_act_check(c, r, source_id, now) if self.owner_act_check else None
+                    except Exception:                                        # noqa: BLE001
+                        log.exception("the act %s could not be checked", r["action_id"])
+                        why = "it could not be checked"            # this one alone: the others go out
+                    if why and r["status"] == "claimed":
+                        # fetched once already: it may be done, so it goes out as too late. The gate then
+                        # only says what became of it
+                        r["expires_ts"], why = 1.0, ""
+                    if why:
+                        c.execute("UPDATE cc_actions SET status='cancelled', status_detail=?, updated_ts=? "
+                                  "WHERE action_id=?", (why[:500], now, r["action_id"]))
+                        c.execute("INSERT INTO cc_action_log (action_id, ts, status, actor, detail) "
+                                  "VALUES (?,?,?,?,?)", (r["action_id"], now, "cancelled", "foundry", why[:500]))
+                        self._feed(c, "action", r["project_id"], r["session_id"], r["action_id"])
+                        noted = True
+                    if why != "":
+                        continue
                 if r["kind"] == "prep_add" and PREP_LIMITED_FEATURE not in feats and \
                         _uj(r["payload"], {}).get("limited"):
                     # taken back to an older version since: it would not look at the files
@@ -5443,6 +5660,58 @@ class ControlCenter:
         self._notify()
         return self.action_view(aid)
 
+    def talk_action(self, actor: str, kind: str, pid: str, plan: str, payload: dict, summary: str,
+                    source_id: str, client_id: str, key: str) -> dict:
+        """File an order of an agreed plan (v0.181.434, talk_tools.py only). `plan`: its number.
+        The same key gives the same order back: one yes, one making."""
+        if kind not in TALK_ACTIONS:
+            raise ControlError(f"kind must be one of {', '.join(TALK_ACTIONS)}")
+        if not (source_id and client_id and plan and key):
+            raise ControlError("an order of a plan needs its machine, its key and its number")
+        now, aid = self.clock(), f"act-{uuid.uuid4().hex[:16]}"
+        with self._tx() as c:
+            had = self._rows(c, "SELECT action_id FROM cc_actions WHERE idem_key=?", (f"talk-{key}",))
+            if not had:
+                seq = self._feed(c, "action", pid, "", aid)
+                c.execute("INSERT INTO cc_actions (action_id, idem_key, actor, kind, project_id, task_id, "
+                          "run_id, session_id, request_id, payload, summary, expected, status, "
+                          "status_detail, created_ts, expires_ts, updated_ts, seq) VALUES "
+                          "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (aid, f"talk-{key}", actor, kind, pid, plan, "", "", "", _j(payload), summary[:300],
+                           _j({"source": source_id, "client_id": client_id}), "accepted",
+                           "stored by Foundry; waiting for that machine to take it", now, now + TALK_TTL_S,
+                           now, seq))
+                c.execute("INSERT INTO cc_action_log (action_id, ts, status, actor, detail) "
+                          "VALUES (?,?,?,?,?)", (aid, now, "accepted", actor, summary[:300]))
+        self._notify()
+        return self.action_view(had[0]["action_id"] if had else aid)
+
+    def owner_act(self, actor: str, pid: str, tid: str, payload: dict, summary: str, source: str,
+                  ttl_s: float) -> str:
+        """Queue one act of the watching Owner (owner_acts.py only; no route, key or chat sends this kind)
+        for the coordinator that was seen. Its `ref` is the key: the same one is stored once. One that no
+        coordinator fetched, or that came too late, makes room for the same again."""
+        now, key = self.clock(), f"owner-act-{payload['ref']}"
+        aid = f"act-{uuid.uuid4().hex[:16]}"
+        with self._tx() as c:
+            old = self._rows(c, "SELECT action_id, status, expires_ts FROM cc_actions WHERE idem_key=?", (key,))
+            if old and not (old[0]["status"] in ("expired", "cancelled", "rejected")
+                            or old[0]["status"] == "accepted" and now > float(old[0]["expires_ts"] or 0)):
+                return old[0]["action_id"]
+            if old:
+                c.execute("UPDATE cc_actions SET idem_key=idem_key || ':' || action_id, status=CASE status WHEN 'accepted' "
+                          "THEN 'expired' ELSE status END WHERE idem_key=?", (key,))
+            seq = self._feed(c, "action", pid, "", aid)
+            c.execute("INSERT INTO cc_actions (action_id, idem_key, actor, kind, project_id, task_id, run_id, "
+                      "session_id, request_id, payload, summary, expected, status, status_detail, created_ts, "
+                      "expires_ts, updated_ts, seq) VALUES (?,?,?,'owner_act',?,?,'','','',?,?,?,'accepted',?,?,?,?,?)",
+                      (aid, key, actor, pid, tid, _j(payload), summary[:300], _j({"source": source}),
+                       "stored by Foundry; waiting for the coordinator to claim it", now, now + ttl_s, now, seq))
+            c.execute("INSERT INTO cc_action_log (action_id, ts, status, actor, detail) VALUES (?,?,?,?,?)",
+                      (aid, now, "accepted", actor, summary[:300]))
+        self._notify()
+        return aid
+
     def coordinator_online(self, project: str, feature: str = "") -> bool:
         """A coordinator that declared the project has a fresh heartbeat (and, with feature,
         declared that feature)."""
@@ -5453,11 +5722,13 @@ class ControlCenter:
         return False
 
     def report(self, action_id: str, source_id: str, status: str, detail: str,
-               result: Optional[dict] = None) -> dict:
+               result: Optional[dict] = None, client_id: str = "") -> dict:
         if status not in ("queued", "delivered", "applied", "rejected", "failed"):
             raise ControlError("status must be queued|delivered|applied|rejected|failed")
         a = self.db.query_one("SELECT * FROM cc_actions WHERE action_id=?", (action_id,))
         if not a or a["claimed_by"] != source_id:
+            raise ControlError("unknown action for this source", "not_found", 404)
+        if a["kind"] in TALK_ACTIONS and not self._talk_for(a, source_id, client_id):
             raise ControlError("unknown action for this source", "not_found", 404)
         v = self._set_action(action_id, status, source_id, detail or status, result=result or {})
         # reported again: an alert raised since is about something newer
@@ -5496,6 +5767,12 @@ class ControlCenter:
         cut = self.clock() - st["retention_days"] * 86400
         acut = self.clock() - st["action_retention_days"] * 86400
         n = 0
+        if gate is not None and getattr(gate, "waits", ""):
+            # v0.181.430: the archive waits for the secrets: nothing goes meanwhile but sign-ins
+            # that ended. The gate notes which tables have something old
+            for table in sorted(ARCHIVED_TABLES & {"cc_parts", "cc_coord_events", "cc_feed"}):
+                gate.table(self.db, table, "ts < ?", (cut,), ordered=True, kind=f"router-{table}")
+            return self.db.delete_in_steps("cc_op_sessions", "expires_ts < ?", (self.clock(),))
         # a source not seen for that long is gone: it raises no "stale" alert any more
         for s in self.db.query("SELECT source_id FROM cc_sources WHERE last_seen < ?", (acut,)):
             self.db.execute("DELETE FROM cc_sources WHERE source_id=? AND last_seen < ?",

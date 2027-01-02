@@ -45,7 +45,7 @@ def req(cid, chain="", seq=None, min_tier=None):
 # -- migrations ------------------------------------------------------------------------
 
 EV_TABLES = {"ev_blobs", "ev_records", "ev_tier_log", "ev_chains", "ev_scans", "ev_runtimes",
-             "task_memory"}
+             "ev_file_lists", "task_memory"}
 
 
 def _tables(store):
@@ -55,9 +55,9 @@ def _tables(store):
 def test_migration_fresh_db_twice(store, tmp_path):
     EvidenceLedger(store, str(tmp_path / "st"))
     assert EV_TABLES <= _tables(store)
-    assert store.meta("schema:evidence") == "1"
+    assert store.meta("schema:evidence") == str(len(E.STEPS))
     EvidenceLedger(store, str(tmp_path / "st"))
-    assert E.migrate(store) == 1 and store.meta("schema:evidence") == "1"
+    assert E.migrate(store) == len(E.STEPS) == int(store.meta("schema:evidence"))
 
 
 def test_migration_on_existing_store_db(tmp_path):
@@ -71,7 +71,7 @@ def test_migration_on_existing_store_db(tmp_path):
         s = Store(path)
         EvidenceLedger(s, str(tmp_path / "st"))
         assert EV_TABLES <= _tables(s)
-        assert s.meta("schema:evidence") == "1"
+        assert s.meta("schema:evidence") == str(len(E.STEPS))
         assert s.session("ses_old")["task_id"] == "T1"
         assert s.meta("lane_ingest_after:p:ses_old") == "5"
         s.conn.close()

@@ -384,6 +384,10 @@ def owner_way(c, P, t: dict) -> str:
 
 def waits(c, pid: str, tid: str) -> str:
     """The question ('' = none) only the owner answers that this sprint stands on."""
+    from . import checks_done
+    said_wait = checks_done.waits(c, pid, tid)        # his "wait" about checks that cannot be run
+    if said_wait:
+        return said_wait
     P = c.projects.get(pid)
     if P is None or not on(c, P):
         return ""

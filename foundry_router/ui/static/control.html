@@ -1800,6 +1800,19 @@ function checkChangeHtml(r) {
     ${r.answer ? `<div>${esc(r.who || "?")}: ${esc(r.why)}</div>` : ""}
     ${r.answer === "yes" ? `<div class="dim">${r.changed ? "The check was changed and recorded again." : esc(r.change_note || (r.changed === false ? "The change was not made." : "The change is being made."))}</div>` : ""}</li>`;
 }
+// what "done" asked of the agreed checks (the coordinator's checks_done.py); all escaped
+const CHECKS_DONE = {PASS: ["passed", "ok"], FAIL: ["no pass", "bad"], UNKNOWN: ["could not be run", "warn"],
+  OWED: ["left to the merge", "info"], "NOT RUN": ["not run", ""]};
+function checksDoneHtml(d, stops) {
+  if (!d) return "";
+  const pill = r => sprintPill(...(CHECKS_DONE[r] || CHECKS_DONE.UNKNOWN)), on = d.mode === "on";
+  return `<div class="sub dim">How they came out at <code>${esc(short(d.commit, 12))}</code></div>
+    <ul class="list">${d.points.map(p => `<li>${pill(p.result)} <b>${esc(p.label)}</b> ${p.files.map(f => `<code>${esc(f)}</code>`).join(" ")}${p.from ? ` · carried over from <code>${esc(p.from)}</code>` : ""}${p.waived ? " · left to the review" : ""}${p.why ? `<div class="dim">${esc(p.why)}</div>` : ""}</li>`).join("")}</ul>
+    ${d.none.length ? `<div class="dim">No agreed check, the review judges them: ${esc(d.none.map(x => (d.none_why || {})[x] ? `${x} (${d.none_why[x]})` : x).join(", "))}</div>` : ""}
+    ${(d.added || []).length ? `<div class="dim">Lines were added to these agreed files; the reviewer sees them: ${esc(d.added.join(", "))}</div>` : ""}
+    ${(d.behind || []).length ? `<div class="dim">These files run the checks and changed since the agreement; the reviewer was told: ${esc(d.behind.join(", "))}</div>` : ""}
+    <div class="src">${on ? "The sprint is not done while one of them has no pass at the commit under review. A pass that the gate carried over counts as the gate counts it. Where a check could not be run, the owner decides, on this page only." : stops ? "Trial: how the checks came out is only looked at, and no session or reviewer was told. The sprint did stop, for files that the check command left in the checkout." : "Trial: this is only looked at. Nothing was held back, and no session or reviewer was told."}${d.held ? (on ? " At least once the sprint was not accepted because of it." : " At least once it would have been held back.") : ""} One sprint shows what happened in it, not whether the step helps.</div>`;
+}
 function checksFirstHtml(c) {
   if (!c || !c.stage) return `<p class="dim">Nothing recorded. "Checks first" is off for this game, the sprint started before it was switched on, or the coordinator is older than the setting.</p>`;
   const [word, cls] = CHECKS_STAGE[c.stage] || [c.stage, ""];
@@ -1813,10 +1826,12 @@ function checksFirstHtml(c) {
   if (c.sent_back) rows.push(["Sent back by the coordinator", esc(c.sent_back) + " time(s)"]);
   if (c.retried) rows.push(["Checks session", "started a second time (the first ended without costing an attempt)"]);
   if (c.red_first) rows.push(["Run before the build", esc(c.red_first)]);
+  if (c.file_stops) rows.push(["Stopped for files of the check command", `${esc(c.file_stops)} time(s): ${esc((c.stop_files || []).join(", "))}`]);
   if (c.group) rows.push(["Trial group", esc(c.group === "with" ? "with the step" : "without the step")]);
   return `<div>${sprintPill(word, cls)}</div>${kv(rows)}`
     + ((c.remarks || []).length ? `<div class="sub dim">The reader's remarks</div><ul class="list">${c.remarks.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : "")
     + ((c.requests || []).length ? `<div class="sub dim">Requests to change an agreed check</div><ul class="list">${c.requests.map(checkChangeHtml).join("")}</ul>` : "")
+    + checksDoneHtml(c.done, c.file_stops)
     + (c.stage !== "agreed" && c.stage !== "changing" ? "" : c.locked ? `<div class="src">The building session cannot edit these files with its edit tools (the test index stays editable), and the coordinator compares them with the agreed text when a session's work is verified. Adding checks is allowed.</div>`
       : `<div class="src">This coordinator is an older version: it records the checks and does not stop a building session from changing them.</div>`);
 }
@@ -2835,6 +2850,7 @@ const SECTION_RENDER = {
       <div class="src">Accepted = stored by Foundry. Delivered = Kilo accepted it. Applied = the coordinator recorded the result.</div>`;
   },
 };
+for (const k of Object.keys(SECTION_RENDER)) { const draw = SECTION_RENDER[k]; SECTION_RENDER[k] = s => wordsOf(S.project, draw(s)); }
 /*lanes-load-start*/
 function lanesKey(project, task) { return String(project || "") + "|" + String(task || ""); }
 // The lanes response is kept with the project/task it was asked for; a reply
@@ -3822,7 +3838,8 @@ function openMore() {
   if (S.allGames) for (let i = rows.length - 1; i >= 0; i--)
     if (["inspector", "graph", "follow", "pause"].includes(rows[i][0])) rows.splice(i, 1);   // bound to one game
   if (multiGame()) rows.unshift(["game:" + ALL_GAMES, "All games", S.allGames ? "showing" : ""],
-    ...knownProjects().map(pid => ["game:" + pid, "Game " + pid, !S.allGames && pid === S.project ? "showing" : gameSentence(pid).slice(pid.length + 2)]));
+    ...knownProjects().map(pid => ["game:" + pid, `${notGame(pid) ? "Project" : "Game"} ${pid}`, !S.allGames && pid === S.project ? "showing" : gameSentence(pid).slice(pid.length + 2)]));
+  if (otherKinds()) for (const r of rows) if (r[1] === "All games") r[1] = "All projects";
   $("#more-list").innerHTML = rows.map(([k, label, sub, dis]) => k === "automation"
     ? `<li><a href="/ui/automation#queue">${esc(label)}<span class="sheet-sub">${esc(sub)}</span></a></li>`
     : `<li><button type="button" data-more="${esc(k)}"${dis ? " disabled" : ""}>${esc(label)}${sub ? `<span class="sheet-sub">${esc(sub)}</span>` : ""}</button></li>`).join("");
@@ -4104,6 +4121,7 @@ function renderQueueBoard() {
     <select id="qb-project">${multiGame() ? `<option value="${ALL_GAMES}" ${S.allGames ? "selected" : ""}>All games</option>` : ""}${projects.map(p => `<option ${p === S.project && !S.allGames ? "selected" : ""}>${esc(p)}</option>`).join("") || "<option value=''>none reported</option>"}</select>
     <button type="button" id="qb-refresh">Refresh</button><span class="dim" aria-live="off">${S.qb.loading ? "Loading…" : age ? `Read ${esc(age)} ago` : ""}</span>
     <span class="qb-legend" id="q-help">Order changes go to the coordinator, which checks them and applies them on its next round.</span>`;
+  sayProjects($("#qb-project"));
   const body = $("#qb-body");
   if (S.allGames) { if (!_aqHtml) renderAllQueues(); return; }
   if (S.qb.rows === null || S.qb.project !== S.project) { body.innerHTML = `<p class="dim">${S.qb.err ? "" : "Loading the queue…"}</p>${S.qb.err ? `<div class="errbox" role="alert">${esc(S.qb.err)}</div>` : ""}`; $("#qb-sum").textContent = ""; return; }
@@ -5455,8 +5473,22 @@ function knownProjects() {
   return list;
 }
 function multiGame() { return knownProjects().length > 1; }
+// v0.181.434: the session names the projects that are not games. As soon as one is known, the words
+// for all of them together say "projects"; with games only every text is what it was
+function notGame(pid) { return ((S.me || {}).software || []).includes(pid); }
+function wordsOf(pid, html) {
+  return html && notGame(pid) ? html.replaceAll("is off for this game,", "is off for this project,").replaceAll("The summary in the game's repository", "The summary in the project's repository") : html;
+}
+function otherKinds() { return knownProjects().some(notGame); }
+function sayProjects(opt) {
+  const on = otherKinds(), o = opt && [...(opt.options || [])].find(x => x.value === ALL_GAMES);
+  if (o && on) o.textContent = "All projects";
+  const h = $("#ag-h"), l = $("#allGames .view-lede");
+  if (h && (on || h.dataset.said)) { h.dataset.said = "1"; h.textContent = on ? "All projects" : "All games"; }
+  if (l && (on || l.dataset.said)) { l.dataset.said = "1"; l.textContent = on ? "Every project you may see, side by side. Open a sprint to watch it and act on it in its own project." : "Every game you may see, side by side. Open a sprint to watch it and act on it in its own game."; }
+}
 function gameChip(pid) {
-  return pid && multiGame() ? `<span class="pill game-chip" title="Game ${esc(pid)}">${esc(pid)}</span>` : "";
+  return pid && multiGame() ? `<span class="pill game-chip" title="${notGame(pid) ? "Project" : "Game"} ${esc(pid)}">${esc(pid)}</span>` : "";
 }
 /*repo-links-start*/
 // v0.181.341 (gap audit item 32): commits and branches link to the game's repo page
@@ -5537,7 +5569,7 @@ function renderAllGames() {
   const html = filter + `<div class="ag-grid">${games.map(pid => {
     const rows = [...S.tasks.values()].filter(t => t.project_id === pid && order(t) < 9)
       .sort((a, b) => order(a) - order(b) || (b.received_ts || 0) - (a.received_ts || 0)).slice(0, 30);
-    return `<section class="ag-game" aria-label="Game ${esc(pid)}"><h2>${gameChip(pid)}${ownerChip(pid)}<span class="dim">${esc(gameSentence(pid).slice(pid.length + 2))}</span></h2>
+    return `<section class="ag-game" aria-label="${notGame(pid) ? "Project" : "Game"} ${esc(pid)}"><h2>${gameChip(pid)}${ownerChip(pid)}<span class="dim">${esc(gameSentence(pid).slice(pid.length + 2))}</span></h2>
       ${rows.length ? `<ol>${rows.map(t => `<li>${gameChip(pid)}${ownerChip(pid)}<button type="button" class="ghost qc-id" data-agopen="${esc(pid)}" data-agtask="${esc(t.task_id)}" title="Open ${esc(t.task_id)} of ${esc(pid)}">${esc(t.task_id)}</button> ${taskStatePill(t)}</li>`).join("")}</ol>`
         : `<p class="dim">No sprint is running or waiting.</p>`}</section>`;
   }).join("")}</div>`;
@@ -5552,16 +5584,16 @@ async function renderAllQueues() {
   const all = knownProjects(), filter = ownerFilterHtml(all);
   const games = all.filter(pid => !S.agOwner || ownerOf(pid) === S.agOwner);
   const seq = ++_aqSeq;
-  $("#qb-sum").textContent = `${games.length} games`;
+  $("#qb-sum").textContent = `${games.length} ${otherKinds() ? "projects" : "games"}`;
   if (!_aqHtml || !body.querySelector || !body.querySelector(".ag-grid")) {
-    body.innerHTML = `<p class="dim">Loading every game's queue…</p>`; _aqHtml = "";
+    body.innerHTML = `<p class="dim">Loading every ${otherKinds() ? "project" : "game"}'s queue…</p>`; _aqHtml = "";
   }
   const got = await Promise.all(games.map(pid => qFetch(pid).then(f => ({pid, f}), e => ({pid, err: e.message}))));
   if (seq !== _aqSeq || !S.allGames || S.view !== "queue") return;      // a newer read, or left
   const html = filter + usageHoldHtml((got.map(x => (x.f || {}).usage_hold).find(Boolean))) + `<div class="ag-grid">${got.map(({pid, f, err}) => {
     if (err) return `<section class="ag-game"><h2>${gameChip(pid)}${ownerChip(pid)}</h2><div class="errbox" role="alert">${esc(err)}</div></section>`;
     const lanes = qLanes(qMergeLive(f.rows, pid), f.tracks || []);
-    return `<section class="ag-game" aria-label="Game ${esc(pid)} queue"><h2>${gameChip(pid)}${ownerChip(pid)}
+    return `<section class="ag-game" aria-label="${notGame(pid) ? "Project" : "Game"} ${esc(pid)} queue"><h2>${gameChip(pid)}${ownerChip(pid)}
         <button type="button" data-agqueue="${esc(pid)}" title="Show only ${esc(pid)}'s queue, where its order can be changed">Change the order</button></h2>
       ${lanes.map(L => `<div class="ag-lane">${L.name ? "Track " + esc(L.label) : "Main checkout"}: ${L.now.length} started, ${L.next.length} waiting</div>
         ${L.now.length + L.next.length ? `<ol>${[...L.now, ...L.next].slice(0, 12).map(x => `<li>${gameChip(pid)}${ownerChip(pid)}<button type="button" class="ghost qc-id" data-agopen="${esc(pid)}" data-agtask="${esc(x.task_id)}">${esc(x.task_id)}</button> ${qStatePill(x)}</li>`).join("")}</ol>` : ""}`).join("")}</section>`;
@@ -5589,7 +5621,7 @@ function renderTaskSelect() {
   if (S.allGames && projects.length < 2) setAllGames(false);
   $("#sel-project").innerHTML = (projects.length > 1 ? `<option value="${ALL_GAMES}" ${S.allGames ? "selected" : ""}>All games</option>` : "")
     + projects.map(p => `<option ${p === S.project && !S.allGames ? "selected" : ""}>${esc(p)}</option>`).join("") || "<option>(no projects reported)</option>";
-  renderGamesLine();
+  sayProjects($("#sel-project")); renderGamesLine();
   if (S.allGames) renderAllGames();
   // 2026-10-28 Victor: cancelled sprints out of the picker by default (kept, never deleted);
   // 2026-11-03 Victor: a tick box per state (hide COMPLETE, QUEUED ...). The task being viewed

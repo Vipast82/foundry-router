@@ -562,7 +562,9 @@ def ready_tracks(analysis: dict, running: Iterable[str], chosen: list, limit: in
         return []
     sp = {k: PlanInfo(**{f: v for f, v in d.items() if f in PlanInfo.__dataclass_fields__})
           for k, d in (analysis.get("sprints") or {}).items()}
-    safe = tuple(analysis.get("append_safe") or DEFAULT_APPEND_SAFE)
+    safe = tuple(analysis.get("append_safe") or ()
+                 if analysis.get("nothing_shared") else
+                 analysis.get("append_safe") or DEFAULT_APPEND_SAFE)
     done = set(analysis.get("done") or [])
     open_ids = [i for i in (analysis.get("open") or []) if i in sp]
     order = {}
@@ -648,7 +650,7 @@ def collect_plans(P, done: Optional[Iterable[str]] = None, plan_glob: str = PLAN
         except Exception:                                         # noqa: BLE001
             return False
     plans: list[PlanInfo] = []
-    paths = sorted(glob.glob(os.path.join(ws, *plan_glob.split("/"))))
+    paths = sorted(glob.glob(os.path.join(ws, *plan_glob.split("/")))) if plan_glob else []
     for path in paths:
         name = os.path.basename(path)
         tid = name[:-len("_PLAN.md")] if name.endswith("_PLAN.md") else os.path.splitext(name)[0]
@@ -680,7 +682,15 @@ def collect_plans(P, done: Optional[Iterable[str]] = None, plan_glob: str = PLAN
 
 
 def analyze_project(P, done: Optional[Iterable[str]] = None, append_safe=None,
-                    main_sprint: str = "") -> dict:
+                    main_sprint: str = "", plain: bool = False) -> dict:
+    """`plain`: a project that is not a game. Its task file alone says what there is; it needs no
+    Studio, Blender or sound, whatever its folders are called, and no file of it is a shared list."""
+    if plain:
+        plans = collect_plans(P, done, plan_glob="")
+        for p in plans:
+            p.needs, p.needs_source = [], "none"
+        return {**analyze(plans, append_safe=[], main_sprint=main_sprint,
+                          order=read_order(P.profile.workspace)), "nothing_shared": True}
     plans = collect_plans(P, done)
     return analyze(plans, append_safe=append_safe, main_sprint=main_sprint,
                    order=read_order(P.profile.workspace))

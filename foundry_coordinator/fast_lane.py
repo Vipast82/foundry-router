@@ -121,7 +121,11 @@ def is_task(P, task_id: str) -> bool:
 
 def is_local_primary(P, task_id: str) -> bool:
     """The task's implementer is a local model: [training] local_personas when
-    the profile lists them, else any persona other than the frontier one."""
+    the profile lists them, else any persona other than the frontier one. A project that is not
+    a game: the model the router puts first for that persona (tracks/plain.py)."""
+    from .tracks import plain
+    if plain.on(P):
+        return plain.serves(P, task_id) == "local"
     try:
         persona = P.profile.persona("implementer", task_id)
     except Exception:                                             # noqa: BLE001

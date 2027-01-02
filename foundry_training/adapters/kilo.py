@@ -189,8 +189,11 @@ def project_of(session: dict, projects: list) -> tuple[str, str]:
     observed fact; a configured workspace path match is a deterministic
     mapping. No match -> '' (the session is skipped, not guessed)."""
     from ..config import by_workspace
+    from ..fixed_sprints import is_try
     info = session.get("info") or {}
     md = ((info.get("metadata") or {}).get("coordinator") or {})
+    if md.get("fixed_task") or is_try(md.get("task"), info.get("title"), info.get("directory")):
+        return "", "a try of a fixed test task"      # no training: see fixed_sprints.py
     if md.get("project"):
         return str(md["project"]), "session metadata (coordinator)"
     p = by_workspace(projects, info.get("directory") or "")

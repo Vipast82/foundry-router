@@ -276,3 +276,55 @@ def test_a_client_that_finds_its_port_taken_starts_nothing(monkeypatch, capsys):
     cfg = copy.deepcopy(config.DEFAULTS)
     assert M.cmd_run(cfg, headless=True, no_start=False) == 1
     assert "in use" in capsys.readouterr().out
+
+
+def _run_headless(monkeypatch, stop_at):
+    """`run --headless` with a stop (SIGTERM) at one point of its start; returns what was done."""
+    import copy
+    import signal
+    from types import SimpleNamespace
+
+    from foundry_client import api, autostart, config, manager, mcp_relay, relay
+    did, handler = [], []
+
+    def at(name, back=None):
+        def f(*a, **k):
+            did.append((name, k) if name == "shutdown" else name)
+            if name == stop_at:
+                handler[0](15, None)
+            return back
+        return f
+    monkeypatch.setattr(signal, "signal", lambda s, h: handler.append(h))
+    monkeypatch.setattr(api, "load_token", at("token", "t"))
+    monkeypatch.setattr(api, "create_app", at("app"))
+    monkeypatch.setattr(M, "_running", lambda cfg: False)
+    monkeypatch.setattr(M, "_take_port", at("port", SimpleNamespace(close=at("port closed"))))
+    monkeypatch.setattr(M.time, "sleep", at("waits"))
+    monkeypatch.setattr("uvicorn.Config", lambda *a, **k: None)
+    monkeypatch.setattr("uvicorn.Server", lambda c: SimpleNamespace(run=lambda **k: None))
+    monkeypatch.setattr(manager, "Manager", lambda cfg: SimpleNamespace(
+        start_all=at("start"), start_thread=at("thread"), shutdown=at("shutdown")))
+    monkeypatch.setattr(relay, "start_if_enabled", at("relay"))
+    for n in ("follow_setting", "keep", "shutdown"):
+        monkeypatch.setattr(mcp_relay, n, lambda *a: None)
+    for n, v in (("hand_to_service", False), ("refresh_service", None), ("is_service", True)):
+        monkeypatch.setattr(autostart, n, lambda v=v: v)
+    monkeypatch.setattr(autostart, "end_the_rest", at("the rest"))
+    monkeypatch.setattr(config, "config_path", lambda: SimpleNamespace(is_file=lambda: True))
+    cfg = copy.deepcopy(config.DEFAULTS)
+    cfg["client"]["open_settings_on_start"] = False
+    assert M.cmd_run(cfg, headless=True, no_start=False) == 0
+    return did
+
+
+@pytest.mark.parametrize("stop_at", ["token", "port"])
+def test_a_stop_before_anything_runs_ends_what_an_earlier_client_started(monkeypatch, stop_at):
+    did = _run_headless(monkeypatch, stop_at)
+    assert did[-2:] == ["port closed", "the rest"] and "start" not in did
+
+
+@pytest.mark.parametrize("stop_at", ["start", "thread", "app", "relay", "waits"])
+def test_a_stop_while_the_client_starts_ends_everything(monkeypatch, stop_at):
+    did = _run_headless(monkeypatch, stop_at)
+    assert did[-2:] == [("shutdown", {"stop_components": True, "adopted": True}), "the rest"]
+    assert ("waits" in did) == (stop_at == "waits")          # noted in the start, and ended after it

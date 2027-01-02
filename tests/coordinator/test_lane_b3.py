@@ -229,7 +229,7 @@ def test_a_remote_lane_brought_home_merges_as_a_local_track():
     """Phase d replaced b-3's "never merged": once home, the merge goes on as for any track
     (here it reaches the usual wait for a quiet main sprint)."""
     from foundry_coordinator.tracks.merge import MergeManager
-    homed, waits = [], []
+    homed, waits, looked = [], [], []
     home = {"name": "l1", "state": "merging", "branch": "track/l1",
             "data": {"was_host": "slot-4", "merge_stage": "wait"}}
     mm = MergeManager.__new__(MergeManager)
@@ -238,13 +238,15 @@ def test_a_remote_lane_brought_home_merges_as_a_local_track():
                                   or {"ok": True, "detail": "home"},
                                   setting=lambda P, key: False,
                                   main_quiescent=lambda P: (False, "the main sprint is busy"))
-    mm.store = types.SimpleNamespace(track=lambda pid, name: home)
+    mm.store = types.SimpleNamespace(track=lambda pid, name: home,
+                                     tracks=lambda pid: looked.append(pid) or [home])
     mm._wait = lambda P, row, why: waits.append(why)
     row = {"name": "l1", "state": "merging", "branch": "track/l1",
            "data": {"host": "slot-4", "merge_stage": "wait"}}
     mm._other_checks = lambda P, row: False
     mm._step(types.SimpleNamespace(id="pilot"), row)
     assert homed == ["merge"] and waits == ["the main sprint is busy"]
+    assert looked == ["pilot"]                 # a landing on record would have gone first (landing.half): there is none
 
 
 def test_remote_automation_setting_ships_off():

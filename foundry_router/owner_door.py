@@ -27,7 +27,7 @@ from typing import Any, Optional
 
 from .chat_engine import AUTO_CLASSES, CONFIRM_CLASSES, OWNER_DOOR as DOOR, ChatError, Ctx, _s, _uj
 
-LEFT_OUT = ("ask_operator", "admin_call")
+LEFT_OUT = ("ask_operator", "admin_call", "history")
 SCOPE = "owner"                        # what a key needs here
 BESIDE = ("inference", "media")        # ... and what it may have beside that
 # what a read, a draft or a preview runs with: the coordinator's planner takes an operator's word
@@ -175,7 +175,7 @@ def offered(eng) -> list:
     """The catalog at the door. The goal tools are listed only while goals are switched on."""
     from . import owner_goals
     hide = LEFT_OUT if owner_goals.on(eng.svc) else (*LEFT_OUT, *GOAL_TOOLS)
-    return [t for t in eng.tools.values() if t.name not in hide]
+    return [t for t in eng.tools.values() if t.name not in hide and t.name not in eng.talk_only]
 
 
 _JSON = {"string": "string", "boolean": "boolean", "integer": "integer", "number": "number",
@@ -229,7 +229,7 @@ async def call(svc, who: dict, name: str, args: Optional[dict]) -> dict:
     turn = "od-" + uuid.uuid4().hex[:12]
     ctx = Ctx(eng, who["client_id"], [], list(READS_WITH), DOOR, turn)
     tool = eng.tools.get(name)
-    if tool is None or name in LEFT_OUT:
+    if tool is None or name in LEFT_OUT or name in eng.talk_only:
         eng._audit(DOOR, turn, "refused", ctx.actor, f"{_s(name, 80)}: not a tool of the Owner door")
         return {"ok": False, "error": f"unknown tool {_s(name, 80)!r}", "code": "unknown_tool"}
     clean, why = eng.validate_call({"id": "c1", "tool": name, "args": args or {}}, ctx)

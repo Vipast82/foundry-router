@@ -1221,6 +1221,17 @@ def carry_hits(code: list, index: dict, reader: Callable,
     return out
 
 
+def past_use(changed: list, index: dict, reader: Callable, inputs: Callable, plan_file: str = "") -> Optional[tuple]:
+    """What a stored PASS is still worth after `changed`: (the changed code files, the suites it says
+    nothing for any more, None = all), or None: the harness itself changed since, nothing carries. The
+    one rule of the gate and of checks_done.py. `inputs(code)`: suite_inputs at HEAD."""
+    if any(f in Gate.CARRY_INVALIDATORS or f.startswith(Gate.CARRY_FOLDERS) or (plan_file and f == plan_file)
+           for f in changed):
+        return None
+    code = [f for f in changed if f.startswith(("src/", "tests/"))]
+    return code, carry_hits(code, index, reader, inputs(code) if code else None)
+
+
 def merge_regression(repo: str, files: list, rev: str = "HEAD") -> str:
     """The regression a track's merge Studio batch runs for its suite-less sprints: the rows
     the merged files map to directly (their tests/<file>.lua, `files`, mount leaf or module
@@ -5129,12 +5140,19 @@ class Gate:
         memo: dict = {}
         wanted = {e.get("id") for e in (select_entries(self.index or {}, selection) or [])}
         reader = suite_reader(self.repo, head)
-        inputs: Optional[tuple] = None
+        graph: list = []
         gone: set = set()                # every code file any stored verdict is behind by
         for i, v in enumerate(verdicts, 1):
             self.beat(f"carry {i}/{len(verdicts)}")
             gone |= {f for f in self._changed_since(v, head, memo) or []
                      if f.startswith(("src/", "tests/"))}
+
+        def inputs(code: list) -> Optional[tuple]:
+            # the graph at HEAD, once; a module that is gone since is one of its names too
+            if not graph or graph[0] is None:
+                graph[:] = [suite_inputs(self.repo, head, self.index or {}, sorted(gone | set(code)))]
+                self.beat(f"carry {i}/{len(verdicts)}")
+            return graph[0]
         for i, v in enumerate(verdicts, 1):
             self.beat(f"carry {i}/{len(verdicts)}")
             # a check that did not print a line its own list names: the count alone passed
@@ -5146,15 +5164,10 @@ class Gate:
                 continue
             if out["from"] is None:
                 out.update({"from": v, "changed": changed})
-            if any(f in self.CARRY_INVALIDATORS or f.startswith(self.CARRY_FOLDERS) or f == plan_file
-                   for f in changed):
+            used = past_use(changed, self.index or {}, reader, inputs, plan_file)
+            if used is None:
                 continue                     # the harness itself changed since: nothing carries
-            code = [f for f in changed if f.startswith(("src/", "tests/"))]
-            if code and inputs is None:
-                # the graph at HEAD, once; a module that is gone since is one of its names too
-                inputs = suite_inputs(self.repo, head, self.index or {}, sorted(gone | set(code)))
-                self.beat(f"carry {i}/{len(verdicts)}")
-            hit_ids = carry_hits(code, self.index or {}, reader, inputs)
+            hit_ids = used[1]
             for c in (v.get("checks") or []) if hit_ids is not None else []:
                 cid = str(c.get("id", "")) if isinstance(c, dict) else ""
                 sid = cid[len("regression."):]

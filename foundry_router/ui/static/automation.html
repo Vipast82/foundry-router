@@ -431,7 +431,10 @@
 <!-- data-no-sort: rows on this page are in a deliberate order (drag to reorder) -->
 <script src="/ui/kit.js?v=126" data-no-sort="1" data-no-tools="1"></script>
 <script src="/ui/update.js?v=404"></script>
-<script src="/ui/owner_watch.js?v=418"></script>
+<script src="/ui/owner_compare.js?v=429"></script>
+<script src="/ui/owner_acts.js?v=430"></script>
+<script src="/ui/owner_watch.js?v=430"></script>
+<script src="/ui/owner_jobs.js?v=430"></script>
 <script>
 "use strict";
 // v0.181.319: a signed-in user (users on) gets a My account link
@@ -869,7 +872,8 @@ function renderDraftBar() {
     : !S.deployedRevision ? `<span class="pill info">draft</span> ready to deploy as revision 1 (${n} values)${errs ? ` · <span style="color:var(--bad)">${errs} problem${errs === 1 ? "" : "s"}</span>` : ""}`
     : `<span class="pill info">draft</span> <b>${n}</b> change${n === 1 ? "" : "s"} not deployed${errs ? ` · <span style="color:var(--bad)">${errs} problem${errs === 1 ? "" : "s"}</span>` : ""}`;
   const pj = (S.projects || []).length > 1 ? `<label class="sr-only" for="cfg-project">Project</label><select id="cfg-project">${S.projects.map(p => `<option ${p === S.cfgProject ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>` : S.cfgProject ? `<span class="hint mono" style="margin:0">${esc(S.cfgProject)}</span>` : "";
-  $("#draft-state").innerHTML = `${pj} ${live} <span aria-hidden="true">·</span> ${dr}`;
+  $("#draft-state").innerHTML = `${pj}${kindPill()} ${live} <span aria-hidden="true">·</span> ${dr}`;
+  $("#tab-walk").hidden = !!software();
   const ps = $("#cfg-project");
   if (ps) ps.onchange = async () => {
     const to = ps.value;
@@ -1265,6 +1269,7 @@ $("#main").addEventListener("click", e => {
   else if (a.startsWith("bd-")) boardClick(a, b);
   else if (a === "ql-refresh") { S.ql.data = null; S.ql.drawn = false; renderQuality(); }
   else if (a.startsWith("rp-")) replayClick(a, b);
+  else if (a.startsWith("ft-")) fixedClick(a, b);
   else if (a.startsWith("pw-")) walkClick(a, b);
   else if (a.startsWith("pi-")) pictureClick(a, b);
   else if (a.startsWith("pq-")) prepClick(a, b);
@@ -1528,7 +1533,9 @@ function fieldHtml(f) {
   if (f.type === "byname") return bynameHtml(f);
   const v = settingVal(f), id = "sf-" + f.key.replace(/[^a-zA-Z0-9_-]/g, "-");
   const mod = JSON.stringify(v) !== JSON.stringify(settingVal(f, S.deployed));
-  const isDef = JSON.stringify(v) === JSON.stringify(f.default);
+  // the arrow back to the default is there whenever a value of its own is stored, also one that equals the default
+  const stored = f.type !== "submap" && settingVal({...f, default: undefined}) !== undefined;
+  const isDef = !stored && JSON.stringify(v) === JSON.stringify(f.default);
   const ro = f.locked || (f.admin_only && ownerMode());
   const dis = ro ? "disabled" : "";
   const common = `id="${esc(id)}" data-act="set" data-key="${esc(f.key)}" aria-describedby="${esc(id)}-d" ${dis}`;
@@ -1640,11 +1647,18 @@ function placeNotesHtml() {
   const n = S.placeNotes || [];
   return n.length ? `<div class="banner warn" role="status"><b>Check this game's place ids:</b><ul style="margin:4px 0 0;padding-left:18px">${n.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
 }
+// v0.181.432: a project that is not a game has a [software] table. Its settings are drawn for such a project only, and its
+// kind is named beside the project; a game's page shows neither
+function software() { const t = ((doc() || {}).settings || {}).software; return t && typeof t === "object" ? t : null; }
+function ofThisKind(f) { return f.table === "software" ? !!software() : !software() || !["roblox", "slots", "studio", "studio_calls"].includes(f.table); }
+// the projects of this session that are not games: their texts say "project", and nothing of Studio is shown for them
+const notGame = p => ((S.me || {}).software || []).includes(p);
+function kindPill() { const t = software(); return t ? ` <span class="pill" title="This project is not a game: the coordinator runs its own checks">${t.kind === "blank" ? "own commands" : esc(t.kind || "python")}</span>` : ""; }
 async function renderSettings() {
   const el = $("#v-settings");
   if (!S.schema) { el.innerHTML = `<p class="hint">Loading the settings schema…</p>`; try { await ensureSchema(); } catch (e) { el.innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; } renderNotes(); }
   const q = (S.setFilter || "").toLowerCase();
-  const fields = schemaFields().filter(f => !q || `${f.key} ${f.label} ${f.description || ""}`.toLowerCase().includes(q));
+  const fields = schemaFields().filter(ofThisKind).filter(f => !q || `${f.key} ${f.label} ${f.description || ""}`.toLowerCase().includes(q));
   const tables = Object.fromEntries(((S.schema.tables) || []).map(t => [t.table, t]));
   const groups = ((S.schema.groups) || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0));
   const local = ((S.schema.fields) || []).filter(f => f.scope === "local").length;
@@ -2143,7 +2157,8 @@ function trackCard(t, st) {
   const dec = m.decision && m.decision.status === "open" ? m.decision : null;
   const b = [], name = esc(t.name);
   const btn = (act, label, title, cls = "") => `<button class="act ${cls}" type="button" data-act="${act}" data-track="${name}" title="${esc(title)}">${label}</button>`;
-  const lanesUi = !!(st && st.slots);          // a coordinator that knows lane actions
+  const plain = !!(st && st.plain);            // not a game: no slot, no Studio
+  const lanesUi = !!(st && st.slots) && !plain;          // a coordinator that knows lane actions
   if (t.state === "planned") b.push(btn("tr-start", "Start", "Queue its sprints on the track", "primary"));
   if (t.state === "running" && t.sprints.every(s => s.state === "COMPLETE")) b.push(btn("tr-merge", "Merge", "Merge at the main sprint's next quiet point", "primary"));
   if (["failed", "stopped"].includes(t.state) && t.sprints.every(s => s.state === "COMPLETE")) b.push(btn("tr-merge", "Retry merge", "Merge again after the fix"));
@@ -2152,23 +2167,38 @@ function trackCard(t, st) {
   if (lanesUi && t.host && ["planned", "running", "failed"].includes(t.state)) b.push(btn("tr-home", "Bring home", "Make this lane a local track: its last commits and uncommitted files come here, and it carries on on this workstation"));
   if (lanesUi && ["planned", "running", "failed"].includes(t.state)) b.push(btn("tr-slot", t.slot ? "Move slot…" : "Bind to a slot…", "Change which Studio slot its checks use, or unbind it (its Studio checks then run at the merge here)"));
   if (["planned", "running", "merging", "failed"].includes(t.state)) b.push(btn("tr-stop", "Stop", "Cancel its unfinished sprints; the worktree and branch stay", "danger"));
+  const after = plain ? plainAfter(m) : "";
   return `<article class="track ${esc(t.kind || "parallel")}" aria-labelledby="trk-${name}">
     <h3 id="trk-${name}"><span class="mono">${name}</span><span class="pill ${TRACK_CLS[t.state] || ""}">${esc(t.state)}</span>${lease}</h3>
     <dl class="kv">
       <dt>Runs</dt><dd>${hostPill(t, st)}${t.slot && t.slot !== t.host ? ` <span class="pill" title="Its Studio checks and Studio tools use this slot">Studio: ${esc(t.slot)}</span>` : ""}</dd>
       <dt>Sprint</dt><dd>${t.current_sprint ? `<b class="mono">${esc(t.current_sprint)}</b>` : `<span class="hint" style="margin:0">${t.state === "merged" ? "all merged" : "none running"}</span>`}</dd>
-      <dt>Needs</dt><dd>${(t.needs || []).map(n => `<span class="pill ${n === "studio" ? "warn" : ""}">${esc(n)}</span>`).join(" ") || "<span class='hint' style='margin:0'>none</span>"}</dd>
+      ${plain ? "" : `<dt>Needs</dt><dd>${(t.needs || []).map(n => `<span class="pill ${n === "studio" ? "warn" : ""}">${esc(n)}</span>`).join(" ") || "<span class='hint' style='margin:0'>none</span>"}</dd>`}
       <dt>Worktree</dt><dd class="mono" title="${esc(t.worktree || "")}">${esc((t.worktree || "").split(/[\\/]/).slice(-2).join("/"))} <span class="hint" style="margin:0">on ${esc(t.branch || "")}${t.base ? " from " + esc(t.base) : ""}${t.host ? " · a read copy here; the real worktree is on " + esc(t.host) : ""}</span></dd>
       ${m.merge_stage ? `<dt>Merge</dt><dd>${esc(m.merge_stage)}${m.candidate ? ` <span class="hint" style="margin:0">tested before main moves</span>` : ""}${m.merge_wait ? ` <span class="hint" style="margin:0">waiting: ${esc(m.merge_wait)}</span>` : ""}${m.gate && m.gate.result ? ` <span class="pill ${m.gate.result === "PASS" ? "ok" : "bad"}">gate ${esc(m.gate.result)}</span>` : ""}</dd>` : ""}
       ${m.leftover && t.state === "planned" ? `<dt>Left over</dt><dd>Its sprints are done, but ${esc(m.leftover.what || "")}. Stop the track, or bring its work to main.</dd>` : ""}
       ${m.settled && m.settled.elsewhere ? `<dt>Finished</dt><dd>Its sprints were done elsewhere</dd>` : m.settled ? `<dt>Finished</dt><dd>Its Studio batch was red after the merge${(m.settled.sprints || []).length ? "; " + esc(m.settled.sprints.join(", ")) + " was put right on main since" : "; another sprint verified it since"}</dd>` : m.failed ? `<dt>Failed</dt><dd style="color:var(--bad)">${esc(m.failed.why || "")}</dd>` : ""}
-      ${m.delivered ? `<dt>On main</dt><dd>${esc(m.delivered.by || "")} said its work is there already</dd>` : ""}
+      ${m.delivered ? `<dt>On main</dt><dd>${esc(m.delivered.by || "")} said its work is there already</dd>` : ""}${after}
       ${m.stopped ? `<dt>Stopped</dt><dd>${esc(m.stopped.by || "")}${m.stopped.reason ? ": " + esc(m.stopped.reason) : ""}</dd>` : ""}
     </dl>
     <ol class="sprints">${(t.sprints || []).map(s => `<li><span class="mono">${esc(s.task_id)}</span> ${sprintPill(s.state)}${s.blocker ? ` <span class="hint" style="margin:0;color:var(--bad)">${esc(s.blocker)}</span>` : s.next ? ` <span class="hint" style="margin:0">${esc(s.next)}</span>` : ""}</li>`).join("")}</ol>
     ${dec ? `<section class="dec"><div style="white-space:pre-wrap">${esc(dec.question || "")}</div><div class="opts">${(dec.options || []).map(o => `<button class="act${o === dec.default ? " primary" : ""}" type="button" data-act="tr-decide" data-track="${name}" data-opt="${esc(o)}">${o === dec.default ? "Default: " : ""}${esc(o)}</button>`).join("")}</div></section>` : ""}
     <div class="btns">${b.join(" ")}</div>
   </article>`;
+}
+// v0.181.434: what is left to do for a merged track of a project that is not a game
+function plainAfter(m) {
+  const a = m.after || {};
+  return (a.push ? `
+      <dt>Push</dt><dd>Merged, not pushed yet${a.push_why ? ": " + esc(a.push_why) : ""}. It is tried again by itself.</dd>` : "")
+    + (m.folder_stays ? `
+      <dt>Folder</dt><dd>It stays: ${esc(m.folder_stays)}</dd>` : "");
+}
+// how many sprints of such a project run side by side, and what holds it back
+function plainNumber(st) {
+  if (!st || !st.plain) return "";
+  const n = st.sprints_at_once || 1;
+  return `<p class="hint">This project is not a game. ${n < 2 ? "It runs <b>one sprint at a time</b>: Settings, <code>software.sprints_at_once</code>, lets others run beside it." : `Up to <b>${n}</b> of its sprints run side by side, the main one counted.`}${n > 1 && st.max_agents < 2 ? " <b>max_agents is 1</b>, so still only one runs: set it to 2 or more." : ""}</p>`;
 }
 function studioTimeline(st) {
   const rows = (st.journal || []).filter(r => r.resource === "studio" || /^studio:/.test(r.resource || "")), now = Date.now() / 1000;
@@ -2188,10 +2218,10 @@ function studioTimeline(st) {
 }
 function planHtml(plan, st) {
   if (!plan) return "";
-  const pick = !!(st && st.slots && Object.keys(st.slots).length);
+  const pick = !!(st && !st.plain && st.slots && Object.keys(st.slots).length);
   return `<section class="dec" aria-labelledby="trplan-h"><div class="row" style="margin:0"><b id="trplan-h">Proposal ${esc(plan.plan_id)}</b><span class="pill info">${plan.agents} agent${plan.agents === 1 ? "" : "s"} of max_agents ${plan.max_agents}</span><span class="grow"></span><button class="act" type="button" data-act="tr-plan-dismiss">Dismiss</button></div>
     ${plan.main ? `<div style="margin-top:6px"><span class="hint" style="margin:0">Main checkout:</span> <span class="mono">${esc(plan.main.sprints.join(" → "))}</span></div>` : ""}
-    ${(plan.tracks || []).length ? `<ul style="margin:6px 0 0;padding-left:18px">${plan.tracks.map(t => `<li><b class="mono">${esc(t.name)}</b>: <span class="mono">${esc(t.sprints.join(" → "))}</span> <span class="hint" style="margin:0">needs ${esc((t.needs || []).join(", "))}${t.studio_at_merge ? "; Studio at merge" : ""}</span>${pick ? ` <label class="fld" for="trp-slot-${esc(t.name)}" style="margin-left:6px">runs on</label> <select id="trp-slot-${esc(t.name)}" class="trp-slot" data-track="${esc(t.name)}">${slotOptions(st)}</select>` : ""}</li>`).join("")}</ul>${pick ? slotPickHint(st) : ""}` : `<p class="hint">No parallel track fits: every open sprint is serial with the main one, or max_agents is 1.</p>`}
+    ${(plan.tracks || []).length ? `<ul style="margin:6px 0 0;padding-left:18px">${plan.tracks.map(t => `<li><b class="mono">${esc(t.name)}</b>: <span class="mono">${esc(t.sprints.join(" → "))}</span> ${st && st.plain ? "" : `<span class="hint" style="margin:0">needs ${esc((t.needs || []).join(", "))}${t.studio_at_merge ? "; Studio at merge" : ""}</span>`}${pick ? ` <label class="fld" for="trp-slot-${esc(t.name)}" style="margin-left:6px">runs on</label> <select id="trp-slot-${esc(t.name)}" class="trp-slot" data-track="${esc(t.name)}">${slotOptions(st)}</select>` : ""}</li>`).join("")}</ul>${pick ? slotPickHint(st) : ""}` : `<p class="hint">No parallel track fits: every open sprint is serial with the main one, or max_agents is 1.</p>`}
     ${(plan.notes || []).length ? `<ul class="hint" style="margin:6px 0 0;padding-left:18px">${plan.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
     <div class="opts">${(plan.tracks || []).length ? `<button class="act primary" type="button" data-act="tr-plan-start" data-plan="${esc(plan.plan_id)}">Start these tracks</button>` : ""}</div></section>`;
 }
@@ -2215,11 +2245,11 @@ async function renderTracks() {
       <button class="act" type="button" data-act="tr-refresh">Refresh</button></div>
     ${d.source ? `<p class="hint">Reported by ${esc(d.source)} ${fmtAge(d.age_s)} ago.${st && st.main ? ` Main sprint: <b class="mono">${esc(st.main.sprint || "none")}</b>, ${st.main.quiescent ? "quiescent (a merge may land)" : esc(st.main.why || "busy")}.` : ""}</p>` : `<div class="banner">No coordinator has reported tracks yet. It needs to run with <code>--control</code> on a build with the Team Lead tracks; the chat's <code>analyze_tracks</code> works the same way.</div>`}
     ${S.tr.err ? `<div class="banner bad">${esc(S.tr.err)}</div>` : ""}
-    ${planHtml(S.tr.plan, st)}
+    ${plainNumber(st)}${planHtml(S.tr.plan, st)}
     <h2>Tracks${tracks.length ? ` (${tracks.length})` : ""}</h2>
     ${tracks.length ? `<div class="tracks">${tracks.map(t => trackCard(t, st)).join("")}</div>` : `<p class="hint">No tracks. Propose some, or ask the chat: "what can run in parallel?"</p>`}
-    ${st ? laneTunnelsCard(st) : ""}
-    ${st ? `<h2>Studio</h2><div class="card">
+    ${st && !st.plain ? laneTunnelsCard(st) : ""}
+    ${st && !st.plain ? `<h2>Studio</h2><div class="card">
       <div class="row" style="margin:0"><span class="pill ${st.studio.in_use ? "warn" : "ok"}">${st.studio.in_use ? "in use: " + esc(st.studio.in_use) : "idle"}</span>${st.studio.pending ? `<span class="pill info">pending: ${esc(st.studio.pending)}</span>` : ""}${st.studio.lease ? `<span class="pill warn">lease: ${esc(st.studio.lease.track)} until ${esc(when(st.studio.lease.until))}</span>` : ""}<span class="hint" style="margin:0">last main Studio call ${fmtAge(st.studio.last_main_call_age_s)} ago · idle after ${st.studio.idle_minutes} min · lease ≤ ${st.studio.max_minutes} min</span></div>
       ${studioTimeline(st.studio)}</div>` : ""}`;
 }
@@ -2277,8 +2307,8 @@ async function trackClick(a, b) {
       await trackAction("track_start", {plan_id: b.dataset.plan, ...(used.length ? {slots} : {})}); S.tr.plan = null; return setTimeout(refresh, 2500);
     }
     if (a === "tr-new") {
-      const st = (S.tr.data.tracks || {})[S.tr.project] || null, pick = !!(st && st.slots);
-      return formModal("New track", `<label class="fld" for="f-name">Name (a-z, 0-9, . _ -)</label><input id="f-name" name="name" style="width:100%" required pattern="[a-z0-9][a-z0-9._-]{0,39}"><label class="fld" for="f-sprints" style="margin-top:8px">Sprints, in order (ids, comma-separated)</label><input id="f-sprints" name="sprints" style="width:100%" required><label class="fld" for="f-needs" style="margin-top:8px">Needs (optional: studio, blender, audio, images, gpu, backend)</label><input id="f-needs" name="needs" style="width:100%">${pick ? `<label class="fld" for="f-slot" style="margin-top:8px">Runs on</label><select id="f-slot" name="slot" style="width:100%">${slotOptions(st)}</select>${slotPickHint(st)}` : ""}`, "Start track", async f => {
+      const st = (S.tr.data.tracks || {})[S.tr.project] || null, plain = !!(st && st.plain), pick = !!(st && st.slots) && !plain;
+      return formModal("New track", `<label class="fld" for="f-name">Name (a-z, 0-9, . _ -)</label><input id="f-name" name="name" style="width:100%" required pattern="[a-z0-9][a-z0-9._-]{0,39}"><label class="fld" for="f-sprints" style="margin-top:8px">Sprints, in order (ids, comma-separated)</label><input id="f-sprints" name="sprints" style="width:100%" required>${plain ? "" : `<label class="fld" for="f-needs" style="margin-top:8px">Needs (optional: studio, blender, audio, images, gpu, backend)</label><input id="f-needs" name="needs" style="width:100%">`}${pick ? `<label class="fld" for="f-slot" style="margin-top:8px">Runs on</label><select id="f-slot" name="slot" style="width:100%">${slotOptions(st)}</select>${slotPickHint(st)}` : ""}`, "Start track", async f => {
         const sprints = String(f.get("sprints") || "").split(/[,\s]+/).filter(Boolean), needs = String(f.get("needs") || "").split(/[,\s]+/).filter(Boolean);
         const slot = String(f.get("slot") || "");
         await trackAction("track_start", {name: String(f.get("name") || "").trim().toLowerCase(), sprints, ...(needs.length ? {needs} : {}), ...(slot ? {slot} : {})});
@@ -2428,7 +2458,7 @@ async function renderQuality() {
   if (!q) { el.innerHTML = head + `<div class="banner">No coordinator has reported quality measures for this project yet.</div>`; return; }
   const flips = (q.flips || []).length ? `<h2>Checks that failed and passed at the same code</h2>
     <table class="jrn"><thead><tr><th>Check</th><th>Belongs to</th><th>Times</th><th>Last</th><th>Now</th></tr></thead><tbody>${q.flips.map(f => `<tr><td class="mono">${esc(f.row)}<div class="hint" style="margin:0">${esc(f.file || "file not known")}; seen in ${esc((f.tasks || []).join(", "))}</div></td><td>${esc(f.owner || "nobody yet")}</td><td class="mono">${esc(f.times || 0)}</td><td>${f.last_ts ? esc(fmtAge(Date.now() / 1000 - f.last_ts)) + " ago" : ""}</td><td>${f.state === "open" ? `<span class="pill warn">flips</span><div class="hint" style="margin:0">passed ${esc(f.passes || 0)} runs since</div>` : `<span class="pill ok">steady</span><div class="hint" style="margin:0">${esc(f.why)}</div>`}</td></tr>`).join("")}</tbody></table>` : "";
-  const replay = tsSection(q) + rpSection(q.replay || {});
+  const replay = tsSection(q) + rpSection(q.replay || {}) + ftSection(q.fixed);
   if (!q.on) { el.innerHTML = head + `<div class="banner">This project keeps no quality records. Turn on <code>quality_records</code> in Settings, Coordinator policy. It changes no decision; it only records what served each session and what became of each review finding.</div>` + flips + replay; return; }
   const k = v => v ? (v >= 1e6 ? (v / 1e6).toFixed(1) + "M" : v >= 1000 ? Math.round(v / 1000) + "k" : v) : 0;
   el.innerHTML = head + `
@@ -2490,7 +2520,7 @@ function rpRun(r) {
     <td class="mono">${esc(Math.round((sum(x.tokens) + ((x.list || {}).judge_tokens || 0)) / 1000))}k${r.mode === "checks" && x.each ? `<div class="hint" style="margin:0">one build: ${esc(Math.round(x.each.now / 100) / 10)}k, with checks ${esc(Math.round(x.each.new / 100) / 10)}k; all lists ${esc(Math.round(((x.list || {}).tokens || 0) / 1000))}k, the judge ${esc(Math.round(((x.list || {}).judge_tokens || 0) / 1000))}k</div>` : ""}</td><td>${r.started ? esc(fmtAge(Date.now() / 1000 - r.started)) + " ago" : ""}</td></tr>`;
 }
 function rpSection(r) {
-  const head = `<h2>Replay set</h2><p class="hint">Past sprints of this game, as the reviewer gets them: some with a fault the review found and the sprint then fixed, some clean. Ask two personas the same cases before you change a persona, its prompt or its model order. Keep the present one, and make a copy with the change under another name.</p>`;
+  const head = `<h2>Replay set</h2><p class="hint">Past sprints of this ${notGame(S.ql.project) ? "project" : "game"}, as the reviewer gets them: some with a fault the review found and the sprint then fixed, some clean. Ask two personas the same cases before you change a persona, its prompt or its model order. Keep the present one, and make a copy with the change under another name.</p>`;
   if (r.error) return head + `<div class="banner">Not read: ${esc(r.error)}</div>`;
   if (!r.on) return head + `<div class="banner">Off for this project. Turn on <code>replay_set</code> in Settings, Coordinator policy. It keeps the cases; nothing runs by itself.</div>`;
   const cases = r.cases || [], live = cases.filter(c => c.state === "on"), run = (r.runs || []).find(x => x.state === "running");
@@ -2501,6 +2531,71 @@ function rpSection(r) {
     ${(r.runs || []).length ? `<table class="jrn"><thead><tr><th>Compared</th><th>Good answers</th><th>Result</th><th>Tokens</th><th>Started</th></tr></thead><tbody>${r.runs.map(rpRun).join("")}</tbody></table>` : `<p class="hint">No comparison yet.</p>`}
     ${(r.runs || []).map(rpSample).join("")}
     ${cases.length ? `<details><summary>The cases</summary><table class="jrn"><thead><tr><th>Sprint</th><th>Known fault</th><th>Size</th><th></th></tr></thead><tbody>${cases.map(c => `<tr><td>${esc(c.task_id)}<div class="hint" style="margin:0">${esc(c.title)} · ${esc(c.sha)}</div></td><td>${c.kind === "clean" ? "none: it must be approved" : (c.faults || []).map(esc).join("<br>")}</td><td class="mono">${esc(Math.round((c.chars || 0) / 1000))}k</td><td><button class="act" type="button" data-act="rp-case" data-id="${esc(c.case_id)}" data-to="${c.state === "on" ? "off" : "on"}">${c.state === "on" ? "Leave out" : "Take back"}</button></td></tr>`).join("")}</tbody></table></details>` : ""}`;
+}
+/* fixed test tasks: does a help really help? Small steps of the game's past, done again by the local model
+   (foundry_coordinator/fixed_tasks.py). Admins only: the router sends nobody else the block.
+   fixed_tasks {op: collect|start|pause|go_on|stop|task} */
+const FT_WHAT = {itself: "The model against itself", examples: "With and without a worked example", checks: "With and without checks written first"};
+const FT_SAYS = {same: ["ok", "equal"], differs: ["bad", "not equal"], few: ["warn", "too few tasks"], gain: ["ok", "clear gain"], none: ["", "no clear gain"], loss: ["bad", "clear loss"]};
+function ftTwo(x, unit = "") { return `${esc((x || {}).now ?? 0)}${unit} / ${esc((x || {}).new ?? 0)}${unit}`; }
+function ftRun(r) {
+  const x = r.result, l = r.live || {}, s = x ? FT_SAYS[x.says] || ["", x.says] : [], lost = (x || r.live) ? `<div class="hint" style="margin:0">Interrupted and made again: ${ftTwo((x || l).interrupted)}; void: ${ftTwo((x || l).void)}</div>` : "";
+  const state = r.state === "preparing" ? `<span class="pill">getting ready</span>` : r.state === "running" || r.state === "paused" ? `<span class="pill ${r.state === "paused" ? "warn" : ""}">${r.state === "paused" ? "paused" : "runs"}: ${esc(l.done || 0)} of ${esc(l.of || 0)} tries</span>
+      <div class="hint" style="margin:0">${l.task ? `Now: ${esc(l.task)}${l.attempt ? `, attempt ${esc(l.attempt)}` : ""}` : l.wait ? `Waits: ${esc(l.wait)}` : ""}</div>${l.pace ? `<div class="hint" style="margin:0">${esc(l.pace)} minutes a try, about ${esc(l.hours)} hours of the local model left</div>` : ""}<div class="hint" style="margin:0">What was solved shows at the end.</div>`
+    : x ? `<span class="pill ${s[0]}">${esc(s[1])}</span><div class="hint" style="margin:0">${esc(x.text)}</div>` : `<span class="pill warn">stopped</span><div class="hint" style="margin:0">Its figures are not shown: a comparison that is stopped early says nothing.</div>`;
+  const rows = x && (x.tasks || []).length ? `<details><summary>Task by task</summary><table class="jrn"><tbody>${x.tasks.map(t => `<tr><td>${esc(t.sprint)}<div class="hint" style="margin:0">${esc(t.title)}</div></td><td class="mono">${esc(t.now)}/${esc(t.now_of)} → ${esc(t.new)}/${esc(t.new_of)}</td></tr>`).join("")}</tbody></table></details>` : "";
+  return `<tr><td>${esc(FT_WHAT[r.kind] || r.kind)}<div class="hint" style="margin:0">${esc(r.persona)} on ${esc(r.model)}; ${esc(r.tasks)} tasks, ${esc(r.times)} times a side; ${esc(r.minutes)} minutes, ${esc(r.attempts)} attempts</div></td>
+    <td>${x && x.of ? `${esc(x.now)}% → ${esc(x.new)}%<div class="hint" style="margin:0">Difference ${esc(x.diff)} points; it counts above ${esc(x.margin)}</div>` : ""}${rows}</td>
+    <td>${state}${lost}${r.note ? `<div class="hint" style="margin:0">${esc(r.note)}</div>` : ""}</td>
+    <td>${x ? `<div class="hint" style="margin:0">attempts ${ftTwo(x.attempts)}<br>minutes ${ftTwo(x.minutes)}<br>tokens ${ftTwo({now: Math.round(((x.tokens || {}).now || 0) / 1000), new: Math.round(((x.tokens || {}).new || 0) / 1000)}, "k")}</div>` : ""}</td><td>${r.started ? esc(fmtAge(Date.now() / 1000 - r.started)) + " ago" : ""}</td></tr>`;
+}
+/* how long 3 and 5 tries a side take: by the limit of a try, until real tries say it */
+function ftCost(r) {
+  const c = r.cost || {};
+  if (!(c.times || []).length) return "";
+  return `${c.times.map(x => `${esc(x.times)} tries for each side: ${c.real ? "about" : "at most"} ${esc(Math.round(x.hours))} hours of the local model`).join("; ")} (${esc(c.tasks)} tasks${c.real ? `, ${esc(c.each)} minutes a try as measured so far` : `; an estimate from the limit of ${esc(c.each)} minutes a try, until real tries say it`}).`;
+}
+function ftSection(r) {
+  if (!r) return "";                                              // not an admin, or a coordinator of before v0.181.434
+  const head = `<h2>Fixed test tasks</h2><p class="hint">Small steps of this game's past that a fast test decides, done again by the local model with and without a help. First the model against itself: only when two equal sides come out equal does a comparison count. A sprint always goes first, and no result switches anything.</p>`;
+  if (r.error) return head + `<div class="banner">Not read: ${esc(r.error)}</div>`;
+  if (!r.on) return head + `<div class="banner">Off for this project. Turn on <code>fixed_tasks</code> in Settings, Coordinator policy. It keeps the tasks; nothing runs by itself.</div>`;
+  if (!r.able) return head + `<div class="banner">This kind of project has no fixed test tasks yet: they need a Roblox game with Lune tests.</div>`;
+  const tasks = r.tasks || [], live = tasks.filter(t => t.state === "on"), run = (r.runs || []).find(x => ["preparing", "running", "paused"].includes(x.state)), busy = run || r.collecting;
+  const btn = (act, text, off, cls = "", why = "") => `<button class="act ${cls}" type="button" data-act="${act}" ${off ? "disabled" : ""} ${why ? `title="${esc(why)}"` : ""}>${text}</button>`;
+  return head + `<div class="row"><span>${esc(live.length)} of ${esc((r.limits || {}).count)} tasks${r.collecting ? `; still looking${r.left ? `, ${esc(r.left)} steps left` : ""}${r.waits ? ` (waits: ${esc(r.waits)})` : ""}` : ""}</span><span class="grow"></span>
+      ${busy ? "" : btn("ft-collect", "Collect tasks", live.length >= (r.limits || {}).count)}
+      ${run && run.state === "running" ? btn("ft-pause", "Pause") : ""}${run && run.state === "paused" ? btn("ft-go_on", "Go on", false, "primary") : ""}
+      ${busy ? btn("ft-stop", "Stop", false, "danger") : btn("ft-start", "Compare…", !live.length, "primary")}</div>
+    ${ftCost(r) ? `<p class="hint">${ftCost(r)} Now set: ${esc((r.limits || {}).times)} (<code>fixed_tasks_times</code>).</p>` : ""}
+    ${r.note && !run ? `<p class="hint">${esc(r.note)}</p>` : ""}
+    ${(r.runs || []).length ? `<table class="jrn"><thead><tr><th>Compared</th><th>Solved</th><th>Result</th><th>Beside it</th><th>Started</th></tr></thead><tbody>${r.runs.map(ftRun).join("")}</tbody></table>` : `<p class="hint">No comparison yet.</p>`}
+    ${tasks.length ? `<details><summary>The tasks</summary><p class="hint">The sprints these tasks come from are not shown as worked examples and are left out of training data.</p><table class="jrn"><thead><tr><th>Sprint</th><th>What the session is told</th><th>Size</th><th></th></tr></thead><tbody>${tasks.map(t => `<tr><td>${esc(t.sprint)}<div class="hint" style="margin:0">${t.kind === "step" ? "one step" : "the whole sprint"}</div></td><td>${t.text ? `<details><summary>${esc(t.title)}</summary><pre style="white-space:pre-wrap">${esc(t.text)}</pre></details>` : esc(t.title)}</td><td class="mono">${esc(t.lines)} lines, ${esc(t.tests)} tests</td><td>${busy ? "" : `<button class="act" type="button" data-act="ft-task" data-id="${esc(t.key)}" data-to="${t.state === "on" ? "off" : "on"}">${t.state === "on" ? "Leave out" : "Take back"}</button>`}</td></tr>`).join("")}</tbody></table></details>` : ""}
+    ${(r.aside || []).length ? `<details><summary>Steps that are no task</summary><table class="jrn"><tbody>${r.aside.map(x => `<tr><td class="mono">${esc(x.n)}</td><td>${esc(x.why)}</td></tr>`).join("")}</tbody></table></details>` : ""}`;
+}
+async function fixedAction(body, okText) {
+  const r = await api("actions", {method: "POST", body: {kind: "fixed_tasks", project_id: S.ql.project, idempotency_key: idem(), ...body}});
+  toast(okText);
+  const done = await waitAction(r.action_id, 30000);
+  if (done.status === "rejected" || done.status === "failed") toast(`${done.status}: ${done.status_detail || ""}`, true);
+  S.ql.data = null; renderQuality();
+}
+async function fixedClick(a, b) {
+  const r = (((S.ql.data || S.ql.shown || {}).quality || {})[S.ql.project] || {}).fixed || {}, op = a.slice(3);
+  try {
+    if (op === "task") return await fixedAction({op, key: b.dataset.id, state: b.dataset.to}, "Asked.");
+    if (op === "stop") { if (confirm("Stop? A comparison that is stopped early shows no result.")) await fixedAction({op}, "Asked to stop."); return; }
+    if (op !== "start") return await fixedAction({op}, op === "collect" ? "Asked. The coordinator proves one step after the other, without a model." : "Asked.");
+    const n = (r.tasks || []).filter(t => t.state === "on").length, l = r.limits || {}, no = r.compare || "";
+    formModal("Compare on the fixed test tasks", `<datalist id="ft-names">${personaNames().map(x => `<option value="${esc(x)}">`).join("")}</datalist>
+      <label class="fld" for="f-what">What is compared</label><select id="f-what" name="what" style="width:100%"><option value="itself">${FT_WHAT.itself}</option><option value="examples" ${no ? "disabled" : ""}>${FT_WHAT.examples}</option><option value="checks" ${no ? "disabled" : ""}>${FT_WHAT.checks}</option></select>
+      ${no ? `<p class="hint">No help can be compared yet: ${esc(no)}.</p>` : ""}
+      <p class="hint">Checks first: one side writes its own checks before it builds, in the same time, and must pass them; the task's tests decide for both. Both sides know the task's tests, and nobody reviews the extra checks. So it shows what more checks add, not what the whole step is worth in a real sprint.</p>
+      <label class="fld" for="f-persona" style="margin-top:8px">Who builds (it must be served by the local model; empty: ${esc(r.persona || "the project's implementer")})</label><input id="f-persona" name="persona" list="ft-names" style="width:100%">
+      <p class="hint">Up to ${esc(n)} tasks, ${esc(l.times)} times for each side: ${esc(n * (l.times || 1) * 2)} tries of at most ${esc(l.minutes)} minutes, one at a time, only while no sprint needs the local model. ${ftCost(r)} It uses no subscription and no paid model.</p>
+      <p class="hint">A worked example is tried without the line that names its commit: a try cannot read a whole commit, as a real sprint can. So the real help may be a little larger.</p>`, "Start",
+      async f => { await fixedAction({op, what: String(f.get("what")), persona: String(f.get("persona") || "").trim()}, "Asked. The first try starts when the local model is free."); });
+  } catch (e) { toast(e.message, true); }
 }
 async function replayAction(body, okText, onDone) {
   const r = await api("actions", {method: "POST", body: {kind: "replay", project_id: S.ql.project, idempotency_key: idem(), ...body}});
@@ -2681,7 +2776,7 @@ function piCard(r) {
 function piLabels(l) {
   if (!l || !(l.open || l.answered)) return "";
   return `<h2>Check the picture reviewer${l.open ? ` (${esc(l.open)} left)` : ""}</h2>
-    <p class="hint">Past pictures of this game. Say what you see; what the reviewer said is not shown, so that it does not steer you. Nothing changes in the game. ${esc(l.answered)} labelled so far; the result is on the Quality tab.</p>
+    <p class="hint">Past pictures of this ${notGame(S.pi.project) ? "project" : "game"}. Say what you see; what the reviewer said is not shown, so that it does not steer you. Nothing changes in the ${notGame(S.pi.project) ? "project" : "game"}. ${esc(l.answered)} labelled so far; the result is on the Quality tab.</p>
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px">${(l.rows || []).map(r => {
       const id = esc(r.id), src = `/control/api/${esc(piPath("/" + encodeURIComponent(r.id) + "/image"))}`;
       return `<div class="card"><a href="${src}" target="_blank" rel="noopener"><img src="${src}" alt="${esc(r.rel)}" loading="lazy" style="width:100%;max-height:260px;object-fit:contain;border-radius:6px"></a>
@@ -3148,8 +3243,24 @@ function turnHtml(t, cards) {
   out += `<div class="hint" style="margin:4px 0 0">${esc(t.served_model || "")}${t.model_calls ? ` · ${t.model_calls} model call${t.model_calls === 1 ? "" : "s"}` : ""}${(t.prompt_tokens || t.completion_tokens) ? ` · ${t.prompt_tokens}+${t.completion_tokens} tokens` : ""}</div>`;
   return out + `</div></div>`;
 }
+/* a project or sprints agreed in the chat (talk_tools.py): all of what the yes makes */
+function talkHtml(t) {
+  const x = v => esc(plainly(String(v === undefined || v === null ? "" : v)));
+  const row = (k, v) => v ? `<tr><td>${esc(k)}</td><td>${v}</td></tr>` : "";
+  const cmd = a => `<code>${x((a || []).map(w => /^[\w./{}=:@-]+$/.test(w) ? w : JSON.stringify(w)).join(" "))}</code>`;
+  const items = xs => (xs || []).map(f => `<code>${x(f)}</code>`).join(", ");
+  const sprints = (t.sprints || []).map(s => `<details open style="margin:6px 0"><summary><b>${x(s.id)}</b> ${x(s.title)}</summary>
+    <pre class="full">${x(s.text)}</pre><div class="hint" style="margin:2px 0"><b>may change:</b> ${items(s.files)}</div>${(s.after || []).length ? `<div class="hint" style="margin:2px 0"><b>after:</b> ${x(s.after.join(", "))}</div>` : ""}${(s.changes_checks || []).length ? `<div class="banner warn" style="margin:4px 0"><b>Changes how the project is tested:</b> ${items(s.changes_checks)}</div>` : ""}</details>`).join("");
+  const own = t.kind === "project";
+  return `<div class="prev"><table class="q" style="margin:4px 0"><tbody>${row("project", `<b>${x(t.name || t.id)}</b> <code>${x(t.id)}</code>${t.kit ? ` (${x(t.kit)})` : ""}`)}${row("folder", `<code>${x(t.folder)}</code>${t.host ? ` on ${x(t.host)}` : ""}`)}${row("branch", x(t.branch))}${own ? row("settings", `<code>${x(t.settings)}</code>`) + row("tests", (t.checks || []).map(c => `${x(c.name)}: ${cmd(c.command)}`).join("<br>")) + row("prepared with", cmd(t.setup)) + row("agents", Object.entries(t.personas || {}).map(([k, v]) => `${x(k)}: ${x(v)}`).join("<br>")) + row("agents may write in", items(t.may_write)) + row("agent server", x(t.agent_server)) + row("its file", t.agent_file ? `<code>${x(t.agent_file)}</code> in the folder, not in the commit${(t.left_out || []).length ? `<div class="banner warn" style="margin:4px 0"><b>Not taken over from this PC's own file</b>, because they can hold a key: ${items(t.left_out)}. If the router needs them, write them into that file yourself.</div>` : ""}` : "") + row("router", x(t.router)) + row("to try it", x(t.try)) : ""}</tbody></table>
+    ${sprints || `<div class="hint">No sprints yet.</div>`}
+    ${own ? `<details><summary>${(t.files || []).length} files in the first commit</summary><div class="hint">${items(t.files)}</div></details>
+    <div class="hint">The project stays on that PC: no remote, nothing is pushed. A running coordinator starts anew when no agent is working, and the project is in the list after that. One that you stopped stays stopped: start it on the Foundry Client's page. No sprint starts by itself.</div>` : `<div class="hint">They are committed as one change of their own, when no sprint is in the way. They wait in the list until you start them.</div>${t.pushes ? `<div class="banner warn" style="margin:4px 0"><b>Pushed at once</b> to ${x(t.pushes)}, with everything on that branch that is not pushed yet.</div>` : `<div class="hint">Nothing is pushed.</div>`}`}
+    <div class="hint">If anything on that machine is different when you say yes, nothing is made and the plan is checked again.</div></div>`;
+}
 function previewHtml(c, full) {
   const p = c.preview || {};
+  if (p.talk) return talkHtml(p.talk);
   if (p.changes) return `<div class="prev">${p.changes.length ? diffGroups(p.changes, () => "", full) : `<span class="hint">no changes against the deployed revision</span>`}${(p.restart_needed || []).length ? `<div class="banner warn" style="margin:4px 0"><b>Restart needed</b> for: ${esc(p.restart_needed.join(", "))}</div>` : ""}${p.valid === false ? `<div class="banner bad" style="margin:4px 0">The draft does not validate; the deploy will be refused.</div>` : ""}${p.note ? `<div class="hint">${esc(p.note)}</div>` : ""}</div>`;
   if (p.question) return `<div class="prev"><div style="white-space:pre-wrap">${esc(p.question)}</div>${(p.options || []).length ? `<div class="hint">options: ${esc(p.options.join(", "))}</div>` : ""}</div>`;
   if (p.stack) return `<div class="prev hint">${p.stack.client === "none attached" ? "No Foundry Client is attached: the action will be refused." : `client ${esc(p.stack.client)}${p.stack.fresh === false ? " (stale)" : ""}: ${(p.stack.components || []).map(x => `${esc(x.name)} ${esc(x.state || "")}`).join(", ")}`}</div>`;
@@ -3411,6 +3522,7 @@ async function openAutoDrawer() {
       <label title="Tool calls (reads, drafts, changes) the chat may make while answering one message; calls over it are refused and listed. Was a fixed 8.">tool calls <input type="number" min="1" max="200" id="ch-max-tools" value="${esc(String(s.max_tool_calls || 30))}" style="width:70px"></label>
       <label title="Model rounds for one message (each round can make several tool calls). Was a fixed 4.">model rounds <input type="number" min="1" max="50" id="ch-max-models" value="${esc(String(s.max_model_calls || 10))}" style="width:60px"></label></fieldset>
     ${s.full_admin_available ? `<fieldset><legend>Full admin</legend><label title="How long Full admin stays on in a chat after you turn it on (5 to 720 minutes).">minutes it stays on <input type="number" min="5" max="720" id="ch-full-min" value="${esc(String(s.full_admin_minutes || 60))}" style="width:70px"></label></fieldset>` : ""}
+    ${s.full_admin_available ? `<fieldset><legend>Projects by talking</legend><label class="sw" style="display:flex"><input type="checkbox" id="ch-talk" ${s.projects_by_talk ? "checked" : ""}><span>An admin can ask this chat for a new Python project or for more sprints. You see the whole plan on a card; nothing is made before your yes. The yes needs a protected page and your own sign-in, or a key that a person made and that has only the admin and operator scopes.</span></label>${s.projects_by_talk_cannot ? `<div class="banner warn" style="margin:4px 0">With this sign-in you can plan, and your yes does not count: ${esc(s.projects_by_talk_cannot)}</div>` : ""}</fieldset>` : ""}
     <div class="row"><span class="grow"></span><span class="hint" id="auto-msg" style="margin:0"></span><button class="act primary" type="button" data-save-auto>Save</button></div>
     <h4 style="margin:14px 0 4px">Chat model</h4>
     <p class="hint">The backend and model that answer this chat, in order: the first that answers wins. It never goes through a persona, so persona edits can't break the chat. Empty = the built-in chain (Claude Sonnet, GPT-6.1 Sol, local Qwen).</p>
@@ -3424,6 +3536,7 @@ async function openAutoDrawer() {
     const lim = {max_tool_calls: parseInt($("#ch-max-tools", d).value, 10) || 30,
                  max_model_calls: parseInt($("#ch-max-models", d).value, 10) || 10};
     if ($("#ch-full-min", d)) lim.full_admin_minutes = parseInt($("#ch-full-min", d).value, 10) || 60;
+    if ($("#ch-talk", d)) lim.projects_by_talk = $("#ch-talk", d).checked;
     try { await CH.saveSettings(auto, lim); $("#auto-msg").textContent = "Saved"; toast("Chat settings saved"); }
     catch (e) { toast(e.message, true); }
   };
@@ -3665,7 +3778,7 @@ async function renderMemory() {
   const scopeBtn = (v, label, title) => `<button type="button" role="tab" class="act${S.mem.scope === v ? " primary" : ""}" aria-selected="${S.mem.scope === v}" data-act="m-scope" data-scope="${v}" title="${esc(title)}">${label}</button>`;
   el.innerHTML = `
     <div class="row" style="margin-top:12px">
-      <span role="tablist" aria-label="Memory scope">${scopeBtn("project", "Project memory", "docs/memory in the game repo: this project's own facts")}${scopeBtn("playbook", "Playbook", "the cross-project knowledge base (templates, how-tos, fixes, scripts, formats) every project reads")}</span>
+      <span role="tablist" aria-label="Memory scope">${scopeBtn("project", "Project memory", `docs/memory in the ${notGame(S.mem.project) ? "project's" : "game"} repo: this project's own facts`)}${scopeBtn("playbook", "Playbook", "the cross-project knowledge base (templates, how-tos, fixes, scripts, formats) every project reads")}</span>
       ${pb ? "" : `<label class="fld" for="m-project">Project</label>
       <select id="m-project" data-act="m-project">${projects.map(p => `<option ${p === S.mem.project ? "selected" : ""}>${esc(p)}</option>`).join("") || "<option value=''>none reported</option>"}</select>`}
       ${d ? `<span class="hint" style="margin:0"><code>${esc(pb ? "playbook repo" : (d.dir || "docs/memory"))}</code> · ${(d.entries || []).length} entries in ${files.length} files · reported ${esc(when(snap.source_ts))}${d.enabled === false ? ` · <b>${pb ? "playbook not configured" : "memory is off"}</b>` : ""}</span>` : ""}
@@ -3700,9 +3813,24 @@ async function renderMemory() {
         ${memSlicesHtml(d)}
         <h3>Recent notes</h3>
         ${memNotesHtml(d)}
+        ${pb ? "" : memCareHtml(d)}
       </section>
     </div>`;
   memCount();
+}
+/* v0.181.428: notes to look at (memory/care.py, note_care.py), and the sessions' own search */
+function memCareHtml(d) {
+  const tool = d && d.search_tool, care = d && d.care, les = S.mem.lessons, admin = (S.me || {}).role !== "user";
+  const src = n => `<code>${esc(n.file)}</code> ${esc(n.heading)}`;
+  const more = (shown, all) => all > shown ? `<p class="hint">${all - shown} more are not shown.</p>` : "";
+  const list = (title, rows, all, none) => `<h4>${title}${rows.length ? ` (${all})` : ""}</h4>` + (rows.length ? `<ul class="mem-list">${rows.join("")}</ul>${more(rows.length, all)}` : `<p class="hint">${none}</p>`);
+  return `${tool ? `<h3>The sessions' own search</h3><p class="hint" id="mem-search-tool" style="margin-top:0">${tool.on ? "In place: new building sessions can search the worked examples and these notes." + (tool.why ? ` But ${esc(tool.why)}.` : "") : "Not in place" + (tool.why ? `: ${esc(tool.why)}` : " yet.")}</p>` : ""}
+    ${admin ? `<h3>Notes to look at</h3>
+    <p class="hint" style="margin-top:0">Notes that say the same twice, notes about files that are gone, and approved lessons whose range fits the name of no sprint now in work or waiting. This only lists them: change a note with Edit above, a lesson on the Training page.</p>
+    <div class="row" style="margin:0 0 8px"><button class="act" type="button" data-act="m-care" ${!d || S.mem.busy ? "disabled" : ""}>Check the notes</button><span class="hint" id="mem-care-msg" style="margin:0">${care && care.ts ? `Last checked ${esc(when(care.ts))}${care.error ? `; it failed: ${esc(care.error)}` : `, ${care.notes} notes`}.` : "Not checked yet."}</span></div>
+    ${care && !care.error ? list("The same twice", (care.doubles || []).map(x => `<li><b>Take out:</b> ${src(x.drop)}: ${esc(x.drop.text)}<br><b>Keep:</b> ${src(x.keep)}: ${esc(x.keep.text)} <span class="hint" style="margin:0">${esc(x.why)}</span></li>`), care.doubles_total, "No note is there twice.")
+      + list("About files that are gone", (care.gone || []).map(x => `<li>${src(x.note)}: ${esc(x.note.text)}<br><span class="hint" style="margin:0">Deleted: ${esc((x.files || []).join(", "))}. Take the note out, or name the file that took over.</span></li>`), care.gone_total, "No note is only about files that are gone.") : ""}
+    ${les ? list("Lessons whose range fits no open sprint's name", les.lessons.map(x => `<li>${esc(x.rule)}<br><span class="hint" style="margin:0">Only for: ${esc(x.scope)}. Proposal: ${esc(x.proposal)}.</span></li>`), les.total, "Every approved lesson fits an open sprint's name, or holds for all.") : ""}` : ""}`;
 }
 function memCandidatesHtml(d) {
   const cds = (d && d.candidates) || [];
@@ -3744,6 +3872,11 @@ $("#v-memory").addEventListener("click", async e => {
   else if (a === "m-file") { S.mem.file = b.dataset.file || ""; S.mem.edit = null; renderMemory(); }
   else if (a === "m-edit") { S.mem.edit = b.dataset.file + "\n" + b.dataset.heading; const box = $("#mem-entries"); box.innerHTML = memEntriesHtml(); const t = $(".mem-editform textarea", box); if (t) t.focus(); }
   else if (a === "m-edit-cancel") { S.mem.edit = null; $("#mem-entries").innerHTML = memEntriesHtml(); }
+  else if (a === "m-care") {
+    // the lessons are of all projects: not for a sign-in to some of them
+    if (!((S.me || {}).projects || []).length) try { S.mem.lessons = await api("memory/lessons"); } catch (x) { toast(x.message, true); }
+    await memAction("memory_check", "", "", "", $("#mem-care-msg"));
+  }
   else if (a === "m-slice") { S.mem.open[b.dataset.sid] = !S.mem.open[b.dataset.sid]; renderMemory(); }
 });
 $("#v-memory").addEventListener("change", e => {

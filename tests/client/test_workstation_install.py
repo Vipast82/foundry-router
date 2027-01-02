@@ -191,6 +191,20 @@ def test_an_opencode_project_gets_opencode_jsonc_from_agent_config(tmp_path):
     assert "opencode.jsonc" not in again["written"] and again["problems"] == []
 
 
+def test_the_installer_names_the_headers_it_does_not_copy(tmp_path):
+    root = _release(tmp_path)
+    game = root / "game" / "ocgame"
+    game.mkdir()
+    (game / "kilo.jsonc").write_text(json.dumps({"provider": {"foundry": {"options": {
+        "baseURL": "http://192.0.2.1:11435/v1", "headers": {"X-Key": "value-1"}}, "models": {}}}}), encoding="utf-8")
+    out = W.write_profile(_enr("ocgame", client_kind="opencode"), str(root), str(tmp_path / "client.toml"))
+    assert "opencode.jsonc" in out["written"] and "kilo.jsonc" not in out["written"], out
+    [said] = [p for p in out["problems"] if "hold a key" in p]
+    assert "options.headers.X-Key" in said and "value-1" not in str(out)
+    text = (game / "opencode.jsonc").read_text(encoding="utf-8")
+    assert "X-Key" not in text and "value-1" not in text and "192.0.2.1" in text
+
+
 class _Resp:
     def __init__(self, status, body):
         self.status, self._b = status, json.dumps(body).encode()

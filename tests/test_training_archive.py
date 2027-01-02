@@ -138,7 +138,8 @@ def test_settings_route_page_and_loop():
     assert (c.archive_dir, c.archive_capture, c.archive_datasets, c.archive_hours) == ("", True, True, 24)
     src = inspect.getsource(routes)
     assert '@router.post("/admin/api/training/archive")' in src
-    assert "the archive folder must be a full path" in src and '"archive": await asyncio.to_thread(training_archive.status, svc)' in src
+    assert "the archive folder must be a full path" in src and '"archive": {**await asyncio.to_thread(training_archive.status, svc),' in src
+    assert '"rewrite": await asyncio.to_thread(archive_rewrite.status, svc)' in src
     assert "if training_archive.due(self):" in inspect.getsource(main)
     html = (Path(routes.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
     for fid in ("arc-dir", "arc-cap", "arc-ds", "arc-hours", "arc-save", "arc-run"):

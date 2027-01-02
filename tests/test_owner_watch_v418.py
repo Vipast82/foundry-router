@@ -907,10 +907,13 @@ def test_old_rows_go_after_the_days_that_are_set(w):
 # ------------------------------------------------------------------ the page's routes
 
 def test_the_page_saves_every_setting_and_shows_it_again(w):
+    w.svc.config_store.save(lambda raw: raw.setdefault("client_auth", {}).update(protect_admin=True))
     s, h = w.door.login()
-    new = {"enabled": True, "persona": "", "routes": [LOCAL], "events": {"seat": False}, "stopped_minutes": 7,
+    new = {"enabled": True, "compare": True, "persona": "", "routes": [LOCAL], "events": {"seat": False}, "stopped_minutes": 7,
            "idle_minutes": 8, "usage_points": 4.5, "wakes_per_hour": 2, "tokens_per_day": 9000,
-           "paid_tokens_per_day": 1000, "beside_local_hours": 6, "keep_days": 30}
+           "paid_tokens_per_day": 1000, "beside_local_hours": 6, "keep_days": 30,
+           "outside": True, "pictures": 2, "picture_mb": 5, "pictures_sent": 3, "pictures_keep_mb": 0,
+           "acts": {"note": "ask", "resume": "off"}, "orders": True}
     from foundry_router.config import OwnerWatchProject
     assert set(new) == set(OwnerWatchProject.model_fields)
     r = s.put(URL + "/settings", headers=h, json={"project": "proj", **new})
@@ -1071,7 +1074,8 @@ def draws(body):
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    code = (f"global.window = {{}}; require({json.dumps(str(PAGE))}); const W = window.OwnerWatch;\n"
+    code = (f"global.window = {{}}; require({json.dumps(str(PAGE))}); "
+            f"require({json.dumps(str(PAGE.with_name('owner_acts.js')))}); const W = window.OwnerWatch;\n"
             f"const say = v => console.log(JSON.stringify(v));\n{body}")
     r = subprocess.run([node, "-e", code], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr

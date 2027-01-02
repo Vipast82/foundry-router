@@ -150,11 +150,12 @@ def _clash(an: dict, tid: str, others: list) -> str:
     return ""
 
 
-def pick(c, P, slots: Optional[list] = None) -> dict:
+def pick(c, P, slots: Optional[list] = None, only: str = "") -> dict:
     """What would start on a free slot now: {"sprint", "rule", "drop", "slot"} or {"why"}.
     v0.181.343 (D49 W1): `slots` (the free slots, in order; None = free_slots) is where it may
     start; a sprint none of them takes (v0.181.345: only Windows slots are free and it needs
-    Blender) is passed over with a reason, and "slot" is the first that takes the one picked."""
+    Blender) is passed over with a reason, and "slot" is the first that takes the one picked.
+    `only`: this sprint or none, by the same rules (owner_acts.py)."""
     from .board import _workstation_only
     pid = P.id
     tm = c.tracks
@@ -188,7 +189,7 @@ def pick(c, P, slots: Optional[list] = None) -> dict:
     for q in rows:
         tid = q["task_id"]
         t = tasks.get(tid)
-        if not t or q.get("track") or t["state"] not in (S.QUEUED, S.READY):
+        if not t or q.get("track") or t["state"] not in (S.QUEUED, S.READY) or only and tid != only:
             continue
         if tid == for_main:
             whys.append(f"{tid} runs on the main checkout")

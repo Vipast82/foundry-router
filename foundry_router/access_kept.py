@@ -76,8 +76,8 @@ def holder(svc) -> Callable:
 
 def _config(file: Path):
     import yaml
-    from .config import AppConfig, _expand_env, migrate_raw
-    raw = yaml.safe_load(file.read_text(encoding="utf-8")) or {}
+    from .config import AppConfig, _expand_env, migrate_raw, only_known
+    raw = only_known(yaml.safe_load(file.read_text(encoding="utf-8")) or {})
     held = from_file(raw)
     return AppConfig.model_validate(_expand_env(migrate_raw(raw)[0])), held
 
@@ -117,6 +117,9 @@ def read(db_file: Path, config_file: Path) -> Optional[dict]:
                 kept = {r["account"]: [r["account"], r["owner"], r["name"]] for r in con.execute(
                     "SELECT account, owner, name FROM account_owners")}
                 got["owners"] = [*kept.values(), *(o for o in out.get("owners", []) if o[0] not in kept)]
+            if "key_makers" in there:
+                from .key_makers import read as makers
+                got["makers"] = makers(con)
             cols = {r["name"] for r in con.execute("PRAGMA table_info(usage_events)")}
             if "conn" in cols:
                 got["used"] = [{k: r[k] for k in r.keys() if k != "id"} for r in con.execute(
@@ -504,6 +507,8 @@ def apply(svc, data: Path) -> list[str]:
         return said
     from . import users as U
     U.store_svc(svc)
+    from .owner_orders import put_back
+    put_back(svc)                                            # (the standing orders ask whether they still hold)
     for w in was:
         w.setdefault("unread", [])
         said += _keep_owners(svc, w)
@@ -512,6 +517,8 @@ def apply(svc, data: Path) -> list[str]:
             said += _keep_projects(svc, w)
         said += _keep_settings(svc, w)
         _keep_used(svc, w)
+        from .key_makers import keep as keep_makers
+        keep_makers(svc, w.get("makers"))
         if "settings" in w["unread"]:
             said.append("the settings from before could not be read: nothing is given to a user until you give it again")
         if "database" in w["unread"]:

@@ -220,10 +220,17 @@ def context_from_info(model: str, info: dict, est_tokens: int = 0) -> CallCtx:
 
 
 def estimate_tokens(messages, model: str = "") -> int:
-    """With the model's name by its family's characters a token, else four."""
+    """With the model's name by its family's characters a token, else four. A message's `images` count as
+    context_guard counts them, not by the letters of their base64 (a 3 MB picture would be a million tokens)."""
     from foundry_platform.tokens import family_chars
+
+    from .context_guard import images_of, images_tokens
+    pictures = images_of(messages) if isinstance(messages, list) else []
+    if pictures:
+        messages = [{k: v for k, v in m.items() if k != "images"} if isinstance(m, dict) else m for m in messages]
     try:
-        return int(len(json.dumps(messages, default=str)) / (family_chars(model) if model else 4))
+        return int(len(json.dumps(messages, default=str)) / (family_chars(model) if model else 4)) \
+            + images_tokens(pictures, model)
     except (TypeError, ValueError):
         return 0
 

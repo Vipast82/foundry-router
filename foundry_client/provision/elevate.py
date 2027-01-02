@@ -7,7 +7,8 @@ reading the helper's JSON progress lines from the events file as they come.
 Linux: pkexec does the same on a desktop; without one (or without pkexec) the exact sudo line is
 returned for the person to run, and the steps wait.
 
-The plan file names component ids, the action and the components forced off (uninstall) only:
+The plan file names component ids, the action, the components forced off (uninstall) and which
+parts of Foundry run now (root does not see the person's settings) only:
 the elevated helper reads its own manifest, so a changed plan file cannot make it run anything
 else.
 
@@ -65,14 +66,17 @@ APPIMAGE_AS_ROOT = (
     'cd /; rm -rf "$d"; exit $rc')
 
 
-def write_plan(ids: list, action: str, game: str = "", force=()) -> tuple[str, str]:
+def write_plan(ids: list, action: str, game: str = "", force=(), running=(),
+               unsure: bool = False) -> tuple[str, str]:
     """A private folder (0700, the person's) with plan.json and an empty events file (0600,
     the person's: root writes it regardless, through open_events); (plan path, events path)."""
     d = tempfile.mkdtemp(prefix="foundry-elevate-")
     plan = os.path.join(d, "plan.json")
     with open(plan, "w", encoding="utf-8") as f:
         json.dump({"components": list(ids), "action": action, "game": game,
-                   **({"force": list(force)} if force else {})}, f)
+                   **({"force": list(force)} if force else {}),
+                   **({"running": sorted(running)} if running else {}),
+                   **({"unsure": True} if unsure else {})}, f)
     events = os.path.join(d, "events.jsonl")
     fd = os.open(events, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
                  0o600)
@@ -151,12 +155,14 @@ class Tail:
 
 def run_elevated(ids: list, action: str, emit: Callable[[dict], None], game: str = "",
                  os_name: str = "", launcher: Optional[Callable] = None,
-                 poll: float = 0.5, timeout: float = 4 * 3600, force=()) -> dict:
+                 poll: float = 0.5, timeout: float = 4 * 3600, force=(), running=(),
+                 unsure: bool = False) -> dict:
     """Run the machine steps for `ids` elevated; {component: state}. `launcher(argv, plan,
     events)` replaces the real start (tests); it returns an object with wait()/poll().
-    `force`: components an uninstall removes although Foundry did not install them."""
+    `force`: components an uninstall removes although Foundry did not install them. `running`,
+    `unsure`: what of Foundry runs on this PC now, as here.busy told the caller."""
     force = [i for i in force or () if i in ids]
-    plan, events = write_plan(ids, action, game, force)
+    plan, events = write_plan(ids, action, game, force, running, unsure)
     argv = helper_argv()
     args = helper_args(plan, events, action)
     tail = Tail(events, emit)
@@ -191,13 +197,20 @@ def _cleanup(plan: str) -> None:
     shutil.rmtree(os.path.dirname(plan), ignore_errors=True)
 
 
+def _settings_for_root() -> str:
+    """root looks into this person's settings for what runs now (here.busy), and for that only."""
+    from ..config import config_path
+    p = config_path()
+    return f"env FOUNDRY_CLIENT_CONFIG={shlex.quote(str(p))} " if p.is_file() else ""
+
+
 def sudo_line(ids: list, action: str, game: str = "", force=()) -> str:
     """The command a person runs on a Linux machine with no desktop prompt."""
     base = helper_argv()
     comp = ",".join(ids)
     verb = "--uninstall" if action == "uninstall" else "--apply"
     rep = " --repair" if action == "repair" else ""
-    return "sudo " + " ".join(shlex.quote(a) for a in base) + \
+    return "sudo " + _settings_for_root() + " ".join(shlex.quote(a) for a in base) + \
         f" provision {verb}{rep} --machine-only --components {shlex.quote(comp)} --yes" + \
         (f" --force-remove {shlex.quote(','.join(force))}" if force else "") + \
         (f" --game {shlex.quote(game)}" if game else "")

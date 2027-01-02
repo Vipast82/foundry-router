@@ -21,6 +21,7 @@ from foundry_platform import keys as KEYS
 from . import APP_ID
 
 OWNER_KEY = "FOUNDRY_OWNER_KEY"      # owner_agent.py KEY_ENV: for a program the owner starts
+OWNER_KEYS = (OWNER_KEY, "FOUNDRY_OWNER_KEY_CHAT")      # ... and CHAT_KEY_ENV
 
 # "opencode" (v0.181.247): an OpenCode server beside Kilo, off by default (agent_backends.py)
 COMPONENTS = ("kilo", "opencode", "coordinator", "supervisor", "rojo", "blender", "acestep-music",
@@ -87,6 +88,9 @@ DEFAULTS: dict[str, Any] = {
         # several projects on one install (foundry_client/workstation.py): {id = {game,
         # kilo_config}} per project; the fields above stay the default project's
         "projects": {},
+        # v0.181.434: where projects go that the operator chat makes (empty = foundry-projects
+        # beside the game folder)
+        "new_projects": "",
     },
     # resource watch (resources.py): free RAM + the development / testing jobs the stack runs
     "resources": {"enabled": True, "interval_seconds": 60, "low_ram_gb": 2, "auto_stop": True,
@@ -169,6 +173,11 @@ DEFAULTS: dict[str, Any] = {
     "router_down": {"enabled": True, "minutes": 10, "mail": False, "server": "",
                     "security": "tls", "port": 465, "user": "", "sender": "", "to": "",
                     "max_per_hour": 6},
+    # v0.181.435 (claude_sessions.py): Claude Code's session files on this PC, for the training
+    # data on the router. Settled files only, in small steps. key = the credential store's name of
+    # the router key (orchestration scope)
+    "claude_sessions": {"enabled": False, "folder": "", "every_hours": 6, "minutes": 10, "mb": 300,
+                        "quiet_hours": 24, "key": "FOUNDRY_COORDINATOR_KEY"},
 }
 
 LANE_LISTEN = ("127.0.0.1", "0.0.0.0", "::1", "::")
@@ -231,8 +240,8 @@ def validate(cfg: dict) -> list[str]:
             if k in comp and not (isinstance(comp[k], list) and all(isinstance(x, str) for x in comp[k])):
                 errs.append(f"components.{name}.{k} must be a list of strings")
         named = comp.get("secrets") if isinstance(comp.get("secrets"), list) else []
-        if any(not KEYS.but([str(x)], OWNER_KEY) for x in named):
-            errs.append(f"components.{name}.secrets names {OWNER_KEY}: that key is for a program "
+        for k in [k for k in OWNER_KEYS if any(not KEYS.but([str(x)], k) for x in named)]:
+            errs.append(f"components.{name}.secrets names {k}: that key is for a program "
                         "the owner starts (docs/OWNER.md), no component gets it")
         if "env" in comp and not (isinstance(comp["env"], dict)
                                   and all(isinstance(v, str) for v in comp["env"].values())):
@@ -306,6 +315,9 @@ def validate(cfg: dict) -> list[str]:
     if isinstance(cfg.get("router_down"), dict):
         from .router_watch import validate as router_down_validate
         errs += router_down_validate({**DEFAULTS["router_down"], **cfg["router_down"]})
+    if isinstance(cfg.get("claude_sessions"), dict):
+        from .claude_sessions import validate as claude_sessions_validate
+        errs += claude_sessions_validate({**DEFAULTS["claude_sessions"], **cfg["claude_sessions"]})
     return errs
 
 

@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from .chat_engine import CLASS_LABEL, CONFIRM_CLASSES, ChatError
 from .control_api import _body, _not_for_users, _op
 from .control_center import ControlError
+from .person import nobody
 from .proxy_trust import asked, client_unknown
 
 router = APIRouter()
@@ -124,7 +125,7 @@ async def turn(request: Request, thread_id: str):
     if not eng.svc.control.rate_ok(s["actor"]):
         raise ControlError("too many chat turns; wait a minute", "rate_limited", 429)
     return await eng.turn(thread_id, str(b.get("text") or ""), s["actor"], s["projects"],
-                          s["scopes"], admin=_admin_of(request, s))
+                          s["scopes"], admin=_admin_of(request, s), nobody=nobody(request, s))
 
 
 @router.post(P + "/confirms/{confirm_id}")
@@ -144,7 +145,7 @@ async def decide(request: Request, confirm_id: str):
     out = await _eng(request).decide(confirm_id, s["actor"], s["projects"],
                                      [str(x) for x in picked] if picked is not None else None,
                                      str(b.get("decision") or "confirm"), s["scopes"],
-                                     admin=_admin_of(request, s), fills=fills)
+                                     admin=_admin_of(request, s), fills=fills, nobody=nobody(request, s))
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 
@@ -157,8 +158,14 @@ async def get_settings(request: Request):
     return {"auto_classes": eng.auto_classes(), "classes": [
         {"id": c, "label": CLASS_LABEL[c]} for c in CONFIRM_CLASSES], "catalog": eng.catalog(),
         "max_tool_calls": tools, "max_model_calls": models,
-        "full_admin_minutes": eng.admin_minutes(),
-        "full_admin_available": _admin_of(request, s) is not None}
+        "full_admin_minutes": eng.admin_minutes(), "projects_by_talk": _talk_on(eng),
+        "full_admin_available": _admin_of(request, s) is not None,
+        "projects_by_talk_cannot": nobody(request, s) if _talk_on(eng) else ""}       # why this sign-in's yes counts for nothing
+
+
+def _talk_on(eng) -> bool:
+    from .talk_tools import on
+    return on(eng.svc)
 
 
 @router.put(P + "/settings")
@@ -176,6 +183,16 @@ async def put_settings(request: Request):
         lim.pop("full_admin_minutes")                  # the drawer sends it back unchanged
     if "full_admin_minutes" in lim and _admin_of(request, s) is None:
         raise ControlError("how long Full admin lasts is set by an admin", "admin_only", 403)
+    talk = b.get("projects_by_talk")             # v0.181.434: an admin's switch
+    if talk is not None and not isinstance(talk, bool):
+        raise ControlError("projects_by_talk must be true or false", "bad_request", 400)
+    if talk is not None and talk != _talk_on(eng):
+        if _admin_of(request, s) is None:
+            raise ControlError("projects by talking are switched on and off by an admin", "admin_only", 403)
+
+        def switch(raw):
+            raw.setdefault("operator_chat", {})["projects_by_talk"] = talk
+        eng.svc.config_store.save(switch)
     if lim:
         hi = {"max_tool_calls": 200, "max_model_calls": 50, "full_admin_minutes": 720}
         try:
@@ -190,6 +207,7 @@ async def put_settings(request: Request):
            if b.get("auto_classes") is not None else eng.auto_classes()}
     out["max_tool_calls"], out["max_model_calls"] = eng.limits()
     out["full_admin_minutes"] = eng.admin_minutes()
+    out["projects_by_talk"] = _talk_on(eng)
     return out
 
 

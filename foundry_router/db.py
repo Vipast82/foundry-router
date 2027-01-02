@@ -445,6 +445,8 @@ class Database:
         self.slow_calls: deque = deque(maxlen=40)
         self._ro: Optional[sqlite3.Connection] = None
         self._ro_lock = OwnedLock("read-only database")
+        self.history = None              # history.py (v0.181.428): the history file, when there is one
+        self.delete_limit = None         # ... and what it says may be deleted: delete_in_steps
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         # v0.181.282: a new database gives pruned pages back in steps (storage.py); an
@@ -1226,6 +1228,8 @@ class Database:
         (logs): the walk stops at the first slice that has rows but nothing to delete,
         so an hourly prune reads the old end of the table, not all of it."""
         params = tuple(params)
+        # v0.181.428: nothing goes before the history file has it (history.py), whoever asks
+        top = self.delete_limit(table) if self.delete_limit is not None else None
         # one aggregate per SELECT: SQLite answers MIN or MAX from the end of the b-tree,
         # but reads the whole table when asked for both at once (1.1 s on cc_parts)
         lo = (self.query_one(f"SELECT MIN(rowid) AS a FROM {table}") or {}).get("a")
@@ -1233,13 +1237,15 @@ class Database:
             return 0
         hi = (self.query_one(f"SELECT MAX(rowid) AS b FROM {table}") or {}).get("b")
         a, last, n = int(lo), int(hi if hi is not None else lo), 0
+        if top is not None:
+            last = min(last, int(top))
         off_loop = threading.current_thread() is not threading.main_thread()
         # v0.181.128: `step` is the largest slice. The walk starts small and sizes each
         # slice by how long the last one took: 4,000 rows of cc_build_runs (each with its
         # thumbnails, stored before the time column) held the lock for 5.4 s
         size = min(step, DELETE_FIRST_STEP)
         while a <= last:
-            b = a + size
+            b = a + size if top is None else min(a + size, last + 1)
             t0 = time.monotonic()
             d = self.execute_count(
                 f"DELETE FROM {table} WHERE rowid >= ? AND rowid < ? AND ({where})",

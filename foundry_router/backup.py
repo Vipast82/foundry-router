@@ -26,15 +26,21 @@ stdin, never from an argument):
     python -m foundry_router.backup info FILE
     python -m foundry_router.backup create FILE [--files]
     python -m foundry_router.backup restore FILE
+    python -m foundry_router.backup unpack FILE NEW-FOLDER
+
+The nightly backups (nightly.py) are files of the same kind, packed (format 2).
 """
 
 from __future__ import annotations
 
+import errno
+import gzip
 import hashlib
 import io
 import json
 import logging
 import os
+import re
 import secrets as _rand
 import shutil
 import socket
@@ -45,13 +51,15 @@ import tarfile
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO, Optional
+from typing import BinaryIO, Callable, Optional
 
 log = logging.getLogger(__name__)
 
 MAGIC = b"FNDRBAK1\n"
 FORMAT = 1
+PACKED = 2                          # v0.181.434: the same, with the tar stream gzipped inside
 CHUNK = 1 << 20
 MIN_PASSPHRASE = 12
 KDF = {"alg": "scrypt", "n": 2 ** 15, "r": 8, "p": 1}
@@ -162,7 +170,7 @@ def read_header(f: BinaryIO) -> tuple[dict, bytes]:
         header = json.loads(hb)
     except ValueError as e:
         raise BackupError("the backup header is damaged", "damaged") from e
-    if int(header.get("format", 0)) != FORMAT:
+    if int(header.get("format", 0)) not in (FORMAT, PACKED):
         raise BackupError(f"backup format {header.get('format')} is not supported by this "
                           "router version", "unsupported")
     return header, hashlib.sha256(MAGIC + hb).digest()
@@ -229,6 +237,31 @@ class _DecryptingReader(io.RawIOBase):
         return n
 
 
+def probe(f: BinaryIO, size: int, passphrase: str) -> dict:
+    """The header of a backup that this passphrase opens and that is there to its end: its last
+    piece is read and opened, nothing else. Raises BackupError."""
+    rd = _DecryptingReader(f, passphrase)
+    at, step = f.tell(), rd._max + 4
+    n = max(0, size - at - 1) // step
+    f.seek(at + n * step)
+    rd._n = n
+    rd._next()
+    if not rd._eof:
+        raise BackupError("the backup file is cut short", "damaged")
+    return rd.header
+
+
+def _opened(rd: "_DecryptingReader") -> BinaryIO:
+    """The tar stream of a backup, unpacked when it was packed."""
+    f = io.BufferedReader(rd, CHUNK)
+    return io.BufferedReader(gzip.GzipFile(fileobj=f, mode="rb"), CHUNK) \
+        if int(rd.header.get("format") or 0) == PACKED else f
+
+
+# a packed file that does not unpack (its pieces opened, so it was written like that)
+_UNPACK = (tarfile.TarError, EOFError, zlib.error, gzip.BadGzipFile)
+
+
 # -- what goes in ------------------------------------------------------------------------
 
 def _is_sqlite(p: Path) -> bool:
@@ -255,13 +288,27 @@ def _collect(data: Path, include_files: bool) -> list[tuple[str, Path]]:
     return out
 
 
-def _sqlite_copy(src: Path, dst: Path) -> None:
-    """A consistent copy of a live SQLite DB (the online backup API; WAL readers allowed)."""
+def _sqlite_copy(src: Path, dst: Path, pace: Optional[Callable] = None) -> None:
+    """A consistent copy of a live SQLite DB (the online backup API; WAL readers allowed).
+
+    With `pace` in pieces of 256 pages and a call after each. The reader's own transaction stays open
+    meanwhile, so all pieces are of one state and a write of others does not start the copy over."""
     s = sqlite3.connect(Path(src).resolve().as_uri() + "?mode=ro", uri=True)
     try:
         d = sqlite3.connect(str(dst))
         try:
-            s.backup(d)
+            if pace is None:
+                s.backup(d)
+            else:
+                d.execute("PRAGMA synchronous=OFF")              # (pace does it, in small pieces)
+                s.isolation_level = None
+                s.execute("BEGIN")
+                s.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+
+                def piece(*_):
+                    if pace():
+                        raise pace.why
+                s.backup(d, pages=256, progress=piece)
         finally:
             d.close()
     finally:
@@ -296,39 +343,93 @@ class _Hashing(io.RawIOBase):
 
 
 def create(out: BinaryIO, passphrase: str, data: Path, config: Path,
-           include_files: bool = False, note: str = "", main_db: str = "foundry.sqlite") -> dict:
+           include_files: bool = False, note: str = "", main_db: str = "foundry.sqlite", *,
+           packed: bool = False, work: Optional[Path] = None, extra: Optional[dict] = None,
+           room: Callable[[int, str], None] = lambda n, what: None) -> dict:
     """Write an encrypted backup of `data` (the data folder) and `config` (config.yaml's
     folder) to `out`. Returns the manifest (names, sizes, hashes; no contents).
 
     With `include_files` the data folder is in use: a file that is gone when its turn comes is
     left out and named in the manifest's `gone`; one that got shorter while it was read is
-    kept as far as it could be read, with `kept` bytes, and restored at that length."""
+    kept as far as it could be read, with `kept` bytes, and restored at that length.
+
+    v0.181.434 (nightly.py): `packed` writes format 2 and leaves the empty pages of a database out,
+    `work` is where the copies lie meanwhile, `extra` goes into the plain header, and `room` is asked
+    before each piece with the bytes it writes at the most. The head says how much comes out of the file
+    (`unpacked`), and it is written first: when a database had to be copied whole and is much larger than
+    was reckoned, the file is begun again with the right number. So it is when a database is damaged: what is
+    wrong in it stands in the head (`damaged`), for a router that knows nothing of this file but the file. The
+    database is in the backup all the same."""
     data, config = Path(data), Path(config)
     meta = {"created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "router_version": _version(), "host": socket.gethostname(),
             "include_files": bool(include_files), "note": str(note or "")[:200],
-            "main_db": main_db}
+            "main_db": main_db, **(extra or {}), **({"format": PACKED} if packed else {})}
+    todo, whole, faults = _collect(data, include_files), set(), {}
+    if packed:                          # the one most likely to begin again goes first: then little was done in vain
+        todo.sort(key=lambda x: _empty(x[1]), reverse=True)
+    while True:
+        try:
+            return _write(out, passphrase, todo, config, meta, packed, work, room, whole, faults)
+        except _Again as e:
+            if e.whole:
+                whole.add(e.name)
+                if "unpacked" in meta:
+                    meta["unpacked"] += e.more
+            if e.fault:
+                faults[e.name] = e.fault
+                meta["damaged"] = "; ".join(f"{k}: {v}" for k, v in faults.items())
+            out.seek(0)
+            out.truncate()
+
+
+class _Again(Exception):
+    """A copy is so much larger than the head of the file says, or its database is damaged and the head does not say so."""
+
+    def __init__(self, name: str, whole: bool, more: int, fault: str):
+        super().__init__(name)
+        self.name, self.whole, self.more, self.fault = name, whole, more, fault
+
+
+LARGER = 1 << 28                        # (less than this is covered by what must stay free)
+
+
+def _empty(p: Path) -> int:
+    from .update_copy import compact_size
+    return max(0, _on_disk(p) - compact_size(p)) if _is_sqlite(p) else 0
+
+
+def _write(out: BinaryIO, passphrase: str, todo: list, config: Path, meta: dict, packed: bool, work: Optional[Path],
+           room: Callable[[int, str], None], whole: set, faults: dict) -> dict:
     enc = _EncryptingWriter(out, passphrase, meta)
+    sink = gzip.GzipFile(filename="", fileobj=enc, mode="wb", compresslevel=4, mtime=0) if packed else enc
     files: list[dict] = []
     gone: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="fbak-") as tmp:
-        with tarfile.open(fileobj=enc, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+    with tempfile.TemporaryDirectory(prefix="fbak-", dir=work) as tmp:
+        with tarfile.open(fileobj=sink, mode="w|", format=tarfile.PAX_FORMAT) as tar:
             def add(name: str, f: BinaryIO):
                 ti = tarfile.TarInfo(name)
                 ti.mode = 0o600
                 with f:
                     st = os.fstat(f.fileno())
                     ti.size, ti.mtime = st.st_size, int(st.st_mtime)
+                    room(ti.size, name)
                     hf = _Hashing(f, ti.size)
                     tar.addfile(ti, io.BufferedReader(hf))
                 files.append({"path": name, "size": ti.size, "sha256": hf.h.hexdigest(),
                               **({"kept": hf.got} if hf.short else {})})
             snap = Path(tmp) / "snap.sqlite"
-            for name, src in _collect(data, include_files):
+            for name, src in todo:
                 snap.unlink(missing_ok=True)
                 try:
                     if _is_sqlite(src):
-                        _sqlite_copy(src, snap)
+                        if packed:
+                            how, fault = copy_live(src, snap, room, name, name in whole)
+                            more = snap.stat().st_size - (_on_disk(src) - _empty(src)) if how == "whole" and name not in whole else 0
+                            if more > LARGER or fault and name not in faults:
+                                raise _Again(name, how == "whole", max(0, more), fault)
+                        else:
+                            _sqlite_copy(src, snap)
                         f = open(snap, "rb")
                     else:
                         f = open(src, "rb")
@@ -342,14 +443,233 @@ def create(out: BinaryIO, passphrase: str, data: Path, config: Path,
                 p = config / fn
                 if p.is_file():
                     add("config/" + fn, open(p, "rb"))
-            manifest = {**meta, "format": FORMAT, "files": files,
+            manifest = {"format": FORMAT, **meta, "files": files,
                         **({"gone": gone} if gone else {})}
             mb = json.dumps(manifest, indent=1).encode("utf-8")
             ti = tarfile.TarInfo("manifest.json")
             ti.size = len(mb)
             ti.mtime = int(time.time())
             tar.addfile(ti, io.BytesIO(mb))
+    if sink is not enc:
+        sink.close()                     # (its end; the encrypted stream stays open)
     enc.finish()
+    return manifest
+
+
+def _on_disk(p: Path) -> int:
+    """A database as its copy can be at the most: the file and what its log still holds."""
+    n = 0
+    for s in ("", "-wal"):
+        try:
+            n += os.stat(str(p) + s).st_size
+        except OSError:
+            pass
+    return n
+
+
+class _Pace:
+    """What is called again and again while a database is copied. Every STEP bytes it puts the copy on the disk
+    and then rests as long as that took, so the disk never has a heap to write while the program that owns the
+    database waits for it. `room` is asked at the same time: a disk that fills up meanwhile ends the copy."""
+    STEP, REST = 8 << 20, 0.005       # (and it looks no more often than every REST seconds)
+    SECOND = 1.0
+
+    def __init__(self, dst: Path, room: Callable[[int, str], None], name: str):
+        self.dst, self.room, self.name = str(dst), room, name
+        self.at, self.looked, self.why = 0, 0.0, None
+
+    def __call__(self, *_) -> int:
+        t = time.perf_counter()
+        if t - self.looked < self.REST:
+            return 0
+        self.looked = t
+        try:
+            n = os.stat(self.dst).st_size
+            if n - self.at < self.STEP:
+                return 0
+            self.at = n
+            f = os.open(self.dst, os.O_RDWR | getattr(os, "O_BINARY", 0))
+            try:
+                os.fsync(f)
+            finally:
+                os.close(f)
+            self.room(0, self.name)
+        except FileNotFoundError:
+            return 0
+        except Exception as e:                                   # noqa: BLE001 (raised where the copy ends)
+            self.why = e
+            return 1
+        time.sleep(min(time.perf_counter() - t, 1.0))
+        return 0
+
+    def reading(self, *_) -> int:
+        """The same question once a second while the copy is only read: others write on, and fill the disk."""
+        t = time.perf_counter()
+        if t - self.looked < self.SECOND:
+            return 0
+        self.looked = t
+        try:
+            self.room(0, self.name)
+        except Exception as e:                                   # noqa: BLE001
+            self.why = e
+            return 1
+        return 0
+
+
+def _fault(con) -> str:
+    """What SQLite finds wrong in a database: "" or its first words."""
+    said = [str(r[0]) for r in con.execute("PRAGMA integrity_check(20)").fetchall()]
+    return "" if said == ["ok"] else ("; ".join(said[:3]) or "it can not be read")[:300]
+
+
+def _q(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _facts(con) -> dict:
+    """What a copy must have like its original: tables, indexes, triggers and views as they were written, the
+    numbers in the file's head, and per table how many rows there are and which row numbers they have (a full-text
+    index finds its rows by them)."""
+    out = {"all": con.execute("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name").fetchall()}
+    for k in ("user_version", "application_id", "page_size", "encoding", "auto_vacuum"):
+        out[k] = con.execute(f"PRAGMA {k}").fetchone()[0]
+    for kind, name, _, sql in out["all"]:
+        if kind != "table" or re.match(r"\s*CREATE\s+VIRTUAL\s", str(sql), re.I):
+            continue                                 # (a virtual table's rows are in tables of its own beside it)
+        try:
+            out["rows " + name] = con.execute("SELECT COUNT(*), MIN(rowid), MAX(rowid), SUM((rowid % 1000003) * (rowid % 1009)) "
+                                              f"FROM {_q(name)}").fetchone()
+        except sqlite3.OperationalError:             # WITHOUT ROWID
+            out["rows " + name] = con.execute(f"SELECT COUNT(*) FROM {_q(name)}").fetchone()
+    if "rows sqlite_sequence" in out:
+        out["sequence"] = con.execute("SELECT * FROM sqlite_sequence ORDER BY 1").fetchall()
+    return out
+
+
+def _used_pages(src: Path, dst: Path, room: Callable[[int, str], None], name: str) -> Optional[str]:
+    """A copy of a live database without its empty pages, which are neither read nor written: VACUUM INTO, which
+    reads one state of the database in one go while others write on. It takes no lock that a writer waits for.
+
+    `own` keeps the very state the copy was made from, so the copy is compared with that and not with a database
+    that moved on. That both are the same state is known from data_version, which changes with each write of others:
+    asked before `own` and after the copy's first steps. When something was written in between, both begin again, at
+    once and not after the whole copy. None, and no file, when the copy is not as its original: the caller then
+    copies page by page. Otherwise what is wrong in both of them, or ""."""
+    from .update_copy import _other_kind
+    uri = Path(src).resolve().as_uri() + "?mode=ro"
+    opened: list = []
+
+    def reader(p: str):
+        opened.append(sqlite3.connect(p, uri=True, isolation_level=None, timeout=10))
+        return opened[-1]
+    good, pace = None, _Pace(dst, room, name)
+    try:
+        own, copy, look = reader(uri), reader(uri), reader(uri)
+        copy.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        if _other_kind(copy):
+            return None
+        for _ in range(200):
+            _gone(dst)
+            pace, same = _Pace(dst, room, name), []
+            before = look.execute("PRAGMA data_version").fetchone()[0]
+            own.execute("BEGIN")
+            own.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+
+            def beat() -> int:
+                # (inside the copy's transaction: its state is fixed, and every 100 steps never fall into the BEGIN)
+                if not same and copy.in_transaction:
+                    same.append(look.execute("PRAGMA data_version").fetchone()[0] == before)
+                return 1 if same == [False] else pace()
+            copy.set_progress_handler(beat, 100)
+            try:
+                copy.execute("VACUUM INTO ?", (str(dst),))
+            except sqlite3.Error as e:
+                if pace.why:
+                    raise pace.why from None
+                if getattr(e, "sqlite_errorcode", 0) == sqlite3.SQLITE_FULL:
+                    raise OSError(errno.ENOSPC, f"the disk got full while {name} was copied") from e
+                if same != [False]:
+                    return None
+            finally:
+                copy.set_progress_handler(None, 0)
+            if not same:                             # so small that it was done before the first look
+                same.append(look.execute("PRAGMA data_version").fetchone()[0] == before)
+            if same == [True]:
+                break
+            own.execute("ROLLBACK")
+            time.sleep(0.002)
+        else:
+            return None
+        made = reader(Path(dst).resolve().as_uri() + "?mode=ro")
+        for c in (made, own):
+            c.set_progress_handler(pace.reading, 1000)
+        if _facts(made) == _facts(own):
+            fault = _fault(made)
+            if not fault or fault == _fault(own):
+                good = fault
+        return good
+    except sqlite3.Error:
+        if pace.why:
+            raise pace.why from None
+        return None
+    finally:
+        for c in reversed(opened):
+            c.close()
+        if good is None:
+            _gone(dst)
+
+
+def _gone(p: Path) -> None:
+    for s in ("", "-wal", "-shm", "-journal"):
+        Path(str(p) + s).unlink(missing_ok=True)
+
+
+def copy_live(src: Path, dst: Path, room: Callable[[int, str], None], name: str, whole: bool = False) -> tuple:
+    """A copy of a live database: ("used", without its empty pages, or "whole"; what is wrong in the database, or "").
+    One that is damaged is copied as far as it can be read: the copy is as its original. `room` is asked before, with
+    the bytes it writes at the most, and while it writes and reads. `whole`: do not even try the first way."""
+    from .update_copy import compact_size
+    size = _on_disk(src)
+    if not whole:
+        room(min(size, compact_size(src)), name)
+        fault = _used_pages(src, dst, room, name)
+        if fault is not None:
+            return "used", fault
+    room(size, name)
+    pace = _Pace(dst, room, name)
+    _sqlite_copy(src, dst, pace)
+    # (immutable: nobody else has this file, and its head asks for a log beside it)
+    made = sqlite3.connect(Path(dst).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+    try:
+        made.set_progress_handler(pace.reading, 1000)
+        return "whole", _fault(made)
+    except sqlite3.Error as e:
+        if pace.why:
+            raise pace.why from None
+        return "whole", str(e)[:300]
+    finally:
+        made.close()
+
+
+def pack_plain(out: BinaryIO, files: list, meta: dict) -> dict:
+    """[(name, path)] as the inside of a format 2 file, not encrypted: what a PC sends to its
+    router, which encrypts it as it comes (nightly_api.py)."""
+    rows = []
+    with gzip.GzipFile(filename="", fileobj=out, mode="wb", compresslevel=4, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+            def add(name: str, f: BinaryIO, size: int):
+                ti = tarfile.TarInfo(name)
+                ti.mode, ti.size, ti.mtime = 0o600, size, int(time.time())
+                hf = _Hashing(f, size)
+                tar.addfile(ti, io.BufferedReader(hf))
+                return hf.h.hexdigest()
+            for name, path in files:
+                with open(path, "rb") as f:
+                    n = os.fstat(f.fileno()).st_size
+                    rows.append({"path": name, "size": n, "sha256": add(name, f, n)})
+            manifest = {**meta, "format": PACKED, "files": rows}
+            mb = json.dumps(manifest, indent=1).encode("utf-8")
+            add("manifest.json", io.BytesIO(mb), len(mb))
     return manifest
 
 
@@ -380,14 +700,33 @@ def pending_dir(data: Path) -> Path:
     return Path(data) / "restore" / "pending"
 
 
-def stage(f: BinaryIO, passphrase: str, data: Path) -> dict:
+SPARE = 1 << 30                     # what stays free beside a restore
+
+
+def _room_for(data: Path, header: dict, times: int) -> None:
+    """A packed file says how large it gets. A restore writes it out and then copies it in place."""
+    n = header.get("unpacked")
+    if not isinstance(n, int) or n <= 0:
+        return
+    at = data if data.is_dir() else data.parent
+    free, need = shutil.disk_usage(at).free, n * times + SPARE
+    if free < need:
+        raise BackupError(f"opening this backup needs {need / 1e9:.1f} GB free and {free / 1e9:.1f} GB "
+                          "is free: make room first", "no_room", 507)
+
+
+def stage(f: BinaryIO, passphrase: str, data: Path, times: int = 2) -> dict:
     """Decrypt and check a backup into <data>/restore/pending. Applied at the next start."""
     data = Path(data)
     rd = _DecryptingReader(f, passphrase)
+    if rd.header.get("kind", "router") != "router":
+        raise BackupError("this file holds a coordinator's database, not a router: open it with "
+                          "python -m foundry_router.backup unpack FILE NEW-FOLDER", "other_kind")
     bv = rd.header.get("router_version") or "0"
     if _vtuple(bv) > _vtuple(_version()):
         raise BackupError(f"this backup is from router v{bv}, newer than this router "
                           f"(v{_version()}): upgrade the router first", "newer_backup", 409)
+    _room_for(data, rd.header, times)
     root = Path(data) / "restore"
     work = root / "incoming"
     shutil.rmtree(work, ignore_errors=True)
@@ -395,7 +734,8 @@ def stage(f: BinaryIO, passphrase: str, data: Path) -> dict:
     got: dict[str, str] = {}
     manifest: Optional[dict] = None
     try:
-        with tarfile.open(fileobj=io.BufferedReader(rd, CHUNK), mode="r|") as tar:
+        inside = _opened(rd)
+        with tarfile.open(fileobj=inside, mode="r|") as tar:
             for m in tar:
                 p = _safe_name(m.name)
                 if not m.isfile():
@@ -417,6 +757,8 @@ def stage(f: BinaryIO, passphrase: str, data: Path) -> dict:
                         out.write(chunk)
                 got[m.name] = h.hexdigest()
             # read to the last chunk, so a file cut after the tar's end is caught too
+            while inside.read(CHUNK):
+                pass
             while rd.read(CHUNK):
                 pass
         if not manifest:
@@ -443,13 +785,73 @@ def stage(f: BinaryIO, passphrase: str, data: Path) -> dict:
         pend = pending_dir(data)
         shutil.rmtree(pend, ignore_errors=True)
         os.replace(work, pend)
-    except tarfile.TarError as e:
+    except _UNPACK as e:
         shutil.rmtree(work, ignore_errors=True)
         raise BackupError(f"the backup file is damaged ({e})", "damaged") from e
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
         raise
     return summary(manifest)
+
+
+def unpack(f: BinaryIO, passphrase: str, folder: Path, most: int = 0, damaged: bool = False) -> dict:
+    """Any backup into a new or an empty folder, each file checked. Nothing is ever written over. With `most` it stops
+    when more bytes come out than that. `damaged`: the sender said that his database is, so that is no reason to stop."""
+    folder = Path(folder)
+    if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
+        raise BackupError(f"{folder} is not empty: name a new folder", "not_empty")
+    rd = _DecryptingReader(f, passphrase)
+    made = not folder.exists()
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        _room_for(folder, rd.header, 1)
+        got, manifest, wrote = {}, None, 0
+        inside = _opened(rd)
+        with tarfile.open(fileobj=inside, mode="r|") as tar:
+            for m in tar:
+                p = PurePosixPath(m.name)
+                if not m.isfile() or p.is_absolute() or not p.parts or ".." in p.parts or "\\" in m.name or ":" in m.name:
+                    raise BackupError(f"unsafe entry in the backup: {m.name!r}", "damaged")
+                src = tar.extractfile(m)
+                if m.name == "manifest.json":
+                    manifest = json.loads(src.read(MAX_HEADER * 64))
+                    continue
+                dst = folder.joinpath(*p.parts)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                h = hashlib.sha256()
+                with os.fdopen(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), "wb") as out:
+                    while chunk := src.read(CHUNK):
+                        wrote += len(chunk)
+                        if most and wrote > most:
+                            raise BackupError("more comes out of it than it says", "damaged")
+                        h.update(chunk)
+                        out.write(chunk)
+                got[m.name] = h.hexdigest()
+            while inside.read(CHUNK):
+                pass
+            while rd.read(CHUNK):
+                pass
+        if not manifest or {x["path"]: x["sha256"] for x in manifest.get("files") or []} != got:
+            raise BackupError("the backup's files do not match its manifest", "damaged")
+        for name in got:
+            p = folder.joinpath(*PurePosixPath(name).parts)
+            if _is_sqlite(p) and not damaged:
+                c = sqlite3.connect(str(p))
+                try:
+                    ok = c.execute("PRAGMA quick_check(1)").fetchone()[0]
+                finally:
+                    c.close()
+                if ok != "ok":
+                    raise BackupError(f"{name} in the backup is damaged ({ok})", "damaged")
+        return manifest
+    except BaseException as e:
+        for p in folder.iterdir():
+            shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+        if made:
+            folder.rmdir()
+        if isinstance(e, (*_UNPACK, sqlite3.DatabaseError)):
+            raise BackupError(f"the backup file is damaged ({e})", "damaged") from e
+        raise
 
 
 def summary(manifest: dict) -> dict:
@@ -1017,8 +1419,17 @@ def main(argv: Optional[list] = None) -> int:
     c.add_argument("--files", action="store_true", help="also media and training files")
     r = sub.add_parser("restore", help="stage a restore; applied when the router starts")
     r.add_argument("file")
+    u = sub.add_parser("unpack", help="open a backup into a new folder; changes nothing else")
+    u.add_argument("file")
+    u.add_argument("folder")
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "unpack":
+            pw = _read_passphrase("backup passphrase: ")
+            with open(a.file, "rb") as f:
+                m = unpack(f, pw, Path(a.folder))
+            print(f"unpacked and checked: {len(m['files'])} files of the backup made {m.get('created')} in {a.folder}")
+            return 0
         if a.cmd == "info":
             with open(a.file, "rb") as f:
                 print(json.dumps(info(f), indent=1))

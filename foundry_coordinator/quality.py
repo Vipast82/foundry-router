@@ -477,6 +477,17 @@ def sessions_per_sprint(store, P, tasks):
 
 
 @measure
+def agreed_checks(store, P, tasks):
+    """What "done" asked of the checks agreed before the build (checks_done.py). None: nothing was."""
+    from . import checks_done
+    got = checks_done.counted(store, P, tasks)
+    return got and {
+        "key": "agreed_checks", "label": "Sprints whose agreed checks had no pass yet when they were handed in "
+        "(seen so far; it proves nothing about the step)", "unit": "%", "better": "",
+        "value": pct(got["held"], got["n"]), "of": got["n"]}
+
+
+@measure
 def big_sprints(store, P, tasks):
     """A sprint planned above the limit, with the parts it was split into: its agent sessions."""
     rows = {r["task_id"]: json.loads(r["data"] or "{}").get("size") or {} for r in store.q(

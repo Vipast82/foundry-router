@@ -16,18 +16,20 @@ The admin UI reads GET /admin/api/work (ui/routes.py).
 v0.181.322: a key given to a user who is not an admin acts only on that user's projects
 (project_limits): a session, task, run or event of another project is refused, answered as
 unknown or left out, and the training routes, quota state and other clients' persona grants
-(they act on the whole router) refuse it. Every other key behaves as before (the served
-route keeps to a key's own project list, as it did).
+(they act on the whole router) refuse it. An admin key limited to projects keeps to its list on
+the work routes in the same way, and the training routes refuse it (v0.181.429); with the
+orchestration scope too it may run a coordinator, so it reads and posts its projects' training data.
 """
 
 from __future__ import annotations
 
 import time
+from typing import Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from .. import client_auth
+from .. import client_auth, key_projects
 from .. import project_limits as PL
 from ..jsonfit import dumps_fit
 from ..orchestration import WorkError
@@ -52,17 +54,50 @@ def _not_yours(what: str) -> JSONResponse:
 
 
 def _users(request: Request) -> bool:
-    """Is the caller a user's key (the new checks apply to those only)?"""
-    return PL.owner_limited(_svc(request))
+    """Is the caller a user's key, or a key with the admin scope limited to projects? The checks
+    here are for those two only."""
+    return PL.held_admin() or PL.held_coordinator() or PL.owner_limited(_svc(request))
+
+
+def _no_training(request: Request):
+    """The refusal of the training routes, for the same two (None: go on)."""
+    if PL.held_admin():
+        return PL.forbidden("training data is the whole router's: it needs a coordinator's key, or an "
+                            "admin key that is not limited to projects", "limited_to_projects")
+    return PL.refuse_users_key(_svc(request), "training data")
+
+
+def _only(svc) -> Optional[list]:
+    """The projects the training routes keep this key to (admin and orchestration, and a list); None:
+    they work as for a coordinator."""
+    if not PL.held_coordinator():
+        return None
+    cur = client_auth.current()
+    return [*cur["projects"], *key_projects.noted(svc, str(cur.get("client_id") or ""))]
+
+
+def _may(svc, project) -> bool:
+    """May one of _users() act on this project?"""
+    return PL.allowed(svc, project) or (bool(project) and str(project) in (_only(svc) or []))
+
+
+def _not_listed(svc, project) -> Optional[JSONResponse]:
+    """For such a key: why a post about this project is refused (None: it is one of its own)."""
+    only = _only(svc)
+    if only is None or str(project or "") in only:
+        return None
+    why = key_projects.ended(svc, str(client_auth.current().get("client_id") or ""), [str(project or "")])
+    return PL.forbidden(why or f"this key is limited to projects, and {str(project or '')[:80] or 'a post without a project'} "
+                        "is not one of them: add it to the key on Access → Clients & Keys")
 
 
 def _session_ok(request: Request, session_id: str) -> bool:
-    """May the key act on this session? A user's key: only a known session of its own."""
+    """May the key act on this session? One of _users(): only a known session of its projects."""
     svc = _svc(request)
     if not _users(request):
         return True
     p = PL.project_of_session(svc.db, session_id)
-    return p is not None and PL.allowed(svc, p)
+    return p is not None and _may(svc, p)
 
 
 def _unknown_session() -> JSONResponse:
@@ -78,17 +113,18 @@ async def bind_session(request: Request):
         svc = _svc(request)
         if _users(request):
             want = str(d.get("project_id") or "")
-            if not PL.allowed(svc, want):
-                return _not_yours(f"project {want or '(none)'}")
+            if not _may(svc, want):
+                return _not_listed(svc, want) or _not_yours(f"project {want or '(none)'}")
             have = PL.project_of_session(svc.db, str(d.get("session_id") or ""))
-            if have is not None and not PL.allowed(svc, have):
+            if have is not None and not _may(svc, have):
                 return _unknown_session()
             par = str(d.get("parent_session_id") or "")
             if par:
                 pp = PL.project_of_session(svc.db, par)
-                if pp is None or not PL.allowed(svc, pp):
+                # (a coordinator names a parent whose own binding failed)
+                if not (pp is None and PL.held_coordinator()) and (pp is None or not _may(svc, pp)):
                     return _unknown_session()
-            if isinstance(d.get("meta"), dict) and d["meta"].get("pinned_route"):
+            if isinstance(d.get("meta"), dict) and d["meta"].get("pinned_route") and PL.owner_limited(svc):
                 # a pinned route skips the helper admission a user's key is refused
                 return PL.forbidden("a user's key does not pin a route", "router_wide")
         rec = _work(request).bind(d, client_id=client_auth.current().get("client_id") or "")
@@ -113,6 +149,8 @@ async def end_session(session_id: str, request: Request):
     except ValueError:
         body = {}
     if not _session_ok(request, session_id):
+        if PL.held_coordinator():           # as for a session nobody bound
+            return {"ok": True, "ended": False}
         return _unknown_session()
     try:
         ended = _work(request).end(session_id, (body or {}).get("outcome") or "")
@@ -129,7 +167,7 @@ async def get_session(session_id: str, request: Request):
         "SELECT * FROM work_sessions WHERE session_id=?", (session_id,))
     if not rows:
         return JSONResponse({"error": "unknown session", "code": "not_found"}, status_code=404)
-    if _users(request) and not PL.allowed(_svc(request), str(rows[0].get("project_id") or "")):
+    if _users(request) and not _may(_svc(request), str(rows[0].get("project_id") or "")):
         return _unknown_session()
     return {"binding": dict(rows[0])}
 
@@ -217,7 +255,7 @@ def _may_inspect_client(svc, client: str) -> bool:
     a configured client that is unrestricted or shares one of its projects
     (an unknown client is refused, so existence isn't revealed either)."""
     me = client_auth.current()
-    if "admin" in (me.get("scopes") or []):
+    if "admin" in (me.get("scopes") or []) and not client_auth.limited_admin(me):
         return True
     mine = set(me.get("projects") or [])
     if not mine:
@@ -314,8 +352,8 @@ async def persona_route_info(name: str, request: Request, client: str = ""):
 
 @router.put("/v1/foundry/work/tasks/{project_id}/{task_id}")
 async def put_task(project_id: str, task_id: str, request: Request):
-    if _users(request) and not PL.allowed(_svc(request), project_id):
-        return _not_yours(f"project {project_id}")
+    if _users(request) and not _may(_svc(request), project_id):
+        return _not_listed(_svc(request), project_id) or _not_yours(f"project {project_id}")
     try:
         data = await request.json()
         return {"ok": True, **_work(request).put_task(project_id, task_id,
@@ -337,7 +375,7 @@ async def add_events(request: Request):
     if _users(request):
         keep = []
         for e in events[:200]:
-            ok = isinstance(e, dict) and PL.allowed(svc, str(e.get("project_id") or ""))
+            ok = isinstance(e, dict) and _may(svc, str(e.get("project_id") or ""))
             if ok and e.get("session_id"):
                 sp = PL.project_of_session(svc.db, str(e["session_id"]))
                 ok = sp is None or sp == str(e.get("project_id") or "")
@@ -361,7 +399,7 @@ async def usage(request: Request, project: str = "", task: str = "", run: str = 
     if _users(request):
         # a user's key names a project of its own, or a session or run of one, and reads
         # only that project's rows (a run id another project also used is cut to its own)
-        if project and not PL.allowed(svc, project):
+        if project and not _may(svc, project):
             return _not_yours(f"project {project}")
         if session:
             if not _session_ok(request, session):
@@ -372,11 +410,11 @@ async def usage(request: Request, project: str = "", task: str = "", run: str = 
             project = sp
         if run:
             rp = PL.project_of_run(svc.db, run)
-            if rp is None or not PL.allowed(svc, rp) or (project and rp != project):
+            if rp is None or not _may(svc, rp) or (project and rp != project):
                 return _not_yours(f"run {run}")
             project = rp
         if not project:
-            return _bad(ValueError("a user's key names the project too"))
+            return _bad(ValueError(("a user's" if PL.owner_limited(svc) else "this") + " key names the project too"))
     return _work(request).usage(project, task, run, session)
 
 
@@ -551,7 +589,7 @@ async def denials(request: Request, session: str = "", run: str = "", since: flo
     pw, pa = "", ()
     if _users(request):
         p = PL.project_of_session(svc.db, session) if session else PL.project_of_run(svc.db, run)
-        if p is None or not PL.allowed(svc, p):
+        if p is None or not _may(svc, p):
             return _unknown_session() if session else _not_yours(f"run {run}")
         pw, pa = " AND project_id=?", (p,)
     col, val = ("session_id", session) if session else ("run_id", run)
@@ -666,19 +704,34 @@ async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
     return Response(content=body, media_type="application/json")
 
 
+def _whole_store(source: str = "") -> JSONResponse:
+    if source == "claude_code":
+        return PL.forbidden("this key is limited to projects, and Claude Code's sessions belong to none of them: "
+                            "give the Foundry Client a key with the orchestration scope and no list of projects "
+                            "(Secrets, and its name under Settings, Claude Code sessions)", "limited_to_projects")
+    return PL.forbidden("this key is limited to projects, and the mirror sends a workstation's whole training "
+                        "store: use a key with the orchestration scope and no list of projects "
+                        "(FOUNDRY_TRAINING_KEY)", "limited_to_projects")
+
+
 @router.get("/v1/foundry/training/events/cursor")
 async def training_events_cursor(request: Request, source: str = "", sender: str = ""):
     """Where this sender got to last time (v0.181.162). An unknown source answers
     with an empty cursor, which means "send everything you have"."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
+    if _only(_svc(request)) is not None:
+        return _whole_store(source)
+    import asyncio
+
     from .. import training_mirror
     svc = request.app.state.services
     sender = sender or training_mirror.DEFAULT_SENDER
-    return {"source": source, "sender": sender,
-            "cursor": training_mirror.cursor(svc, source, sender),
-            "waiting": training_mirror.waiting(svc)}
+    return await asyncio.to_thread(training_mirror.with_held, svc, source, {
+        "source": source, "sender": sender,
+        "cursor": training_mirror.cursor(svc, source, sender),
+        "waiting": training_mirror.waiting(svc)})
 
 
 @router.post("/v1/foundry/training/events")
@@ -692,10 +745,14 @@ async def training_events(request: Request):
     built from it and the archive copies it to the NAS. An event that arrives
     twice is ignored (its id comes from the source record), so a sender may
     resend freely."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
+    if _only(_svc(request)) is not None:
+        return _whole_store()
     import asyncio
+
+    from foundry_training.redact import SecretsUnknown
 
     from .. import training_mirror
     svc = request.app.state.services
@@ -707,6 +764,8 @@ async def training_events(request: Request):
             training_mirror.accept, svc, str(body.get("source") or ""),
             body.get("events") or [], str(body.get("cursor") or ""),
             str(body.get("sender") or training_mirror.DEFAULT_SENDER))
+    except SecretsUnknown as e:            # v0.181.435: not this batch's fault, so try again later
+        return JSONResponse({"error": f"{e}; try later"}, status_code=503, headers={"retry-after": "600"})
     except ValueError as e:
         return _bad(e)
     return {"ok": True, **out}
@@ -716,12 +775,15 @@ async def training_events(request: Request):
 async def training_outcomes_list(request: Request, after_id: int = 0, limit: int = 500):
     """The coordinator's outcome labels, oldest first after `after_id`: the training
     pipeline ingests them next to the capture records."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
+    only = _only(_svc(request))
+    mine = f" AND project_id IN ({','.join('?' * len(only))})" if only else ""
     rows = request.app.state.services.db.query(
         "SELECT id, ts, request_id, label, source, project_id, task_id, evidence FROM "
-        "training_outcomes WHERE id > ? ORDER BY id LIMIT ?", (after_id, max(1, min(2000, limit))))
+        f"training_outcomes WHERE id > ?{mine} ORDER BY id LIMIT ?",
+        (after_id, *(only or []), max(1, min(2000, limit))))
     return {"outcomes": rows, "next_after_id": rows[-1]["id"] if rows else after_id}
 
 
@@ -732,7 +794,7 @@ async def training_outcomes(request: Request):
     Label is gate_pass, review_approved or vision_approved (or gate_fail,
     review_changes, vision_changes). It joins the captured calls by request id;
     the training policy tokens router_ok / router_verified read it."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     from .. import training_quality as tq
@@ -740,6 +802,9 @@ async def training_outcomes(request: Request):
         body = await request.json()
         if not isinstance(body, dict):
             raise ValueError("body must be a JSON object")
+        refused = _not_listed(_svc(request), body.get("project_id")) or _others_calls(_svc(request), body)
+        if refused is not None:
+            return refused
         out = tq.add_outcomes(request.app.state.services.db, body,
                               source=client_auth.current().get("client_id") or "")
     except (ValueError, tq.OutcomeError) as e:
@@ -747,15 +812,28 @@ async def training_outcomes(request: Request):
     return {"ok": True, **out}
 
 
+def _others_calls(svc, body: dict) -> Optional[JSONResponse]:
+    """For a key kept to its list: the refusal when request ids it names are no calls of its projects."""
+    only, ids = _only(svc), sorted({str(x) for x in (body.get("request_ids") or []) if x})
+    if only is None:
+        return None
+    from .. import training_quality as tq
+    own = {r["request_id"] for part in tq._chunks(ids) for r in svc.db.query(
+        f"SELECT request_id FROM request_log WHERE request_id IN ({','.join('?' * len(part))}) AND "
+        f"project_id IN ({','.join('?' * len(only))})", (*part, *only))}
+    return None if own >= set(ids) else PL.forbidden(
+        "this key is limited to projects, and some of these request ids are no calls of theirs")
+
+
 @router.get("/v1/foundry/training/grades")
 async def training_grades_list(request: Request, after_id: int = 0, limit: int = 500):
     """What became of the sessions of finished sprints, in the order it was taken in, after
     `after_id`: the training pipeline ingests them next to the outcome labels."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     from .. import training_quality as tq
-    rows = tq.grades_after(request.app.state.services.db, after_id, max(1, min(2000, limit)))
+    rows = tq.grades_after(request.app.state.services.db, after_id, max(1, min(2000, limit)), _only(_svc(request)))
     return {"grades": rows, "next_after_id": rows[-1]["id"] if rows else after_id}
 
 
@@ -764,7 +842,7 @@ async def training_grades(request: Request):
     """The coordinator's grades of one finished sprint (v0.181.421): {project_id, task_id, rows:
     [{session_id, grade, why, at_once, repaired_by, commits, ...}], files, files_total,
     approved_head}. The newest answer about a session replaces the one before."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     import asyncio
@@ -774,6 +852,8 @@ async def training_grades(request: Request):
         body = await request.json()
         if not isinstance(body, dict):
             raise ValueError("body must be a JSON object")
+        if (refused := _not_listed(_svc(request), body.get("project_id"))) is not None:
+            return refused
         out = await asyncio.to_thread(tq.add_grades, request.app.state.services.db, body,
                                       client_auth.current().get("client_id") or "")
     except (ValueError, tq.OutcomeError) as e:
@@ -784,7 +864,7 @@ async def training_grades(request: Request):
 @router.post("/v1/foundry/training/grades/calls")
 async def training_grades_calls(request: Request):
     """{project_id, session_ids} -> the sessions whose model calls are in the prepared store."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     import asyncio
@@ -798,6 +878,8 @@ async def training_grades_calls(request: Request):
             raise ValueError("body needs project_id and session_ids")
     except ValueError as e:
         return _bad(e)
+    if (refused := _not_listed(_svc(request), body.get("project_id"))) is not None:
+        return refused
     got = await asyncio.to_thread(tq.with_calls, training_prep._dirs(svc)["store"],
                                   str(body.get("project_id") or ""), body["session_ids"])
     if got is None:
@@ -817,13 +899,13 @@ async def put_training_dataset(dataset_id: str, request: Request):
     secrets and refused if anything still looks like one. Train sets only.
     Re-sending the same bytes is a no-op; different bytes under the same id
     are refused."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     import hashlib
     import json as _json
+    import asyncio
     import os
-    from foundry_training.redact import scan
     if not _DATASET_ID.match(dataset_id):
         return _bad(ValueError("bad dataset id"))
     try:
@@ -844,21 +926,21 @@ async def put_training_dataset(dataset_id: str, request: Request):
     m, data = body.get("manifest") or {}, body.get("data")
     if not isinstance(m, dict) or not isinstance(data, str) or m.get("dataset_id") != dataset_id:
         return _bad(ValueError("body needs manifest (with this dataset_id) and data"))
+    for p in (m["projects"] if isinstance(m.get("projects"), list) and m["projects"] else [""]):
+        if (refused := _not_listed(_svc(request), p)) is not None:
+            return refused
     if m.get("purpose") != "train":
         return _bad(ValueError("only train datasets are accepted (evaluation sets stay local)"))
     sha = hashlib.sha256(data.encode()).hexdigest()
     if body.get("sha256") and body["sha256"] != sha:
         return _bad(ValueError("sha256 does not match the data (truncated upload?)"))
     lines = [l for l in data.splitlines() if l.strip()]
-    for i, line in enumerate(lines, 1):
-        try:
-            rec = _json.loads(line)
-        except ValueError:
-            return _bad(ValueError(f"line {i} is not JSON"))
-        if scan(rec).count:
-            return JSONResponse({"error": f"line {i} still looks like it contains a secret; "
-                                          f"refused (nothing stored)", "code": "secret_detected"},
-                                status_code=422)
+    try:
+        lines, cleaned = await asyncio.to_thread(_clean_lines, lines)
+    except ValueError as e:
+        return _bad(e)
+    if cleaned:                         # a record is cleaned once more before it is used
+        data, m = "\n".join(lines) + "\n", {**m, "lines_cleaned_again": cleaned}
     svc = request.app.state.services
     db = svc.db
     prior = db.query_one("SELECT sha256, path FROM training_datasets WHERE dataset_id=?",
@@ -886,6 +968,22 @@ async def put_training_dataset(dataset_id: str, request: Request):
     return {"ok": True, "path": str(base), "examples": len(lines)}
 
 
+def _clean_lines(lines: list) -> tuple:
+    """(the lines, those in which a secret still stood cleaned once more; how many these were)"""
+    import json as _json
+    from foundry_training.redact import Redactor, scan
+    out, n = [], 0
+    for i, line in enumerate(lines, 1):
+        try:
+            rec = _json.loads(line)
+        except ValueError:
+            raise ValueError(f"line {i} is not JSON") from None
+        if scan(rec).count:
+            line, n = _json.dumps(Redactor().obj(rec)[0], ensure_ascii=False), n + 1
+        out.append(line)
+    return out, n
+
+
 # Stored JSON is shrunk to fit, never sliced (jsonfit.py): a sliced JSON string
 # does not parse, and one such row made GET /admin/api/training a plain 500.
 _EPISODE_KEEP = ("episode_id", "project_id", "task_id", "kind", "status", "split", "reasons",
@@ -902,12 +1000,34 @@ def _manifest_for_db(m: dict) -> str:
                                       "validation", "episode_count"))
 
 
+def _own_status(db, pipeline_id: str, new, only: list) -> dict:
+    """What a pipeline reports of `only`'s projects; the others' part stays as it was. (A dataset in
+    the report has no project: those of this report are the pipeline's.)"""
+    from ..jsonfit import loads_or
+    new = new if isinstance(new, dict) else {}
+    row = db.query_one("SELECT data FROM training_status WHERE pipeline_id=?", (pipeline_id,))
+    old = loads_or(row["data"], None) if row else None
+    old = old if isinstance(old, dict) else {}
+
+    def part(d, k, kind):
+        return d[k] if isinstance(d.get(k), kind) else kind()
+    out = {**new, "projects": {**{k: v for k, v in part(old, "projects", dict).items() if k not in only},
+                               **{k: v for k, v in part(new, "projects", dict).items() if k in only}}}
+    for k in ("gaps", "datasets"):
+        out[k] = [x for d, mine in ((old, False), (new, True)) for x in part(d, k, list)
+                  if isinstance(x, dict) and (str(x.get("project_id") or "") in only or (
+                      k == "datasets" and not x.get("project_id"))) is mine]
+    return out
+
+
 @router.put("/v1/foundry/training/status/{pipeline_id}")
 async def put_training_status(pipeline_id: str, request: Request):
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
     data = await request.json()
+    if (only := _only(_svc(request))) is not None:
+        data = _own_status(_svc(request).db, pipeline_id[:80], data, only)
     request.app.state.services.db.execute(
         "INSERT INTO training_status (pipeline_id, data, updated_ts) VALUES (?,?,?) "
         "ON CONFLICT(pipeline_id) DO UPDATE SET data=excluded.data, updated_ts=excluded.updated_ts",
@@ -918,18 +1038,25 @@ async def put_training_status(pipeline_id: str, request: Request):
 @router.post("/v1/foundry/training/episodes/{pipeline_id}")
 async def put_training_episodes(pipeline_id: str, request: Request):
     """Episode summaries (redacted previews only). Re-sending replaces."""
-    refused = PL.refuse_users_key(request.app.state.services, "training data")
+    refused = _no_training(request)
     if refused is not None:
         return refused
-    from foundry_training.redact import scan
+    from foundry_training.redact import Redactor, scan
     body = await request.json()
-    n = 0
+    n = skipped = 0
     db = request.app.state.services.db
+    only = _only(_svc(request))
     for e in (body.get("episodes") or [])[:500]:
         if not isinstance(e, dict) or not e.get("episode_id"):
             continue
+        if only is not None:
+            had = db.query_one("SELECT project_id FROM training_episodes WHERE episode_id=?",
+                               (str(e["episode_id"])[:120],))
+            if str(e.get("project_id") or "") not in only or (had and had["project_id"] not in only):
+                skipped += 1
+                continue
         if scan(e).count:              # never store anything that still looks secret
-            continue
+            e = Redactor().obj(e)[0]
         db.execute("INSERT INTO training_episodes (episode_id, pipeline_id, project_id, task_id, "
                    "kind, status, data, updated_ts) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT"
                    "(episode_id) DO UPDATE SET status=excluded.status, data=excluded.data, "
@@ -939,4 +1066,4 @@ async def put_training_episodes(pipeline_id: str, request: Request):
                     str(e.get("status") or ""), dumps_fit(e, 60000, keep=_EPISODE_KEEP),
                     time.time()))
         n += 1
-    return {"ok": True, "recorded": n}
+    return {"ok": True, "recorded": n, **({"skipped_project_not_allowed": skipped} if skipped else {})}

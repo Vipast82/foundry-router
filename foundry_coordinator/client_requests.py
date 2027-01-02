@@ -93,6 +93,28 @@ def read(path: str) -> Optional[dict]:
         return None
 
 
+def answer(state_dir: str, kind: str, project: str, since: float) -> tuple[str, str]:
+    """What became of a request written at `since` (v0.181.428): ("open" | "done" | "never" | "", what
+    the Foundry Client says). "never": it does not manage that program. "": it is not open and was not
+    done, so it may be asked again. The client
+    moves a request to processing/, writes results/<name>, and then takes it out of there."""
+    path = _path(state_dir, kind, project)
+    d, name = os.path.split(path)
+    waits = os.path.isfile(path) or os.path.isfile(os.path.join(d, "processing", name))
+    try:
+        with open(os.path.join(d, "results", name), encoding="utf-8") as f:
+            res = json.load(f)
+        new = isinstance(res, dict) and float(res.get("ts") or 0) >= since
+    except (OSError, ValueError, TypeError):
+        res, new = {}, False
+    said = str(res.get("message") or "")[:300] if new else ""
+    if waits:
+        return "open", said
+    if new and res.get("status") == "failed" and "is not managed by this client" in said:
+        return "never", said
+    return ("done" if new and res.get("status") == "done" else ""), said
+
+
 def pending(state_dir: str, kind: str = "") -> list[dict]:
     """Open requests, oldest first (optionally of one kind)."""
     d = _dir(state_dir)

@@ -65,8 +65,12 @@ import sqlite3
 import threading
 import time
 import uuid
+import zlib
 from pathlib import Path
 from typing import Any, Optional
+
+from foundry_training.adapters.foundry import BEFORE_UNCLEAN
+from foundry_training.redact import ListChanged, reason
 
 from . import turns
 
@@ -95,6 +99,9 @@ CREATE TABLE IF NOT EXISTS capture_records (
 CREATE INDEX IF NOT EXISTS idx_capture_project ON capture_records(project_id, id);
 CREATE INDEX IF NOT EXISTS idx_capture_ts ON capture_records(ts);
 """
+# v0.181.430: whether something here is still to be cleaned once more
+UNCLEAN = ("FROM (SELECT id FROM clean_again UNION ALL SELECT 1 FROM clean_again_blobs UNION ALL "
+           "SELECT 1 FROM clean_rules WHERE k IN ('lo', 'texts')) LIMIT 1")
 PURPOSES = ("agent_turn", "brain_route", "frontier_assist", "research", "agent_external",
             "media", "operator_chat")
 DEFAULT_PURPOSE = "agent_turn"
@@ -228,7 +235,10 @@ class _BlobDB:
             try:
                 n = 0
                 for r in rows:
-                    n += c.execute(sql, r).rowcount
+                    new = c.execute(sql, r).rowcount
+                    if new > 0 and self.s._again:        # v0.181.430: text not cleaned in full yet
+                        c.execute("INSERT OR IGNORE INTO clean_again_blobs (sha) VALUES (?)", (r[0],))
+                    n += new
                 c.execute("COMMIT")
                 return n
             except BaseException:
@@ -281,6 +291,20 @@ class CaptureStore:
         # removes only these (training_vault.py).
         self.conn.execute("CREATE TABLE IF NOT EXISTS archived_blobs (sha TEXT PRIMARY KEY) "
                           "WITHOUT ROWID")
+        # v0.181.430: records written while not every secret was known, and the text that came with
+        # them: both are cleaned once more when all are (clean_step). Another version that
+        # does not know these tables leaves them alone.
+        self.conn.execute("CREATE TABLE IF NOT EXISTS clean_again (id INTEGER PRIMARY KEY, uid TEXT, ts REAL)")
+        self.conn.execute("CREATE TABLE IF NOT EXISTS clean_again_blobs (sha TEXT PRIMARY KEY) WITHOUT ROWID")
+        # ... and the number of the rules what is here was cleaned with. What has none, because another
+        # version wrote it or the number was raised, waits just like the marked ones
+        self.conn.execute("CREATE TABLE IF NOT EXISTS clean_rules (k TEXT PRIMARY KEY, v)")
+        self._check_rules()
+        self._again = False                        # the record being written is one of them
+        self._overwrites = False
+        self._swapped_by = None
+        self.failed = {}                       # (kind, its number) -> why it could not be cleaned; tried again later
+        self._swapped: dict = {}                   # sha -> (the cleaned text's sha, secrets in it)
         self.blobs = _blobs.BlobStore(_BlobDB(self), cache_bytes=64 * 1024 * 1024)
         self.compaction: dict = {"state": "idle"}
         self.sweep: dict = {"state": "idle"}
@@ -316,15 +340,336 @@ class CaptureStore:
     def insert(self, row: dict) -> int:
         # v0.181.159: packing and the insert are one step for the blob clean-up
         # (sweep_blobs), which must never run between them
+        row = dict(row)
+        again = bool(row.pop("_again", ""))
+        if again and not self._overwrites:         # no copy of it stays behind in the file's free space
+            with self._lock:
+                self.conn.execute("PRAGMA secure_delete=ON").fetchall()
+            self._overwrites = True
         with self._pack_lock:
             if isinstance(row.get("body"), str) and len(row["body"]) > 400:
-                row = {**row, "body": self.pack_body(row["body"])}     # `bytes` stays the real size
+                self._again = again
+                try:
+                    row = {**row, "body": self.pack_body(row["body"])}     # `bytes` stays the real size
+                finally:
+                    self._again = False
             cols = list(row)
-            with self._lock:
-                cur = self.conn.execute(
-                    f"INSERT OR IGNORE INTO capture_records ({', '.join(cols)}) VALUES "
-                    f"({', '.join('?' * len(cols))})", [row[c] for c in cols])
+            sql = (f"INSERT OR IGNORE INTO capture_records ({', '.join(cols)}) VALUES "
+                   f"({', '.join('?' * len(cols))})")
+            if again:
+                with self._tx() as c:              # never the record without its mark
+                    cur = c.execute(sql, [row[x] for x in cols])
+                    if cur.rowcount > 0:
+                        c.execute("INSERT OR REPLACE INTO clean_again (id, uid, ts) VALUES (?,?,?)",
+                                  (cur.lastrowid, row.get("record_uid"), row.get("ts")))
+                        self._rule(c, seen=cur.lastrowid)
+                    return cur.lastrowid
+            with self._tx() as c:
+                cur = c.execute(sql, [row[x] for x in cols])
+                if cur.rowcount > 0:
+                    self._rule(c, seen=cur.lastrowid)
                 return cur.lastrowid
+
+    @contextlib.contextmanager
+    def _tx(self):
+        with self._lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self.conn
+                self.conn.execute("COMMIT")
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
+
+    # -- v0.181.430: cleaned once more, when every secret is known (clean_again.py) -------
+
+    def _check_rules(self) -> None:
+        """At the start, a few looks by key whatever the size: what stands here without the number
+        of the rules. `seen` is the last record written with them, `lo` to `hi` are the records that
+        wait, `texts` is where the walk through the stored texts stands (none: done), `n` and `m` say
+        how many of both are left as far as they were counted."""
+        from foundry_training.redact import RULES
+        with self._tx() as c:
+            r = dict(c.execute("SELECT k, v FROM clean_rules").fetchall())
+            if not all(isinstance(v, str if k == "texts" else int) for k, v in r.items()):
+                r = {}                         # damaged: nothing here says that it is clean
+                c.execute("DELETE FROM clean_rules")
+            top = (c.execute("SELECT seq FROM sqlite_sequence WHERE name='capture_records'").fetchone() or [0])[0]
+            seen = r.get("seen", 0) if r.get("rules") == RULES else 0
+            if top > seen or not seen and c.execute("SELECT 1 FROM blobs LIMIT 1").fetchone():
+                lo = min(seen + 1, r.get("lo") or seen + 1)
+                self._rule(c, lo=lo, hi=max(top, lo), texts="", n=None, m=None)
+            self._rule(c, rules=RULES, seen=top)
+
+    @staticmethod
+    def _rule(c, **kv) -> None:
+        for k, v in kv.items():
+            if v is None:
+                c.execute("DELETE FROM clean_rules WHERE k=?", (k,))
+            else:
+                c.execute("INSERT INTO clean_rules (k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))
+
+    def _rules(self) -> dict:
+        return {r["k"]: r["v"] for r in self.ro_query("SELECT k, v FROM clean_rules", flush=False)}
+
+    def texts_wait(self) -> None:
+        """Another router wrote here since the last start: its stored texts are looked through, too."""
+        with self._tx() as c:
+            if c.execute("SELECT 1 FROM blobs LIMIT 1").fetchone():
+                self._rule(c, texts="", m=None)
+
+    def again_waiting(self) -> tuple:
+        """(how many records, how many stored texts) wait to be cleaned once more. Records that were
+        not counted yet are as many as their numbers allow; texts are -1 then."""
+        r = self._rules()
+        n = int(self.ro_query("SELECT COUNT(*) AS n FROM clean_again", flush=False)[0]["n"])
+        if "lo" in r:
+            n += max(1, r["n"] if "n" in r else r["hi"] - r["lo"] + 1)
+        return n, max(1, r["m"]) if "m" in r and "texts" in r else -1 if "texts" in r else 0
+
+    def again_left(self) -> bool:
+        """Whether anything of it is left to do, the text that came with the records included."""
+        return bool(self.ro_query(f"SELECT 1 {UNCLEAN}", flush=False))
+
+    def again_marked(self) -> bool:
+        return bool(self.ro_query("SELECT 1 FROM clean_again UNION ALL SELECT 1 FROM clean_again_blobs LIMIT 1",
+                                  flush=False))
+
+    def _count_older(self, r: dict) -> None:
+        """How many there are, once: by an index, on the reading connection."""
+        if "lo" in r and "n" not in r:
+            n = self.ro_query("SELECT COUNT(*) AS n FROM capture_records WHERE id BETWEEN ? AND ?",
+                              (r["lo"], r["hi"]), flush=False)[0]["n"]
+            with self._tx() as c:
+                self._rule(c, n=n)
+        if "texts" in r and "m" not in r:
+            m = self.ro_query("SELECT COUNT(*) AS n FROM blobs WHERE sha > ?", (r["texts"],), flush=False)[0]["n"]
+            with self._tx() as c:
+                self._rule(c, m=m)
+
+    def older_step(self, blank, seconds: float = 0.05) -> int:
+        """Clean what stands here without the number of the rules, for about `seconds`: the stored
+        texts where they stand, then the records from the oldest on. Each step and how far it came
+        are one transaction, so a break anywhere goes on there. How many were looked at; 0 when none
+        is left, -1 when the shrink or the clean-up runs."""
+        if not self._maint.acquire(blocking=False):
+            return -1
+        try:
+            r, t0 = self._rules(), time.monotonic()
+            self._count_older(r)
+            if "texts" in r:
+                rows = self.ro_query("SELECT sha, z FROM blobs WHERE sha > ? ORDER BY sha LIMIT 20", (r["texts"],), flush=False)
+                done, clean, left = [], [], []
+                for x in rows:
+                    done.append(x["sha"])
+                    if not self._clean_text(x["sha"], x["z"], blank, clean):
+                        left.append((x["sha"],))
+                    if time.monotonic() - t0 >= seconds:
+                        break
+                with self._clean_pages() if clean else contextlib.nullcontext(), self._tx() as c:
+                    blank.check()
+                    c.executemany("INSERT OR IGNORE INTO clean_again_blobs (sha) VALUES (?)", left)
+                    c.executemany("UPDATE blobs SET z=?, n=? WHERE sha=?", [x[:3] for x in clean])
+                    c.execute("UPDATE clean_rules SET v=MAX(v-?, 0) WHERE k='m'", (len(done),))
+                    self._rule(c, **({"texts": done[-1]} if done else {"texts": None, "m": None}))
+                self._cached(clean)
+                return len(done) or 1
+            if "lo" not in r:
+                return 0
+            rows = self.ro_query("SELECT id, record_uid, body, redaction FROM capture_records WHERE id BETWEEN ? AND ? "
+                                 "ORDER BY id LIMIT 20", (r["lo"], r["hi"]), flush=False)
+            done, clean, left = [], [], []
+            for x in rows:
+                done.append(x["id"])
+                try:
+                    body, k = blank(x["body"] or "")
+                except Exception as e:                           # noqa: BLE001
+                    self.failed["captured call", x["id"]] = reason(e)
+                    left.append((x["id"], x["record_uid"], time.time()))
+                    k = 0
+                if k:
+                    clean.append((body, self._counted(x["redaction"], k), x["id"], x["record_uid"]))
+                if time.monotonic() - t0 >= seconds:
+                    break
+            with self._clean_pages() if clean else contextlib.nullcontext(), self._tx() as c:
+                blank.check()
+                c.executemany("INSERT OR IGNORE INTO clean_again (id, uid, ts) VALUES (?,?,?)", left)
+                c.executemany("UPDATE capture_records SET body=?, redaction=? WHERE id=? AND record_uid IS ?", clean)
+                c.execute("UPDATE clean_rules SET v=MAX(v-?, 0) WHERE k='n'", (len(done),))
+                self._rule(c, **({"lo": done[-1] + 1} if done and done[-1] < r["hi"] else {"lo": None, "hi": None, "n": None}))
+            return len(done) or 1
+        finally:
+            self._maint.release()
+
+    def _clean_text(self, sha: str, z, blank, clean: list) -> bool:
+        """Adds a stored text that holds a secret to `clean`. One that cannot be read stays: nobody
+        reads a secret in it. False when it could not be cleaned: it stays with its mark."""
+        try:
+            text = zlib.decompress(z).decode("utf-8") if z is not None else ""
+        except (zlib.error, UnicodeDecodeError):
+            return True
+        try:
+            text, n = blank(text)
+        except Exception as e:                                   # noqa: BLE001
+            self.failed["stored text", sha] = reason(e)
+            return False
+        if n:
+            data = text.encode("utf-8")
+            clean.append((zlib.compress(data, 6), len(data), sha, text))
+        return True
+
+    def _cached(self, clean: list) -> None:
+        for _, _, sha, text in clean:
+            if sha in self.blobs._cache:
+                self.blobs._cache[sha] = json.loads(text)
+
+    @staticmethod
+    def _counted(redaction, n: int):
+        """What a record says about its cleaning, with `n` known secrets more."""
+        try:
+            red = json.loads(redaction or "{}")
+            kinds = dict(red.get("kinds") or {})
+            kinds["known-secret"] = int(kinds.get("known-secret") or 0) + n
+            return json.dumps({**red, "status": "redacted", "kinds": kinds})
+        except (ValueError, TypeError, AttributeError):
+            return redaction
+
+    def clean_step(self, blank, seconds: float = 0.05) -> int:
+        """Clean the oldest of these records once more, then the texts written for them, for about
+        `seconds`; how many are done. Each goes in one transaction with its mark: whatever stops this, it is the record as it
+        was with its mark, or the clean one without. -1: the shrink or the clean-up runs."""
+        if not self._maint.acquire(blocking=False):
+            return -1
+        try:
+            t0, n = time.monotonic(), 0
+            if self._swapped_by is not blank:      # found with another list
+                self._swapped.clear()
+                self._swapped_by = blank
+            while True:
+                bad = {i for kind, i in self.failed if kind == "captured call"}
+                ids = self.ro_query("SELECT id FROM clean_again ORDER BY id LIMIT ?", (len(bad) + 1,), flush=False)
+                at = next((r["id"] for r in ids if r["id"] not in bad), None)
+                if at is None:
+                    return n + (0 if ids else self._forget_blobs(blank, t0 + seconds))
+                rows = self.ro_query(
+                    "SELECT a.id, a.uid, r.id AS there, r.body, r.redaction FROM clean_again a LEFT JOIN "
+                    "capture_records r ON r.id=a.id AND r.record_uid IS a.uid WHERE a.id=?", (at,), flush=False)
+                try:
+                    if rows:
+                        self._clean_record(rows[0], blank)
+                    n += 1
+                except (ListChanged, sqlite3.Error, OSError):
+                    raise
+                except Exception as e:                           # noqa: BLE001
+                    self.failed["captured call", at] = reason(e)
+                if time.monotonic() - t0 >= seconds:
+                    return n
+        finally:
+            self._maint.release()
+
+    def _clean_record(self, r: dict, blank) -> None:
+        from foundry_training import blobs as _b
+        from foundry_training.redact import NotCleaned, is_json, still
+        body, n, new = r["body"] or "", 0, {}
+
+        def swap(sha: str, run: bool = False) -> str:
+            """The cleaned copy of a stored text (itself when nothing is in it)."""
+            nonlocal n
+            if sha not in self._swapped:
+                found = n
+                try:
+                    z = self.ro_query("SELECT z FROM blobs WHERE sha=?", (sha,), flush=False)[0]["z"]
+                    text = zlib.decompress(z).decode("utf-8")
+                    if run:                        # a run of messages: what it points at first
+                        text = _b._dumps(walk(json.loads(text)))
+                    text, k = blank(text)
+                    k += n - found
+                    n = found
+                except (NotCleaned, sqlite3.Error):
+                    raise
+                except Exception:                                 # noqa: BLE001
+                    n = found
+                    return sha                     # cannot be read, so nobody reads a secret in it
+                data = text.encode("utf-8")
+                to = hashlib.sha256(data).hexdigest()
+                if to != sha:
+                    new[to] = data
+                if len(self._swapped) > 200_000:
+                    self._swapped.clear()
+                self._swapped[sha] = (to, k) if k else (sha, 0)
+            to, k = self._swapped[sha]
+            n += k
+            return to
+
+        def walk(v):
+            if _b.is_ref(v):
+                return {_b.KEY: swap(v[_b.KEY])}
+            if _b.is_span(v):
+                return {_b.SPAN_KEY: swap(v[_b.SPAN_KEY], True)}
+            if isinstance(v, dict):
+                return {k: walk(x) for k, x in v.items()}
+            return [walk(x) for x in v] if isinstance(v, list) else v
+        if r["there"] is not None:
+            try:
+                v = walk(json.loads(body))
+                body = json.dumps(v, ensure_ascii=False) if n else body
+            except (ValueError, RecursionError):
+                pass                               # not JSON: cleaned as the text it is
+            body, k = blank(body)
+            n += k
+            if n:
+                still(is_json(r["body"] or ""), body)
+        red = self._counted(r["redaction"], n)
+        packed = [(s, zlib.compress(d, 6), len(d)) for s, d in new.items()]
+        try:
+            with self._clean_pages(), self._tx() as c:
+                blank.check()
+                c.executemany("INSERT OR IGNORE INTO blobs (sha, z, n) VALUES (?,?,?)", packed)
+                if n:
+                    c.execute("UPDATE capture_records SET body=?, redaction=? WHERE id=? AND record_uid IS ?",
+                              (body, red, r["id"], r["uid"]))
+                c.execute("DELETE FROM clean_again WHERE id=? AND uid IS ?", (r["id"], r["uid"]))
+        except BaseException:
+            self._swapped.clear()                  # it may name a text that was not written
+            raise
+
+    @contextlib.contextmanager
+    def _clean_pages(self):
+        """What is replaced in here is overwritten in the file too: the archive copies the file."""
+        with self._lock:
+            was = self.conn.execute("PRAGMA secure_delete").fetchone()[0]
+            self.conn.execute("PRAGMA secure_delete=ON").fetchall()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self.conn.execute(f"PRAGMA secure_delete={'FAST' if was == 2 else int(was)}").fetchall()
+
+    def _forget_blobs(self, blank, until: float) -> int:
+        """No record is left to clean: the text that was written for them is cleaned where it stands.
+        They point at its cleaned copy now; a record written meanwhile may still
+        point here, so nothing is deleted. How many are done."""
+        n = 0
+        while True:
+            bad = {sha for kind, sha in self.failed if kind == "stored text"}
+            rows = self.ro_query("SELECT a.sha, b.z FROM clean_again_blobs a LEFT JOIN blobs b ON b.sha=a.sha "
+                                 "LIMIT ?", (len(bad) + 50,), flush=False)
+            rows = [r for r in rows if r["sha"] not in bad]
+            if not rows:
+                self._swapped.clear()
+                return n
+            clean = []
+            rows = [r for r in rows if self._clean_text(r["sha"], r["z"], blank, clean)]
+            with self._clean_pages(), self._tx() as c:
+                blank.check()
+                if c.execute("SELECT 1 FROM clean_again LIMIT 1").fetchone():
+                    return n + 1                   # locked again meanwhile: these come first
+                c.executemany("UPDATE blobs SET z=?, n=? WHERE sha=?", [x[:3] for x in clean])
+                c.executemany("DELETE FROM clean_again_blobs WHERE sha=?", [(r["sha"],) for r in rows])
+            self._cached(clean)
+            n += len(rows)
+            if time.monotonic() >= until:
+                return n
 
     # -- v0.181.297: what the archive holds (training_vault.py) ---------------------------
 
@@ -584,6 +929,7 @@ class CaptureStore:
                 if pause:
                     time.sleep(pause)
             self.blobs._known.clear()
+            self._swapped.clear()
             self.blobs._cache.clear()
             self.blobs._cache_n = 0
             st.update(state="done", finished=time.time())
@@ -971,15 +1317,18 @@ class Capture:
     def _known_secrets(self) -> Optional[set]:
         """The values to redact. A list that cannot be read now is the last one that could;
         None when there never was one: then nothing is captured."""
+        from foundry_training.redact import SecretsUnknown, fresh, newest
         ts, vals = self._secrets
-        if time.time() - ts > 60:
+        if not fresh(vals, time.time() - ts):
             try:
-                vals = set(self.secrets_fn() or set())
-            except Exception as e:                                # noqa: BLE001
+                vals = newest(self.secrets_fn, vals if ts else None)
+            except SecretsUnknown as e:
                 self.errors += 1
-                self.last_error = f"reading the known secrets: {type(e).__name__}"
-                if not ts:
-                    return None
+                self.last_error = str(e)
+                return None
+            if vals.missing and "cannot be read" in vals.missing:
+                self.errors += 1                   # what is written with it is cleaned once more
+                self.last_error = vals.missing
             self._secrets = (time.time(), vals)
         return vals
 
@@ -993,6 +1342,7 @@ class Capture:
         known = self._known_secrets()
         if known is None:
             return None
+        missing = getattr(known, "missing", "")
         body = _snapshot(body)
         domains = list(cfg.allowed_email_domains or [])
         limit = max(10_000, int(cfg.max_body_bytes or 0) or 4_000_000)
@@ -1007,7 +1357,7 @@ class Capture:
                 "boundary": BOUNDARY, "purpose": current_purpose(), **extra}
 
         def make() -> dict:
-            from foundry_training.redact import Redactor
+            from foundry_training.redact import Redactor, cut
             full, images = externalize_images(body, media)
             if images:
                 full = {**full, "images_externalized": images}
@@ -1017,11 +1367,14 @@ class Capture:
             if size > limit:
                 truncated = 1
                 text = json.dumps({"_capture_truncated": True, "bytes": size,
-                                   "head": text[:limit // 2]}, ensure_ascii=False)
+                                   # half a secret would not be found any more
+                                   "head": cut(text, limit // 2) if missing else text[:limit // 2]},
+                                  ensure_ascii=False)
                 size = len(text.encode())
             return {**head, "redaction": json.dumps({"status": findings.status(),
                                                      "kinds": findings.kinds()}),
-                    "body": text, "bytes": size, "truncated": truncated}
+                    "body": text, "bytes": size, "truncated": truncated,
+                    **({"_again": missing} if missing else {})}
         return make
 
     def _write(self, row) -> None:
@@ -1150,7 +1503,8 @@ class Capture:
         coordinator's labels (training_quality.attach)."""
         from .client_auth import PRIVATE_SQL
         marks = lambda v: ",".join("?" * len(v))                  # noqa: E731
-        q = f"SELECT * FROM capture_records WHERE id > ? AND NOT {PRIVATE_SQL}"
+        # v0.181.430: they end before the first one that is still to be cleaned once more
+        q = f"SELECT * FROM capture_records WHERE id > ? AND NOT {PRIVATE_SQL}{BEFORE_UNCLEAN}"
         args: list = [after_id]
         if projects is not None:
             q += f" AND project_id IN ({marks(projects)})"

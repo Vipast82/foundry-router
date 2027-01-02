@@ -651,7 +651,8 @@ def _event_rules(db, hours: float) -> list[dict]:
 
 
 def _backend_rules(svc) -> list[dict]:
-    out = []
+    from .client_auth import held_to
+    out, held = [], bool(held_to())       # client_auth.ERROR_LINES
     for b in getattr(svc.pool, "backend_status", lambda: [])() or []:
         if b.get("enabled") is False:
             continue                      # parked on purpose — not a problem
@@ -659,7 +660,7 @@ def _backend_rules(svc) -> list[dict]:
             out.append(_f(
                 "critical", "backend_down", f"Backend {b['name']} is offline",
                 f"{b['name']} isn't answering health checks: "
-                f"{(b.get('last_error') or 'no detail')[:120]}.",
+                f"{(not held and b.get('last_error') or 'no detail')[:120]}.",
                 "Its models can't serve requests; personas fall back to other models.",
                 ["Check the server is running and reachable from Foundry (URL / port / "
                  "firewall).", "Look at its logs for crashes or out-of-memory errors."],
@@ -811,8 +812,11 @@ async def advise(svc, hours: float = 24) -> dict:
     """Kept for 45 s per window: Live asks every few seconds."""
     import asyncio
     import time
+
+    from .client_auth import held_to
     cache = svc.__dict__.setdefault("_advisor_cache", {})
-    hit = cache.get(hours)
+    key = (hours, bool(held_to()))
+    hit = cache.get(key)
     if hit and time.monotonic() - hit[0] < ADVISOR_KEEP_SECONDS:
         return hit[1]
     findings, analysed = await asyncio.to_thread(_gather, svc, hours)
@@ -828,5 +832,5 @@ async def advise(svc, hours: float = 24) -> dict:
     out = {"hours": hours, "requests_analysed": analysed, "findings": findings,
            "counts": {s: sum(1 for f in findings if f["severity"] == s)
                       for s in ("critical", "warning", "info")}}
-    cache[hours] = (time.monotonic(), out)
+    cache[key] = (time.monotonic(), out)
     return out

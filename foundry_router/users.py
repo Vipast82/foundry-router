@@ -52,7 +52,7 @@ COOKIE = "fr_ui"
 CSRF_COOKIE = "fr_csrf"
 CSRF_HEADER = "x-foundry-csrf"
 ROLES = ("admin", "user")
-NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,31}$")
+NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,31}\Z")
 MIN_PASSWORD = 10
 TRY_LIMIT = 5                       # wrong tries in a row before each further try waits
 TRY_WAIT_S = 30
@@ -199,7 +199,7 @@ def address_allowed(addr: str, cfg_ua, pinned=()) -> bool:
 
 
 # ------------------------------------------------------------------------------ host names
-HOST_RE = re.compile(r"^(\*\.)?[a-z0-9]([a-z0-9-]{0,62})(\.[a-z0-9]([a-z0-9-]{0,62}))*\.?$")
+HOST_RE = re.compile(r"^(\*\.)?[a-z0-9]([a-z0-9-]{0,62})(\.[a-z0-9]([a-z0-9-]{0,62}))*\.?\Z")
 MAX_HOST_NAMES = 50
 _OWN_NAMES: dict = {}
 
@@ -466,12 +466,18 @@ class Users:
             raise UserError(f"a password has at least {MIN_PASSWORD} characters", "weak_password")
         h = hash_password(str(new))
         with self._wlock:
+            cur = self.db.query_one("SELECT * FROM users WHERE name=?", (name,))
             n = self.db.execute_count("UPDATE users SET pw_hash=?, updated_ts=? WHERE name=? AND "
                                       "enabled=1 AND role=?", (h, self.clock(), name, role))
             if not n:
                 raise UserError("your account changed: sign in again", "login_required", 401)
+            self._saved(name, cur)
             self.end_sessions(name)
         _clear_owner_cache()
+
+    def _saved(self, name: str, before) -> None:
+        for h in list(getattr(self, "saved_hooks", None) or []):
+            h(name, before)                        # who made or changed it (key_makers.py)
 
     def set_own_rid(self, name: str, rid) -> dict:
         """My account (v0.181.319): only the Roblox user id, only while the user is enabled."""
@@ -529,6 +535,7 @@ class Users:
                             "VALUES (?,?,?,?,?,?,?,?,?)",
                             (name, role, pw_hash, int(enabled), rid, int(train), personas,
                              now, now))
+        self._saved(name, cur)
         return self.get(name)
 
     def delete(self, name: str, users_on: bool) -> None:
@@ -543,7 +550,12 @@ class Users:
             from .user_access import user_gone
             user_gone(self.db, name)       # v0.181.426: their own connections: closed to all
             self.db.execute("DELETE FROM users WHERE name=?", (name,))
+            self._saved(name, cur)
+            from .history import forget_person
+            forget_person(self.db, name)
             self.end_sessions(name)
+            from .owner_chat import user_gone as chat_gone
+            chat_gone(self.db, name)       # v0.181.428: their name on what they wrote to an Owner
         _clear_owner_cache()
 
     # --- tries

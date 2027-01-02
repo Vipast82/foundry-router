@@ -513,6 +513,7 @@ def test_five_sprints_at_once_one_goes_on_and_four_wait_in_line(r):
 
 def test_everybody_gets_a_turn(r):
     ids, done = crowd(r), []
+    r.svc.pool.backends["strata"].config.session_hold_seconds = 0      # (the stream is not kept for who had it: 60 s each, for real)
     for turn in range(5):
         for s in ids:
             if r.ask("All", s).status_code == 200:

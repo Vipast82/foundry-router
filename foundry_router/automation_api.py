@@ -64,6 +64,24 @@ def _actor(request: Request) -> str:
     return hdr[:80] or "admin-ui"
 
 
+def _own_guard(what: str):
+    """The store's guard for an admin key limited to projects: in its projects' settings it changes
+    what the project's owner may change (owner_settings.py). None for everybody else."""
+    held = client_auth.held_to()
+    if not held:
+        return None
+    from .control_center import ControlError
+    from .owner_settings import _guard_for
+    check = _guard_for({"scopes": ["admin"], "projects": held}, what)
+
+    def guard(before, after):
+        try:
+            check(before, after)
+        except ControlError as e:
+            raise StoreError(str(e), e.code, e.status) from None
+    return guard
+
+
 def _mutating(request: Request) -> None:
     if (request.headers.get("x-foundry-automation") or "").strip() != "1":
         raise StoreError("missing X-Foundry-Automation: 1 header", "csrf", 403)
@@ -82,7 +100,10 @@ async def _body(request: Request) -> dict:
 async def _apply_router_doc(request: Request, doc: Optional[dict] = None) -> list[str]:
     """The cutoffs in force -> each backend's usage_limit_pct in config.yaml, then rebuild
     the pool: the _router document's per-backend cutoffs, lowered by a project's budget
-    mode (budget_caps.py). `doc` None = a project document changed, read _router's."""
+    mode (budget_caps.py). `doc` None = a project document changed, read _router's. A key limited
+    to projects changes no budget mode, so nothing moves."""
+    if client_auth.held_to():
+        return []
     from . import budget_caps
     return await budget_caps.apply(request.app.state.services, doc)
 
@@ -104,7 +125,9 @@ async def get_schema(request: Request):
 
 @router.get(P + "/projects")
 async def list_projects(request: Request):
-    return {"projects": _st(request).projects()}
+    held = client_auth.held_to()
+    return {"projects": [p for p in _st(request).projects()
+                         if not held or p.get("project") in (*held, ROUTER_DOC)]}
 
 
 @router.get(P + "/projects/{project}/draft")
@@ -119,7 +142,7 @@ async def put_draft(request: Request, project: str):
     _mutating(request)
     b = await _body(request)
     return _st(request).save_draft(project, b.get("doc"), str(b.get("etag") or ""),
-                                   _actor(request))
+                                   _actor(request), guard=_own_guard("this draft"))
 
 
 @router.post(P + "/projects/{project}/draft/reset")
@@ -129,7 +152,8 @@ async def reset_draft(request: Request, project: str):
     b = await _body(request)
     rev = b.get("rev")
     return _st(request).reset_draft(project, int(rev) if rev is not None else None,
-                                    _actor(request))
+                                    _actor(request), guard=_own_guard(
+                                        "this reset (it would undo an admin's edits)"))
 
 
 @router.post(P + "/projects/{project}/validate")
@@ -149,7 +173,8 @@ async def import_profile(request: Request, project: str):
     if not isinstance(text, str) or not text.strip():
         raise StoreError("send the profile text as {\"toml\": \"...\"}", "bad_toml")
     return _st(request).import_profile(project, text, _actor(request),
-                                       dry_run=bool(b.get("dry_run")))
+                                       dry_run=bool(b.get("dry_run")),
+                                       guard=_own_guard("this import"))
 
 
 @router.post(P + "/projects/{project}/deploy")
@@ -159,7 +184,8 @@ async def deploy(request: Request, project: str):
     b = await _body(request)
     st = _st(request)
     out = st.deploy(project, str(b.get("etag") or ""), str(b.get("note") or ""),
-                    _actor(request))
+                    _actor(request), guard=_own_guard(
+                        "deploying this draft (an admin's edits wait for an admin)"))
     if check_project(project) == ROUTER_DOC and not out.get("unchanged"):
         out["router_notes"] = await _apply_router_doc(request, st.deployed(project)["doc"])
     elif not out.get("unchanged"):
@@ -193,7 +219,8 @@ async def rollback(request: Request, project: str):
         raise StoreError("rollback needs {\"rev\": <number>}") from None
     st = _st(request)
     out = st.rollback(project, rev, str(b.get("note") or ""), _actor(request),
-                      reset_draft=bool(b.get("reset_draft", True)))
+                      reset_draft=bool(b.get("reset_draft", True)),
+                      guard=_own_guard(f"rolling back to revision {rev}"))
     if check_project(project) == ROUTER_DOC:
         out["router_notes"] = await _apply_router_doc(request, st.deployed(project)["doc"])
     else:
@@ -228,6 +255,9 @@ def _rules_for(request: Request, b: dict) -> tuple[str, dict]:
         raise StoreError(f"role must be one of {', '.join(RR.RULE_ROLES)}", "unknown_role")
     rules = b.get("rules")
     if rules is None and b.get("project"):
+        held = client_auth.held_to()
+        if held and check_project(b["project"]) not in (*held, ROUTER_DOC):
+            raise StoreError("unknown project", "not_found", 404)
         doc = _st(request).draft(str(b["project"]))["doc"]
         rules = (doc.get("role_rules") or {}).get(role)
     errs, _ = RR.validate({role: rules or {}})
@@ -287,7 +317,7 @@ def _control_err(e) -> JSONResponse:
 @router.get(P + "/prep")
 @_guard
 async def prep_list(request: Request, project: str = ""):
-    return _control(request).prep_view([], project.strip())
+    return _control(request).prep_view(client_auth.held_to(), project.strip())
 
 
 @router.post(P + "/prep/actions")
@@ -302,8 +332,10 @@ async def prep_action(request: Request):
     body = {k: v for k, v in b.items() if k not in ("action", "kind")}
     body.update(kind=PREP_VERBS[verb], project_id=str(b.get("project") or ""),
                 idempotency_key=str(b.get("idempotency_key") or ""))
-    try:
-        return _control(request).create_action(_actor(request), [], body, scopes=None)
+    held = client_auth.held_to()
+    try:            # with its scopes, a key limited to projects queues what such an operator may
+        return _control(request).create_action(_actor(request), held, body,
+                                               scopes=["admin"] if held else None)
     except ControlError as e:
         return _control_err(e)
 
@@ -312,7 +344,9 @@ async def prep_action(request: Request):
 @_guard
 async def prep_action_status(request: Request, action_id: str):
     a = _control(request).action_view(action_id, with_log=False)
-    if not a or not str(a.get("kind") or "").startswith("prep_"):
+    held = client_auth.held_to()
+    if not a or not str(a.get("kind") or "").startswith("prep_") or (
+            held and a.get("project_id") not in held):
         raise StoreError("no such repo-change action", "not_found", 404)
     return a
 

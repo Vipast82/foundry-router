@@ -2,6 +2,7 @@
 
     python -m foundry_selfbuild guarded <base> <head>     which guarded files differ
     python -m foundry_selfbuild relcheck <base> <head>    the checks before a release is pushed
+    python -m foundry_selfbuild scan <base> <head>        secrets and private names in what would be public
     python -m foundry_selfbuild count [--last 50]         how often past releases touched them
 
 Every command only reads a git repository (`--repo`, default: the current folder). Nothing is

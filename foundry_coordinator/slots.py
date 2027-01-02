@@ -1007,8 +1007,15 @@ def push_sources(slot: dict, worktree: str, task: str, head: str, since: float =
         # 2026-11-21: a lane's FIRST push to a slot's 36 GB copy sends every evidence frame
         # committed since the slot's last lane; FIN-4a's (slot-3) and BAL-2e3's (slot-1) ran
         # far past the 300 s default, and the gate died before it reached Studio
+        until = time.time() + GATE_KEY_WAIT_S
         try:
             r = push_game(slot, worktree, head, f"refs/heads/slot/{task}", since=since)
+            while r.returncode != 0 and time.time() < until and key_refused(
+                    (r.stdout or b"").decode("utf-8", "replace")):
+                print(f"SLOT push: {slot['host']} does not let this PC in yet: tried again in "
+                      f"{int(GATE_KEY_TRY_S)} s", flush=True)
+                time.sleep(GATE_KEY_TRY_S)
+                r = push_game(slot, worktree, head, f"refs/heads/slot/{task}", since=since)
         except subprocess.TimeoutExpired:
             # 2026-11-20 FIN-4a: the timeout was not caught, the wrapper died with a
             # traceback and nothing could tell a slow push from a broken gate
@@ -1133,6 +1140,19 @@ def busy_guard(slot: dict) -> str:
                 f"if [ \"$rc\" != 1 ] || [ -n \"$err\" ]; then echo \"BUSY: cannot check the processes in {c} (docker exec rc $rc)\"; exit {BUSY_RC}; fi ;; "
                 f"*) echo 'BUSY: docker does not answer about {c}'; exit {BUSY_RC} ;; esac; ")
     return out
+
+
+# a slot host asks the router every 5 minutes which PCs it lets in, so a slot that just came to a
+# project (or a PC that just got one) may be refused for that long
+KEY_WAIT_S = 900.0          # from the first refusal: until then it is waited for, then it is an error
+GATE_KEY_WAIT_S = 420.0     # a gate that is refused at its start waits this long itself
+GATE_KEY_TRY_S = 20.0
+_REFUSED = re.compile(r"Permission denied \((?:publickey|password|keyboard-interactive|hostbased|gssapi)[a-z,-]*\)")
+
+
+def key_refused(text) -> bool:
+    """Did ssh itself say that the host does not let this PC in?"""
+    return bool(_REFUSED.search(str(text or "")))
 
 
 def denied(slot: dict, text: str) -> str:

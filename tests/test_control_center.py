@@ -200,6 +200,13 @@ def test_contract_mismatch_refused(client, cc):
 
 # ------------------------------------------------------------------ alerts + answers
 
+def test_the_alert_of_a_failed_sprint_says_why(client, cc):
+    ingest(client, task_obs("FAILED", blocker="3 implementation attempts used", next_action="stopped: what to do"))
+    login(client)
+    [a] = [a for a in client.get("/control/api/alerts").json()["alerts"] if a["title"] == "T-1 FAILED"]
+    assert "3 implementation attempts used" in json.dumps(a)
+
+
 def _ask(client):
     ingest(client, task_obs("AWAITING_HUMAN", question={"request_id": "que_1"}), question())
 

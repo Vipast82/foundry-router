@@ -97,9 +97,10 @@ def changed_lines(ws: str, base: str, head: str, path: str) -> list:
     return out
 
 
-def copy_inputs(ws: str, rev: str, dst: str) -> None:
-    """What the suite reads at `rev`, into dst: tracked files from git, packages from the folder."""
-    paths = lune_cache.inputs(ws, rev)
+def copy_inputs(ws: str, rev: str, dst: str, keep=None) -> None:
+    """What the suite reads at `rev`, into dst: tracked files from git, packages from the folder.
+    `keep`: only the paths it says yes to (fixed_tasks.py leaves the documents out)."""
+    paths = {p: v for p, v in lune_cache.inputs(ws, rev).items() if keep is None or keep(p)}
     tracked = [p for p, v in paths.items() if not v.startswith(("disk:", "-"))]
     tracked += [p for p in ("game.toml", ".gitattributes") if p not in tracked and
                 lune_cache._git(ws, "cat-file", "-e", f"{rev}:{p}").returncode == 0]

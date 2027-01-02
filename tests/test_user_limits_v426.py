@@ -175,6 +175,9 @@ def test_a_month_is_thirty_days_and_stays_on_the_ledger(lim):
     ok, bad = together(lim, 1, "dear", max_tokens=200)
     assert ok == 0 and "239h" in bad[0].replace("240h", "239h")              # in ten days
     raw_save(lim, lambda r: r.setdefault("budgets", {}).update(retention_days=7, enabled=True))
+    lim["svc"].ledger.prune()                                                # v0.181.428: not before the history file has them
+    assert db.query_one("SELECT COUNT(*) AS n FROM usage_events WHERE ts < ?", (now - 86400,))["n"] == 3
+    assert lim["svc"].history.catch_up() == ""
     lim["svc"].ledger.prune()
     left = db.query("SELECT user, ts FROM usage_events WHERE ts < ?", (now - 86400,))
     assert [r["user"] for r in left] == ["kim", "kim"]

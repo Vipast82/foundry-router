@@ -12,6 +12,9 @@ the chat on the page.
 
 It ships switched off. Nothing changes for an installation that does not switch it on.
 
+The chat with a project's *watching* Owner is another thing, without tools; it can also be joined from other
+programs: [OWNER_WATCH.md](OWNER_WATCH.md).
+
 ## What it is
 
 - **Address:** `<the router>/mcp/owner/` (Foundry-MCP's base path plus `/owner`; with or without

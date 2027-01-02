@@ -23,6 +23,11 @@ GOOD = "check C1 price is whole\ncheck C2 opens with E\ncheck L3 the list scroll
 DONE = '```coordinator-report\n{"status": "DONE", "summary": "all of them fail today: nothing is built"}\n```'
 
 
+# what runs a sprint's checks here: it fails until the sprint is built ("done" asks for it again with the step on)
+RUNS = ("checks_first_command = ['{python}', '-c', 'import sys; sys.exit(open(\"src/a.txt\").read().strip() "
+        "not in (\"OK\", \"OK \" + sys.argv[1]))', '{task}']\ninline_check_wait_s = 30\n")
+
+
 def writes(text=GOOD, path=CHECK, msg="T1: checks"):
     return lambda ctx: {"writes": {path: text}, "commit": msg, "final": DONE}
 
@@ -32,6 +37,8 @@ def world(tmp_path, mode="on", spec=SPEC, checks=None, remarks=(), extra="", tas
     """checks: what the checks session does at each of its turns (the last one repeats).
     builds: the same for the building sessions (default: one file written and committed).
     judge: the answers to a request to change an agreed check (checks_lock.py)."""
+    if mode == "on" and "checks_first_command" not in extra:
+        extra = RUNS + extra
     rows = tasks or [{"id": "T1", "title": "The shop", "spec": spec, "scope": ["src/**"], "tier": "A",
                       **(task or {})}]
     root, _ = make_repo(tmp_path, "game", rows)
@@ -305,7 +312,8 @@ def test_a_checks_session_that_stops_blocked_lets_the_sprint_build(tmp_path):
 def test_new_checks_that_pass_before_the_build_go_back(tmp_path):
     """The project's own run of the new checks (here a command) must fail before the build."""
     w = world(tmp_path, extra='checks_first_command = ["{python}", "-c", "import sys, pathlib; '
-                              "sys.exit(0 if 'PASSES' in pathlib.Path('tests/checks/T1_check.txt').read_text() else 1)\"]\n",
+                              "sys.exit(0 if pathlib.Path('src/a.txt').exists() or 'PASSES' in "
+                              "pathlib.Path('tests/checks/T1_check.txt').read_text() else 1)\"]\n",
               checks=[writes(GOOD + "PASSES\n"), writes(GOOD, msg="T1: red now")])
     go(w)
     assert phases(w)[:3] == ["checks", "checks", "implement"]
@@ -315,7 +323,7 @@ def test_new_checks_that_pass_before_the_build_go_back(tmp_path):
 
 def test_a_run_of_the_new_checks_that_cannot_be_made_is_recorded_not_blamed(tmp_path):
     w = world(tmp_path, extra='checks_first_command = ["no-such-program-anywhere-383"]\n')
-    go(w)
+    go(w, until=lambda: "implement" in phases(w))                # what "done" says then: test_checks_done_v429j.py
     assert phases(w)[:2] == ["checks", "implement"] and st(w)["stage"] == "agreed"
     assert st(w)["red_first"].startswith("not run: ")
 
@@ -435,7 +443,7 @@ def test_the_sprints_page_gets_what_was_recorded_and_nothing_else(tmp_path):
     assert v["stage"] == "agreed" and v["files"] == [CHECK] and v["reader"] == "Foundry-Kilo-Sonnet"
     assert v["labels"] == ["C1", "C2", "L3"] and len(v["commit"]) == 40
     assert "sent_back" not in v and v["answered"] is True        # what is empty or 0 is left out
-    assert v["red_first"] == "" if "red_first" in v else True
+    assert v["red_first"].endswith("fail, as they must")
     assert len(v["remarks"]) == 1 and len(v["remarks"][0]) <= CF.REMARK_CHARS
     assert "writer" not in v and "accept" not in v and "base" not in v
     assert CF.view({"data": {}}) is None
@@ -511,6 +519,7 @@ def test_a_slow_run_of_the_new_checks_is_waited_for_and_made_once(tmp_path, monk
     assert len(runs) == 1 and st(w)["stage"] == "writing" and state(w) == S.IMPLEMENTING
     assert "checks-first checks running" in w.c.store.task("game", "T1")["next_action"]
     gate.set()
+    A.set_live(w.P, "inline_check_wait_s", 30)
     # the reader does not answer at once: the step comes by on every tick, and the run is not made again
     w.remarks.append(FoundryError("POST /v1: HTTP 503"))
     assert run_until(w.c, lambda: len(w.read) == 1, 30)
@@ -804,7 +813,7 @@ def test_the_session_rules_end_with_the_config_files_denied(tmp_path):
                                           ("T1", "slot-1", "on a slot")])
 def test_the_check_command_is_not_run_where_it_cannot_be(tmp_path, monkeypatch, tid, slot, why):
     w = world(tmp_path, extra='checks_first_command = ["{python}", "-c", "raise SystemExit(0)"]\n')
-    run = CF._command_red_first(w.P)
+    run = CF._command_red_first(w.c, w.P)
     if slot:
         w.P.profile.__dict__["lane_host"] = slot
     spec = type("S", (), {"task_id": tid})()

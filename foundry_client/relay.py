@@ -29,7 +29,7 @@ from typing import Callable, Optional
 
 from foundry_platform.router_http import open_router
 
-from . import __version__, config, secrets
+from . import __version__, config, secrets, talk_projects
 from .config import TOGGLE_COMPONENTS
 
 CONTRACT = "foundry.cc.v1"            # control_center.CONTRACT (the client never imports the router)
@@ -134,7 +134,7 @@ class Relay:
                 "services": sv.get("services") or [],
                 "source": {"id": self.source_id, "kind": "client", "host": socket.gethostname(),
                            "version": ver, "capabilities": {"actions": list(KINDS)}},
-                "contract": CONTRACT, "features": list(FEATURES), "client_version": ver,
+                "contract": CONTRACT, "features": self._features(), "client_version": ver,
                 "manager_version": __version__,
                 "overall": st.get("overall"),
                 "components": [{k: c.get(k) for k in ("name", "label", "state", "detail", "enabled",
@@ -151,6 +151,14 @@ class Relay:
                 # v0.181.414: the old update copies, and which of them may go (cleanup.py)
                 **self._cleanup(),
                 "sent_ts": self.clock()}
+
+    def _features(self) -> list:
+        """v0.181.434: a project can be made here when this machine runs a coordinator."""
+        try:
+            more = [talk_projects.FEATURE] if talk_projects.able(self.mgr.cfg) else []
+        except (AttributeError, KeyError, TypeError):
+            more = []
+        return [*FEATURES, *more]
 
     def _disk(self) -> dict:
         try:
@@ -183,6 +191,10 @@ class Relay:
         if hasattr(self.mgr, "router_watch"):
             try:                         # (orders are fetched after this, whatever comes of it)
                 self.mgr.router_watch.take(out.get("alert_place"))
+                why = str(out.get("alert_place_why") or "")[:400]
+                if why and why != getattr(self, "_place_why", ""):
+                    self.log(f"relay: no alerts when the router is down: {why}")
+                self._place_why = why
             except Exception as e:                               # noqa: BLE001
                 self.log(f"relay: the router's ntfy was not stored: {type(e).__name__}")
         return out
@@ -232,6 +244,11 @@ class Relay:
                 ok, msg = self._set_enabled(comp, on)
                 self.report(aid, "applied" if ok else "failed", msg,
                             {"component": comp, "enabled": on})
+            elif kind in talk_projects.KINDS:        # v0.181.434: a project agreed in the chat
+                status, detail, result = talk_projects.handle(self.mgr, a)
+                if not status:                       # another process works on it: offered again
+                    return
+                self.report(aid, status, detail, result)
             elif kind == "client_reload_kilo_config":
                 ok, how = self._dispose()
                 if ok:

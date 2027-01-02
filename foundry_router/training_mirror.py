@@ -66,6 +66,87 @@ def set_cursor(svc, source: str, value: str, sender: str = DEFAULT_SENDER) -> No
         svc.db.kv_set(_kv(sender or DEFAULT_SENDER, source), str(value))
 
 
+# v0.181.435: Claude Code's own sessions (foundry_training/claude_code.py), many GB on some PCs. They
+# come only while there is room, and what waits is never more than CAREFUL_WAITING
+CAREFUL = "claude_code"
+CAREFUL_WAITING = 500 * 1024 ** 2
+CAREFUL_FREE = 5 * 1024 ** 3             # left free on the router's disk when a batch is taken
+CAREFUL_FOLD = 3 * 1024 ** 3             # and when one is folded in (it is unpacked then)
+CAREFUL_BESIDE = 2 * 1024 ** 3           # left free beside the room the next dataset needs, when it is more
+
+
+_HALF = re.compile("[\ud800-\udfff]")      # half a sign: UTF-8 cannot hold it
+
+
+def _careful(p: Path) -> bool:
+    return f"-{CAREFUL}-" in p.name
+
+
+def for_a_build(svc) -> int:
+    """The room the next version of the dataset needs: these sessions never take it."""
+    from . import training_prep
+    try:
+        last = (training_prep.status(svc).get("run") or {}).get("dataset")
+    except Exception:                                             # noqa: BLE001
+        last = None
+    return training_prep.needs(training_prep._dirs(svc)["out"] / training_prep.NAME, last)
+
+
+def _room(svc) -> int:
+    """What these sessions leave free on the router's disk, whichever is most: 5 GB, the limit below which the
+    router warns, the next dataset or the archive's next copy with something beside it."""
+    from .training_archive import room_here
+    conf = getattr(getattr(svc, "config_store", None), "config", None)
+    warn = getattr(getattr(conf, "data_retention", None), "warn_free_gb", 0) or 0
+    copy = room_here(svc) if conf is not None else 0
+    return max(CAREFUL_FREE, int(warn * 1e9), max(for_a_build(svc), copy) + CAREFUL_BESIDE)
+
+
+def used(svc) -> bool:
+    """Whether a PC ever sent of a careful source: only then a page speaks of it."""
+    try:
+        return bool(svc.db.query_one("SELECT 1 AS n FROM kv WHERE key LIKE 'training_mirror:%' AND key LIKE ?", (f"%:{CAREFUL}",)))
+    except Exception:                                             # noqa: BLE001
+        return False
+
+
+def fits(svc) -> bool:
+    """Whether a run now would take the waiting batches of a careful source in."""
+    from .training_prep import _free_at
+    free = _free_at(spool_dir(svc))
+    return free is None or free >= max(CAREFUL_FOLD, for_a_build(svc) + CAREFUL_BESIDE // 2)
+
+
+def held(svc, source: str) -> str:
+    """Why nothing of this source is taken now, or ''."""
+    if source != CAREFUL:
+        return ""
+    from foundry_training.redact import SecretsUnknown
+
+    from .training_prep import _free_at
+    from .training_vault import known_secrets
+    try:
+        known_secrets(svc)
+    except SecretsUnknown as e:
+        return f"{e}: Claude Code sessions are taken when the router knows its secrets"
+    d = spool_dir(svc)
+    free, need = _free_at(d), _room(svc)
+    if free is not None and free < need:
+        return (f"{free / 1e9:.1f} GB are free on the router; Claude Code sessions are taken with "
+                f"{need / 1e9:.1f} GB or more, so that its low-disk limit, the next dataset and the archive's "
+                "next copy keep their room")
+    n = sum(f.stat().st_size for f in pending(d) if _careful(f) and f.exists())
+    if n >= CAREFUL_WAITING:
+        return (f"{n / 1e6:.0f} MB of Claude Code sessions wait to be taken in: the next dataset run "
+                "does that (Logs, Training, Dataset: Prepare now, or a number of hours)")
+    return ""
+
+
+def with_held(svc, source: str, answer: dict) -> dict:
+    """The cursor's answer; for a careful source also whether it may send now."""
+    return {**answer, "held": held(svc, source)} if source == CAREFUL else answer
+
+
 def accept(svc, source: str, events: list, cur: str = "", sender: str = DEFAULT_SENDER) -> dict:
     """Write one batch to the spool. Returns what to tell the sender."""
     sender = sender or DEFAULT_SENDER
@@ -75,15 +156,30 @@ def accept(svc, source: str, events: list, cur: str = "", sender: str = DEFAULT_
         raise ValueError("events must be a list")
     if len(events) > MAX_EVENTS:
         raise ValueError(f"at most {MAX_EVENTS} events per batch")
+    if source == CAREFUL:
+        # the sender took out what its own machine knows; here go the router's own secrets too.
+        # SecretsUnknown when they cannot be read now: the sender tries again later
+        from .training_vault import redactor
+        clean = redactor(svc)
+        why = held(svc, source)
+        if why:
+            raise ValueError(why)
+        events = clean(events)
     body = json.dumps({"source": source, "events": events}, ensure_ascii=False, default=str)
+    if _HALF.search(body):
+        body = body.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     if len(body) > MAX_BYTES:
         raise ValueError(f"a batch may be at most {MAX_BYTES // 2 ** 20} MB; send fewer events")
     d = spool_dir(svc)
     name = f"{sender}-{source}-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.json.gz"
     tmp = d / (name + ".part")
-    with gzip.open(tmp, "wt", encoding="utf-8") as f:             # compressed: these are large
-        f.write(body)
-    os.replace(tmp, d / name)
+    try:
+        with gzip.open(tmp, "wt", encoding="utf-8") as f:         # compressed: these are large
+            f.write(body)
+        os.replace(tmp, d / name)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     set_cursor(svc, source, cur, sender)
     return {"accepted": len(events), "cursor": cursor(svc, source, sender), "spooled": name}
 
@@ -96,8 +192,13 @@ def pending(svc_or_dir) -> list:
 def waiting(svc) -> dict:
     """What the admin page shows: how much is spooled, not yet folded in."""
     files = pending(svc)
-    return {"files": len(files), "bytes": sum(f.stat().st_size for f in files if f.exists()),
+    careful = {f for f in files if _careful(f)}
+    out = {"files": len(files), "bytes": sum(f.stat().st_size for f in files if f.exists()),
             "oldest": min((f.stat().st_mtime for f in files if f.exists()), default=None)}
+    if careful:          # v0.181.435: of these, what may wait as long as it likes (a careful source)
+        out.update(careful=len(careful), oldest_other=min(
+            (f.stat().st_mtime for f in files if f.exists() and f not in careful), default=None))
+    return out
 
 
 # the store itself cannot be written now: busy, locked, read-only, I/O, corrupt, full,
@@ -114,11 +215,12 @@ def _store_fault(e: Exception) -> bool:
                                       "unable to open", "not a database"))
 
 
-def ingest(store, d: Path, log=lambda s: None, stop=lambda: False) -> dict:
+def ingest(store, d: Path, log=lambda s: None, stop=lambda: False, build: int = 0) -> dict:
     """Fold every spooled batch into `store` (the preparation worker's own store).
     A file that cannot be read is renamed .bad and left behind, never retried
     forever. A store that cannot be written now (locked, a full disk) is no fault of
-    the batch: it stays in the spool for the next run (`later`). Returns counts."""
+    the batch: it stays in the spool for the next run (`later`). `build`: the room the next
+    dataset needs, which a careful source leaves free. Returns counts."""
     from foundry_training.schema import Event
     fields = set(Event.__dataclass_fields__)
     out = {"files": 0, "events": 0, "new": 0, "bad": 0, "sources": {}}
@@ -126,6 +228,13 @@ def ingest(store, d: Path, log=lambda s: None, stop=lambda: False) -> dict:
     for p in pending(d):
         if stop():
             break
+        if _careful(p):
+            from .training_prep import _free_at
+            free = _free_at(d)
+            if free is not None and free < max(CAREFUL_FOLD, build + CAREFUL_BESIDE // 2):
+                out["later"] = out.get("later", 0) + 1       # it stays in the spool
+                log(f"mirror: {p.name} waits: only {free / 1e9:.1f} GB free")
+                continue
         try:
             with gzip.open(p, "rt", encoding="utf-8") as f:
                 batch = json.load(f)

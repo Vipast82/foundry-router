@@ -35,6 +35,8 @@ import time
 import uuid
 from typing import Optional
 
+from foundry_automation.project_words import say as project_say
+
 from . import __version__
 from .store import _uj
 
@@ -281,7 +283,7 @@ class FrontierPhase:
                     + f"\n\n## Frontier primary phase ({ph['phase_id']})\nThe same session continues "
                       f"on {ph['persona']} for at most {c['max_turns']} turn(s) / "
                       f"{int(c['max_minutes'])} min. Same scope, rules, gates and commit rules; you "
-                      f"are still the only writer and Studio controller. Base revision "
+                      f"{project_say(P, 'are still the only writer and Studio controller')}. Base revision "
                       f"{snap['head'][:12]} (snapshot {snap['snapshot_id']}). Reason: "
                       f"{ph['reason']}. When the hard part is done, report status NOT DONE with a "
                       f"summary; the local primary resumes. An independent reviewer checks the "

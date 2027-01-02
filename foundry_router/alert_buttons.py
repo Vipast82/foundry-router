@@ -35,6 +35,9 @@ LABEL_MAX = 24
 CLASSES = ("product_decision", "user_action")
 # questions whose offered answers name something that is then done by hand
 BY_HAND = frozenset({"obligation_conflict"})
+# what a question holds up, by the start of its name: agreed checks that could not be run are
+# answered on the page only
+PAGE_ONLY = "checks_done:"
 # the coordinator sends a question's first 1,500 characters and an option's first 300, without a mark
 QUESTION_CUT, OPTION_CUT = 1500, 300
 LIVE = ("accepted", "claimed", "queued", "delivered", "applied")
@@ -144,7 +147,7 @@ def offer(al, cfg, way, row: dict) -> Optional[Offer]:
     if not a or a["kind"] != "decision" or a["status"] not in ("new", "acknowledged"):
         return None
     d = _decision(al.db, a)
-    if not d or d.get("kind") in BY_HAND or is_image_ask(d) or _answered(al.db, a, d["decision_id"]):
+    if not d or d.get("kind") in BY_HAND or PAGE_ONLY in str(d.get("blocks") or "") or is_image_ask(d) or _answered(al.db, a, d["decision_id"]):
         return None
     options, question = d.get("options"), str(d.get("question") or "").strip()
     if not question or len(str(d.get("question"))) >= QUESTION_CUT or not isinstance(options, list) or not 1 <= len(options) <= MAX \

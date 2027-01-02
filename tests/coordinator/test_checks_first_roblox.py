@@ -64,6 +64,7 @@ def game(tmp_path):
     (ws / "docs/progress").mkdir(parents=True)
     (ws / "tests/lune/specs").mkdir(parents=True)
     git(ws, "init", "-q", "-b", "main")
+    (ws / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")       # as the kit's: the adapter imports tools/guard
     (ws / "docs/progress/CORE-2_PLAN.md").write_text(PLAN, encoding="utf-8")
     index = (ROOT / "kits/roblox/template/tests/RegressionIndex.lua").read_text(encoding="utf-8")
     assert index.count("}\n\n-- Named subsets") == 1                 # the kit's own file, one row more

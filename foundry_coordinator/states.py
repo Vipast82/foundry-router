@@ -138,3 +138,7 @@ def check(frm: str, to: str, evidence: dict) -> None:
             return
         best = missing if best is None or len(missing) < len(best) else best
     raise TransitionError(f"{frm} -> {to} needs evidence: {', '.join(best or [])}")
+
+
+# what a FAILED sprint shows as its next step: it stops when a limit is used up, and then only a reset helps
+FAILED_NEXT = 'stopped: Unblock with "Reset attempt and session counters" lets it try again, Cancel ends it'

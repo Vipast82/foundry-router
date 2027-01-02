@@ -85,6 +85,7 @@ from foundry_platform import keys as KEYS
 
 from . import session_grades
 from . import work_cards
+from . import session_search
 from . import states as S
 from .adapters import build_project
 from .engine import Coordinator
@@ -396,6 +397,7 @@ _WRITING = {("unblock", None), ("extend-time", None), ("approve", None), ("rejec
             ("pause-project", None), ("resume-project", None), ("queue", "approve"),
             ("queue", "set-deps"),
             ("studio-reserve", None), ("studio-release", None),
+            ("remove-project", None),          # v0.181.432
             ("tracks", "start"), ("tracks", "stop"), ("tracks", "merge"),
             ("tracks", "plan"), ("tracks", "unplan"),
             ("tracks", "set-max-agents"), ("frontier", "request"), ("frontier", "return"),
@@ -1128,6 +1130,7 @@ def main(argv=None, clients=None, foundry=None) -> int:
     sub.add_parser("tick")
     session_grades.add_parser(sub)
     work_cards.add_parser(sub)
+    session_search.add_parser(sub)
     r = sub.add_parser("run"); r.add_argument("--poll", type=float, default=5)
     r.add_argument("--max-ticks", type=int); r.add_argument("--until-settled", action="store_true")
     r.add_argument("--force", action="store_true")
@@ -1264,6 +1267,9 @@ def main(argv=None, clients=None, foundry=None) -> int:
     x.add_argument("project")
     x = ms.add_parser("status", help="files, entry counts, settings")
     x.add_argument("project")
+    x = ms.add_parser("check", help="list double notes and notes about files that are gone, each with what "
+                                    "could be done; changes nothing")
+    x.add_argument("project")
     x = ms.add_parser("search", help="full-text search of the index")
     x.add_argument("project"); x.add_argument("query", nargs="+")
     x = ms.add_parser("slice", help="the slice a sprint's session would get")
@@ -1392,22 +1398,41 @@ def main(argv=None, clients=None, foundry=None) -> int:
     x.add_argument("project", nargs="?", default="")
     from . import newgame                  # v0.181.305: seed a new Roblox game (no state)
     newgame.add_parser(sub)
+    from . import newproject               # v0.181.432: a project that is not a game
+    newproject.add_parser(sub)
     from . import kit_upgrade              # v0.181.334: kit upkeep (status / upgrade)
     kit_upgrade.add_parser(sub)
+    x = sub.add_parser("kilo-delete-try", help="let Kilo delete some old sessions in a COPY of its database and "
+                                               "say what that frees; the real one is only read")
+    x.add_argument("--db", default="", help="Kilo's database (default: the one in your home folder)")
+    x.add_argument("--kilo", default="", help="the kilo program (default: the one on the PATH)")
+    x.add_argument("--folder", default="", help="where the copy goes (default: the state folder); it is removed at the end")
+    x.add_argument("--sessions", type=int, default=20, help="so many of the oldest sessions, each with its children")
     _add_force(ap)
     a = ap.parse_args(argv)
+    if a.cmd == "kilo-delete-try":         # no coordinator, no state: a copy of its own (kilo_try.py)
+        from . import kilo_try
+        return kilo_try.run(a.db, a.kilo, a.folder, a.sessions, _state_dir(a))
     if a.cmd == "new-game":                # needs no coordinator: never opens the state store
         return newgame.main(a)
+    if a.cmd == "new-project":             # the same
+        return newproject.main(a, _state_dir(a), _profile_paths(a))
     if a.cmd == "kit" and not getattr(a, "queue", ""):
         return kit_upgrade.run(a)          # no coordinator either (only --queue needs it)
+    if a.cmd == "find" and a.serve:        # an agent server started it: no check, no word on stdout
+        return session_search.command(a, _state_dir(a))
     why = version_guard(a)
     if why:
         print(f"error: {why}", file=sys.stderr)
         return 2
+    if a.cmd == "remove-project":          # reads the store itself: it must work while no project loads
+        return newproject.main(a, _state_dir(a), _profile_paths(a))
     if a.cmd == "grade-work":              # needs no profile: it reads the store and the game's git
         return session_grades.command(a, _state_dir(a))
     if a.cmd == "work-cards":
         return work_cards.command(a, _state_dir(a))
+    if a.cmd == "find":                    # v0.181.428: what a session's own search answers
+        return session_search.command(a, _state_dir(a))
     from .plan_reading import Unreadable
     try:
         c = build(a, clients=clients, foundry=foundry)
@@ -1564,6 +1589,10 @@ def _memory_cmd(c: Coordinator, a) -> int:
         out = mem.reindex(P, force=True)
     elif a.mcmd == "status":
         out = mem.status(P)
+    elif a.mcmd == "check":
+        from .memory import care
+        mem.reindex(P)
+        out = care.check(c.store.q, P.id, session_grades.Git(P.profile.workspace, timeout=600))
     elif a.mcmd == "search":
         mem.reindex(P)
         out = [{k: e[k] for k in ("file", "heading", "text")} for e in
@@ -1889,6 +1918,10 @@ def _dispatch(a, c: Coordinator) -> int:
         # back into Foundry's known_hosts (slot_ssh.py); at start, then every 10 minutes
         from .slot_ssh import SlotSsh
         c.after_tick.append(SlotSsh(c, log=c.log).poll)
+        from . import kilo_try                                    # a copy that a killed kilo-delete-try left goes
+        kilo_try.clean_at_start(c.state_dir, c.log)
+        from .keepsafe import KeepSafe                            # v0.181.434: the router's nightly backup
+        c.after_tick.append(KeepSafe(c, log=c.log).poll)
         # one active workstation per project (workstation_gate.py, LINUX_WORKSTATION_PLAN W4):
         # asked before the first tick, so a standby coordinator never starts a sprint; fails open
         try:

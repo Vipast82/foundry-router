@@ -148,6 +148,8 @@ class Pipeline:
             return coordinator.normalize(payload, pid, raw_ref, redaction, store=self.store,
                                          workspace=cfg.workspace,
                                          artifact_roots=cfg.artifact_dirs())
+        from . import fixed_sprints
+        fixed_sprints.keep(self.store, fixed_sprints.from_coordinator(db))
         return self.ing.run(f"coordinator:{db}", self._filter(coordinator.from_db(db),
                                                               "coordinator"), norm)
 

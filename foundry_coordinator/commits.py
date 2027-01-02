@@ -183,7 +183,8 @@ def reword(c, P, t: dict, spec) -> dict:
         commits = P.ws.commits(own, head)
     except GitError:
         return {}
-    bad, _ = unprefixed(P, commits, prefix, operator(P, own, head))
+    from .bookkeeping import OWNER_KEY, by_hand
+    bad, _ = unprefixed(P, commits, prefix, operator(P, own, head) | by_hand(t))
     if not bad:
         return {}
     why = rewordable(P, t, [s for s, _ in bad])
@@ -242,6 +243,8 @@ def reword(c, P, t: dict, spec) -> dict:
                                            **{k[:12]: v for k, v in mapping.items()}}}
     if data.get("coord_commits"):
         upd["coord_commits"] = coord
+    if data.get(OWNER_KEY):
+        upd[OWNER_KEY] = [mapping.get(s, s) for s in data[OWNER_KEY]]
     c.store.merge_data(pid, tid, **upd)
     c.store.event(pid, tid, "commits_reworded", detail={
         "old_head": head, "new_head": parent, "prefix": prefix,

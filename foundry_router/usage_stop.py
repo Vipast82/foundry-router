@@ -64,6 +64,8 @@ CHANGES_S = 48 * 3600
 CHECK_KEEP_S = 24 * 3600         # a passed check is good this long, for the same settings
 UNATTENDED: contextvars.ContextVar = contextvars.ContextVar(     # a run nobody waits for
     "foundry_unattended", default=False)
+# a person's call that keeps to a stop all the same (owner_chat.py). It only ever adds to what is held
+KEEPS_TO_STOP: contextvars.ContextVar = contextvars.ContextVar("usage_keeps_to_stop", default=False)
 _CHECKING: contextvars.ContextVar = contextvars.ContextVar("usage_check", default=False)
 # {backend: cutoff} while budget_caps.py puts cutoffs in force: a saving mode that ends gives
 # back what the owner had set, and no more
@@ -189,7 +191,7 @@ def held(why: str, p: str = "claude") -> str:
 
 # --------------------------------------------------------------------------- who may
 
-def owner_proof(cfg, headers: dict) -> dict:
+def owner_proof(cfg, headers: dict, svc=None) -> dict:
     """What client_auth notes about a request with PROOF_HEADER, on a router without users: the
     name of the admin key that was typed again, or that it was no admin key."""
     from .client_auth import identify
@@ -200,6 +202,9 @@ def owner_proof(cfg, headers: dict) -> dict:
         and bool(getattr(cfg.client_auth, "protect_admin", False)) \
         and not c.get("projects") \
         and not (reg is not None and reg.binds(c["client_id"]))     # a coordinator's own key
+    if ok and svc is not None:                                   # nor one that a program made (key_makers.py)
+        from .key_makers import by_program as made_by_program
+        ok = not made_by_program(svc, c["client_id"])
     return {"owner_proof": f"the admin key '{c['client_id']}'"} if ok else {"owner_proof_wrong": True}
 
 
@@ -231,7 +236,7 @@ def who_may(cfg) -> dict:
             "(Access -> Users): no key, session or chat can")}
     if getattr(getattr(cfg, "client_auth", None), "protect_admin", False):
         return {"code": "admin_key_needed", "need": (
-            "that is not an admin key of this router, or it is one that a coordinator uses. "
+            "that is not an admin key of this router, or it is one that a coordinator uses or a program made. "
             f"Without another one, run on the router's own machine: {COMMAND} --new-key" if client_auth.current().get(
                 "owner_proof_wrong") else "only the owner can do this: the page asks for the admin "
             "key again, for this one step. No session or chat can")}
@@ -266,10 +271,10 @@ async def typed_again(request, svc, secret: Any) -> str:
         return name
     tries = (f"a:{U.limit_key(addr)}",)
     mark = store._begin(tries)
-    got = owner_proof(cfg, {PROOF_HEADER: secret.strip()[:512]})
+    got = owner_proof(cfg, {PROOF_HEADER: secret.strip()[:512]}, svc)
     if not got.get("owner_proof"):
         raise U.UserError("that is not an admin key of this router, or it is one that a coordinator "
-                          "uses", "wrong_password", 403)
+                          "uses or a program made", "wrong_password", 403)
     store._ok(tries, mark)
     return got["owner_proof"]
 
@@ -554,7 +559,7 @@ class StopRules:
         """Why the ledger refuses this call ("" = it does not). The last gate, for every way a
         call can take; nothing has been sent yet."""
         p, name = provider(ctx.model), getattr(ctx, "backend", "") or ""
-        if not p or not self.cfg.enabled or _CHECKING.get() or not automated(ctx):
+        if not p or not self.cfg.enabled or _CHECKING.get() or not (automated(ctx) or KEEPS_TO_STOP.get()):
             return ""
         if getattr(ctx, "paid", True) is False:
             s = (getattr(self.svc.pool, "backends", None) or {}).get(name)

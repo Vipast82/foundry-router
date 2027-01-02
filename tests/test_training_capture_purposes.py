@@ -17,6 +17,7 @@ from foundry_router.brain.client import BrainClient
 from foundry_router.config import AgentBrainConfig, AgentConfig, TrainingCaptureConfig
 from foundry_router.db import Database
 from foundry_router.pool.protocols import ChatResult
+from foundry_training.redact import Blank
 from tests.test_agents import hermes_handler
 
 
@@ -197,6 +198,9 @@ def test_a_store_written_before_purposes_is_migrated(tmp_path):
     assert "purpose" not in {r[1] for r in sqlite3.connect(path).execute(
         "PRAGMA table_info(capture_records)")}
     cap = _cap(tmp_path)
+    assert cap.records() == []                       # v0.181.430: a record is cleaned once more before it is used
+    while cap.store.older_step(Blank(frozenset())):
+        pass
     row, = cap.records()
     assert row["purpose"] == "agent_turn"            # old rows were all agent turns
     assert [r["record_uid"] for r in cap.records(purpose="agent_turn")] == ["u1"]

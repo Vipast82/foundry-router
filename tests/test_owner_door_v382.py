@@ -289,7 +289,7 @@ def test_the_catalog_without_full_admin_and_with_each_tools_class(door):
     door.on()
     tools = door.tools()
     eng = door.eng
-    assert set(tools) == set(eng.tools) - {"ask_operator", "admin_call"} - set(OD.GOAL_TOOLS)   # goals: off
+    assert set(tools) == set(eng.tools) - {"ask_operator", "admin_call", "history"} - set(OD.GOAL_TOOLS) - eng.talk_only   # goals: off
     assert {"owner_brief", "owner_inbox", "owner_memory", "owner_memory_add", "owner_memory_edit",
             "owner_card"} <= set(tools)
     for name, t in tools.items():
@@ -304,10 +304,10 @@ def test_the_catalog_without_full_admin_and_with_each_tools_class(door):
 
 def test_tools_that_are_not_offered_cannot_be_called(door):
     door.on()
-    for name in ("admin_call", "ask_operator", "no_such_tool"):
+    for name in ("admin_call", "ask_operator", "history", "no_such_tool"):
         out = door.call(name, method="POST", path="/admin/api/users", text="x")
         assert not out["ok"] and out["code"] == "unknown_tool"
-    assert [a[0] for a in door.audit()] == ["refused"] * 3
+    assert [a[0] for a in door.audit()] == ["refused"] * 4
 
 
 def test_the_chat_on_the_page_does_not_get_the_doors_own_tools(door):
@@ -705,8 +705,8 @@ def test_the_settings_are_saved_by_an_admin_and_logged(door):
     v = s.get("/control/api/chat/owner").json()
     assert v["enabled"] is False and v["keys"] == ["asker"] and v["admin"] is True
     assert v["path"] == "/mcp/owner" and v["foundry_mcp_on"] and v["mounted"] and not v["users_on"]
-    assert v["tools"] == len(door.eng.tools) - 2 - len(OD.GOAL_TOOLS)       # the goal tools: off
-    assert v["left_out"] == ["ask_operator", "admin_call"]
+    assert v["tools"] == len(door.eng.tools) - 3 - len(OD.GOAL_TOOLS) - len(door.eng.talk_only)       # the goal tools: off
+    assert v["left_out"] == ["ask_operator", "admin_call", "history"]
     r = s.put("/control/api/chat/owner/settings", headers=h,
               json={"enabled": True, "direct_classes": ["memory", "decision"]})      # an older page
     assert r.status_code == 200, r.text

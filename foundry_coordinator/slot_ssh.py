@@ -237,11 +237,17 @@ class SlotSsh:
             if data.get("status") in ("new", "changed") or self._last_error:
                 self.log(f"slot ssh: key {data.get('fingerprint')} registered as {self.name} "
                          f"({data.get('status')}); {n} slot host key(s)")
+            held = str(data.get("held") or "")[:500]      # a key with a list of projects: what to do
+            if held and held != read_state().get("held"):
+                self.log(f"slot ssh: {held}")
+            if held:
+                state["held"] = held
             self._last_error = None
         except Exception as e:                                   # noqa: BLE001
             msg = f"{type(e).__name__}: {e}"[:300]
             prev = read_state()
             state.update({k: prev.get(k) for k in ("fingerprint", "slots", "host_keys", "limited", "access")})
+            state.update({"held": prev["held"]} if prev.get("held") else {})
             state.update({"ok": False, "error": msg})
             if msg != self._last_error:
                 self.log(f"slot ssh: could not register with the router ({msg}); slots keep "

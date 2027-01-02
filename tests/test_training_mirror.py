@@ -228,7 +228,7 @@ def test_wiring():
     prep = inspect.getsource(training_prep)
     assert '"incoming": root / "incoming"' in prep and '"--incoming", str(d["incoming"])' in prep
     assert '"mirror": training_mirror.status(svc)' in prep
-    assert 'waiting", {}).get("files")' in prep                    # a waiting batch makes a run due
+    assert 'wait.get("files")' in prep                    # a waiting batch makes a run due
     assert '"archive_prepared"' in inspect.getsource(routes)
     html = (Path(routes.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
     assert 'id="arc-prep"' in html and "archive_prepared: $(\"#arc-prep\").checked" in html

@@ -18,7 +18,9 @@ SCOPES = ("machine", "user")
 GROUPS = ("basics", "coding", "roblox", "assets")
 GROUP_LABELS = {"basics": "Basics", "coding": "Coding clients and language tools",
                 "roblox": "Roblox Studio and the game's tools", "assets": "Asset tools"}
-MATCHES = ("exact", "minimum", "any")
+# v0.181.435: tested = the version this release was tested with (a newer one is fine with a note,
+# an older one is a gap, except down to `oldest`); line = any patch of the same major.minor
+MATCHES = ("exact", "minimum", "tested", "line", "any")
 # v0.181.314: a default component the project may not use ("" = always)
 WHENS = ("", "rojo", "assets")
 ARCHIVES = ("zip", "tar.gz", "tar.xz", "file")
@@ -68,6 +70,9 @@ class Component:
     needs: list = field(default_factory=list)
     version: str = ""
     match: str = "any"
+    oldest: str = ""                   # with match tested: still good from this version on
+    without: str = ""                  # what does not work on a PC without it (the page says it)
+    before_update: str = ""            # what to do before a newer version goes over an old one
     detect: list = field(default_factory=list)
     version_regex: str = r"(\d+\.\d+\.\d+)"
     needs_game: bool = False
@@ -116,7 +121,7 @@ class Manifest:
             known = {k: c[k] for k in ("label", "about", "group", "default", "optional", "needs",
                                        "version", "match", "detect", "version_regex",
                                        "needs_game", "client", "client_component", "pins",
-                                       "when")
+                                       "when", "oldest", "without", "before_update")
                      if k in c}
             self.components[cid] = Component(id=cid, label=str(c.get("label") or cid),
                                              recipes={o: c[o] for o in OSES if isinstance(c.get(o), dict)},

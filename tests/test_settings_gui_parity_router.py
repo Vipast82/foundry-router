@@ -209,6 +209,22 @@ def _owner_watch_src():
     return " ".join(repr(k) for m in (OwnerWatchProject, routes) for k in m.model_fields)
 
 
+def _owner_jobs_src():
+    # the same for the big jobs (owner_jobs.save): each one lands is test_owner_jobs_v430o
+    from foundry_router import owner_jobs
+    from foundry_router.config import OwnerJobsProject
+    assert "_as_it_would_be(" in inspect.getsource(owner_jobs.save)
+    assert "OwnerJobsProject.model_fields" in inspect.getsource(owner_jobs._as_it_would_be)
+    pick = OwnerJobsProject.model_fields["reader"].annotation
+    routes = typing.get_args(pick.model_fields["routes"].annotation)[0]
+    return " ".join(repr(k) for m in (OwnerJobsProject, pick, routes) for k in m.model_fields)
+
+
+def _nightly_src():
+    from foundry_router import nightly_api
+    return " ".join(repr(k) for k in nightly_api.SETTABLE)
+
+
 def _client_auth_src():
     from foundry_router.ui import setup_routes
     return inspect.getsource(setup_routes.set_client_auth)
@@ -283,6 +299,11 @@ OWNERS = [
     Owner("data_retention", ("POST", "/admin/api/config/data_retention"), [
         Region(I, '$("#st-save").onclick', "// Logs -> Storage (v0.181.411"),
         Region(I, '$("#dx-save").onclick', "bindOpsCards();")]),
+    Owner("history", ("POST", "/admin/api/config/history"), [
+        Region(I, '$("#hf-save").onclick', "// Configuration operations (configops.py)")]),
+    Owner("backups", ("POST", "/admin/api/backup/nightly/settings"), [
+        Region(I, 'on("#nb-save"', 'on("#nb-spset"')], static=_nightly_src,
+        static_only={"enabled": "needs a stored password first (test_nightly_v429m.py switches it on)"}),
     Owner("storage", ("POST", "/admin/api/config/storage"), [
         # two save buttons: the clean-ups' (v0.181.414), and the alerts and limits'
         Region(I, '$("#ds-psave").onclick = () => {', '$("#ds-save").onclick = () => {'),
@@ -363,6 +384,11 @@ OWNERS = [
         Region("owner_watch.js", "W.body = (form, routes) =>", "let seq = 0"),
         Region("owner_watch.js", "routes.push({backend, model})", window=60)],
         page_rx=(r'"([a-z_]+)"',), static=_owner_watch_src),
+    # v0.181.434 its big jobs (owner_jobs.py): the card -> Big jobs -> Settings
+    Owner("owner_watch.jobs{}", ("PUT", "/control/api/owner-watch/jobs/settings"), [
+        Region("owner_jobs.js", "J.body = (form, routes) =>", "J.topHtml ="),
+        Region("owner_jobs.js", "mine.push({backend, model})", window=60)],
+        page_rx=(r'"([a-z_]+)"',), static=_owner_jobs_src),
     Owner("alerts", ("PUT", "/admin/api/alerts/settings"), [
         Region(I, '$("#al-save").onclick', '$("#al-test").onclick')]),
     # v0.181.407: the places; the token is typed as `secret` and lands in provider-keys.env
@@ -504,6 +530,8 @@ def _values(ctx: dict) -> dict:
         "turn_assist.fix_rules": [{"pattern": "x", "replace": "y"}],
         "turn_assist.error_patterns": ["Traceback"],
         "data_retention.days": {"interventions": 181, "assist_turns": 91},
+        "history.keep_days": 90,
+        "backups.target_dir": "/gui-parity",
         "storage.free_limit_gb": {"pc:desk": 50},
         "storage.item_limits_gb": {"pc:desk|kilo/db": 12},
         "mcp_aggregator.advertise_url": "http://192.0.2.1:11435",
@@ -821,7 +849,7 @@ def test_handler_accepts_every_owned_field(o, client, tmp_path, monkeypatch):
             if o.key == "users_auth" else
             inspect.getsource(importlib.import_module("foundry_router.releases"))
             + inspect.getsource(importlib.import_module("foundry_router.release_source"))
-            if o.key == "releases" else "")
+            if o.key == "releases" else _nightly_src() if o.key == "backups" else "")
         assert f'"{leaf}"' in src, f"{o.key}.{leaf} ({reason}) is not in the handler"
 
 

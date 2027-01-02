@@ -165,9 +165,10 @@ def import_state(manager, P, actor: str = "operator", force: bool = False) -> di
             counts["KNOWN_ISSUES.md"] = body.count("\n- ") + 1
 
     # 5. operator notes -> sprints/<task>.md
+    from ..owner_acts import is_note              # (the watching Owner's note is no operator's)
     try:
         msgs = [m for m in manager.store.operator_messages()
-                if m["project_id"] == P.id and m["status"] in ("delivered", "queued", "delivering")]
+                if m["project_id"] == P.id and not is_note(m) and m["status"] in ("delivered", "queued", "delivering")]
     except Exception:                                             # noqa: BLE001
         msgs = []
     for m in msgs:

@@ -18,9 +18,9 @@ _BLOCK = re.compile(r"(?:\n\n)?" + re.escape(HEAD) + r"\n.*?\n" + re.escape(TAIL
 _CARD = re.compile(r"^\*\*(\S+?)(?::\s.*)?\*\* \(approved ", re.M)
 
 
-def find(messages: list, leave_out: bool = False) -> tuple:
-    """(the messages, the sprint the example shows or ""). `leave_out`: without its text; the
-    messages given are not changed."""
+def find(messages: list, leave_out=False) -> tuple:
+    """(the messages, the sprint the example shows or ""). `leave_out`: without its text
+    (True), or without it when it shows one of these sprints; the messages given are not changed."""
     card, out = "", messages
     for i, m in enumerate(messages):
         if not isinstance(m, dict) or m.get("role") != "user":
@@ -39,7 +39,7 @@ def find(messages: list, leave_out: bool = False) -> tuple:
                 p = {**p, "text": text} if isinstance(p, dict) else text
             new.append(p)
         if card:
-            if leave_out:
+            if leave_out is True or (leave_out and card.rsplit("/", 1)[-1].removesuffix(".md") in leave_out):
                 out = [*messages[:i], {**m, "content": new if isinstance(body, list) else new[0]}, *messages[i + 1:]]
             break                                  # it is in the first prompt only
     return out, card

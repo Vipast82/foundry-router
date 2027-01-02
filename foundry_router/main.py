@@ -47,6 +47,8 @@ from .tools.mcp_client import MCPManager
 from .agents import AgentManager
 from .facade.mcp_aggregator import MCPAggregator
 from .tools.sync import ToolRegistry
+from . import history as _history
+from . import nightly as _nightly
 from . import self_update as _self_update
 from .ui import router as ui_router
 from .cliproxy_usage import CliproxyUsage
@@ -164,6 +166,7 @@ class Services:
         perf_history.configure(retention=lambda: self.config_store.config.perf.retention_days,
                                backend_kind=_backend_kind)
         _usage.set_subscription_rates(lambda: self.config_store.config.perf.subscription_rates)
+        _usage.set_known_secrets(lambda: secret_values(self))
         self.brain = BrainClient(cfg.agent_brain, self.http, db=db)
         self.brain.capture, self.brain.held = self.capture, self._brain_held
         self.research = ResearchAgent(
@@ -202,6 +205,8 @@ class Services:
         set_registry(self.work)
         from .control_center import ControlCenter
         self.control = ControlCenter(db, secrets_fn=lambda: secret_values(self))
+        from .clean_again import CleanAgain             # v0.181.430
+        self.clean_again = CleanAgain(self)
         # stack-down alert, alert policy, webhook push and the daily digest
         from .alerts import AlertService
         from .alert_ways import password_of
@@ -209,6 +214,11 @@ class Services:
                                    password=lambda way: password_of(self, way))
         from .spend_alerts import SpendAlerts
         self.spend_alerts = SpendAlerts(self)
+        from .history import History, NAME                       # v0.181.428
+        where = str(getattr(db, "path", "") or ":memory:")
+        self.history = History(db, ":memory:" if where.startswith((":memory:", "file:")) else Path(where).parent / NAME,
+                               lambda: self.config_store.config.history, version=__version__,
+                               keys=lambda: {c.name: c.owner for c in self.config_store.config.clients or []})
         from .usage_guard import UsageGuard                      # v0.181.403
         self.usage_guard = UsageGuard(self)
         if getattr(self, "meridian_usage", None) is not None:    # v0.181.425: whose usage is asked
@@ -243,6 +253,12 @@ class Services:
         # the slot pool (plan 8.2): Assign to finishes a move on the coordinator's slot_release
         from .slot_pool import install as install_slot_pool
         install_slot_pool(self)
+        from . import key_makers, owner_acts                     # what the watching Owner may do
+        key_makers.install(self)
+        owner_acts.install(self)
+        from . import key_projects                               # before anything is served
+        key_projects.first_start(self)
+        self.config_store.on_saved.append(key_projects.saved(self))
         # operator chat (W3): threads, tool catalog, confirm cards; its model
         # calls go through this app's own /v1/chat/completions (app set in create_app)
         from .chat_engine import ChatEngine
@@ -537,6 +553,8 @@ class Services:
             asyncio.create_task(self._control_watchdog_loop()),
             asyncio.create_task(self.health.loop()),
             asyncio.create_task(_self_update.loop(self)),
+            asyncio.create_task(_history.loop(self)),
+            asyncio.create_task(_nightly.loop(self)),
         ]
         # The slow, network-bound start-up work (agent probes, MCP handshakes,
         # context lengths) must not hold the port closed: it runs after the app
@@ -605,6 +623,11 @@ class Services:
                         await owner_watch.step(self)
                     except Exception:
                         log.exception("the watching Owner's look failed")
+                    try:                   # v0.181.434: its big jobs go on
+                        from . import owner_jobs
+                        await owner_jobs.step(self)
+                    except Exception:
+                        log.exception("the big jobs of the watching Owner could not go on")
                 try:
                     await asyncio.to_thread(self.spend_alerts.tick)
                 except Exception:
@@ -616,6 +639,10 @@ class Services:
                 except Exception:
                     log.exception("alerts tick failed")
                 try:
+                    await asyncio.to_thread(self.clean_again.look)
+                except Exception:
+                    log.exception("rows to be cleaned once more could not be looked at")
+                try:
                     await self.usage_guard.tick()
                 except Exception:
                     log.exception("the usage check failed")
@@ -625,6 +652,11 @@ class Services:
                         await asyncio.to_thread(slot_pool.check_waits, self)
                     except Exception:
                         log.exception("slot move checks failed")
+                    try:
+                        from . import key_projects                # a coordinator's key that lacks a project
+                        await asyncio.to_thread(key_projects.check, self)
+                    except Exception:
+                        log.exception("the coordinators' keys could not be compared with their projects")
                 # hourly; the first one five minutes after a start (v0.181.131: at the
                 # start it read old rows off the disk while clients were reconnecting)
                 if n % 240 == FIRST_PRUNE_SECONDS // 15:
@@ -679,7 +711,8 @@ class Services:
             except Exception:
                 log.exception("media prune failed")
             try:
-                await asyncio.to_thread(self.ledger.prune)
+                if not gate.waits:                            # v0.181.430: as the gated ones
+                    await asyncio.to_thread(self.ledger.prune)
             except Exception:
                 log.exception("ledger prune failed")
             try:
@@ -691,8 +724,9 @@ class Services:
             except Exception:
                 log.exception("capture prune failed")
             try:
-                await asyncio.to_thread(self.work.prune,
-                                        self.config_store.config.budgets.retention_days or 90)
+                if not gate.waits:
+                    await asyncio.to_thread(self.work.prune,
+                                            self.config_store.config.budgets.retention_days or 90)
             except Exception:
                 log.exception("work prune failed")
             try:
@@ -941,6 +975,13 @@ class Services:
             pass
         await self.pool.stop()
         await self.http.aclose()
+        await asyncio.to_thread(self.clean_again.stop)
+        try:
+            from .usage import written
+            await asyncio.to_thread(written)
+        except Exception:                                         # noqa: BLE001
+            log.warning("some tool calls were not written before the stop")
+        await asyncio.to_thread(self.history.close)
         self.db.close()
 
 
@@ -984,6 +1025,7 @@ def create_app(config_path: Optional[Path] = None,
         _was = _access_kept.read(_prev / "data" / _file.name, _prev / "config" / Path(config_store.path).name)
         _access_kept.note(_data, _was and {**_was, "keep_admins": _before["keep_admins"],
                                           "keep_projects": _before["keep_projects"]})
+        _nightly.hold(db, restored or {})        # v0.181.434: the other router may still make the backups
     _backup.before_restore_done(_data)
     try:
         kept = _usage_stop.keep_limits(config_store, db, _data)  # v0.181.404: over an update
@@ -1086,6 +1128,8 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(chat_router)
     from .owner_watch_api import router as owner_watch_router
     app.include_router(owner_watch_router)
+    from .owner_jobs_api import router as owner_jobs_router
+    app.include_router(owner_jobs_router)
     services.chat.app = app
     from .ui.alerts_routes import router as alerts_router
     app.include_router(alerts_router)
@@ -1108,6 +1152,9 @@ def create_app(config_path: Optional[Path] = None,
     # its saved layouts and what holds for every browser (v0.181.402)
     from .dash_store import router as dash_store_router
     app.include_router(dash_store_router)
+    # Monitor → History: questions to the history file (history_ask.py, v0.181.432)
+    from .history_ask import router as history_ask_router
+    app.include_router(history_ask_router)
     # Access → Agent assignments and the lease API (agent_leases.py; plan 8.3, v0.181.309)
     from .agent_leases import router as agent_leases_router
     from .user_access_api import router as user_access_router
@@ -1166,6 +1213,8 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(provider_keys_router)
     from .backup import router as backup_router
     app.include_router(backup_router)
+    from .nightly_api import router as nightly_router                 # v0.181.434
+    app.include_router(nightly_router)
     from .a2a_routes import router as a2a_router
     app.include_router(a2a_router)
     from .ui.setup_wizard import router as setup_wizard_router

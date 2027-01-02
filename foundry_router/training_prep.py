@@ -114,6 +114,7 @@ def status(svc) -> dict:
            "unbound_project": getattr(cfg, "prep_unbound_project", "chat") or "chat",
            "keep_versions": int(getattr(cfg, "prep_keep_versions", 3) or 3),
            "worked_examples": bool(getattr(cfg, "prep_worked_examples", True)),
+           "leave_out_writers": list(getattr(cfg, "prep_leave_out_writers", None) or []),
            "alert_spool_hours": int(getattr(cfg, "alert_spool_hours", 48) or 0),
            "versions": [p.name for p in versions(_dirs(svc)["out"] / NAME)],
            "lock": training_lock.status(),
@@ -312,7 +313,7 @@ def plan(svc, now: Optional[float] = None) -> dict:
         return {**out, "known": True}
     if running():
         return out
-    from . import storage, training_archive, training_lock
+    from . import storage, training_archive, training_lock, training_mirror
     if storage.touches_training():          # v0.181.282: a store is being shrunk
         return out
     try:
@@ -330,15 +331,17 @@ def plan(svc, now: Optional[float] = None) -> dict:
     # failures: _start marks it when the worker starts
     build = (failed and not early and tried > 0 and now - tried >= ERROR_RETRY_S) or \
         now - max(tried, _built(svc, run)) >= hours * 3600
-    take_in = run.get("state") == "stopped" or \
-        bool((s.get("mirror") or {}).get("waiting", {}).get("files"))
+    wait = (s.get("mirror") or {}).get("waiting", {})
+    others = int(wait.get("files") or 0) - int(wait.get("careful") or 0)
+    take_in = run.get("state") == "stopped" or others > 0 or \
+        bool(wait.get("careful")) and training_mirror.fits(svc)    # else it would start every hour for nothing
     out["known"] = True
     if not (build or take_in):
         return out
     if build:
         out["held"] = _older_first(svc) or no_room(svc)
         build = not out["held"]
-    if training_lock.holder() == "archive":  # v0.181.297: the archive is copying the stores
+    if training_lock.holder() in ("archive", "rewrite"):  # the archive is copied, or cleaned again
         return out
     try:
         # the archive has its turn first, once: a run here would make it wait again. When it is
@@ -388,8 +391,11 @@ def _start_one(svc, build: bool = True) -> dict:
     # v0.181.297: never beside the archive copy (training_lock.py); the hold lasts as long
     # as the worker's process does
     if not training_lock.acquire("prep", alive=lambda: True):
-        return {**status(svc), "refused": "the archive is copying the training stores; the "
-                                          "dataset is built when it has finished"}
+        return {**status(svc), "refused": ("older archive files are being cleaned again; press Stop there first, "
+                                           "or wait: a dataset that is due is built between two of them"
+                                           if training_lock.holder() == "rewrite" else
+                                           "the archive is copying the training stores; the "
+                                           "dataset is built when it has finished")}
     try:
         tidy(svc, mine=True)
         why = no_room(svc) if build else ""
@@ -421,18 +427,29 @@ def _start(svc, build: bool = True) -> dict:
     cmd += ["--nested", "json"]              # v0.181.297: tools / meta as JSON strings
     if not getattr(cfg, "prep_worked_examples", True):
         cmd.append("--no-worked-examples")
+    for name in getattr(cfg, "prep_leave_out_writers", None) or []:
+        cmd.append(f"--leave-out-writer={name}")
     if not build:
         cmd.append("--take-in-only")
     cmd += ["--bench", str(Path(svc.capture.data_dir) / "bench")]   # v0.181.372 (05/T2)
+    why = ("the users or owners could not be read, so the dataset is not built (it would "
+           "hold users' rows)")
     try:
         lo = leave_out(svc)                  # v0.181.326 (D15)
         lo["moved"] = moved_sessions(svc, lo)   # v0.181.340
-    except Exception:                                            # noqa: BLE001
+        # v0.181.434: the sprints the fixed test tasks were cut from
+        cc = getattr(svc, "control", None)
+        lo["tests"] = cc.test_sprints() if cc is not None else {}
+        known = _secrets(svc)
+    except Exception as e:                                       # noqa: BLE001
         import logging
-        logging.getLogger(__name__).exception("training dataset: the leave-out list failed")
+        from foundry_training.redact import SecretsUnknown
+        if isinstance(e, SecretsUnknown):
+            why = f"the dataset waits: {e}"
+            logging.getLogger(__name__).warning("training dataset: %s", why)
+        else:
+            logging.getLogger(__name__).exception("training dataset: the leave-out list failed")
         training_lock.release("prep")
-        why = ("the users or owners could not be read, so the dataset is not built (it would "
-               "hold users' rows)")
         try:
             # the last run's finish and dataset stay: the next tick tries again
             try:
@@ -453,7 +470,7 @@ def _start(svc, build: bool = True) -> dict:
         return {**status(svc), "refused": why}
     lo_file = d["root"] / "prep-leave-out.json"
     lo_file.write_text(json.dumps({k: lo[k] for k in ("at", "spans", "accounts", "projects",
-                                                      "clients", "moved") if k in lo}),
+                                                      "clients", "moved", "tests") if k in lo}),
                        encoding="utf-8")
     cmd += ["--leave-out", str(lo_file)]
     prev = status(svc)["run"]
@@ -471,21 +488,28 @@ def _start(svc, build: bool = True) -> dict:
     p = _proc["p"] = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL,
                                       cwd=str(Path(__file__).resolve().parent.parent))
-    _tell_secrets(svc, getattr(p, "stdin", None))
+    _tell_secrets(known, getattr(p, "stdin", None))
     training_lock.set_alive("prep", running)
     return status(svc)
 
 
-def _tell_secrets(svc, pipe) -> None:
-    """The secrets the router knows now, for the export's last redaction: through the
-    worker's input, never a file or an argument."""
+def _secrets(svc) -> list:
+    """The secrets the router knows now, for the export's last redaction. SecretsUnknown when
+    they cannot be read, or some rows wait to be cleaned once more: then nothing is built."""
+    from foundry_training.redact import SecretsUnknown
+
+    from . import clean_again
+    from .training_vault import known_secrets
+    known = sorted(known_secrets(svc))
+    if why := clean_again.why(svc):
+        raise SecretsUnknown(why)
+    return known
+
+
+def _tell_secrets(known: list, pipe) -> None:
+    """Through the worker's input, never a file or an argument."""
     if pipe is None:
         return
-    try:
-        fn = getattr(getattr(svc, "capture", None), "secrets_fn", None)
-        known = sorted(str(x) for x in (fn() if fn else None) or ())
-    except Exception:                                            # noqa: BLE001
-        known = []                       # as when a call is captured: the patterns still apply
     try:
         with pipe:
             pipe.write(json.dumps(known).encode("utf-8"))

@@ -15,18 +15,24 @@ const PANELS = dict({flow: "Live traffic", reqs: "Requests right now", tps: "Wri
   models: "Models", tools: "Tools (MCP), last 24 hours", data: "Reference data, last 24 hours",
   usage: "Subscription use", health: "Services", slots: "Studio slots", latency: "Wait for the first word",
   spend: "Tokens by persona, last 24 hours", memory: "Memory and disk", queue: "Sprint queue",
-  log: "What just happened"});
+  log: "What just happened", cache: "Cached share, 30 days"});
 const PARTS = dict({menu: "Router menu", title: "Title", speed: "Speed number", motion: "Motion button",
   chips: "Traffic filters", min: "Minimize buttons", style: "Style button", mode: "Light and dark button", tick: "Ticker (Terminal style)", pages: "Page buttons"});
 const LAYERS = {m: "Models", t: "Tools", r: "Reference data"};
 const WIDTHS = [["S", 3], ["M", 4], ["L", 6], ["XL", 12]];
 const SECTIONS = dict({layouts: "Layouts", space: "Spacing", data: "Data to show", parts: "Top of the page and buttons",
-  panels: "Panels: switch them on or off and set the width", keys: "This browser", all: "For every browser"});
+  panels: "Panels: switch them on or off, and set width and height", keys: "This browser", all: "For every browser"});
 const FULL = [["flow", 7, 6], ["reqs", 5, 3], ["tps", 5, 3], ["models", 4, 3], ["tools", 4, 3], ["data", 4, 3],
   ["usage", 3, 2], ["health", 3, 2], ["slots", 3, 2], ["latency", 3, 2], ["spend", 3, 2], ["memory", 3, 2],
   ["queue", 3, 2], ["log", 3, 2]];
-const lay = (panels, more) => ({panels: panels.map(p => [...p]), mini: [], gone: [], off: [], compact: false,
+/* Panels that are in no layout until somebody adds them under Customize, also not by "Show everything". */
+const EXTRA = [["cache", 4, 3]];
+const lay = (panels, more) => ({panels: panels.map(p => [...p]), mini: [], tall: null, gone: [], off: [], compact: false,
   wall: false, ...more});
+/* A height of 0 rows: as high as its content, and as its neighbours in the row. The map has no content to go by: six rows. */
+const MOST = 24, MAP_ROWS = 6;
+const fits = panels => panels.map(([id, w]) => [id, w, 0]);
+const ready = (panels, more) => lay(fits(panels), more);
 /* The looks: Forge here, the other five in dash_looks.js. {name, say, modes, def, compact, places, draw, pic}
    modes: the versions it has, "light" and "dark"; the first is the one it was drawn in. */
 const LOOKS = dict();
@@ -35,11 +41,11 @@ const FIRST = "forge";
    replaces what stands in state() as soon as it was read. */
 const MODES = dict({own: "As each style was drawn", light: "Light", dark: "Dark", device: "Same as the device"});
 const READY = dict({                                           // every look has its own order for everything
-  "Everything": l => { const k = LOOKS[l] || {}; return lay(k.def || FULL, {compact: !!k.compact}); },
-  "Speed": () => lay([["flow", 8, 6], ["tps", 4, 3], ["models", 4, 3], ["reqs", 4, 3], ["latency", 4, 3], ["memory", 4, 3]]),
-  "Tools and data": () => lay([["flow", 8, 6], ["tools", 4, 3], ["data", 4, 3], ["log", 6, 3], ["reqs", 6, 3]]),
-  "Sprints": () => lay([["queue", 6, 3], ["slots", 6, 3], ["reqs", 4, 3], ["log", 4, 3], ["usage", 4, 3], ["flow", 12, 6]]),
-  "Wall screen": () => lay([["flow", 12, 7], ["tps", 4, 3], ["models", 4, 3], ["usage", 4, 3]], {wall: true}),
+  "Everything": l => { const k = LOOKS[l] || {}; return ready(k.def || FULL, {compact: !!k.compact}); },
+  "Speed": () => ready([["flow", 8, 6], ["tps", 4, 3], ["models", 4, 3], ["reqs", 4, 3], ["latency", 4, 3], ["memory", 4, 3]]),
+  "Tools and data": () => ready([["flow", 8, 6], ["tools", 4, 3], ["data", 4, 3], ["log", 6, 3], ["reqs", 6, 3]]),
+  "Sprints": () => ready([["queue", 6, 3], ["slots", 6, 3], ["reqs", 4, 3], ["log", 4, 3], ["usage", 4, 3], ["flow", 12, 6]]),
+  "Wall screen": () => ready([["flow", 12, 7], ["tps", 4, 3], ["models", 4, 3], ["usage", 4, 3]], {wall: true}),
 });
 const START = "Everything";
 /* The detail pages (dash_deep.js, v0.181.408): {name, say, panels: [[id, w, h]], open(at, arg), key(at), asks(S, got), first(S, got, d),
@@ -47,8 +53,27 @@ const START = "Everything";
    DEEP holds the names of their panels. */
 const VIEWS = dict(), DEEP = dict();
 const nameOf = id => PANELS[id] || DEEP[id] || "";
-const panelsOf = S => VIEWS[S.view] ? VIEWS[S.view].panels : S.lay.panels;
-const minis = S => VIEWS[S.view] ? S.tuck : S.lay.mini;
+/* A layout has two arrangements, {panels, mini}: its own for a wide window, and `tall`. While nobody changed the one for a tall
+   window (null), it is worked out of the other: the map across the top, the rest in rows that fill the width. */
+const TWO = ["reqs", "tps", "models", "tools", "queue", "log", "cache"];          // two of these fill a row, three of the others
+function tallOf(l) {
+  const out = [], rest = [];
+  let row = [], sum = 0;
+  const close = () => { row.forEach(p => { p[1] = 12 / row.length; }); row = []; sum = 0; };
+  for (const [id, , h] of l.panels) {
+    if (id === "flow") { out.push([id, 12, h]); continue; }
+    const p = [id, 6, h], w = TWO.includes(id) ? 6 : 4;
+    rest.push(p);
+    if (l.mini.includes(id)) continue;
+    if (sum + w > 12) close();
+    row.push(p); sum += w;
+  }
+  if (row.length) close();
+  return {panels: [...out, ...rest], mini: [...l.mini]};
+}
+const side = S => S.tall ? S.lay.tall || tallOf(S.lay) : S.lay;
+const panelsOf = S => VIEWS[S.view] ? VIEWS[S.view].panels : side(S).panels;
+const minis = S => VIEWS[S.view] ? S.tuck : side(S).mini;
 
 // ---- small words ---------------------------------------------------------------------------
 const num = v => typeof v === "number" && isFinite(v);
@@ -89,9 +114,9 @@ const pct = v => Math.max(0, Math.min(100, num(v) ? v : 0));
 // ---- the state of the page, and what a click does to it ------------------------------------
 /* lay: the layout shown (kept on the router when it is saved); name: which one it is; dirty: it
    was changed since. bare, run, edit, shut and sel belong to this browser. view: the detail page that is open ("" is the
-   dashboard), at: what is chosen on them, tuck: what is minimized there. */
+   dashboard), at: what is chosen on them, tuck: what is minimized there. tall: the window is higher than it is wide. */
 function state(o) {
-  return {name: START, lay: READY[START](), dirty: false, bare: false, run: true, edit: false, shut: {}, sel: "", nokey: false, look: "", std: FIRST, styles: false, view: "", at: {}, tuck: [],
+  return {name: START, lay: READY[START](), dirty: false, bare: false, run: true, edit: false, shut: {}, sel: "", nokey: false, look: "", std: FIRST, styles: false, view: "", at: {}, tuck: [], all: [], tall: false,
     modes: {}, stdMode: "own", wide: "", stdWide: false, device: "dark", page: {now: "dark", device: false}, ...o};
 }
 /* The look that is shown: this browser's own choice, else the router's, else Forge. */
@@ -115,20 +140,32 @@ function relook(S, more) {
   return seen(T) !== seen(S) && !S.dirty && READY[S.name] ? {...T, lay: READY[S.name](seen(T))} : T;
 }
 const copy = l => lay(l.panels || [], {mini: [...l.mini || []], gone: [...l.gone || []], off: [...l.off || []],
-  compact: !!l.compact, wall: !!l.wall});
-/* A layout from the router or from this browser's store, with what this page knows of it. */
+  compact: !!l.compact, wall: !!l.wall, tall: l.tall ? {panels: l.tall.panels.map(p => [...p]), mini: [...l.tall.mini || []]} : null});
+/* A layout from the router or from this browser's store, with what this page knows of it. One without `tall` is from before
+   v0.181.427, when nobody could set a height. */
 function known(l) {
   if (!l || !Array.isArray(l.panels)) return null;
-  const seen = dict(), out = copy(l);
-  out.panels = out.panels.filter(p => PANELS[p[0]] && !seen[p[0]] && (seen[p[0]] = 1))
-    .map(([id, w, h]) => [id, Math.max(3, Math.min(12, Math.round(w) || 3)), Math.max(1, Math.min(9, Math.round(h) || 2))]);
-  out.mini = out.mini.filter(x => PANELS[x]);
+  try { return sorted(l); } catch (e) { return null; }       // damaged: the next copy, or the layout of the start
+}
+function sorted(l) {
+  const old = !("tall" in l), out = copy({...l, tall: l.tall && Array.isArray(l.tall.panels) ? l.tall : null});
+  const size = (v, a, b, or) => Math.max(a, Math.min(b, Math.round(v) || or));
+  for (const x of out.tall ? [out, out.tall] : [out]) {
+    const seen = dict();
+    x.panels = x.panels.filter(p => PANELS[p[0]] && !seen[p[0]] && (seen[p[0]] = 1))
+      .map(([id, w, h]) => [id, size(w, 3, 12, 3), size(h, 0, MOST, 0)]);
+    x.mini = x.mini.filter(y => PANELS[y]);
+  }
+  if (old) out.panels = fits(out.panels);
   out.gone = out.gone.filter(x => PARTS[x]);
   out.off = out.off.filter(x => typeof x === "string");
   return out;
 }
+/* The same for the page of a release before v0.181.427, which finds it in this browser after the router went back. */
+const before = l => { const {tall, ...o} = copy(l); return {...o, panels: o.panels.map(([id, w, h]) => [id, w, Math.min(9, h || usual(id)[2])])}; };
 const flip = (a, x) => a.includes(x) ? a.filter(y => y !== x) : [...a, x];
-const usual = id => { const p = FULL.find(z => z[0] === id); return [...p]; };
+const usual = id => { const p = [...FULL, ...EXTRA].find(z => z[0] === id); return [...p]; };
+const fresh = (S, id) => S.tall ? tallOf({panels: fits([usual(id)]), mini: [id]}).panels[0] : fits([usual(id)])[0];      // one that is switched on
 
 /* The page an address names, and the address of a page: ["journey", "r1"]. */
 function turnTo(S, parts) {
@@ -146,14 +183,18 @@ function act(S, cmd, saved) {
     const t = S.tuck, there = VIEWS[S.view].panels.some(p => p[0] === arg);
     if (what === "mini") return there && !t.includes(arg) ? {...S, tuck: [...t, arg]} : S;
     if (what === "restore") return t.includes(arg) ? {...S, tuck: t.filter(x => x !== arg)} : S;
+    if (what === "all") return there ? {...S, all: S.all.includes(arg) ? S.all.filter(x => x !== arg) : [...S.all, arg]} : S;
     if (what === "restoreall") return {...S, tuck: t.filter(x => !VIEWS[S.view].panels.some(p => p[0] === x))};
     const T = VIEWS[S.view].act(S, what, arg);
     if (T) return T;
   }
-  const L = copy(S.lay), at = id => L.panels.findIndex(p => p[0] === id);
+  const L = copy(S.lay), E = S.tall ? L.tall || tallOf(L) : L, at = id => E.panels.findIndex(p => p[0] === id);      // E: the arrangement that is shown
   const changed = more => ({...S, lay: L, dirty: true, ...more});
+  const placed = more => { if (S.tall) L.tall = E; return changed(more); };
   const shown = l => ({...S, lay: l, dirty: false, sel: "", bare: l.wall ? true : S.bare});
   switch (what) {
+    case "all": if (!arg) break;
+      return HERE[arg] ? {...S, all: flip(S.all, arg)} : S;
     case "edit": return {...S, edit: !S.edit};
     case "bare": return {...S, bare: !S.bare};
     case "run": return {...S, run: !S.run};
@@ -177,37 +218,106 @@ function act(S, cmd, saved) {
     case "off": L.off = flip(L.off, arg); return changed({sel: ""});
     case "gone": if (!PARTS[arg]) return S; L.gone = flip(L.gone, arg); return changed(arg === "style" ? {styles: false} : undefined);
     case "panel": if (!PANELS[arg]) return S;
-      L.mini = L.mini.filter(x => x !== arg);
-      if (at(arg) >= 0) L.panels.splice(at(arg), 1); else L.panels.push(usual(arg));
-      return changed();
+      E.mini = E.mini.filter(x => x !== arg);
+      if (at(arg) >= 0) E.panels.splice(at(arg), 1); else E.panels.push(fresh(S, arg));
+      return placed();
     case "width": { const [id, w] = arg.split(":");
       if (!PANELS[id] || !WIDTHS.some(z => z[1] === +w)) return S;
-      if (at(id) < 0) L.panels.push(usual(id));
-      L.panels[at(id)][1] = +w; L.mini = L.mini.filter(x => x !== id);
-      return changed(); }
+      if (at(id) < 0) E.panels.push(fresh(S, id));
+      E.panels[at(id)][1] = +w; E.mini = E.mini.filter(x => x !== id);
+      return placed(); }
+    case "size": { const [id, w, h] = arg.split(":"), ok = (v, a, b) => /^\d+$/.test(v) && +v >= a && +v <= b;
+      if (!PANELS[id] || !ok(w, 3, 12) || !ok(h, 0, MOST)) return S;
+      if (at(id) < 0) E.panels.push(fresh(S, id));
+      const p = E.panels[at(id)], on = E.mini.includes(id);
+      if (p[1] === +w && p[2] === +h && !on) return S;
+      p[1] = +w; p[2] = +h; E.mini = E.mini.filter(x => x !== id);
+      return placed(); }
     case "back": case "fwd": { const d = what === "fwd" ? 1 : -1, a = at(arg);
       let b = a + d;                          // over a minimized one: it is not to be seen
-      while (L.panels[b] && L.mini.includes(L.panels[b][0])) b += d;
-      if (a < 0 || !L.panels[b]) return S;
-      [L.panels[a], L.panels[b]] = [L.panels[b], L.panels[a]];
-      return changed(); }
+      while (E.panels[b] && E.mini.includes(E.panels[b][0])) b += d;
+      if (a < 0 || !E.panels[b]) return S;
+      [E.panels[a], E.panels[b]] = [E.panels[b], E.panels[a]];
+      return placed(); }
     case "drop": { const [from, to] = arg.split(":"), a = at(from), b = at(to);
       if (a < 0 || b < 0 || a === b) return S;
-      const [p] = L.panels.splice(a, 1);
-      L.panels.splice(b, 0, p);
-      return changed(); }
-    case "mini": if (at(arg) < 0 || L.mini.includes(arg)) return S; L.mini.push(arg); return changed({sel: ""});
-    case "restore": if (!L.mini.includes(arg)) return S; L.mini = L.mini.filter(x => x !== arg); return changed();
-    case "restoreall": L.mini = []; return changed();
-    case "all": L.mini = []; L.gone = []; L.off = [];      // order and widths stay
-      for (const p of FULL) if (at(p[0]) < 0) L.panels.push([...p]);
-      return changed({shut: {}, bare: false});
+      const [p] = E.panels.splice(a, 1);
+      E.panels.splice(b, 0, p);
+      return placed(); }
+    case "mini": if (at(arg) < 0 || E.mini.includes(arg)) return S; E.mini.push(arg); return placed({sel: ""});
+    case "restore": if (!E.mini.includes(arg)) return S; E.mini = E.mini.filter(x => x !== arg); return placed();
+    case "restoreall": E.mini = []; return placed();
   }
-  return S;
+  if (cmd !== "all") return S;
+  E.mini = []; L.gone = []; L.off = [];                    // order and widths stay
+  for (const p of FULL) if (at(p[0]) < 0) E.panels.push(fresh(S, p[0]));
+  return placed({shut: {}, bare: false});
 }
 const movable = S => !S.bare && !S.view;                   // by hand: not without controls, not on a detail page
 const HOLD = 400, SLIP = 6, UNDO = 8000;                  // a long press (ms), a drag and no click (px), how long Undo stays (ms)
 const visible = S => panelsOf(S).filter(p => !minis(S).includes(p[0]));
+
+// ---- how large a panel is, and where it stands ---------------------------------------------
+/* The grid has 12 columns; a row is 84 px and the gap, in 8 steps. */
+const STEPS = 8, PHONE = 640, ROWS_LEAST = 2, MORE = 30;
+/* The width in px under which a panel cannot be read: there it takes more columns than were chosen. */
+const NEED = dict({flow: 590, tools: 330, models: 270, reqs: 270, log: 270, tps: 230, cache: 230, "j-list": 250, "j-steps": 480, "t-hours": 480});
+/* So many rows of a list make the height of a panel that fits its content; the rest is behind "N more". Where there is more
+   height than that, more of them are shown. */
+const CAP = dict({reqs: 8, tps: 6, models: 8, tools: 12, data: 8, usage: 12, health: 20, slots: 8, spend: 10, memory: 8, queue: 12, log: 6, cache: 6,
+  "e-rooms": 6, "j-list": 10, "j-steps": 20, "j-read": 8, "t-hours": 14, "t-who": 14});
+const PHONE_ROWS = dict({flow: 7});
+/* Where "N more" leads: a page of the dashboard, or one of the router's, that has all of it. Where no page has, and on a detail page,
+   the panel itself opens. */
+const HISTORY = "#History/q=cache";
+const MORE_AT = dict({reqs: "page:journey", tps: "page:engines", models: "page:engines", tools: "page:tools", data: "page:tools", usage: "#Usage%20Log",
+  slots: "#Fleet", memory: "#Pool", queue: "/ui/control", cache: HISTORY});
+const HERE = {health: 1, spend: 1, log: 1}, opens = id => !!DEEP[id] || !!HERE[id];
+const widthAt = (id, w, W, gap) => W <= PHONE ? 12 : Math.min(12, Math.max(w, Math.ceil(((NEED[id] || (DEEP[id] ? 330 : 205)) + gap) / ((W + gap) / 12))));
+/* [{id, w, h, fit}], h in steps, in their order: {id: {x, y, w, h}}. They stand in rows that end together: one goes beside the last,
+   or under a shorter one of the same row, or begins the next row. One that fits its content is stretched to the end of its row, or
+   to the one below it; a height set by hand stays. `full`, where nobody chose the widths: one with room beside it takes that too. */
+function pack(items, full) {
+  const at = dict();
+  let row = [], y0 = 0, top = Array(12).fill(0);
+  // under others: where they end together, and no strip is left beside it that nothing fits in
+  const under = (i, w, t) => { let n = i; while (top[n] === t) n++; return (!i || top[i - 1] !== t) && (n - i === w || n - i - w >= 3); };
+  const close = () => { const end = Math.max(y0, ...top);
+    for (const a of row) if (a.fit) a.h = Math.min(end, ...row.filter(b => b.y >= a.y + a.h && b.x < a.x + a.w && a.x < b.x + b.w).map(b => b.y)) - a.y;
+    if (full) for (const a of row) a.w = Math.min(12, ...row.filter(b => b.x >= a.x + a.w && b.y < a.y + a.h && a.y < b.y + b.h).map(b => b.x)) - a.x;
+    row = []; y0 = end; top = Array(12).fill(end); };
+  for (const {id, w, h, fit} of items) {
+    const room = y0 + (Math.max(...top) - y0) * (row.every(a => a.fit) ? 1.35 : 1);
+    let x = -1, y = Infinity;
+    for (let i = 0; i + w <= 12; i++) { const t = Math.max(...top.slice(i, i + w));
+      if (t < y && (t === y0 || t + h <= room && under(i, w, t))) { y = t; x = i; } }
+    if (x < 0) { close(); x = 0; y = y0; }
+    top.fill(y + h, x, x + w);
+    row.push(at[id] = {x, y, w, h, fit});
+  }
+  close();
+  return at;
+}
+/* How many rows are seen whole, by where each one ends; `more` is what the line "N more" needs. */
+const whole = (ends, H, more) => !ends.length || Math.max(...ends) <= H + 1 ? ends.length : Math.max(0, ends.findIndex(b => b > H - more + 1));
+/* The size a hand gives a panel: [columns, rows]. `was.n` columns are seen of it now, and fewer than `was.least` cannot be read in
+   this window: seen as it is, its width stays as it was chosen. A height that was hardly changed stays as it was: 0, as high as its content. */
+function sized(how, px, py, colw, rowh, was) {
+  const n = Math.max(was.least || 3, Math.min(12, Math.round(px / colw))), w = how === "s" || n === was.n ? was.w : n;
+  const h = Math.round(py / rowh), same = how === "e" || Math.abs(py - was.py) < rowh / 2;
+  return [w, same ? was.h : Math.max(ROWS_LEAST, Math.min(MOST, h))];
+}
+const rowsText = (id, h) => h ? many(h, "row") + " high" : "as high as its content";
+function moreHtml(id, n, tail) {
+  if (opens(id)) { const on = !n, t = on ? "Show fewer" : `${fmtN(n)} ${tail ? "earlier" : "more"}`;
+    return `<button type="button" class="d-more" data-do="all:${id}" aria-expanded="${on}" aria-label="${esc(`${t}: ${nameOf(id)}`)}">${t}</button>`; }
+  const to = MORE_AT[id] || "", t = n ? `${fmtN(n)} more` : "more", say = ` id="dash-more-${id}" title="${esc(nameOf(id))}: see all of it" aria-label="${esc(`${t}: ${nameOf(id)}`)}"`;
+  return to.startsWith("page:") ? VIEWS[to.slice(5)] ? `<button type="button" class="d-more" data-do="${to}"${say}>${t}</button>` : `<span class="d-more">${t}</span>`
+    : `<a class="d-more" href="${to}"${say}>${t}</a>`;
+}
+
+/* What the router did not send: its answer has an end too. */
+const left = (d, k) => { const n = (d.more || {})[k] || d[k + "_more"] || 0; return n > 0 ? `<p class="dim" data-more="${n}">and ${fmtN(n)} more</p>` : ""; };
 
 // ---- the parts around the panels -----------------------------------------------------------
 const btn = (cmd, label, o) => { o = o || {};
@@ -318,10 +428,13 @@ function customHtml(S, saved, d, all) {
     sec("data", row(Object.keys(LAYERS).map(k => btn("off:" + k, LAYERS[k], {on: !S.lay.off.includes(k), cls: "tg"})).join("") +
       models.map(m => btn("off:model:" + m, m, {on: !S.lay.off.includes("model:" + m), cls: "tg"})).join(""))) +
     sec("parts", row(Object.keys(PARTS).map(k => btn("gone:" + k, PARTS[k], {on: has(S, k), cls: "tg"})).join(""))) +
-    sec("panels", `<div class="d-choose">` + Object.keys(PANELS).map(id => {
-      const p = S.lay.panels.find(z => z[0] === id);
+    sec("panels", `<p class="d-narrow dim">In a window this narrow every panel has the whole width. Sizes are set in a wider one.</p><div class="d-choose">` + Object.keys(PANELS).map(id => {
+      const p = side(S).panels.find(z => z[0] === id);
       return `<div>${btn("panel:" + id, PANELS[id], {on: !!p, cls: "wide tg"})}` + WIDTHS.map(([t, w]) =>
-        btn(`width:${id}:${w}`, t, {on: !!p && p[1] === w, cls: "sq", aria: `${PANELS[id]}: width ${t}`})).join("") + "</div>";
+        btn(`width:${id}:${w}`, t, {on: !!p && p[1] === w, cls: "sq", aria: `${PANELS[id]}: width ${t}`})).join("") +
+        (p ? `<span class="d-size"><span class="dim">Width ${p[1]} of 12</span>` + [[-1, "−", "narrower"], [1, "+", "wider"]].map(([n, t, say]) => btn(`wider:${id}:${n}`, t, {cls: "sq", aria: `${PANELS[id]}: ${say}`})).join("") +
+          `<span class="dim">${p[2] ? many(p[2], "row") : "fits"}</span>` + [[-1, "−", "lower"], [1, "+", "higher"]].map(([n, t, say]) => btn(`higher:${id}:${n}`, t, {cls: "sq", aria: `${PANELS[id]}: ${say}`})).join("") +
+          btn(`size:${id}:${p[1]}:0`, "Fit", {on: !p[2], cls: "sq", aria: `${PANELS[id]}: as high as its content`}) + "</span>" : "") + "</div>";
     }).join("") + "</div>") +
     sec("keys", row(btn("nokey", "The H key hides and shows the controls", {on: !S.nokey, cls: "tg"}))) +
     sec("all", `<p class="dim">The page that opens first:</p>` + row(["Overview", "Dashboard"].map(p =>
@@ -382,7 +495,7 @@ const BODY = {
     return rows.map(r => { const [step, text, part] = doing(r);
       return `<div class="d-req d-to"><div class="d-two"><span class="cut">${r.id ? go("open:journey:" + r.id, r.persona || r.who || "?") : `<b>${esc(r.persona || r.who || "?")}</b>`} ` +
         `<span class="dim">${esc(r.model)}</span></span><span class="num"${speedTip(r)}>${esc(text)}</span></div>` +
-        stepsHtml(step, part) + "</div>"; }).join("");
+        stepsHtml(step, part) + "</div>"; }).join("") + left(d, "requests");
   },
   tps(d, S) {
     const rows = d.series.filter(s => !modelOff(S, s.model) && s.tps.some(v => v > 0));
@@ -395,7 +508,8 @@ const BODY = {
       return `<div class="d-line"><div class="d-two"><span class="cut">${esc(s.model)}</span><span><b class="num big">${fmtN(now)}</b> ` +
         `<span class="dim">peak ${fmtN(peak)}</span></span></div><svg viewBox="0 0 300 40" preserveAspectRatio="none" role="img" ` +
         `aria-label="${esc(s.model)}: ${fmtN(now)} tokens a second now, at most ${fmtN(peak)} in ten minutes">` +
-        `<path d="M0,40 L${pts.join(" L")} L300,40 Z"/><polyline points="${pts.join(" ")}"/></svg></div>`; }).join("");
+        `<path d="M0,40 L${pts.join(" L")} L300,40 Z"/><polyline points="${pts.join(" ")}"/></svg></div>`; }).join("") +
+      (d.series_more > 0 ? `<p class="dim" data-more="${d.series_more}">and ${d.series_more} more, which wrote less</p>` : "");
   },
   models(d, S) {
     const rows = d.models.filter(m => !modelOff(S, m.model));
@@ -408,7 +522,7 @@ const BODY = {
         (m.seats ? `<div class="d-kv"><span class="dim">seats</span>${bar(100 * (m.busy || 0) / m.seats, "m")}<span class="num">${m.busy || 0} of ${m.seats}</span></div>` : "") +
         `<div class="d-two"><span class="dim">${m.usual ? `usually ${fmtN(m.usual)}/s per answer${m.measured ? "" : ", worked out"}` : "no usual speed yet"}</span>` +
         `<span class="num">${m.live ? `${m.live} running` : m.n == null ? "" : `${fmtN(m.n)} calls${rows.some(o => o !== m && o.model === m.model) ? " in all" : ""}`}</span></div></div></div>`; }).join("") +
-      (d.models_more ? `<p class="dim">and ${d.models_more} more</p>` : "");
+      (d.models_more ? `<p class="dim" data-more="${d.models_more}">and ${d.models_more} more</p>` : "");
   },
   tools(d, S) {
     if (!d.day) return none(adding);
@@ -416,7 +530,7 @@ const BODY = {
     return `<div class="d-tool dim"><span></span><span class="d-two"><span>24 h ago</span><span>now</span></span><span>calls</span><span>time</span><span>failed</span></div>` +
       d.day.servers.map(([name, n, bad, ms, h]) => `<div class="d-tool d-to"><span class="cut">${go("open:tools:" + name, name)}</span>${cells(h, "t", "Calls by the hour, last 24 hours")}` +
         `<span class="num">${fmtN(n)}</span><span class="num dim">${fmtMs(ms)}</span><span class="num ${bad ? "d-bad" : "dim"}">${fmtN(bad)}</span></div>`).join("") +
-      (d.day.servers_more ? `<p class="dim">and ${d.day.servers_more} more servers</p>` : "");
+      (d.day.servers_more ? `<p class="dim" data-more="${d.day.servers_more}">and ${d.day.servers_more} more servers</p>` : "");
   },
   data(d) {
     if (!d.day) return none(adding);
@@ -444,13 +558,13 @@ const BODY = {
       const say = s.ok === false ? (s.kind === "tools" ? "failing" : "down") : s.kind === "tools" ? (s.calls ? `${fmtN(s.calls)} calls` : s.calls === 0 ? "not used" : "")
         : s.ok ? (s.busy ? `${s.busy} busy` : "up") : "not asked yet";
       return `<div title="${esc(s.note || "")}"><i class="dot ${w}"></i><span class="cut">${esc(s.name)}</span><span class="num ${s.ok === false ? "d-bad" : "dim"}">${esc(say)}</span></div>`; }).join("") + "</div>" +
-      (d.services_more ? `<p class="dim">and ${d.services_more} more</p>` : "");
+      (d.services_more ? `<p class="dim" data-more="${d.services_more}">and ${d.services_more} more</p>` : "");
   },
   slots(d) {
     if (!d.slots) return none("Reading the slots.");
     if (!d.slots.length) return none("No Studio slot is set up.");
     return d.slots.map(s => `<div class="d-slot"><div class="d-two"><span class="cut"><b>${esc(s.name)}</b> ${esc(s.sprints.join(", ") || s.project || "")}</span>` +
-      `<span class="num ${/refused|failed/.test(s.state) ? "d-bad" : "dim"}">${esc(s.use === "gate" ? "running checks" : s.use === "bound" ? "in use" : s.state)}</span></div></div>`).join("");
+      `<span class="num ${/refused|failed/.test(s.state) ? "d-bad" : "dim"}">${esc(s.use === "gate" ? "running checks" : s.use === "bound" ? "in use" : s.state)}</span></div></div>`).join("") + left(d, "slots");
   },
   latency(d) {
     if (!d.day) return none(adding);
@@ -463,9 +577,9 @@ const BODY = {
     if (!d.day) return none(adding);
     const t = d.day.tokens.map(([k, a, b]) => [k || "no persona", a + b, b]), mx = Math.max(1, ...t.map(x => x[1]));
     if (!t.length) return none("No tokens were counted in the last 24 hours.");
-    const [a, b] = d.day.tokens_more;
+    const [a, b, n] = d.day.tokens_more;
     return t.map(([k, n, w]) => `<div class="d-spend" title="${fmtN(w)} of them written"><span class="cut">${esc(k)}</span>${bar(100 * n / mx, "m")}<span class="num">${fmtN(n)}</span></div>`).join("") +
-      (a + b ? `<p class="dim">the others: ${fmtN(a + b)}</p>` : "");
+      (a + b ? `<p class="dim" data-more="${n || 1}">${n ? `${fmtN(n)} more` : "the others"}: ${fmtN(a + b)}</p>` : "");
   },
   memory(d) {
     const rows = [];
@@ -476,21 +590,50 @@ const BODY = {
     }
     return (rows.length ? rows.map(([k, v, p]) => `<div class="d-mem"><div class="d-two"><span class="cut">${esc(k)}</span><span class="num">${v}</span></div>${bar(p, "t")}</div>`).join("")
       : none(d.disk === null && d.engines === null ? "Reading." : "Nothing reports its memory.")) +
-      `<p class="dim">No engine reports the memory of its graphics card.</p>`;
+      `<p class="dim" data-more="0">No engine reports the memory of its graphics card.</p>`;
   },
   queue(d) {
     if (!d.queue) return none("Reading the queue.");
     if (!d.queue.length) return none("No sprint in the last 3 days.");
     return `<div class="d-queue">` + d.queue.map(q => { const st = q.state || "", w = /fail|block|error/i.test(st) ? "is-bad" : /await|pause|changes_required/i.test(st) ? "is-wait" : /^(implementing|verifying|reviewing|closing)$/i.test(st) ? "is-run" : "";
-      return `<div class="${w}" title="${esc([q.project, q.phase, q.why].filter(Boolean).join(" · "))}"><b class="cut">${esc(q.id)}</b><span class="cut">${esc(st.replace(/_/g, " ").toLowerCase())}</span></div>`; }).join("") + "</div>";
+      return `<div class="${w}" title="${esc([q.project, q.phase, q.why].filter(Boolean).join(" · "))}"><b class="d-wrap">${esc(q.id)}</b><span class="d-wrap">${esc(st.replace(/_/g, " ").toLowerCase())}</span></div>`; }).join("") + "</div>" + left(d, "queue");
   },
   log(d, S, feed) {
     const rows = [...feed || [], ...(d.events || []).map(e => ({at: e.at, k: /err|crit/i.test(e.level) ? "bad" : /warn/i.test(e.level) ? "warn" : "", text: e.text}))]
-      .sort((a, b) => b.at - a.at).slice(0, 14);
+      .sort((a, b) => b.at - a.at);
     if (!rows.length) return none("Nothing yet.");
-    return rows.map(e => `<div class="d-ev"><span class="num dim">${clock(e.at)}</span><i class="dot ${e.k === "bad" || e.k === "warn" ? "is-" + e.k : "k-" + (e.k || "n")}"></i><span class="cut" title="${esc(e.text)}">${esc(e.text)}</span></div>`).join("");
+    return rows.map(e => `<div class="d-ev"><span class="num dim">${clock(e.at)}</span><i class="dot ${e.k === "bad" || e.k === "warn" ? "is-" + e.k : "k-" + (e.k || "n")}"></i><span class="d-wrap">${esc(e.text)}</span></div>`).join("");
+  },
+  /* The one panel with a question of its own (HOME): Monitor, History, "Does the cache work?". A day without a figure is a gap. */
+  cache(d, S, feed, got) {
+    const x = got.cache, a = x && x.d, err = x && x.err ? `<p class="d-err">${a ? `Not read since ${clock(x.at / 1000)}` : "Could not be read"}: ${esc(x.err)}</p>` : "";
+    const to = (where, text) => `<p class="dim" data-more="0"><a class="d-more" href="${where}">${text}</a></p>`;
+    if (!a) return err ? err + to(HISTORY, "Open the history") : none("Asking the history. The first time can take some seconds.");
+    if (a.state !== "ok") return err + none(a.enabled ? "The history is switched on, and nothing is in it yet." : "The history is switched off. To switch it on: Logs, Data, History file.") + (a.enabled ? "" : to("#Data", "Open Logs, Data"));
+    const off = a.enabled ? "" : `<p class="d-err">The history is switched off: nothing new is added.</p>`;
+    const lines = ((a.charts || [])[0] || {series: []}).series, known = a.rows.filter(r => num(r.share)), n = a.days.length - 1 || 1, more = a.groups - a.rows.length + known.length - lines.length;
+    if (!lines.length) return err + off + none(a.rows.length ? "No connection reported a cache in these days." : "No calls in these days.") + to(HISTORY, "Open the history");
+    const at = (v, i) => `${(i * 300 / n).toFixed(1)},${(38 - pct(v) * .35).toFixed(1)}`, whole = v => `${Math.round(v)}%`;
+    return err + off + `<div class="d-two d-ax dim"><span>${esc(a.days[0])}</span><span>0 to 100%</span><span>today</span></div>` + lines.map(s => {
+      const all = (known.find(r => r.name === s.name) || {}).share, low = (a.low || []).filter(l => l.name === s.name), runs = [];
+      let last = -1;
+      s.values.forEach((v, i) => { if (!num(v)) return; if (last < 0 || last !== i - 1) runs.push([]); runs[runs.length - 1].push([v, i]); last = i; });
+      const says = `${whole(s.values[last])} ${last === a.days.length - 1 ? "today" : "on " + a.days[last]}`;
+      return `<div class="d-line"><div class="d-two"><span class="cut" title="${esc(s.name)}">${esc(s.name)}</span><span class="num">` +
+        (low.length ? `<span class="d-bad" title="${esc("Far below its usual day: " + low.map(l => `${l.day} ${whole(l.share)}`).join(", "))}">${many(low.length, "low day")}</span> &nbsp;` : "") +
+        `<b class="big" title="Of everything read in these days">${num(all) ? whole(all) : "–"}</b> <span class="dim">${esc(says)}</span></span></div><svg viewBox="0 0 300 40" preserveAspectRatio="none" role="img" ` +
+        `aria-label="${esc(`${s.name}: ${num(all) ? whole(all) + " of these days from the cache, " : ""}${says}${runs.length > 1 ? ", with days that have no figure" : ""}`)}">` + runs.map(g => {
+          const pts = g.map(([v, i]) => at(v, i));            // a day that stands alone is a dot
+          return (g.length > 1 ? `<path d="M${pts[0].split(",")[0]},40 L${pts.join(" L")} L${pts[pts.length - 1].split(",")[0]},40 Z"/>` : "") +
+            `<polyline stroke-linecap="round"${g.length > 1 ? "" : ' style="stroke-width:5"'} points="${pts.join(" ")}${g.length > 1 ? "" : ` ${(g[0][1] * 300 / n + .1).toFixed(1)},${pts[0].split(",")[1]}`}"/>`; }).join("") + "</svg></div>"; }).join("") +
+      (more > 0 ? `<p class="dim" data-more="${more}">and ${fmtN(more)} more connection${more === 1 ? "" : "s"}</p>` : "") +
+      (a.rows.length > known.length ? `<p class="dim" data-more="0">No cache figure from ${esc(a.rows.filter(r => !num(r.share)).slice(0, 3).map(r => r.name).join(", "))}${a.rows.length - known.length > 3 ? " and others" : ""}.</p>` : "") +
+      to(HISTORY, "Open the history");
   },
 };
+/* What the dashboard itself asks for on top of its answer, like a detail page: only while the panel is to be seen, twice an hour. The
+   question can take seconds on a large file, so it ends when the page is left. */
+const HOME = {first: () => null, asks: S => visible(S).some(p => p[0] === "cache") ? [["cache", "history/ask?q=cache&days=30", 1800, true]] : []};
 // which timer of the router a panel lives on: its last error is said in the panel
 const SOURCE = {tools: "day", data: "day", latency: "day", spend: "day", usage: "usage", slots: "slots", memory: "disk engines", queue: "queue", log: "events"};
 /* What is wrong with the sources of a panel, and whether it has figures all the same. */
@@ -616,6 +759,19 @@ function places(g, W, H, now, o) {
   });
   return {P, links};
 }
+/* A narrow window: one line of boxes below the other, at most three in each. Every style draws it as the first one does. */
+const SLIM = 560;
+function stacked(g, W, H, now) {
+  const all = ["client", "persona", "model", "backend", "tool", "ref"], f = fold(g, Object.fromEntries(all.map(k => [k, 3])));
+  const lines = all.map(k => f.nodes.filter(n => n.kind === k)).filter(l => l.length), w = Math.min(150, (W - 16) / 3), P = {}, step = H / Math.max(1, lines.length);
+  lines.forEach((l, i) => l.forEach((n, j) => { P[n.key] = {...n, x: W * (j + .5) / l.length, y: step * (i + .5), w, step}; }));
+  const most = Math.max(1, ...f.edges.map(q => q.n)), half = Math.min(20, step / 2);
+  const links = f.edges.filter(q => P[q.a] && P[q.b]).map(q => {
+    const a = P[q.a], b = P[q.b], down = b.y > a.y, y1 = a.y + (down ? half : -half), y2 = b.y - (down ? half : -half), m = (y1 + y2) / 2;
+    return {a: q.a, b: q.b, k: q.k, n: q.n, v: 1 + 49 * q.n / most, live: q.live > 0 || !!q.at && now - q.at < KEEP, p: poly(curve([a.x, y1], [a.x, m], [b.x, m], [b.x, y2]))};
+  });
+  return {P, links, slim: true};
+}
 /* The whole route of a box: everything before it and after it. null when nothing is picked. */
 function route(sel, m) {
   if (!sel || !m.P[sel]) return null;
@@ -698,11 +854,12 @@ LOOKS.forge = {name: "Forge", say: "glowing iron", modes: ["dark", "light"], def
 const STORE = "fr.dash";
 let page = null;                                            // the one that is open
 
+const higher = () => window.innerHeight > window.innerWidth;
 function recall() {
   let k = {}; const r = window.__look;
   try { k = dict(JSON.parse(localStorage.getItem(STORE) || "{}")); } catch (e) { /* private window, or not ours */ }
   if (r) Object.assign(k, {std: r.style, stdMode: r.mode, stdWide: r.pages});      // what the router said with this page is newer than what was kept
-  return {k, S: state({name: typeof k.name === "string" ? k.name : START, lay: known(k.lay) || READY[START](),
+  return {k, S: state({name: typeof k.name === "string" ? k.name : START, lay: known(k.full) || known(k.lay) || READY[START](), tall: higher(),
     dirty: !!k.dirty, bare: !!k.bare, tuck: Array.isArray(k.tuck) ? k.tuck.filter(x => DEEP[x]) : [], nokey: !!k.nokey, look: LOOKS[k.look] ? k.look : "", std: LOOKS[k.std] ? k.std : FIRST,
     modes: Object.fromEntries(Object.entries(dict(k.modes)).filter(([l, m]) => LOOKS[l] && ["light", "dark", "device"].includes(m))), stdMode: MODES[k.stdMode] ? k.stdMode : "own", wide: k.wide === "on" || k.wide === "off" ? k.wide : "", stdWide: k.stdWide === true, shut: k.shut && typeof k.shut === "object" ? k.shut : {}})};
 }
@@ -717,7 +874,7 @@ async function mount(el, o) {
   el.innerHTML = `<div class="dash"><div class="d-top"></div><div class="d-in"><p class="d-alarm" hidden></p><div class="d-say sr-only" role="status"></div><div class="d-lost" role="alert" hidden></div>` +
     `<div class="d-tick" aria-hidden="true" hidden><div><span></span><span></span></div></div><section class="d-styles" aria-label="Style" hidden></section>` +
     `<section class="d-custom" aria-label="Customize" hidden></section><div class="d-tray" role="group" aria-label="Minimized panels" hidden></div>` +
-    `<div class="d-grid"></div><p class="d-empty" hidden></p></div><div class="d-ghost" aria-hidden="true" hidden></div><div class="d-undo" hidden></div></div>`;
+    `<div class="d-grid"></div><div class="d-frame" aria-hidden="true" hidden></div><p class="d-empty" hidden></p></div><div class="d-ghost" aria-hidden="true" hidden></div><div class="d-undo" hidden></div></div>`;
   const q = s => el.querySelector(s);
   G.root = q(".dash");
   // the page that is open stands in the browser's address: Back works, and a link leads to it
@@ -749,11 +906,14 @@ async function mount(el, o) {
   on(window, "hashchange", () => { const T = turnTo(G.S, path.get()); if (JSON.stringify(placeOf(T)) !== JSON.stringify(placeOf(G.S))) { G.S = T; show("page:"); } });
   on(G.root, "input", e => { const V = VIEWS[G.S.view]; if (V && V.input) V.input(G, e); });
   on(G.root, "keydown", e => { const V = VIEWS[G.S.view]; if (V && V.keydown) V.keydown(G, e); });
+  on(window, "resize", () => { if (higher() !== G.S.tall) { if (G.move) settle(false); G.S = {...G.S, tall: higher()}; show(""); } });
   on(document, "visibilitychange", () => { if (!document.hidden) ask(); });
   // a panel is moved by its title bar; in Customize by any place of it
   on(G.root, "pointerdown", e => {
     if (G.press || G.move || e.isPrimary === false || e.button || e.ctrlKey || e.metaKey || e.shiftKey || !movable(G.S)) return;
-    const s = e.target.closest(".d-pn");
+    const s = e.target.closest(".d-pn"), z = e.target.dataset.sz;
+    if (s && G.secs[s.dataset.id] && z) {                   // an edge or the corner: at once, by finger too
+      e.preventDefault(); G.press = {id: s.dataset.id, by: e.pointerId, x: e.clientX, y: e.clientY, mouse: e.pointerType === "mouse", size: z}; return lift(); }
     if (!s || !G.secs[s.dataset.id] || e.target.closest("button, a, input, select, textarea, label, summary, [data-do]") || !(G.S.edit || e.target.closest(".d-ph"))) return;
     if (e.offsetX > e.target.clientWidth && e.target.scrollHeight > e.target.clientHeight) return;          // its scroll bar
     const p = G.press = {id: s.dataset.id, by: e.pointerId, x: e.clientX, y: e.clientY, mouse: e.pointerType === "mouse"};
@@ -764,10 +924,12 @@ async function mount(el, o) {
     if (!G.move || G.move.by !== e.pointerId) return;
     if (m && m.mouse && e.buttons === 0) return settle(false);                  // let go outside of the window
     aim(e.clientX, e.clientY); });
+  on(G.root, "dblclick", e => { const s = e.target.closest(".d-pn"), id = s && s.dataset.id;            // on an edge: as high as its content again
+    if (e.target.dataset.sz && movable(G.S) && G.secs[id]) change(id, `size:${id}:${panelsOf(G.S).find(p => p[0] === id)[1]}:0`, "New size"); });
   on(window, "pointerup", e => { if ((G.move || G.press || {}).by === e.pointerId) settle(true); });
   on(window, "pointercancel", e => { if ((G.move || G.press || {}).by === e.pointerId) settle(false); });
   on(window, "blur", () => settle(false));
-  on(window, "keydown", e => { if (e.key === "Escape" && G.move) { e.preventDefault(); settle(false); say(`${nameOf(G.last)} stays where it was`); } }, true);
+  on(window, "keydown", e => { if (e.key === "Escape" && G.move) { e.preventDefault(); settle(false); say(`${nameOf(G.last)} stays as it was`); } }, true);
   // a long press asks for a menu too, and a picture or a link has a drag of its own
   on(G.root, "contextmenu", e => { if (G.move || G.press && !G.press.mouse) e.preventDefault(); });
   on(G.root, "dragstart", e => { if (G.move || G.press) e.preventDefault(); });
@@ -775,21 +937,27 @@ async function mount(el, o) {
   on(q(".d-undo"), "pointerleave", () => { if (G.undo) G.undo.over = false; });
   const theme = new MutationObserver(() => { around(); G.C = null; G.dirty = true; show(""); });
   theme.observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
-  const size = new ResizeObserver(() => { if (page === G && G.box) { mapShow(); } });
+  const size = new ResizeObserver(() => { if (page !== G) return;
+    const w = q(".d-grid").clientWidth; if (w !== G.width) { G.width = w; G.tallest = {}; arrange(); } else if (G.box) mapShow(); });
   G.off.push(() => theme.disconnect(), () => size.disconnect(), () => { clearTimeout(G.timer); cancelAnimationFrame(G.raf);
     clearTimeout((G.press || {}).t); clearTimeout((G.undo || {}).t); cancelAnimationFrame((G.move || {}).raf); });
-  G.size = size;
+  size.observe(q(".d-grid"));
 
   function keep() {
-    try { localStorage.setItem(STORE, JSON.stringify({name: G.S.name, lay: G.S.lay, dirty: G.S.dirty, bare: G.S.bare, tuck: G.S.tuck, shut: G.S.shut, nokey: G.S.nokey, run: G.run, look: G.S.look, std: G.S.std, modes: G.S.modes, stdMode: G.S.stdMode, wide: G.S.wide, stdWide: G.S.stdWide})); } catch (e) { /* private window */ }
+    try { localStorage.setItem(STORE, JSON.stringify({name: G.S.name, lay: before(G.S.lay), full: G.S.lay, dirty: G.S.dirty, bare: G.S.bare, tuck: G.S.tuck, shut: G.S.shut, nokey: G.S.nokey, run: G.run, look: G.S.look, std: G.S.std, modes: G.S.modes, stdMode: G.S.stdMode, wide: G.S.wide, stdWide: G.S.stdWide})); } catch (e) { /* private window */ }
   }
   /* The panel is in the hand. The page is not built anew meanwhile (show); the numbers in the panels go on. */
   function lift() {
     const p = G.press;
     clearTimeout(p.t); G.press = null; G.last = p.id;
     if (!movable(G.S) || !G.secs[p.id]) return;
-    G.move = {...p, to: "", x0: p.x, y0: p.y}; G.root.classList.add("moving"); G.secs[p.id].classList.add("held");
+    G.move = {...p, to: "", x0: p.x, y0: p.y}; G.root.classList.add(p.size ? "sizing" : "moving"); if (!p.size) G.secs[p.id].classList.add("held");
     const g = q(".d-ghost"); g.textContent = nameOf(p.id); g.hidden = false;
+    if (p.size) {
+      const r = G.secs[p.id].getBoundingClientRect(), css = getComputedStyle(q(".d-grid")), gap = parseFloat(css.columnGap), [, w, h] = panelsOf(G.S).find(z => z[0] === p.id);
+      const W = q(".d-grid").clientWidth, colw = (W + gap) / 12;
+      Object.assign(G.move, {gap, colw, rowh: parseFloat(css.gridAutoRows) * STEPS, dx: r.right - p.x, dy: r.bottom - p.y, was: {w, h, py: r.height + gap, n: Math.round((r.width + gap) / colw), least: widthAt(p.id, 3, W, gap)}});
+    }
     aim(p.x, p.y);
     const roll = () => { const m = G.move; if (!m) return;                      // near the edge of the window the page goes along
       const by = Math.hypot(m.x - m.x0, m.y - m.y0) <= SLIP ? 0 : m.y < 70 ? m.y - 70 : m.y > innerHeight - 70 ? m.y - innerHeight + 70 : 0;
@@ -799,14 +967,23 @@ async function mount(el, o) {
   }
   /* Where it would go: the panel under the pointer. Between two panels the last one stays the aim. */
   function aim(x, y) {
-    const m = G.move, t = document.elementFromPoint(x, y), s = t && t.closest(".d-pn");
+    const m = G.move, t = m.size ? null : document.elementFromPoint(x, y), s = t && t.closest(".d-pn");
     m.x = x; m.y = y; q(".d-ghost").style.transform = `translate(${x + 14}px, ${y + 14}px)`;
+    if (m.size) {                                           // the frame shows the size it would have
+      const r = G.secs[m.id].getBoundingClientRect(), o = q(".d-in").getBoundingClientRect(), f = q(".d-frame");
+      const [w, h] = sized(m.size, x + m.dx - r.left + m.gap, y + m.dy - r.top + m.gap, m.colw, m.rowh, m.was);
+      m.to = w === m.was.w && h === m.was.h ? "" : `${w}:${h}`;
+      f.hidden = false; f.style.left = `${r.left - o.left}px`; f.style.top = `${r.top - o.top}px`;
+      f.style.width = `${(w === m.was.w ? r.width : w * m.colw - m.gap)}px`; f.style.height = `${h && h !== m.was.h ? h * m.rowh - m.gap : r.height}px`;
+      q(".d-ghost").textContent = `${nameOf(m.id)}: ${w} of 12 wide, ${rowsText(m.id, h)}`;
+      return;
+    }
     if (t && t === q(".d-grid")) return;
     const to = s && G.secs[s.dataset.id] === s && s.dataset.id !== m.id ? s.dataset.id : "";
     if (to === m.to) return;
     if (m.to) G.secs[m.to].classList.remove("before", "after");
     m.to = to;
-    if (to) { const ids = G.S.lay.panels.map(p => p[0]); s.classList.add(ids.indexOf(m.id) < ids.indexOf(to) ? "after" : "before"); }
+    if (to) { const ids = panelsOf(G.S).map(p => p[0]); s.classList.add(ids.indexOf(m.id) < ids.indexOf(to) ? "after" : "before"); }
   }
   /* The end of it: dropped, or put back where it was. */
   function settle(drop) {
@@ -814,16 +991,20 @@ async function mount(el, o) {
     if (G.press) { clearTimeout(G.press.t); G.press = null; }
     if (!m) return;
     G.move = null; G.late = undefined; cancelAnimationFrame(m.raf); q(".d-ghost").hidden = true;
-    G.root.classList.remove("moving"); G.secs[m.id].classList.remove("held");
-    if (m.to) G.secs[m.to].classList.remove("before", "after");
+    G.root.classList.remove("moving", "sizing"); G.secs[m.id].classList.remove("held"); q(".d-frame").hidden = true;
+    if (m.to && !m.size) G.secs[m.to].classList.remove("before", "after");
     if (late !== undefined) show(late);
-    if (!drop || !m.to || !movable(G.S)) return;
+    if (!drop || !m.to || !movable(G.S)) return late === undefined ? arrange() : undefined;      // what came meanwhile gets its place
+    change(m.id, `${m.size ? "size" : "drop"}:${m.id}:${m.to}`, m.size ? "New size" : "Moved");
+  }
+  /* One change by hand, with its Undo. */
+  function change(id, cmd, what) {
     const {lay, name, dirty} = G.S;
-    run(`drop:${m.id}:${m.to}`);
+    run(cmd);
     if (G.S.lay === lay) return;
-    G.undo = {id: m.id, was: {lay, name, dirty}, lay: G.S.lay, name: G.S.name, over: false};
-    const u = q(".d-undo"); put(u, `<span>Moved: ${esc(nameOf(m.id))}</span>` + btn("unmove", "Undo")); u.hidden = false;
-    say(`Moved: ${nameOf(m.id)}. Undo is at the bottom for some seconds.`);
+    G.undo = {id, was: {lay, name, dirty}, lay: G.S.lay, name: G.S.name, over: false};
+    const u = q(".d-undo"); put(u, `<span>${what}: ${esc(nameOf(id))}</span>` + btn("unmove", "Undo")); u.hidden = false;
+    say(`${what}: ${nameOf(id)}. Undo is at the bottom for some seconds.`);
     const wait = () => { G.undo.t = setTimeout(() => G.undo.over || u.contains(document.activeElement) ? wait() : gone(), UNDO); };
     wait();
   }
@@ -845,7 +1026,7 @@ async function mount(el, o) {
       const u = G.undo;
       if (!u) return;
       G.S = {...G.S, ...u.was}; keep(); show(cmd);
-      return say(`${nameOf(u.id)} is back where it was`);
+      return say(`${nameOf(u.id)} is back as it was`);
     }
     const name = cmd.slice(cmd.indexOf(":") + 1);
     try {
@@ -900,6 +1081,15 @@ async function mount(el, o) {
       if (m && o.theme) { o.theme.set(m); around(); G.C = null; G.dirty = true; show(cmd); }
       return;
     }
+    if (/^(wider|higher):/.test(cmd)) {                     // from the size that is seen
+      const [how, id, n] = cmd.split(":"), p = panelsOf(G.S).find(z => z[0] === id), s = G.secs[id];
+      if (!p) return;
+      const grid = q(".d-grid"), W = grid.clientWidth, gap = W ? parseFloat(getComputedStyle(grid).columnGap) || 0 : 0, at = W && s && +(s.style["--w"] || s.style.getPropertyValue("--w")) || p[1];
+      const w = Math.max(3, Math.min(12, at + +n));
+      if (how === "wider" && W && w < widthAt(id, 3, W, gap)) return o.toast(`${nameOf(id)} cannot be read narrower than this in a window of this width`);
+      const h = p[2] || Math.round(+(s ? s.style["--h"] || s.style.getPropertyValue("--h") : 0) / STEPS) || usual(id)[2];
+      return run(how === "wider" ? `size:${id}:${w}:${p[2]}` : `size:${id}:${p[1]}:${Math.max(ROWS_LEAST, Math.min(MOST, h + +n))}`);
+    }
     const was = G.S;
     G.S = act(G.S, cmd, G.saved);
     if (G.S === was) { if (cmd === "undo") o.toast(G.have ? `${was.name} is not on the router any more. Save your layout to keep it.` : "The saved layouts were not read yet: try again in a moment.", true); return; }
@@ -908,6 +1098,7 @@ async function mount(el, o) {
     if (placeOf(was).join("/") !== placeOf(G.S).join("/")) path.set(placeOf(G.S), was.view !== G.S.view);
     show(cmd);
     if (was.view !== G.S.view) { say(`${G.S.view ? VIEWS[G.S.view].name : "Dashboard"} is open`); if (window.scrollTo && window.scrollY > 0) window.scrollTo(0, 0); }
+    else if (was.all.length > G.S.all.length) { const s = G.secs[cmd.slice(4)]; if (s && s.scrollIntoView) s.scrollIntoView({block: "nearest"}); }      // a long list was shut again
     if (cmd.startsWith("mini:")) say(`${nameOf(name)} is minimized`);
     else if (cmd.startsWith("restore:")) say(`${nameOf(name)} is back`);
     else if (cmd === "bare") say(G.S.bare ? "Controls are hidden. The button Show controls brings them back." : "Controls are shown");
@@ -921,7 +1112,7 @@ async function mount(el, o) {
     const typed = q("#dash-name") ? q("#dash-name").value : null;
     if (G.undo && (S.lay !== G.undo.lay || S.name !== G.undo.name || !movable(S))) gone();       // something else was changed since
     G.root.classList.toggle("bare", S.bare); G.root.classList.toggle("wall", S.lay.wall);
-    G.root.classList.toggle("cp", S.lay.compact); G.root.classList.toggle("editing", S.edit && movable(S)); G.root.classList.toggle("movable", movable(S));
+    G.root.classList.toggle("cp", S.lay.compact); G.root.classList.toggle("editing", S.edit && movable(S)); G.root.classList.toggle("movable", movable(S)); G.root.classList.toggle("tall", S.tall);
     document.body.classList.toggle("dash-bare", S.bare || !has(S, "menu"));
     if (G.root.dataset.look !== seen(S) || G.root.dataset.mode !== mode(S)) {
       G.root.dataset.look = el.dataset.look = seen(S); G.root.dataset.mode = el.dataset.mode = mode(S); G.C = null; G.dirty = true; }
@@ -935,7 +1126,7 @@ async function mount(el, o) {
     const t = q(".d-tray"), tray = trayHtml(S); put(t, tray); t.hidden = !tray;
     const grid = q(".d-grid"), vis = visible(S);
     for (const id of Object.keys(G.secs)) if (!vis.some(p => p[0] === id)) {
-      if (id === "flow") { size.disconnect(); G.box = G.cv = G.m = null; }
+      if (id === "flow") { size.unobserve(G.box); G.box = G.cv = G.m = null; }
       G.secs[id].remove(); delete G.secs[id];
     }
     vis.forEach(([id, w, h], i) => {
@@ -943,21 +1134,22 @@ async function mount(el, o) {
       if (!s) {
         s = G.secs[id] = document.createElement("section");
         s.className = "d-pn p-" + id; s.dataset.id = id; s.setAttribute("aria-labelledby", "dash-h-" + id);
-        s.innerHTML = `<div class="d-ph"></div><div class="d-pb"${id === "flow" ? "" : ' tabindex="0" role="group" aria-labelledby="dash-h-' + id + '"'}></div>`;
+        // the body is the last one; "N more" stands below it on the page
+        s.innerHTML = `<div class="d-ph"></div><div class="d-foot" hidden></div>${PANELS[id] ? '<i class="d-sz" data-sz="e"></i><i class="d-sz" data-sz="s"></i><i class="d-sz" data-sz="se"></i>' : ""}` +
+          `<div class="d-pb"></div>`;
         if (id === "flow") {
           s.lastChild.innerHTML = `<div class="d-map"><canvas aria-hidden="true"></canvas><div class="d-nodes"></div><p class="d-none" hidden></p><p class="d-err" hidden></p><div class="d-picked" hidden></div></div>`;
           G.box = s.querySelector(".d-map"); G.cv = s.querySelector("canvas"); size.observe(G.box);
         }
       }
       if (grid.children[i] !== s) grid.insertBefore(s, grid.children[i] || null);
-      s.style.setProperty("--w", w); s.style.setProperty("--h", h);
-      s.dataset.w = w >= 6 ? "wide" : "small"; s.dataset.half = w <= 6 ? "yes" : "no";
+      s.style.setProperty("--w", w); s.style.setProperty("--h", (h || (DEEP[id] ? 3 : usual(id)[2])) * STEPS);           // until it is measured
       // once a panel is in the hand the finger moves it and not the page; a browser wants to know before the touch who may say so
       s.firstChild.ontouchmove = movable(S) && !S.edit ? stay : null; s.ontouchmove = movable(S) && S.edit ? stay : null;
       put(s.firstChild, headHtml(S, id));
     });
     const e = q(".d-empty"); e.hidden = vis.length > 0; e.textContent = vis.length ? "" : emptyText(S);
-    dig(); bodies();
+    G.tallest = {}; dig(); bodies();
     // a button that was rebuilt, or that stands in a panel that moved, has lost it
     if (had && had.isConnected && !had.closest("[hidden]")) { if (document.activeElement !== had) had.focus({preventScroll: true}); } else if (had) {
       const id = (cmd || "").slice((cmd || "").indexOf(":") + 1), undo = {mini: "restore:", restore: "mini:"}[(cmd || "").split(":")[0]];
@@ -979,25 +1171,77 @@ async function mount(el, o) {
       if (id === "flow") { mapShow(); continue; }
       if (id === (G.move || G.press || {}).id) continue;     // a finger on it would lose its hold with the text it lies on
       const b = G.secs[id].lastChild;
+      // no list gets a cut row under a drag: the ones that show only a part wait for its end
+      if (G.move && !G.secs[id].querySelector(".d-foot").hidden) continue;
       // text somebody is selecting is left alone, for half a minute
       if (held && b.contains(sel.anchorNode) && Date.now() - G.held < 30000) continue;
       swap(b, bodyHtml(id, G.d, G.S, G.feed, G.got));
     }
+    arrange();
     if (VIEWS[G.S.view] && VIEWS[G.S.view].paint) VIEWS[G.S.view].paint(G);
   }
+  /* What of a panel's text can be left out one by one: the rows of a list, or the boxes of a grid in it. */
+  const rowsOf = b => [...b.children].flatMap(x => x.matches(".d-gauges, .d-health, .d-queue") ? [...x.children] : x.matches(".d-err, .d-none, .d-tool.dim, .d-tall, .d-ax") ? [] : [x]);
+  const counted = x => x.dataset.more === undefined ? 1 : +x.dataset.more, low = xs => Math.max(...xs.map(x => x.getBoundingClientRect().bottom));
+  /* Every panel gets its place and its height, and shows the rows that fit whole. Not under a hand. */
+  function arrange() {
+    const grid = q(".d-grid"), W = grid.clientWidth, S = G.S;
+    if (G.move || !W || !grid.getBoundingClientRect) return;
+    const css = getComputedStyle(grid), step = parseFloat(css.gridAutoRows), gap = parseFloat(css.columnGap), phone = W <= PHONE, now = Date.now();
+    if (!step) return;
+    const list = visible(S).map(([id, w, h]) => ({id, s: G.secs[id], b: G.secs[id].lastChild, w: widthAt(id, w, W, gap), rows: phone ? PHONE_ROWS[id] || 0 : h}));
+    // on a detail page one that does not fit beside the last takes what is left there, if it can be read in that
+    if (VIEWS[S.view]) list.reduce((left, p) => { const least = widthAt(p.id, 3, W, gap); if (p.w > left) p.w = left >= least ? left : p.w; return (left >= p.w ? left : 12) - p.w; }, 12);
+    for (const p of list) {
+      p.all = S.all.includes(p.id); p.fit = !p.rows || p.all && opens(p.id);
+      p.s.style.setProperty("--w", p.w); p.s.style.setProperty("--x", 1);     // (where it stood it could reach past the last column)
+      p.s.classList.toggle("fit", p.fit);
+      p.list = !id0(p.id) ? [] : DEEP[p.id] ? [...p.b.querySelectorAll(".it")] : rowsOf(p.b); p.tail = !!p.b.querySelector(".tail"); p.list.forEach(x => { if (x.hidden) x.hidden = false; });
+      const f = p.s.querySelector(".d-foot"); f.classList.add("apart");      // measured without its line, which is counted on top; hidden it would lose the focus
+    }
+    for (const p of list) {
+      if (!p.fit || p.id === "flow") { p.h = (p.rows || MAP_ROWS) * STEPS; continue; }
+      const n = CAP[p.id], over = !(p.list.length > n) ? 0 : p.all ? -MORE : Math.max(0, low(p.list) - low(p.list.slice(0, n)) - MORE);
+      const need = Math.ceil((p.s.getBoundingClientRect().height - over + gap) / step), was = G.tallest[p.id];
+      // higher at once, lower only after a minute: the page below must not jump with every request
+      p.h = was && was.h > need && now - was.at < 60000 ? was.h : need;
+      G.tallest[p.id] = {h: p.h, at: p.h === need ? now : was.at};
+    }
+    const at = pack(list, !!VIEWS[S.view] || S.tall && !S.lay.tall);
+    for (const p of list) { const a = at[p.id], set = (k, v) => p.s.style.setProperty(k, v);
+      set("--w", a.w); set("--x", a.x + 1); set("--y", a.y + 1); set("--h", a.h); p.s.classList.remove("fit"); p.s.classList.add("set"); }
+    const cut = list.map(p => { if (!p.list.length) return 0;
+      // what stands below the list on a detail page (what the colours mean) stays: the rows have the height above it
+      const f = p.b.getBoundingClientRect(), under = DEEP[p.id] ? Math.max(0, p.b.children[p.b.children.length - 1].getBoundingClientRect().bottom - low(p.list)) : 0;
+      const n = whole(p.list.map(x => x.getBoundingClientRect().bottom - f.top), p.b.clientHeight - under, MORE);
+      return n && n < p.list.length && !counted(p.list[n - 1]) ? n - 1 : n; });                 // no heading without a row
+    list.forEach((p, i) => { if (!id0(p.id)) return;
+      // of a request that runs the last steps are seen, of all others the first ones
+      const k = p.list.length - cut[i], [rest, seen] = p.tail ? [p.list.slice(0, k), p.list.slice(k)] : [p.list.slice(cut[i]), p.list.slice(0, cut[i]).reverse()];
+      // the row with the focus and the chosen one are seen, in the place of the last that fit
+      const mine = x => x === document.activeElement || x.contains(document.activeElement) || x.classList.contains("on") || x.getAttribute("aria-pressed") === "true";
+      for (const x of rest.filter(mine)) { const y = seen.find(z => counted(z) && !mine(z)); if (y) { seen.splice(seen.indexOf(y), 1); rest[rest.indexOf(x)] = y; } }
+      const n = rest.reduce((s, x) => s + counted(x), 0), f = p.s.querySelector(".d-foot");
+      const show = n > 0 || !opens(p.id) && rest.length > 0 || p.all && (p.list.length > CAP[p.id] || p.rows > 0);
+      rest.forEach(x => { x.hidden = true; }); swap(f, show ? moreHtml(p.id, n, p.tail) : ""); if (f.hidden !== !show) f.hidden = !show; f.classList.remove("apart"); });
+    if (G.box) mapShow();
+  }
+  G.off.push(() => { if (G.cut) G.cut.abort(); });
+  const id0 = id => id !== "flow";                          // a panel with a list
   /* What a detail page asks for on top of the dashboard's answer: read when the page opens or another thing is chosen, and again
      when it is old. What nobody chose is chosen as soon as there is something to choose from. */
   function dig() {
-    const V = VIEWS[G.S.view];
-    if (!V || document.hidden) return;
+    const V = VIEWS[G.S.view] || HOME;
+    if (document.hidden) return;
     const at = V.first(G.S, G.got, G.d);
     if (at) { G.S = {...G.S, at}; path.set(placeOf(G.S), false); }
-    for (const [name, ask, every] of V.asks(G.S, G.got)) {
+    for (const [name, ask, every, ends] of V.asks(G.S, G.got)) {
       let x = G.got[name];
       if (!x || x.ask !== ask) x = G.got[name] = {ask, d: null, at: 0, err: ""};
-      if (x.since ? Date.now() - x.since < 60000 : x.at && Date.now() - x.at < every * 1000) continue;
+      if (x.since ? Date.now() - x.since < 60000 : x.at && Date.now() - x.at < (x.err ? Math.min(every, 300) : every) * 1000) continue;
       const my = x.since = Date.now(), here = () => page === G && G.got[name] === x && x.since === my;
-      o.api(ask).then(d => { if (here()) { x.d = d; x.err = ""; x.none = false; } },
+      if (ends && typeof AbortController !== "undefined") G.cut = new AbortController();
+      (ends && G.cut ? o.api(ask, {signal: G.cut.signal}) : o.api(ask)).then(d => { if (here()) { x.d = d; x.err = ""; x.none = false; } },
         e => { if (here() && !(e && e.stale)) { x.none = e.status === 404; x.err = x.none ? e.message.replace(/ \(HTTP \d+\)$/, "") : e.message; if (x.none) x.d = null; } })
         .then(() => { if (!here()) return; x.since = 0; x.at = Date.now(); dig(); bodies(); });
     }
@@ -1007,7 +1251,7 @@ async function mount(el, o) {
     const W = G.box.clientWidth, H = G.box.clientHeight, no = G.box.querySelector(".d-none"), pk = G.box.querySelector(".d-picked");
     if (!W || !H) return;
     const g = G.d ? graph(G.d, G.S) : {nodes: [], edges: [], more: {}};
-    G.m = LOOKS[seen(G.S)].places(g, W, H, G.d ? G.d.ts : 0);
+    G.m = (W < SLIM ? stacked : LOOKS[seen(G.S)].places)(g, W, H, G.d ? G.d.ts : 0);
     if (G.S.sel && !G.m.P[G.S.sel]) G.S = {...G.S, sel: ""};
     const nd = G.box.querySelector(".d-nodes"), a = document.activeElement, had = nd.contains(a) ? a.dataset.do : "";
     if (put(nd, nodesHtml(G.S, G.m)) && had) { const b = [...nd.children].find(x => x.dataset.do === had); if (b) b.focus(); }
@@ -1033,7 +1277,7 @@ async function mount(el, o) {
     const x = cv.getContext("2d");
     x.setTransform(dpr, 0, 0, dpr, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = "source-over"; x.setLineDash([]);
     x.clearRect(0, 0, W, H); x.lineCap = "round"; x.lineJoin = "round";
-    x.textAlign = "left"; LOOKS[seen(G.S)].draw(x, m, G.clock, G.C, G.lit, {W, H, d: G.d});
+    x.textAlign = "left"; LOOKS[m.slim ? FIRST : seen(G.S)].draw(x, m, G.clock, G.C, G.lit, {W, H, d: G.d});
   }
   // at most 30 pictures a second, none while nothing moves; a hidden page gets no frames at all
   function frame(ts) {
@@ -1116,7 +1360,7 @@ function unmount() {
   delete G.el.dataset.look; delete G.el.dataset.mode;
 }
 
-const Dash = {VIEWS, DEEP, BODY, turnTo, placeOf, go, doing, speedTip, stepsHtml, btn, none, bar, cells, cols, num, pct, clock, many, modelOff, adding, dict, LOOKS, MODES, seen, mode, onPages, stylesHtml, tickHtml, columns, curve, sprite, each, trace, KEEP, MAX_DOTS, mount, unmount, PANELS, PARTS, READY, FULL, SECTIONS, LAYERS, state, act, known, visible, barHtml, trayHtml, customHtml,
+const Dash = {VIEWS, DEEP, BODY, turnTo, placeOf, go, doing, speedTip, stepsHtml, btn, none, bar, cells, cols, num, pct, clock, many, modelOff, adding, dict, LOOKS, MODES, seen, mode, onPages, stylesHtml, tickHtml, columns, curve, sprite, each, trace, KEEP, MAX_DOTS, mount, unmount, PANELS, PARTS, READY, FULL, EXTRA, HOME, side, tallOf, before, widthAt, pack, whole, sized, moreHtml, stacked, SECTIONS, LAYERS, state, act, known, visible, barHtml, trayHtml, customHtml,
   headHtml, bodyHtml, emptyText, headline, alarm, trouble, news, graph, fold, places, route, nodesHtml, pickedHtml, fmtN, fmtMs, fmtDur, fmtB, esc, poly, along};
 if (typeof module !== "undefined" && module.exports) module.exports = Dash; else root.Dash = Dash;
 })(typeof window === "undefined" ? globalThis : window);

@@ -33,7 +33,7 @@ def note_line(keyword: str) -> re.Pattern:
 MAX_HEADING = 120
 MAX_NOTES_PER_REPORT = 12
 SECRETS = [
-    (re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----"), "private key"),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"), "private key"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "AWS access key"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "API secret key"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"), "GitHub token"),

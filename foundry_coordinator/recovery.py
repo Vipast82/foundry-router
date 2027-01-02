@@ -1157,12 +1157,13 @@ class Recovery:
     def _progress_resets(self, project_id: str, task_id: str) -> list[float]:
         """When an operator (or the decision timeout) resolved something for the
         task: a BLOCKED/FAILED -> READY transition not made by the engine, or an
-        answered decision."""
+        answered decision. The watching Owner resolves nothing: it only tries again."""
+        from .owner_acts import ACTOR
         out = []
         try:
             for h in self.store.history(project_id, task_id):
                 if h["to_state"] == "READY" and h["from_state"] in ("BLOCKED", "FAILED") \
-                        and h.get("actor") not in ("engine", None, ""):
+                        and h.get("actor") not in ("engine", ACTOR, None, ""):
                     out.append(float(h["ts"] or 0))
         except Exception:                                        # noqa: BLE001
             pass

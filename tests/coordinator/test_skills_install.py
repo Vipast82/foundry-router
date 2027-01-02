@@ -188,7 +188,7 @@ def test_an_installed_skill_refreshes_kilo_and_live_tracks(monkeypatch, tmp_path
     installed or removed now rewrites the main kilo.jsonc, asks for a Kilo reload and rewrites
     every live track's kilo.jsonc."""
     from foundry_coordinator import client_requests, kilo_config
-    calls = {"regen": 0, "reload": [], "needs": [], "events": []}
+    calls = {"regen": 0, "reload": [], "again": [], "events": []}
 
     def fake_regen(profile, rules, apply=False, store=None, clock=None, path=""):
         calls["regen"] += 1
@@ -202,10 +202,32 @@ def test_an_installed_skill_refreshes_kilo_and_live_tracks(monkeypatch, tmp_path
         q=lambda sql, args: [{"name": n} for n in rows],
         track=lambda pid, n: rows[n],
         event=lambda pid, tid, kind, detail=None: calls["events"].append(kind))
-    tracks = SimpleNamespace(set_needs=lambda P, name, needs, actor="": calls["needs"].append((name, needs)))
+    tracks = SimpleNamespace(main_of=lambda P: P, config_again=lambda P, row: calls["again"].append((row["name"], row["needs"])))
     engine = SimpleNamespace(store=store, tracks=tracks, state_dir=str(tmp_path), clock=lambda: 0.0)
     P = SimpleNamespace(id="g", profile=SimpleNamespace(id="g", workspace=str(tmp_path), raw={}))
     res = SI.refresh_kilo(engine, P, {"installed": ["roblox-luau"], "removed": []})
     assert calls["regen"] == 1 and calls["reload"][0][0] == "reload_kilo"
-    assert ("audio-local", ["studio", "audio"]) in calls["needs"] and ("plain", ["none"]) in calls["needs"]
+    assert calls["again"] == [("audio-local", ["studio", "audio"]), ("plain", [])]
     assert res["tracks"] == ["audio-local", "plain"] and "skills_kilo_refreshed" in calls["events"]
+
+
+def test_a_new_skill_reaches_the_tracks_with_and_without_needs(tmp_path):
+    """Through the real track manager: both tracks get the main config's new skill, and keep their needs."""
+    from tests.coordinator.helpers import coordinator, git, make_repo, write_profile
+    root, _ = make_repo(tmp_path, "game", [{"id": "T1", "title": "A lamp", "spec": "Sell lamps.", "scope": ["src/index.lua"]}])
+    (root / "kilo.jsonc").write_text('{"agent": {"code": {"permission": {"*": "allow", "skill": {"*": "deny", "lamp-care": "allow"}}}}}\n',
+                                     encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "config")
+    c = coordinator(tmp_path, [write_profile(tmp_path, "game", root)], {"game": lambda ctx: None}, store_path=tmp_path / "state" / "coordinator.sqlite")
+    P = c.projects["game"]
+    for name, needs in (("plain", "[]"), ("models", '["blender"]')):
+        (tmp_path / name).mkdir()
+        c.store.x("INSERT INTO tracks (project_id, name, state, worktree, needs, sprints, data) VALUES "
+                  "('game',?,'running',?,?,'[]','{}')", (name, str(tmp_path / name), needs))
+    res = SI.refresh_kilo(c, P, {"installed": ["lamp-care"], "removed": []})
+    assert sorted(res["tracks"]) == ["models", "plain"], c.store.q("SELECT kind, detail FROM events ORDER BY id DESC LIMIT 5")
+    for name, needs in (("plain", []), ("models", ["blender"])):
+        row = c.store.track("game", name)
+        assert list(row["needs"]) == needs and row["data"]["kilo_reload"] is True
+        assert "lamp-care" in (tmp_path / name / "kilo.jsonc").read_text(encoding="utf-8")

@@ -20,6 +20,8 @@ in the logs and budgets) and its scopes decide what it may reach:
              kept by the browser (control_api.py). admin also works.
   owner      <Foundry-MCP base>/owner (owner_door.py): the Owner agent's tools. Such a key
              asks and never confirms; beside it only inference and media are allowed.
+Beside them `owner_chat`, which no client can have: what a key of owner_keys.py stands for. It opens the
+chat with a project's watching Owner (owner_model.py) at the addresses of owner_chat_path, nothing else.
 
 `client_auth.mode`:
   optional (default) — keyless requests pass as client "anonymous" (so Cline's
@@ -34,6 +36,8 @@ hashed (client_keys.py). Recent unknown keys are listed there by fingerprint.
                        without a key may use, whatever `mode` says (nothing by default).
 `client_auth.protect_admin` — also require an admin-scoped key for /admin and
                        /ui (off by default so nobody locks themselves out).
+A key with the admin scope whose `projects` are set (or a page sign-in made with one) keeps to
+them in /admin/api too: NOT_FOR_LIMITED below (v0.181.429).
 `users_auth.enabled` (users.py, v0.181.315) — signing in: /admin takes a user's session
                        cookie (fr_ui) or an admin-scoped key, writes that come with the
                        cookie need its CSRF header and a same-origin request, and only
@@ -101,6 +105,14 @@ CLIENT_RELAY_PATHS = ("/v1/foundry/telemetry/heartbeat", "/v1/foundry/control/cl
                       "/v1/foundry/telemetry/machine-specs")
 
 
+# v0.181.434: what a key for the chat with the Owner stands for (owner_keys.py), and what it opens
+OWNER_CHAT = "owner_chat"
+
+
+def owner_chat_path(path: str) -> bool:
+    return path in ("/v1/chat/completions", "/v1/models") or path.startswith("/v1/models/")
+
+
 def current() -> dict:
     """{client_id, scopes, personas, session_id, task_id, parent_task_id}."""
     return dict(_client.get() or {"client_id": "anonymous"})
@@ -109,16 +121,22 @@ def current() -> dict:
 # work whose text is for nobody but the call itself: the player walk's list (player_walk.py). Its
 # calls are archived like any other; no page, key, search, prompt or training set gets them back
 PRIVATE_WORK = "PLAYER-WALK"
-PRIVATE_SQL = ("(COALESCE(work_task_id, '') = 'PLAYER-WALK' AND COALESCE(role, '') = 'visual_reviewer' "
-               "AND COALESCE(run_id, '') LIKE 'walk-%')")
+# v0.181.434: and a try of a fixed test task (foundry_coordinator/fixed_tasks.py): no learned rule and no
+# past work may help it, and its text trains nobody
+PRIVATE_TRY = "FIXED-TASK-"
+PRIVATE_SQL = ("((COALESCE(work_task_id, '') = 'PLAYER-WALK' AND COALESCE(role, '') = 'visual_reviewer' "
+               "AND COALESCE(run_id, '') LIKE 'walk-%') OR (substr(COALESCE(work_task_id, ''), 1, 11) = 'FIXED-TASK-' "
+               "AND COALESCE(role, '') = 'implementer' AND substr(COALESCE(run_id, ''), 1, 6) = 'fixed-'))")
 
 
 def private(row: Optional[dict] = None) -> bool:
-    """The walk's own call (this one, or a kept record's), as the coordinator bound it: its task, its
-    role and its run. A sprint that only has the name hides nothing. PRIVATE_SQL says the same."""
+    """The walk's own call (this one, or a kept record's), or a test task's try, as the coordinator bound
+    it: its task, its role and its run. A sprint that only has the name hides nothing. PRIVATE_SQL says
+    the same."""
     c = current() if row is None else row
-    return str(c.get("work_task_id") or "") == PRIVATE_WORK and c.get("role") == "visual_reviewer" \
-        and str(c.get("run_id") or "").startswith("walk-")
+    task, run = str(c.get("work_task_id") or ""), str(c.get("run_id") or "")
+    return (task == PRIVATE_WORK and c.get("role") == "visual_reviewer" and run.startswith("walk-")) or \
+        (task.startswith(PRIVATE_TRY) and c.get("role") == "implementer" and run.startswith("fixed-"))
 
 
 def signed_in(user: str) -> None:
@@ -183,6 +201,80 @@ def scope_for(path: str) -> Optional[str]:
     if path.startswith("/api/") or path.startswith("/v1/"):
         return "inference"
     return None
+
+
+# v0.181.429: what an admin key that is limited to projects gets under /admin/api. It reads the
+# router's state, but not this: what says who may do what (keys, users, sign-in), and what holds or
+# hands out a key, token, secret or a file with them. By the first parts of the address, so a new
+# address below one of them is covered:
+NOT_FOR_LIMITED = (
+    "setup/clients", "setup/client_auth", "setup/retired-names", "setup/rejected",
+    "users", "config/users_auth", "owners", "user-access", "config/user_access",
+    "secrets", "provider-keys", "backup", "export", "import", "data/export", "data/export-all",
+    "mcp-aggregator", "machines/*/studio-password",
+    "media",                                    # a job's prompt and picture: a job names no project
+    "devlog", "lessons", "alerts/digests", "insights", "diagnostics",   # one text or file for all projects
+)
+# An error line may quote what was asked for, and these list every project's: left empty for such a key
+ERROR_LINES = {
+    "activity": ("last_error",), "status": ("last_error",), "setup/wizard": ("last_error",),
+    "agent-runs": ("error",), "brain/metrics": ("reason",), "dash": ("note",), "dash/calls": ("why",),
+    "health/functional": ("detail", "reachable_error", "last_error"), "mcp_servers": ("last_error",),
+}
+# It changes nothing but this, each address as a whole; a new one is refused until it stands here.
+# Beside it automation/projects/<one of its own>/...: see limited_refusal
+CHANGED_BY_LIMITED = (
+    "automation/prep/actions",          # a repo change: names its project, which create_action checks
+    "training/grades",                  # the grading of a project's sprints: the same
+    "automation/role-rules/preview",    # only works out an answer, stores and runs nothing; a
+    "automation/role-rules/test-path",  # project it names is checked (_rules_for)
+)
+_READS = ("GET", "HEAD", "OPTIONS")
+
+
+def limited_admin(client: Optional[dict]) -> bool:
+    """A key with the admin scope, or a page sign-in made with one, that is limited to projects."""
+    c = client or {}
+    return "admin" in (c.get("scopes") or []) and bool(c.get("projects"))
+
+
+def _below(parts: list, rule: str) -> bool:
+    want = rule.split("/")
+    return len(parts) >= len(want) and all(w in ("*", p) for w, p in zip(want, parts))
+
+
+def _own_settings(client: dict, path: str) -> bool:
+    """Below automation/projects/<one of the key's own>: shown whole, because the page saves it back."""
+    parts = [p for p in path.split("/") if p.strip()][2:]
+    return parts[:2] == ["automation", "projects"] and len(parts) > 2 and parts[2] in client["projects"]
+
+
+def limited_refusal(client: Optional[dict], method: str, path: str) -> str:
+    """Why an admin key that is limited to projects gets no answer here ("" = it does)."""
+    if not limited_admin(client):
+        return ""
+    named = [p for p in path.split("/") if p.strip()][2:]        # below /admin/api
+    parts = [p.strip() for p in named]
+    if parts[:2] == ["automation", "projects"] and len(parts) > 2:
+        from foundry_automation import ROUTER_DOC
+        if named[2] in client["projects"] or (named[2] == ROUTER_DOC and method in _READS):
+            return ""
+        return ("this key is limited to projects: another project's settings, and a change of the "
+                "router's own, need an admin's sign-in, or an admin key that is not limited to projects")
+    if method in _READS:
+        refused = any(_below(parts, r) for r in NOT_FOR_LIMITED)
+    else:
+        refused = "/".join(parts) not in CHANGED_BY_LIMITED
+    if refused:
+        return ("this key is limited to projects, and this belongs to the whole router: it needs an "
+                "admin's sign-in, or an admin key that is not limited to projects")
+    return ""
+
+
+def held_to() -> list:
+    """The projects an admin route keeps this request to ([] = all of them)."""
+    c = current()
+    return list(c.get("projects") or []) if c.get("held_to_projects") else []
 
 
 # v0.181.375 (D73): a slot's host still asks which ssh keys to allow and reports what it removed
@@ -330,9 +422,16 @@ class ClientAuthMiddleware:
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http":
             return await self.app(scope, receive, send)
+        path = scope.get("path") or "/"
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+            # v0.181.429: addresses with control characters get no answer, before anything reads them
+            status, body = _deny(404, "not found", "not_found")
+            await send({"type": "http.response.start", "status": status,
+                        "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": body})
+            return
         cfg = self.get_config()
         ca = getattr(cfg, "client_auth", None)
-        path = scope.get("path") or "/"
         need = scope_for(path)
         headers = {k.decode("latin-1").lower(): v.decode("latin-1")
                    for k, v in scope.get("headers") or []}
@@ -364,6 +463,25 @@ class ClientAuthMiddleware:
                 client = {**client, "scopes": [x for x in client["scopes"]
                                                if x not in USERS_KEY_DROPS],
                           "personas": per if per is not None else [U.NO_PERSONA]}
+        chat_key, chat_why = False, ""
+        if client is None and presented:
+            # v0.181.434: a key for the chat with the Owner alone: known on that chat's addresses, refused on
+            # every other, and a stranger's where a route checks its own credential
+            from . import owner_keys
+            held = _keys_from(headers)
+            if owner_keys.ours(held) and scope.get("app") is not None:
+                chat_key = True
+                try:
+                    client, chat_why = owner_keys.find(scope["app"].state.services, held)
+                except Exception:                                # noqa: BLE001
+                    chat_why = "this key could not be checked"   # fail closed
+                if client is not None and need and not owner_chat_path(path):
+                    chat_why = "this key opens the chat with the Owner and nothing else"
+                if client is not None and (not need or chat_why):
+                    client = None
+                if client is not None:
+                    owner_user = client["owner_user"]
+                    users_key = bool(owner_user)
         if users_on and path == "/openapi.json":
             need = "admin"             # v0.181.316: the API map, for admins only with users on
         if users_on:
@@ -412,6 +530,9 @@ class ClientAuthMiddleware:
         protect_admin = users_on or (bool(getattr(ca, "protect_admin", False)) if ca else False)
         unknown = getattr(ca, "unknown_keys", "refuse") if ca else "refuse"
         problem = None
+        held = ""                  # v0.181.429: an admin key that is limited to projects
+        if need == "admin" and protect_admin:
+            held = limited_refusal(client, (scope.get("method") or "GET").upper(), path)
         from .client_keys import activity
         addr = (headers.get("x-forwarded-for", "").split(",")[0].strip()
                 or headers.get("x-real-ip", "") or (scope.get("client") or ("", 0))[0] or "")
@@ -446,7 +567,11 @@ class ClientAuthMiddleware:
             # v0.181.351: a Windows slot's lanes key only pulls (every other route, and every
             # method but GET, refuses it here, whatever the route checks itself)
             lanes_why, client = _lanes_key(scope, client, path)
-        if owner_off:
+        if chat_why and need:
+            problem = _deny(403, chat_why, "insufficient_scope")
+        elif chat_key and need and client is None:       # switched off or deleted: never as no key at all
+            problem = _deny(401, unknown_key_message(sent), "invalid_api_key")
+        elif owner_off:
             problem = _deny(403, owner_off, "key_owner_off")
         elif lanes_why:
             problem = _deny(403, lanes_why, "lanes_key")
@@ -491,7 +616,8 @@ class ClientAuthMiddleware:
                                      "(Authorization: Bearer <key>; Access → Clients & Keys). "
                                      "What a call without one may use is set under Access → "
                                      "Users", "missing_api_key")
-            elif client is not None and need not in client["scopes"]:
+            elif client is not None and need not in client["scopes"] \
+                    and OWNER_CHAT not in client["scopes"]:      # (on its own addresses only, above)
                 problem = _deny(403, f"client {client['client_id']!r} has no {need} access",
                                 "insufficient_scope")
         elif need == "admin" and client is not None and "owner" in client["scopes"]:
@@ -506,6 +632,8 @@ class ClientAuthMiddleware:
                                 "the Foundry admin UI/API needs an admin-scoped client key"
                                 + (" or an admin user's session" if users_on else ""),
                                 "admin_key_required")
+            elif held:
+                problem = _deny(403, held, "limited_to_projects")
             elif client.get("via_cookie") and (scope.get("method") or "GET").upper() \
                     not in ("GET", "HEAD", "OPTIONS"):
                 from .admin_origin import cross_site
@@ -533,6 +661,12 @@ class ClientAuthMiddleware:
             info["origin"] = own or _origin_from(said)
             # the one others may be given: only the Host went through the host name check
             info["origin_shared"] = own or _origin_from({**said, "x-forwarded-host": ""})
+        if need == "admin" and protect_admin and limited_admin(client):
+            info["held_to_projects"] = True    # held_to()
+            if not _own_settings(client, path):
+                from .configops import without_logins
+                named = "/".join(p.strip() for p in path.split("/") if p.strip())
+                send = without_logins(send, ERROR_LINES.get(named.removeprefix("admin/api/"), ()))
         if users_on:
             info["users_on"] = True            # request_context.data_scope
         if keyless:
@@ -544,7 +678,8 @@ class ClientAuthMiddleware:
             # v0.181.403: the admin key typed again for this one request (usage_stop.the_owner)
             from .usage_stop import PROOF_HEADER, owner_proof
             if headers.get(PROOF_HEADER):
-                info.update(owner_proof(cfg, headers))
+                app = scope.get("app")
+                info.update(owner_proof(cfg, headers, getattr(app.state, "services", None) if app is not None else None))
         info.pop("csrf", None)                  # never in the request context or the logs
         token = _client.set(info)
         from .capture import reset_request

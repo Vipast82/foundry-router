@@ -833,7 +833,8 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   .lc .hit { fill:transparent; }
   .lc .hit:hover { fill:var(--accent); fill-opacity:.10; }
   .jump { font-size:12.5px; color:var(--dim); margin:2px 0 6px; }
-  .jump a { color:var(--accent); }
+  .jump a, #hist-out td a { color:var(--accent); }
+  #hist-out th { white-space:normal; vertical-align:bottom; }   /* the widest table fits a tall screen */
   h2[id] { scroll-margin-top:96px; }
   .chart-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 520px), 1fr)); gap:0 12px; }
   /* -- Responsive: PC / tablet / phone ---------------------------------------- */
@@ -1079,7 +1080,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 <script src="/ui/kit.js?v=126"></script>
 <script src="/ui/update.js?v=404"></script>
 <script src="/ui/stopbox.js?v=419"></script>
-<script src="/ui/owner_watch.js?v=418"></script>
+<script src="/ui/owner_watch.js?v=430"></script>
 <script src="/ui/dash.js?v=420"></script>
 <script src="/ui/dash_looks.js?v=402"></script>
 <script src="/ui/dash_deep.js?v=420"></script>
@@ -2575,7 +2576,7 @@ async function openClearDialog(pre) {
       if (r.samples != null) bits.push(`${r.samples} samples`);
       if (r.models_reset != null) bits.push(`${r.models_reset} model stat rows reset`);
       if (r.requests != null) bits.push(`${r.requests} requests`);
-      toast("Cleared: " + (bits.join(", ") || "done"));
+      toast("Cleared: " + (bits.join(", ") || "done") + (r.held ? ". Calls the history file does not have yet stayed: " + r.held : ""), !!r.held);
       closeModal(); render();
     } catch (e) { toast(e.message, true); }
   };
@@ -2592,6 +2593,7 @@ const TABS = {
   "Active Use":     tabActiveUse,
   "Performance":    tabPerformance,
   "Cost":           tabCost,
+  "History":        tabHistory,
   "Scoreboard":     tabScoreboard,
   "Compare":        tabCompare,
   "Work":           tabWork,
@@ -2612,7 +2614,7 @@ const TABS = {
   "Usage Log":      tabUsage,
   "Events":         tabEvents,
   "Dev Log":        tabDevLog,
-  "Data":           async () => { await tabData(); await backupCard(); },
+  "Data":           async () => { await tabData(); await backupCard(); await nightlyCard(); },
   "Storage":        tabStorage,
   "Training":       tabTraining,
   "Clients & Keys": tabClients,
@@ -2632,7 +2634,7 @@ const TABS = {
 const GROUPS = [
   ["Overview",    ["Overview", "Update"]],
   ["Dashboard",   ["Dashboard"]],
-  ["Monitor",     ["Live", "Active Use", "Performance", "Cost", "Scoreboard", "Compare", "Work", "Alerts & digest"]],
+  ["Monitor",     ["Live", "Active Use", "Performance", "Cost", "History", "Scoreboard", "Compare", "Work", "Alerts & digest"]],
   ["Backends",    ["Pool", "OpenRouter", "Model Registry", "Host Admin"]],
   ["Routing",     ["Personas", "Guardrails", "Routes"]],
   // its own page (operator sign-in, drafts, deploy): the group button opens it
@@ -2670,6 +2672,7 @@ const TAB_HELP = {
   "Active Use": "Who is using the router: each client key (or untracked IP), what it runs right now and its traffic over time.",
   Performance: "Speed, latency and context history per call, with charts.",
   Cost: "What the tokens would cost on paid APIs vs self-hosting.",
+  History: "Ready questions over weeks and months: the cache, what used up the week, what a sprint cost, slower models, what fails.",
   Scoreboard: "Which models win on quality and speed.", Compare: "Side-by-side model comparison.",
   Work: "Coordinator tasks and sessions. Opens the control center for live control.",
   "Alerts & digest": "What reaches your phone or mailbox, when and how often, the usage safeguards, and the daily digest.",
@@ -2763,6 +2766,7 @@ function goTab(leaf) { if (leaf === current && location.hash.includes("/")) hist
 function render() {
   if (window.StopBox) StopBox.look();        // what is stopped, on every page
   if (window.Dash && current !== "Dashboard") Dash.unmount();
+  histEnd();                                 // a question to the history that still runs (Monitor, History)
   const nav = $("#nav");
   // v0.181.301 (UIUX-12): the nav is rebuilt on every change; focus goes back to the
   // button for the page now open instead of falling to the top of the document
@@ -2978,13 +2982,14 @@ const TAB_SECTIONS = {
   Secrets: [["Store and values", null], ["Client keys", /^Keys with the secrets scope/], ["Transport", /^Transport/],
             ["Pull log", /^Pull log/], ["Provider keys", /^Provider keys/]],
   "Git servers": [["Git servers", null], ["Add a git server", /^Add a git server/], ["Alerts", /^Alerts/]],
-  "Clients & Keys": [["Clients", null], ["Add a client", /^Add a client/], ["Unmatched keys", /^Keys that matched no client/]],
+  "Clients & Keys": [["Clients", null], ["Add a client", /^Add a client/],
+                     ["Keys for the chat with the Owner", /^Keys for the chat with the Owner/], ["Unmatched keys", /^Keys that matched no client/]],
   // v0.181.128
   Performance: [["Charts", /^Speed and latency over time/], ["By model, advisor, brain", /^Per-model breakdown/],
                 ["Inference servers", /^Inference servers/], ["Settings", /^Settings$/], ["Details", /^Details$/]],
   Data: [["Tables and retention", null], ["Configuration history", /^Configuration history/],
          ["Snapshots, export, import", /^Export, import & snapshots/], ["Diagnostics", /^Diagnostics/],
-         ["Backup and restore", /^Backup & restore/]],
+         ["Backup and restore", /^Backup & restore/], ["Nightly backups", /^Nightly backups/]],
   Machines: [["Machines", null], ["Blender pool", /^Blender pool/], ["Studio slots", /^(Add a Studio slot|Which workstation)/],
              ["Workstations", /^(Add a workstation|Workstations|Extra ssh keys|Users' own slot keys)/], ["Recent events", /^Recent events/]],
   // v0.181.135 (what stands above the first section, the numbers of the tab, stays in view)
@@ -3637,6 +3642,8 @@ function _chartW(cols) {
 }
 function lineChart(rows, seriesDefs, opts) {
   opts = opts || {};
+  // v0.181.432: how a time and a value are written, and {row number: [texts]} of what happened there
+  const label = opts.label || _tsLabel, num = opts.num || (v => _num(v, opts.yUnit)), marks = opts.marks || {};
   const W = opts.w || _chartW(2), H = 230, padL = 50, padR = 54, padT = 12, padB = 28;
   if (!rows || rows.length < 2)
     return '<div class="hint" style="padding:18px 0">Not enough data in this window yet.</div>';
@@ -3664,13 +3671,13 @@ function lineChart(rows, seriesDefs, opts) {
   for (let k = 0; k <= 4; k++) {
     const v = lo + (hi - lo) * k / 4, yy = y(v);
     g += `<line x1="${padL}" y1="${yy.toFixed(1)}" x2="${W - padR}" y2="${yy.toFixed(1)}" stroke="${grid}" stroke-width="0.5"/>`;
-    g += `<text x="${padL - 5}" y="${(yy + 3).toFixed(1)}" text-anchor="end" font-size="11" fill="${dim}">${_num(v, opts.yUnit)}</text>`;
+    g += `<text x="${padL - 5}" y="${(yy + 3).toFixed(1)}" text-anchor="end" font-size="11" fill="${dim}">${num(v)}</text>`;
   }
   // x labels: first / middle / last timestamps
   const xi = W >= 640 && n >= 9 ? [0, Math.floor((n - 1) / 4), Math.floor((n - 1) / 2), Math.floor(3 * (n - 1) / 4), n - 1]
                                : [0, Math.floor((n - 1) / 2), n - 1];
   const xl = xi.map(i =>
-    `<text x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="${i === 0 ? "start" : i === n - 1 ? "end" : "middle"}" font-size="11" fill="${dim}">${_tsLabel(rows[i].ts)}</text>`).join("");
+    `<text x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="${i === 0 ? "start" : i === n - 1 ? "end" : "middle"}" font-size="11" fill="${dim}">${label(rows[i].ts)}</text>`).join("");
   // one polyline per series, split on null gaps; a single series also gets a
   // faint area under it so its level reads at a glance
   let paths = "";
@@ -3704,8 +3711,9 @@ function lineChart(rows, seriesDefs, opts) {
     placed.forEach(t => { if (Math.abs(t - ty) < 13) ty = t + (ty >= t ? 13 : -13); });
     placed.push(ty);
     ends += `<circle cx="${x(j).toFixed(1)}" cy="${cy.toFixed(1)}" r="3" fill="${sd.color}"/>`
-      + `<text x="${W - padR + 6}" y="${(ty + 4).toFixed(1)}" font-size="11.5" font-weight="600" fill="${sd.color}">${_num(rows[j][sd.key], opts.yUnit)}</text>`;
+      + `<text x="${W - padR + 6}" y="${(ty + 4).toFixed(1)}" font-size="11.5" font-weight="600" fill="${sd.color}">${num(rows[j][sd.key])}</text>`;
   });
+  Object.keys(marks).forEach(k => { paths += `<line x1="${x(+k).toFixed(1)}" y1="${padT}" x2="${x(+k).toFixed(1)}" y2="${H - padB}" stroke="${dim}" stroke-width="1" stroke-dasharray="2 4"/>`; });
   // hover columns: each shows its time and every series' value (styled #tip)
   const step = Math.max(1, Math.ceil(n / 160));
   let hits = "";
@@ -3713,9 +3721,10 @@ function lineChart(rows, seriesDefs, opts) {
     const j = Math.min(n - 1, i + step - 1);
     const x0 = i === 0 ? padL : (x(i - 1) + x(i)) / 2, x1 = j === n - 1 ? W - padR : (x(j) + x(j + 1)) / 2;
     const r = rows[j];
-    const vals = seriesDefs.map(sd => `${sd.label}: ${r[sd.key] == null ? "not reported" : _num(r[sd.key], opts.yUnit)}`).join("\n");
+    const vals = seriesDefs.map(sd => `${sd.label}: ${r[sd.key] == null ? "not reported" : num(r[sd.key])}`).join("\n");
+    const said = Object.keys(marks).filter(k => +k >= i && +k <= j).map(k => "\n" + marks[k].slice(0, 6).join("\n")).join("");
     const who = r.model ? `\n${r.model}${r.backend ? " on " + r.backend : ""}` : "";
-    hits += `<rect class="hit" x="${x0.toFixed(1)}" y="${padT}" width="${Math.max(1, x1 - x0).toFixed(1)}" height="${H - padT - padB}" data-tip="${esc(_tsLabel(r.ts) + "\n" + vals + who)}"/>`;
+    hits += `<rect class="hit" x="${x0.toFixed(1)}" y="${padT}" width="${Math.max(1, x1 - x0).toFixed(1)}" height="${H - padT - padB}" data-tip="${esc(label(r.ts) + "\n" + vals + who + said)}"/>`;
   }
   const legend = seriesDefs.map(s =>
     `<span style="margin-right:14px;white-space:nowrap"><span style="display:inline-block;width:10px;height:10px;background:${s.color};border-radius:2px;vertical-align:middle;margin-right:4px"></span>${esc(s.label)}</span>`).join("");
@@ -3756,6 +3765,199 @@ function scatterChart(rows, xKey, yKey, opts) {
   return `<div class="hint" style="margin:2px 0 4px">${esc(opts.xlabel || xKey)} → ${esc(opts.ylabel || yKey)} <span style="opacity:.6">· ${pts.length} calls · brighter = more recent</span></div>`
     + `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block"><rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}" fill="none" stroke="${grid}" stroke-width="0.5"/>${g}${xl}${dots}</svg>`;
 }
+
+/*history-page-start*/
+// Monitor → History (history_ask.py, v0.181.432): fixed questions to the history file. The address holds the whole
+// question (#History/q=cache&days=30…), so it can be kept as a bookmark and "back" goes to the one before. Every
+// control only changes the address; what is missing in the file is a gap or "not known", never a 0.
+const HIST_Q = [["cache", "Does the cache work?", "conn", 30], ["tokens", "What used up the week?", "sprint", 7], ["sprint", "What did a sprint cost?", "sprint", 30],
+                ["speed", "Is a model getting slower?", "route", 30], ["errors", "What fails?", "route", 30]];
+const HIST_BY = [["conn", "connection"], ["model", "model"], ["route", "model and connection"], ["persona", "persona"], ["client", "program"],
+                 ["project", "project"], ["sprint", "sprint"], ["role", "role"]];
+const HIST_ONLY = ["conn", "model", "persona", "client", "project", "sprint", "role"];
+const HIST_DAYS = [["7", "7 days"], ["14", "14 days"], ["30", "30 days"], ["90", "90 days"], ["365", "a year"], ["0", "all there is"]];
+const HIST_KEYS = ["q", "by", "days", "from", "to", "compare", "before_from", "before_to", "bench", ...HIST_ONLY];
+function histParse(hash) {
+  const at = String(hash || "").indexOf("/"), given = new URLSearchParams(at < 0 ? "" : hash.slice(at + 1)), s = {};
+  for (const k of HIST_KEYS) if (given.get(k)) s[k] = given.get(k);
+  const q = HIST_Q.find(x => x[0] === s.q) || HIST_Q[0];
+  s.q = q[0];
+  s.by = q[0] === "sprint" ? "sprint" : HIST_BY.some(x => x[0] === s.by) ? s.by : q[2];
+  if (!s.from && !s.to && s.days == null) s.days = String(q[3]);
+  return s;
+}
+const histQuery = s => new URLSearchParams(HIST_KEYS.filter(k => s[k]).map(k => [k, s[k]])).toString();
+const histPath = s => "#History/" + histQuery(s);
+// another question: its own period and group, the same filters and comparison
+const histOther = (s, q) => histPath({...s, q, by: "", days: s.from || s.to ? "" : s.days === String((HIST_Q.find(x => x[0] === s.q) || [])[3]) ? "" : s.days});
+const _histDay = (d, n) => { const t = new Date(d + "T12:00:00Z"); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
+const _histShort = (v, big) => v == null ? "—" : Math.abs(v) >= 1e9 ? (v / 1e9).toFixed(1) + "B" : Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(big && Math.abs(v) >= 1e7 ? 0 : 1) + "M"
+  : Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(big && Math.abs(v) >= 1e4 ? 0 : 1) + "k" : String(Math.round(v * 10) / 10);
+function histText(v, unit) {
+  if (v == null) return "not known";
+  return unit === "tok" ? _histShort(v) : unit === "n" ? Number(v).toLocaleString() : unit === "pct" ? (Math.round(v * 10) / 10) + "%"
+    : unit === "ms" ? _num(v, "ms") : unit === "tps" ? (Math.round(v * 10) / 10) + "/s" : unit === "h" ? (Math.round(v * 10) / 10) + " h"
+    : unit === "usd" ? (v ? _money(v) : "$0") : unit === "ts" ? new Date(v * 1000).toLocaleString(undefined, {dateStyle: "short", timeStyle: "short"}) : String(v);
+}
+// r = the line, or its figures of the period before: a price for a part of the tokens and a middle value out of few calls say so
+function _histCell(r, c) {
+  const v = r[c.key], small = (t, tip) => ` <span class="hint" style="margin:0" title="${esc(tip)}">${esc(t)}</span>`;
+  if (c.key === "first" && v == null && r.first_day) return `<td class="nw">${esc(r.first_day)}${small("only the day", "Its first single calls are deleted")}</td>`;
+  const few = r.few != null && /^(wait|speed)_/.test(c.key) ? small("few calls", r.few ? `From only ${r.few} calls of the sample` : "None of its calls is in the sample") : "";
+  if (v == null) return `<td class="nw hint" style="margin:0">not known${few}</td>`;
+  return `<td class="nw">${esc(histText(v, c.unit))}${few}${c.key === "price" && _histPart(r) ? small(_histPart(r), "Models without a list price are not in it") : ""}</td>`;
+}
+const _histPart = r => r.price != null && r.price_of < 99.5 ? `for ${Math.floor(r.price_of)}% of the tokens` : "";
+// a price of other models than before is no change of the cost
+const _histDiff = (r, c) => c.key === "price" && r.price_of != null && r.before.price_of != null && Math.abs(r.price_of - r.before.price_of) > 5
+  ? "other tokens priced" : histChange(r.before[c.key], r[c.key], c.unit);
+// how much the later value differs: points for a part, percent for everything else
+function histChange(before, now, unit) {
+  if (before == null || now == null) return "";
+  if (unit === "pct") return (now >= before ? "+" : "−") + Math.abs(Math.round((now - before) * 10) / 10) + " points";
+  if (!before) return now ? "new" : "same";
+  const p = Math.round((now - before) / before * 1000) / 10;
+  return p ? (p > 0 ? "+" : "−") + Math.abs(p) + "%" : "same";
+}
+function histChart(c, days, marks) {
+  const light = document.documentElement.dataset.theme === "light";
+  const cols = light ? ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"] : ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23"];
+  const rows = days.map((d, i) => ({ts: d, ...Object.fromEntries(c.series.map((x, n) => ["s" + n, x.values[i]]))}));
+  const at = {};
+  marks.forEach(m => { const i = days.indexOf(m.day); if (i >= 0) (at[i] = at[i] || []).push(m.text); });
+  const short = n => n.length > 44 ? n.slice(0, 43) + "…" : n;
+  return lineChart(rows, c.series.map((x, n) => ({key: "s" + n, color: cols[n], label: short(x.name)})),
+    {yMax: c.max || undefined, label: t => t, num: v => c.unit === "tok" ? _histShort(v, true) : histText(v, c.unit), marks: at, w: _chartW(1)});
+}
+function histTable(a, s) {
+  const two = a.compared.length > 0, by = Object.fromEntries(a.columns.map(c => [c.key, c]));
+  const name = r => r.only ? `<a href="${esc(histPath({...s, ...r.only}))}" title="Only this one">${esc(r.name)}</a>` : esc(r.name);
+  const head = two ? a.compared.map(k => `<th title="${esc(by[k].tip)}">${esc(by[k].label)}, before</th><th title="${esc(by[k].tip)}">now</th><th>change</th>`).join("")
+    : a.columns.map(c => `<th title="${esc(c.tip)}">${esc(c.label)}</th>`).join("");
+  const cells = r => two ? a.compared.map(k => _histCell(r.before, by[k]) + _histCell(r, by[k]) + `<td class="nw">${esc(_histDiff(r, by[k]))}</td>`).join("")
+    : a.columns.map(c => _histCell(r, c)).join("");
+  return `<table><tr><th>${esc(a.by_label)}</th>${head}</tr>${a.rows.map(r => `<tr><td style="overflow-wrap:anywhere;min-width:110px">${name(r)}</td>${cells(r)}</tr>`).join("")}</table>`;
+}
+function _histLine(a, r) {                   // all together, and what is not in the table, as one sentence
+  const by = Object.fromEntries(a.columns.map(c => [c.key, c]));
+  const t = (k, x) => histText(x[k], by[k].unit) + (k === "price" && _histPart(x) ? " " + _histPart(x) : "");
+  return a.compared.length ? a.compared.filter(k => r[k] != null || r.before[k] != null).map(k => `${by[k].label} ${t(k, r)}, before ${t(k, r.before)}`).join(" · ")
+    : a.columns.filter(c => r[c.key] != null && c.key !== "part").map(c => `${c.label} ${t(c.key, r)}`).join(" · ");
+}
+function histAnswer(a, s) {
+  const to = '<button class="act" onclick="goTab(\'Data\')">Open Logs, Data</button>';
+  if (a.state !== "ok") return `<div class="card"><h3 style="margin-top:0">No history yet</h3><p>${a.enabled
+      ? "The history is switched on, and nothing is in it yet. It is filled every few minutes, for the first time a minute after the router's start."
+      : "The history is switched off. To switch it on: Logs, Data, History file, tick <b>Keep a history</b> and save. It then begins with what the router still has."}</p>${to}</div>`;
+  const notes = a.notes.length ? `<div class="card" id="hist-notes"><div class="card-h">What to know about these figures</div><ul style="margin:0;padding-left:18px">${a.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>${a.enabled ? "" : to}</div>` : "";
+  if (!a.rows.length) return `<div class="card"><p style="margin:0">No calls in this period${Object.keys(a.only).length || !a.bench ? " with this choice" : ""}.</p></div>${notes}`;
+  const marks = a.marks.concat(a.low.map(l => ({day: l.day, text: `${l.name}: ${histText(l.share, "pct")} from the cache, usually ${histText(l.usual, "pct")}`})));
+  const top = Math.max(1, ...a.rows.map(r => r.new || 0));
+  const bars = ["tokens", "sprint"].includes(a.q) ? `<div class="card"><div class="card-h">The largest <span class="hint">new tokens</span></div>${a.rows.filter(r => r.new).slice(0, 12).map(r =>
+      `<div class="cbar" title="${esc(r.name)}: ${esc(histText(r.new, "tok"))}"><span>${esc(r.name)}</span><span class="ov-bt"><i style="width:${Math.max(1, r.new / top * 100).toFixed(1)}%"></i></span><b>${esc(histText(r.new, "tok"))}</b></div>`).join("")}</div>` : "";
+  const charts = a.charts.map(c => `<div class="card"><div class="card-h">${esc(c.title)}</div>${histChart(c, a.days, marks)}</div>`).join("");
+  const low = a.low.length ? `<div class="card"><div class="card-h">Days far below the usual <span class="hint">more than 20 points under the middle day</span></div>
+    <table><tr><th>day</th><th>${esc(a.by_label)}</th><th>from the cache</th><th>usually</th></tr>${a.low.map(l => `<tr><td class="nw">${esc(l.day)}</td><td>${esc(l.name)}</td><td class="nw"><span class="pill warn">${esc(histText(l.share, "pct"))}</span></td><td class="nw">${esc(histText(l.usual, "pct"))}</td></tr>`).join("")}</table></div>` : "";
+  const around = d => histPath({...s, days: "", compare: "", from: d, to: _histDay(d, 6), before_from: _histDay(d, -7), before_to: _histDay(d, -1)});
+  const mk = a.marks.length ? `<div class="card"><div class="card-h">What may explain a change <span class="hint">the dashed lines in the charts</span></div>
+    <table><tr><th>when</th><th>what</th><th>before and after</th></tr>${a.marks.map(m => `<tr><td class="nw">${esc(histText(m.ts, "ts"))}</td><td style="overflow-wrap:anywhere">${esc(m.text)}</td><td class="nw"><a href="${esc(around(m.day))}" title="The seven days from this day on, beside the seven days before it">7 days before and after</a></td></tr>`).join("")}</table></div>` : "";
+  return `<p class="hint" id="hist-when">${esc(a.from)} to ${esc(a.to)}${a.before ? `, beside ${esc(a.before[0])} to ${esc(a.before[1])}` : ""} · per ${esc(a.by_label)} · the history begins on ${esc(a.first_day)}${a.last_copy ? ` · last filled ${esc(fleetAgo(a.last_copy))}` : ""}</p>
+    ${notes}${charts}${bars}
+    <div class="card"><div class="card-h">The figures <span class="hint">a click on a name shows only that one</span></div>
+      ${_histLine(a, a.total) ? `<p style="margin:0 0 6px"><b>All together:</b> ${esc(_histLine(a, a.total))}</p>` : ""}${histTable(a, s)}
+      ${a.rest ? `<p class="hint">${esc(a.rest.name)}: ${esc(_histLine(a, a.rest))}</p>` : ""}</div>
+    ${low}${mk}`;
+}
+function histControls(s) {
+  const opt = (list, v) => list.map(([k, l]) => `<option value="${k}"${k === v ? " selected" : ""}>${l}</option>`).join("");
+  const own = !!(s.from || s.to), cmp = s.before_from || s.before_to ? "own" : s.compare ? "before" : "";
+  const days = HIST_DAYS.some(x => x[0] === s.days) || own ? HIST_DAYS : [...HIST_DAYS, [s.days, s.days + " days"]];
+  const day = (id, v, l) => `<label>${l} <input type="date" id="${id}" value="${esc(v || "")}"></label>`;
+  const only = HIST_ONLY.filter(k => s[k]).map(k => `<a class="act" href="${esc(histPath({...s, [k]: ""}))}" title="Show all again" style="text-decoration:none">${esc((HIST_BY.find(x => x[0] === k) || [0, k])[1])}: <b>${esc(s[k])}</b> ✕</a>`);
+  return `<div class="seg" role="group" aria-label="Question" style="margin:0 0 12px">${HIST_Q.map(([k, l]) => `<button type="button" data-hq="${k}" class="${k === s.q ? "on" : ""}" aria-pressed="${k === s.q}">${l}</button>`).join("")}</div>
+    <div class="pickbar">
+      <label>Period <select id="hist-days">${opt([...days.map(([k, l]) => [esc(k), esc(l)]), ["own", "own days"]], own ? "own" : s.days)}</select></label>
+      ${own ? day("hist-from", s.from, "from") + day("hist-to", s.to, "to") : ""}
+      ${s.q === "sprint" ? "" : `<label>Group by <select id="hist-by">${opt(HIST_BY, s.by)}</select></label>`}
+      <label>Beside it <select id="hist-cmp">${opt([["", "nothing"], ...(s.days === "0" && !own ? [] : [["before", "the same number of days before"]]), ["own", "own days"]], cmp)}</select></label>
+      ${cmp === "own" ? day("hist-bf", s.before_from, "from") + day("hist-bt", s.before_to, "to") : ""}
+      <label title="Calls that a benchmark made"><input type="checkbox" id="hist-bench" ${s.bench ? "checked" : ""}> with benchmarks</label>
+      <button type="button" class="act" data-hcsv="table" title="The table as a CSV file">Download table</button>
+      <button type="button" class="act" data-hcsv="days" title="The same lines for each single day, as a CSV file">Download per day</button>
+    </div>${only.length ? `<div class="pickbar"><span class="hint">Only</span>${only.join("")}</div>` : ""}`;
+}
+// no answer: what the router says, and a shorter period when the time was up
+function histNone(e, s) {
+  const long = (e.body || {}).code === "too_long", left = s.from || s.to ? Math.round((new Date(s.to || Date.now()) - new Date(s.from || 0)) / 864e5) + 1 : +s.days || Infinity;
+  const says = String(e.message || "no answer").replace(/ \(HTTP \d+\)$/, ""), less = long ? HIST_DAYS.filter(x => +x[0] && +x[0] < left).reverse() : [];
+  const to = d => histPath({...s, days: d, from: "", to: "", before_from: "", before_to: "", compare: s.compare || s.before_from ? "before" : ""});
+  return `<div class="card" id="hist-none"><p style="margin:0 0 8px">${esc(says[0].toUpperCase() + says.slice(1))}.</p>${long ? `<p>Nothing of it is running any more. A second try is often faster, because the file was read once.${less.length ? " Or ask for a shorter period:" : ""}</p>` : ""}
+    <div class="pickbar" style="margin:0">${(e.body || {}).code === "bad_question" ? "" : '<button type="button" class="act" data-hagain>Try again</button>'}${less.map(([d, l]) => `<a class="act" href="${esc(to(d))}" style="text-decoration:none">${l}</a>`).join("")}</div></div>`;
+}
+const HIST_SLOW = 3000;
+let _histSeq = 0, _histAsk = null, _histAt = "";
+// another question, or another page: the one that runs ends, here and on the router
+function histEnd() { _histSeq++; _histAt = ""; if (_histAsk) _histAsk.abort(); _histAsk = null; }
+const _histGo = s => { if (histPath(s) === location.hash) return; location.hash = histPath(s); };      // (hashchange draws it)
+async function histLoad() {
+  histEnd();
+  const s = histParse(location.hash), seq = _histSeq, ctl = _histAsk = new AbortController(), top = $("#hist-top"), out = $("#hist-out");
+  if (!top) return;
+  _histAt = location.hash;
+  const wait = {}, go = x => _histGo({...s, ...wait, ...x});      // wait: a day that is being typed
+  const had = document.activeElement && top.contains(document.activeElement) ? document.activeElement : null;
+  const back = had && (had.id ? "#" + had.id : had.dataset.hq ? `[data-hq="${had.dataset.hq}"]` : "");
+  top.innerHTML = histControls(s);
+  if (back && top.querySelector(back)) top.querySelector(back).focus();
+  top.querySelectorAll("[data-hq]").forEach(b => { b.onclick = () => _histGo(histParse(histOther({...s, ...wait}, b.dataset.hq))); });
+  top.querySelectorAll("[data-hcsv]").forEach(b => { b.onclick = () => _downloadAdmin(`history/ask.csv?what=${b.dataset.hcsv}&${histQuery({...s, ...wait})}`, `foundry-history-${s.q}${b.dataset.hcsv === "days" ? "-days" : ""}.csv`); });
+  const on = (id, f) => { const e = $(id); if (e) e.onchange = () => go(f(e.value, e)); };
+  // A browser says "change" after every key that makes a whole day: 2026 comes by way of the years 2, 20 and 202. So a typed day
+  // counts with Enter or when the field is left, one that was picked in the calendar at once. No day, or one before 2000: as it was.
+  const day = (id, k) => {
+    const e = $(id), good = () => e.value.length === 10 && e.value >= "2000";
+    let typed = false;
+    if (!e) return;
+    const take = () => { typed = false; if (good()) go({[k]: e.value}); else { delete wait[k]; e.value = s[k] || ""; } };
+    e.onkeydown = x => { if (x.key === "Enter") take(); else if (x.key !== "Tab") typed = true; };
+    e.onchange = () => { if (!typed) return take(); if (good()) wait[k] = e.value; else delete wait[k]; };
+    // (a moment later: the click that leaves the field must still meet its button)
+    e.onblur = () => { if (typed) setTimeout(() => { if (typed && e.isConnected && document.activeElement !== e) take(); }, 250); };
+  };
+  const today = _histDay(new Date().toLocaleDateString("sv"), 0);
+  on("#hist-days", v => v === "own" ? {days: "", from: _histDay(today, 1 - (+s.days || 30)), to: today} : {days: v, from: "", to: "", ...(v === "0" && s.compare ? {compare: ""} : {})});
+  day("#hist-from", "from"); day("#hist-to", "to");
+  on("#hist-by", v => ({by: v}));
+  on("#hist-cmp", v => {
+    const from = s.from || _histDay(today, 1 - (+s.days || 30)), long = Math.round((new Date(s.to || today) - new Date(from)) / 864e5) + 1;
+    return v === "own" ? {compare: "", before_from: _histDay(from, -Math.max(1, long)), before_to: _histDay(from, -1)} : {compare: v, before_from: "", before_to: ""};
+  });
+  day("#hist-bf", "before_from"); day("#hist-bt", "before_to");
+  on("#hist-bench", (v, e) => ({bench: e.checked ? "1" : ""}));
+  out.setAttribute("aria-busy", "true"); out.style.opacity = ".55";
+  const busy = $("#hist-busy"), slow = setTimeout(() => { if (seq === _histSeq) busy.textContent = "Still working on it. The first question after a while takes longest, because the file is read from the disk. "
+    + "You can leave this page or ask something else: this question then ends."; }, HIST_SLOW);
+  busy.textContent = "";
+  let html;
+  try { html = histAnswer(await api("history/ask?" + histQuery(s), {signal: ctl.signal}), s); }
+  catch (e) { if (e.stale || ctl.signal.aborted) return; html = histNone(e, s); }
+  finally { clearTimeout(slow); }
+  if (seq !== _histSeq || !$("#hist-out")) return;
+  _histAsk = null; busy.textContent = "";
+  out.innerHTML = html;
+  const again = out.querySelector("[data-hagain]"); if (again) again.onclick = () => histLoad();
+  out.style.opacity = ""; out.removeAttribute("aria-busy");
+  wrapTables();
+}
+async function tabHistory() {
+  $("#main").innerHTML = `<h2 style="margin-top:0">History</h2>
+    <p class="hint">Looks back over weeks, months and years, in the history file. The address of this page holds the question, so it can be kept as a bookmark. The admin chat answers the same questions.</p>
+    <div id="hist-top"></div><p class="hint" id="hist-busy" role="status"></p><div id="hist-out" aria-live="polite"><p class="hint">loading…</p></div>`;
+  await histLoad();
+}
+// (coming from another page the whole page was drawn for this same address, and has asked already)
+window.addEventListener("hashchange", () => { if (current === "History" && _hashTab() === "History" && $("#hist-top") && location.hash !== _histAt) histLoad(); });
+/*history-page-end*/
 
 async function tabPerformance() {
   const winOpts = [[1, "1h"], [6, "6h"], [24, "24h"], [72, "3d"], [168, "7d"], [336, "14d"]];
@@ -5127,7 +5329,8 @@ function gradesHtml(g, when) {
   const names = Object.keys(g).sort();
   const n = x => (+x || 0).toLocaleString();
   const list = (c, cls) => Object.keys(GRADE_WORDS).filter(k => c[k]).map(k => `<span class="pill ${GRADE_WORDS[k][1]}" title="${esc(GRADE_WORDS[k][0])}">${esc(k.replace("_", " "))} ${n(c[k])}</span>`).join(" ");
-  const why = k => { const [a, b] = String(k).split(": "); return `${a.replace("_", " ")}: ${GRADE_WHY[b] || b || ""}`; };
+  const word = (b, p) => b === "gate" && p.software ? "a check failed on what it handed over" : GRADE_WHY[b] || b || "";
+  const why = (k, p) => { const [a, b] = String(k).split(": "); return `${a.replace("_", " ")}: ${word(b, p)}`; };
   const one = pid => {
     const p = g[pid] || {}, r = p.run, here = p.here || {}, runs = r && r.state === "running";
     const btn = (op, text, tip) => `<button class="act" data-grade="${op}" data-project="${esc(pid)}" title="${esc(tip)}" ${p.online ? "" : "disabled"}>${text}</button>`;
@@ -5136,9 +5339,9 @@ function gradesHtml(g, when) {
       : `<span class="pill">${r.op === "write" ? "graded" : "counted"} ${n(r.sprints)} sprints${r.state === "stopped" ? ", stopped" : ""}${r.ended ? ` · ${when(r.ended)}` : ""}</span>`;
     const rep = r && r.sessions ? `<details><summary>${r.op === "write" ? "Graded in the last pass" : "Counted report (nothing was written)"}: ${n(r.sessions)} sessions of ${n(r.sprints)} sprints</summary>
       <div class="row" style="flex-wrap:wrap;gap:6px">${list(r.grades || {})}</div>
-      <p class="hint">${Object.entries(r.why || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(why(k))} <b>${n(v)}</b>`).join(" · ")}</p>
+      <p class="hint">${Object.entries(r.why || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(why(k, p))} <b>${n(v)}</b>`).join(" · ")}</p>
       <div class="tscroll"><table><tr><th>month</th><th>sessions</th><th>without recorded calls</th></tr>${Object.entries(r.months || {}).map(([m, x]) => `<tr><td class="nw">${esc(m)}</td><td>${n(x.sessions)}</td><td>${x.asked ? `${n(x.without_calls)} of ${n(x.asked)}` : "not asked"}</td></tr>`).join("")}</table></div>
-      ${(r.dropped || []).length ? `<h4>Thrown away</h4><div class="tscroll"><table><tr><th>sprint</th><th>session</th><th>why</th><th>commits</th></tr>${r.dropped.map(x => `<tr><td class="nw">${esc(x.task_id)}</td><td class="nw"><code>${esc(x.session_id)}</code></td><td>${esc(GRADE_WHY[x.why] || x.why)}</td><td><code>${esc((x.commits || []).join(" "))}</code></td></tr>`).join("")}</table></div>` : ""}
+      ${(r.dropped || []).length ? `<h4>Thrown away</h4><div class="tscroll"><table><tr><th>sprint</th><th>session</th><th>why</th><th>commits</th></tr>${r.dropped.map(x => `<tr><td class="nw">${esc(x.task_id)}</td><td class="nw"><code>${esc(x.session_id)}</code></td><td>${esc(word(x.why, p))}</td><td><code>${esc((x.commits || []).join(" "))}</code></td></tr>`).join("")}</table></div>` : ""}
       ${(r.problems || []).length ? `<p class="hint">could not be graded: ${esc(r.problems.join("; "))}</p>` : ""}</details>` : "";
     return `<div style="flex-basis:100%"><div class="row" style="flex-wrap:wrap;gap:6px 12px"><b>${esc(pid)}</b> ${list(here) || '<span class="hint">no grades here yet</span>'} ${st}
       ${runs ? btn("stop", "Stop", "It stops after the sprint it is at; what is graded stays.") : btn("count", "Count", "Only counts: nothing is written.") + " " + btn("write", "Grade finished sprints", "Works out what became of every session of the finished sprints that have no grades yet, and keeps it.")}
@@ -5239,6 +5442,7 @@ async function tabTraining() {
         <label title="Purposes never captured, whatever is ticked above (comma-separated globs, e.g. brain_route). Default none.">except purposes <input type="text" id="cap-xpu" style="width:160px" placeholder="none" value="${esc((c.exclude_purposes || []).join(", "))}"></label>
         <label title="The capture database file, as a full path on the router. Empty (default) = training/capture.sqlite in the data folder. The store is opened once: a new path is used after a restart, and the old file is not moved.">store file <input type="text" id="cap-path" style="width:240px" placeholder="data folder (default)" value="${esc(c.store_path || "")}"></label></div>
       <p class="hint">projects: ${esc((c.projects || []).join(", ") || (c.enabled ? "all bound" : "—"))}${(c.exclude_projects || []).length ? " · excluded: " + esc(c.exclude_projects.join(", ")) : ""}${c.errors ? ` · <span class="pill bad">${c.errors} capture errors</span> ${esc(c.last_error || "")}` : ""}${c.store_error ? ` · <span class="pill bad">store: ${esc(c.store_error)}</span>` : ""}</p>
+      ${d.clean_again ? `<p class="hint" id="cap-again"><span class="pill warn">cleaned once more</span> ${esc(d.clean_again)}</p>` : ""}
       ${(() => {
         const k = c.compaction || {}, gb = b => (b / 1e9).toFixed(b >= 1e10 ? 0 : 2) + " GB";
         const total = (c.counts || []).reduce((a, r) => a + (r.n || 0), 0);
@@ -5286,12 +5490,14 @@ async function tabTraining() {
           <button class="act" id="arc-run" ${a.on && r.state !== "running" ? "" : "disabled"}>Copy now</button>
           <button class="act" id="arc-init" ${a.on ? "" : "disabled"} title="Marks this share or folder as the training archive (writes .foundry-archive.json with a new id). Copies, and the prunes that rely on them, use only an initialised archive, so an unmounted mount point (an empty local folder) never receives data that is then trusted.">${a.initialised === false ? "Initialise this archive" : "Initialise / check archive"}</button>
           ${a.on && a.initialised === false ? '<span class="pill bad" title="Nothing is copied and retention keeps everything until this archive is initialised.">archive not initialised</span>' : ""}
-          <span class="hint" id="arc-msg">${a.on ? esc(a.where || "") : ""}${a.free_bytes != null ? ` · free: ${gb(a.free_bytes)}` : ""}${l.finished ? ` · last copy ${when(l.finished)}${l.capture ? ", capture " + gb(l.capture.bytes) : ""}${l.datasets ? ", " + l.datasets.files + " dataset file(s)" + (l.datasets.not_packed ? " (not packed: " + esc(l.datasets.not_packed) + ")" : "") : ""}` : ""}${(l.errors || []).length ? ` · <span style="color:var(--bad)">${esc(l.errors.join("; "))}</span>` : ""}</span>
-          <span class="hint" style="flex-basis:100%" title="What retention removed from the router was written here first, read back and matched (raw/ on the archive, listed in MANIFEST.jsonl). Without a reachable archive nothing is removed.">${(() => {
+          <span class="hint" id="arc-msg">${a.on ? esc(a.where || "") : ""}${a.free_bytes != null ? ` · free: ${gb(a.free_bytes)}` : ""}${l.finished ? ` · last copy ${when(l.finished)}${l.capture ? (l.capture.waits ? ", the captured calls wait" : ", capture " + gb(l.capture.bytes)) : ""}${l.datasets ? ", " + l.datasets.files + " dataset file(s)" + (l.datasets.not_packed ? " (not packed: " + esc(l.datasets.not_packed) + ")" : "") : ""}` : ""}${(l.errors || []).length ? ` · <span style="color:var(--bad)">${esc(l.errors.join("; "))}</span>` : ""}</span>
+          ${((l.beside || {}).aside || []).length ? `<span class="hint" style="flex-basis:100%"><span class="pill warn">set aside</span> ${esc(l.beside.aside.map(x => "capture/" + x).join(", "))}: a copy of another capture store, or one with more records than this router's store had. Foundry never removes it. When you do not need it, remove it; else move it out of this folder. Two routers with one archive need a folder each.</span>` : ""}
+          ${((l.beside || {}).unknown || []).length ? `<span class="hint" style="flex-basis:100%">Not known to this router, and left alone: ${esc(l.beside.unknown.map(x => "capture/" + x).join(", "))}. A file that ends with .part or .old is left from a copy that broke off, or belongs to another router.</span>` : ""}
+          <span class="hint" style="flex-basis:100%" title="What retention removed from the router was written here first, read back and matched (raw/ on the archive, listed in MANIFEST.jsonl). Without a reachable archive nothing is removed.">What goes to the archive is cleaned first. What it already holds is changed only by the buttons under Older files; a dataset is cleaned by every rule when it is built. ${(() => {
             const sg = a.segments || {}, ks = Object.keys(sg).sort();
             if (!ks.length) return "kept for good on the archive: nothing yet";
             return "kept for good on the archive: " + ks.map(k => `${esc(k)} ${(+sg[k].objects).toLocaleString()} (${gb(sg[k].bytes)})`).join(" · ");
-          })()}</span></div>`;
+          })()}</span></div>${a.on ? arcOlder(a.rewrite || {}, a.free_bytes) : ""}`;
       })()}
       ${(() => {
         const p = d.prep || {}, r = p.run || {}, ds = r.dataset || {}, files = p.files || [];
@@ -5303,12 +5509,14 @@ async function tabTraining() {
           : r.state === "stopped" ? '<span class="pill warn">stopped, continues on the next run</span>'
           : '<span class="pill">not prepared yet</span>';
         const held = p.held ? ` <span class="pill warn" title="${esc(p.held)}">new version held</span>` : "";
+        const wrote = Object.entries(ds.models || {});
         return `<div class="row" style="flex-wrap:wrap;gap:6px 12px"><b title="The router builds the keep-everything dataset itself: one example per conversation, in the layout a trainer such as Unsloth Studio reads. A separate low-priority process does the work; it keeps its own copy of what it has read, so the dataset still holds records that retention later removes from the capture store.">Dataset</b> ${state}${held}
           <label title="A full new version is written at most this often, and only with room for it on the disk. Records other machines send are taken in between. 0 = only when you press Prepare now.">rebuild every <input type="number" id="prep-hours" min="0" max="8760" style="width:70px" value="${p.hours ?? 24}"> hours</label>
           <label title="An example longer than this many tokens is cut into pieces of this size.">longest example <input type="number" id="prep-max" min="1024" step="1024" style="width:90px" value="${p.max_tokens ?? 32768}"> tokens</label>
           <label title="Calls made outside a coordinator project (plain chats) are filed under this project name.">chats filed as <input type="text" id="prep-unbound" style="width:90px" value="${esc(p.unbound_project || "chat")}"></label>
           <label title="Each build is a new dated version (never rewritten). The router keeps this many; an older one is removed from the router only once all of it is verified on the archive.">keep <input type="number" id="prep-keep" min="1" max="365" style="width:55px" value="${p.keep_versions ?? 3}"> versions</label>
           <label title="With 'Work examples' on for a project, a building session's first prompt can hold one worked example from an earlier sprint. Unticked: its text is left out of the dataset; what was captured stays as it is. Each conversation says in both cases which sprint it shows."><input type="checkbox" id="prep-examples" ${p.worked_examples === false ? "" : "checked"}> keep worked examples</label>
+          <label title="Names of models, with commas between them; * stands for anything, for example *claude*, *gpt*. An example with a reply one of them wrote, or with a reply nobody recorded, is not written into the next dataset. Empty: everybody's work goes in. What is stored stays stored.">leave out the work of <input type="text" id="prep-writers" style="width:200px" placeholder="nobody" value="${esc((p.leave_out_writers || []).join(", "))}"></label>
           <label title="Alert when a batch another machine sent waits longer than this to be folded into the store. 0 = no alert.">alert after <input type="number" id="prep-spool" min="0" max="8760" style="width:60px" value="${p.alert_spool_hours ?? 48}"> h waiting</label>
           <button class="act" id="prep-save">Save</button>
           <button class="act" id="prep-run" ${r.state === "running" ? "disabled" : ""}>Prepare now</button>
@@ -5320,7 +5528,8 @@ async function tabTraining() {
             return `<span title="Records other machines sent to this router (Kilo, coordinator, git). They are folded into the store on the next run.">from other machines: ${esc(names.join(", ") || "none")}${w.files ? ` · ${w.files} batch(es) waiting (${(w.bytes / 1e6).toFixed(1)} MB)` : " · nothing waiting"}</span> · `;
           })()}${r.state === "done" && ds.conversations != null ? `${(+ds.sessions || 0).toLocaleString()} sessions · ${(+ds.conversations).toLocaleString()} conversations · ${(+(ex.train || 0)).toLocaleString()} training and ${(+(ex.validation || 0)).toLocaleString()} validation examples · built ${r.built ? when(r.built) : r.took_in_only ? "not yet" : when(r.finished)}` : r.error ? esc(r.error) : ""}
             ${files.length ? " · " + files.map(f => `<a href="#" onclick="_downloadAdmin('training/prep/file/${esc(f.name)}','all-sessions-${esc(f.name)}');return false" title="${esc(mb(f.bytes))}">${esc(f.name)}</a>`).join(" ") : ""}
-            ${files.length ? ` · on the router at <span class="mono">${esc(p.where || "")}</span>; the archive copies it with "datasets" ticked` : ""}</span></div>`;
+            ${files.length ? ` · on the router at <span class="mono">${esc(p.where || "")}</span>; the archive copies it with "datasets" ticked` : ""}</span>
+          <span class="hint" style="flex-basis:100%">Whose work goes in is your decision: the terms of the model makers, such as Anthropic and OpenAI, limit training models that compete with theirs on what their models wrote.${wrote.length ? " Replies in the last dataset: " + wrote.map(([m, n]) => `<a href="#" data-writer="${esc(m)}" title="Add to the list of those left out (then Save)">${esc(m)}</a> ${(+n).toLocaleString()}`).join(" · ") : ""}${ds.writer_not_known != null ? ` <span id="prep-unrecorded">${(+ds.writer_not_known).toLocaleString()} conversation(s) stayed out of the last dataset because a reply in them has no recorded model.</span>` : ""}</span></div>`;
       })()}
       ${gradesHtml(d.grades || {}, when)}
       ${(() => {
@@ -5533,7 +5742,13 @@ async function tabTraining() {
     prep_unbound_project: $("#prep-unbound").value.trim(),
     prep_keep_versions: Math.max(1, parseInt($("#prep-keep").value, 10) || 3),
     prep_worked_examples: $("#prep-examples").checked,
+    prep_leave_out_writers: $("#prep-writers").value.split(",").map(x => x.trim()).filter(Boolean),
     alert_spool_hours: Math.max(0, parseInt($("#prep-spool").value, 10) || 0)}, "Dataset settings saved");
+  document.querySelectorAll("[data-writer]").forEach(a => a.onclick = e => {
+    e.preventDefault();
+    const box = $("#prep-writers"), have = box.value.split(",").map(x => x.trim()).filter(Boolean);
+    if (!have.includes(a.dataset.writer)) box.value = [...have, a.dataset.writer].join(", ");
+  });
   document.querySelectorAll("[data-grade]").forEach(b => b.onclick = async () => {
     const op = b.dataset.grade, pid = b.dataset.project;
     if (op === "write" && !confirm(`Grade the sessions of every finished sprint of ${pid}? Its coordinator does it one sprint at a time and waits while checks or a merge run. Nothing is deleted; you can stop it and go on later.`)) return;
@@ -5558,9 +5773,19 @@ async function tabTraining() {
     catch (e) { toast(e.message, true); }
   };
   if ($("#arc-run")) $("#arc-run").onclick = async () => {
-    try { await api("training/archive", {method: "POST", body: {}}); toast("Copy started"); render(); }
+    try { const r = await api("training/archive", {method: "POST", body: {}}); toast(r.waits || "Copy started"); render(); }
     catch (e) { toast(e.message, true); }
   };
+  document.querySelectorAll("[data-arc-older]").forEach(b => b.onclick = async () => {
+    const op = b.dataset.arcOlder;
+    if (b.dataset.ask && !confirm(b.dataset.ask)) return;
+    b.disabled = true;
+    try {
+      await api("training/archive/rewrite", {method: "POST", body: {op}});
+      toast({look: "Looking through the older files: nothing is changed", write: "Writing the files again", remove: "Removing the older files", stop: "Stopping after the file in hand"}[op]);
+      render();
+    } catch (e) { b.disabled = false; toast(e.message, true); }
+  });
   // v0.181.297: the archive's identity marker; only an initialised archive gets copies
   if ($("#arc-init")) $("#arc-init").onclick = async () => {
     if (!confirm("Initialise this archive?\n\nOnly do this when the share or folder is really mounted and is where the training archive should live. Foundry writes .foundry-archive.json there; from then on copies go there and retention deletes from the router only what is verified there. An archive that is already initialised keeps its id.")) return;
@@ -5572,6 +5797,42 @@ async function tabTraining() {
   $("#cap-dl").onclick = () => _downloadAdmin(
     `training/capture/download?quality=${$("#cap-dl-q").value}&hours=${$("#cap-dl-h").value}${ownerQ("&")}${($("#cap-dl-users") || {}).checked ? "&include_users=1" : ""}`,
     `foundry-captured-calls${$("#cap-dl-q").value ? "-" + $("#cap-dl-q").value : ""}.jsonl`);
+}
+// older files of the archive cleaned again (archive_rewrite.py): only these buttons begin one
+function arcOlder(o, free) {
+  if (!o.files && !o.waits) return "";
+  const gb = b => (b / 1e9).toFixed(b >= 1e10 ? 0 : 2) + " GB", num = x => (+x || 0).toLocaleString();
+  const span = s => s < 5400 ? [Math.max(1, Math.round(s / 60)), "min"] : s < 172800 ? [Math.round(s / 3600), "h"] : [Math.round(s / 86400), "days"];
+  const long = ([a, b] = []) => { if (!b) return ""; const x = span(a), y = span(b); return "about " + (x[1] !== y[1] ? x.join(" ") + " to " : x[0] !== y[0] ? x[0] + " to " : "") + y.join(" "); };
+  const r = o.run || {}, l = o.last || {}, on = r.state === "running", files = x => `${num(x)} file${x === 1 ? "" : "s"}`;
+  const but = (op, text, title, ask) => `<button class="act" data-arc-older="${op}" title="${esc(title)}"${ask ? ` data-ask="${esc(ask)}"` : ""}>${text}</button>`;
+  const first = Math.min(o.first || 10, o.found || 0), needs = o.needs || {};
+  const room = `Room needed for a moment: ${gb(needs.archive || 0)} on the archive, ${gb(needs.router || 0)} on the router${free != null ? `; free on the archive: ${gb(free)}` : ""}.`;
+  const gone = o.beside ? `${o.beside === 1 ? "The older file kept so far is" : `The ${num(o.beside)} older files kept so far are`} removed${o.found ? ", too" : ""}. This cannot be undone.` : "";
+  const ask = o.first_done
+    ? `${o.found ? `Write ${files(o.found)} (${gb(o.found_bytes || 0)}) of the archive again? ${long(o.seconds_write)}` : "Go on?"}\n\nEach new file is read back from the archive before the older one is removed. ${gone} ${room}`
+    : `Write the first ${files(first)} of ${num(o.found)} again?\n\nThe older ones are kept beside them until you go on. ${room}`;
+  const ready = !on && !o.waits, more = (o.found || 0) + (o.beside || 0) + (o.broken || 0) > 0 && (!o.to_look || o.broken);
+  return `<div class="row" id="arc-older" style="flex-wrap:wrap;gap:6px 12px"><b>Older files</b>
+    ${on ? `<span class="pill warn">${r.what === "look" ? "looking through them" : r.what === "remove" ? "removing" : "writing"}${r.of ? `: ${num(r.n)} of ${num(r.of)}` : ""}</span><span class="hint">${esc(r.stopping ? "it stops after the file in hand: " + r.stopping : r.phase || "")}</span>
+      ${r.stopping ? "" : but("stop", "Stop", "Ends after the file in hand. Go on later and it continues from there.")}` : ""}
+    ${ready && (o.to_look || (o.left || []).length) ? but("look", "Look through the older files", "Reads every file with today's rules and the secrets the router knows now, and counts what would be taken out. Changes nothing.") : ""}
+    ${ready && more ? but("write", l.what === "write" ? "Go on" : "Write them again", "Writes each file in which something was found once more, without it, under a new name. The older file is removed only after the new one was read back whole.", ask) : ""}
+    ${ready && o.beside ? but("remove", `Remove the ${num(o.beside)} older file${o.beside === 1 ? "" : "s"}`, "Each new file is read whole once more before its older one is removed.", `Remove ${files(o.beside)} from the archive?\n\nEach was written again, and the new one is read whole once more first. This cannot be undone.`) : ""}
+    <span class="hint" style="flex-basis:100%">${[
+      o.waits ? "waits: " + esc(o.waits) : "",
+      o.files ? `${files(o.files)}, ${gb(o.bytes)}` : "",
+      o.looked != null && o.looked ? `${num(o.looked)} looked at with today's rules and secrets` : "",
+      o.to_look ? `${num(o.to_look)} still to look at: ${long(o.seconds_look)}${o.rate ? "" : ", an estimate for this size"}. You can stop it at any time, and it goes on from there` : "",
+      o.found ? `<b>${files(o.found)} (${gb(o.found_bytes)}) would be written again</b>, ${long(o.seconds_write)}` : o.looked && !o.to_look ? "nothing to write again" : "",
+      o.done ? `${num(o.done)} done` : "",
+      o.beside ? `${files(o.beside)} kept beside the new one${o.beside === 1 ? "" : "s"}` : "",
+      o.doubts ? `<span title="${esc((o.doubtful || []).map(x => x.path + ": line " + x.lines.join(", ")).join("\n"))}">${num(o.doubts)} line${o.doubts === 1 ? "" : "s"} in doubt: only known secrets are taken out of them</span>` : "",
+      (o.left || []).length ? `<span class="pill bad" title="${esc(o.left.map(x => x.path + ": " + x.why).join("\n"))}">${files(o.left.length)} could not be read as written</span>` : "",
+      (o.unknown || {}).files ? `${files(o.unknown.files)} on the archive that this router does not know (${gb(o.unknown.bytes)}), not looked at` : "",
+      l.error ? `<span style="color:var(--bad)">it ended: ${esc(l.error)}</span>` : l.ended ? esc(l.ended) : ""].filter(Boolean).join(" · ")}</span>
+    ${(o.kinds || []).length ? `<details style="flex-basis:100%"><summary class="hint">what would be taken out</summary><p class="hint">${o.kinds.map(([k, f, x]) => `${esc(k)} in ${esc(f)}: ${num(x)}`).join(" · ")}</p></details>` : ""}
+    <span class="hint" style="flex-basis:100%">Looked at are the rows kept for good (raw/). Not looked at: datasets, prepared stores, pictures and other files, packed bytes, and the copies your share keeps itself. If a password was found in one, change that password.</span></div>`;
 }
 async function _downloadAdmin(path, filename) {
   const r = await fetch("/admin/api/" + path, {headers: _authHeaders()});
@@ -5703,17 +5964,52 @@ async function tabClient() {
   };
 }
 
+/* v0.181.434: keys that open the chat with a project's watching Owner and nothing else (owner_keys.py). They stand
+   in a list of their own, which an older version does not read. */
+function _ownerKeysHtml(k, people, base) {
+  if (k.why) return `<div class="card" id="owner-keys"><h3>Keys for the chat with the Owner</h3><p class="hint">${esc(k.why)}</p></div>`;
+  const users = (people && people.users) || [], on = !!((people && people.settings) || {}).enabled;
+  const rows = k.keys.map(x => `<tr><td class="nw"><b>${esc(x.name)}</b><div class="hint">${esc(x.note || "")}</div></td><td class="hint" style="white-space:normal">${esc(x.projects.join(", ") || "every project")}</td>
+    <td class="nw">${esc(x.owner || "")}</td><td class="nw mono">${esc(x.key_hint || "")}</td><td class="nw">${esc(Number(x.used).toLocaleString())} of <input type="number" min="0" step="1000" style="width:100px" aria-label="Tokens in 24 hours for ${esc(x.name)}" data-ok-tokens="${esc(x.name)}" value="${esc(x.tokens_day)}"></td>
+    <td class="nw hint">${x.seen && x.seen.last_ts ? esc(_tsText(x.seen.last_ts)) : ""}</td><td class="nw"><button class="act" type="button" data-ok-turn="${esc(x.name)}" data-on="${x.enabled ? 1 : ""}">${x.enabled ? "Switch off" : "Switch on"}</button>
+    <button class="act danger" type="button" data-ok-del="${esc(x.name)}">Delete</button></td></tr>`).join("");
+  return `<div class="card" id="owner-keys"><h3>Keys for the chat with the Owner</h3>
+    <p class="hint">Such a key opens the chat with a project's watching Owner in another program (address <code>${esc(base)}</code>), and nothing else. The models are called <code>Foundry-Owner-&lt;project&gt;</code>, for each project where "Other programs may join its chat" is ticked (Automation, Status, the project's card, Log and settings; the block for Kilo and OpenCode is there too).</p>
+    ${rows ? `<div class="tscroll"><table><tr><th>name</th><th>projects</th><th>belongs to</th><th>key</th><th>tokens in 24 hours</th><th>last seen</th><th></th></tr>${rows}</table></div>` : '<p class="hint">None yet.</p>'}
+    <div class="row"><label for="ok-name">name</label><input id="ok-name" placeholder="e.g. phone"><label for="ok-projects">only projects</label><input id="ok-projects" placeholder="e.g. my-game">
+      ${users.length ? `<label for="ok-owner">belongs to</label><select id="ok-owner"><option value="">${on ? "pick a user" : "nobody yet"}</option>${users.map(u => `<option value="${esc(u.name)}">${esc(u.name)}${u.role === "admin" ? " (admin)" : ""}</option>`).join("")}</select>` : ""}
+      <label for="ok-tokens">tokens in 24 hours</label><input id="ok-tokens" type="number" min="0" step="1000" style="width:110px" value="${esc(k.tokens_day)}"><label for="ok-note">note</label><input id="ok-note">
+      <button class="act primary" type="button" id="ok-make">Make the key</button></div>
+    <p class="hint">Projects: comma-separated. A key that names projects, or belongs to a user who is not an admin, gets no figures of your subscriptions; an admin's key that names none is for every project, with them. Tokens: new input and output of paid models. Cached input and local models do not count; 0 = no limit. At the limit a message stays in the chat and only a local model answers it; an answer that has begun is finished. The chat's page has no such limit.</p></div>`;
+}
+function _ownerKeysWire(redraw, show) {
+  const url = n => "setup/owner-chat-keys/" + encodeURIComponent(n), fail = e => toast(e.message, true);
+  $("#ok-make").onclick = () => api("setup/owner-chat-keys", {method: "POST", body: {name: $("#ok-name").value.trim(), note: $("#ok-note").value,
+    projects: $("#ok-projects").value.split(",").map(x => x.trim()).filter(Boolean), tokens_day: Number($("#ok-tokens").value), ...($("#ok-owner") ? {owner: $("#ok-owner").value} : {})}})
+    .then(r => { const n = $("#ok-name").value.trim(); redraw(); show(n, r.key); }).catch(fail);
+  for (const b of document.querySelectorAll("[data-ok-turn]")) b.onclick = () => api(url(b.dataset.okTurn), {method: "PATCH", body: {enabled: !b.dataset.on}}).then(redraw).catch(fail);
+  for (const b of document.querySelectorAll("[data-ok-tokens]")) b.onchange = () => api(url(b.dataset.okTokens), {method: "PATCH", body: {tokens_day: Number(b.value)}}).then(() => toast("Saved")).catch(fail);
+  for (const b of document.querySelectorAll("[data-ok-del]")) b.onclick = () => { if (confirm(`Delete the key ${b.dataset.okDel}? It stops working immediately.`)) api(url(b.dataset.okDel), {method: "DELETE"}).then(redraw).catch(fail); };
+}
+
 async function tabClients() {
   const d = await api("setup/clients");
+  const chatKeys = await api("setup/owner-chat-keys").catch(e => ({why: e.message}));      // v0.181.434
   const people = await api("users").catch(() => null);     // v0.181.426: whose key a new one is
   const o = window._clientOpts;
   const a = d.auth;
   const when = ts => ts ? esc(_tsText(ts)) : "";
   const pill = (t, cls = "") => `<span class="pill ${cls}">${esc(t)}</span>`;
   const presetOf = c => Object.keys(d.presets).find(p => c.name.toLowerCase().startsWith(p)) || "";
+  const lacks = c => {            // projects its coordinator runs that the key's list lacks (key_projects.py)
+    const m = (d.lacks || {})[c.name];
+    return !m ? "" : `<div class="hint" style="white-space:normal;max-width:320px"><span class="pill warn">list of projects</span> its coordinator also runs ${[
+      m.noted.length ? `<b>${esc(m.noted.join(", "))}</b> (goes on for now)` : "", m.others.length ? `<b>${esc(m.others.join(", "))}</b> (not let through)` : ""].filter(Boolean).join(" and ")}.${m.ended ? ` ${esc(m.ended)}.` : ""}
+      <div><button class="act" data-list-add="${esc(c.name)}">Add to the list</button> <button class="act" data-list-keep="${esc(c.name)}">Keep to the list</button></div></div>`;
+  };
   const rows = d.clients.map(c => {
     const s = c.seen || {}, u = c.usage || {};
-    return `<tr><td class="nw"><b>${esc(c.name)}</b>${c.name === d.you ? ' <span class="hint">(this browser)</span>' : ""}<div class="hint">${esc(c.note || "")}</div></td>
+    return `<tr><td class="nw"><b>${esc(c.name)}</b>${c.name === d.you ? ' <span class="hint">(this browser)</span>' : ""}<div class="hint">${esc(c.note || "")}</div>${lacks(c)}</td>
       <td class="nw">${c.scopes.map(x => pill(x, x === "admin" ? "warn" : "")).join(" ")}</td>
       <td class="hint" style="white-space:normal;min-width:150px">${c.personas.length > 3
           ? `<details><summary class="nw">${c.personas.length} personas</summary>${esc(c.personas.join(", "))}</details>`
@@ -5766,6 +6062,7 @@ async function tabClients() {
         <label title="secrets scope: only these secret names">only secret names</label><input id="nc-snames" placeholder="all of its groups"></div>
       ${ps.roles ? `<p class="hint">Persona allowlist by coordinator role: ${Object.entries(ps.roles).map(([r, n]) => `<b>${esc(r)}</b> → <code>${esc(n)}</code>`).join(" · ")}. ${esc(ps.roles_note || "")} Legacy aliases (Foundry-Kilo-Sonnet, -Opus…) don't authorize these ids.</p>` : ""}
       <p class="hint">Scopes: <b>inference</b> chat/models · <b>media</b> image jobs · <b>orchestration</b> coordinator bindings, training capture and control-center actions · <b>telemetry</b> the workstation bridge · <b>operator</b> a person using the control center · <b>secrets</b> a Studio slot or machine pulling its keys (Access → Secrets) · <b>admin</b> this web UI's API · <b>owner</b> the Owner agent: it reads and asks, an admin confirms on the Automation page (goes with inference and media only).</p></div>
+    ${_ownerKeysHtml(chatKeys, people, d.endpoints.openai)}
     <div class="card"><h3>Keys that matched no client</h3>
       <p class="hint">A program sending a key Foundry doesn't know (since restart; only a fingerprint is kept, never the key). Usually a placeholder or an old key in that program's API-key field: make a client above and paste its key there.</p>
       ${rej ? `<div class="tscroll"><table><tr><th>fingerprint</th><th>looks like</th><th>requests</th><th>result</th><th>last path</th><th>from</th><th>last</th></tr>${rej}</table></div><div class="row"><button class="act" id="rej-clear">Clear list</button></div>` : '<p class="hint">None.</p>'}</div>
@@ -5813,6 +6110,16 @@ async function tabClients() {
     if (!confirm(`Delete client ${n}? Its key stops working immediately.`)) return;
     run(api(`setup/clients/${encodeURIComponent(n)}`, {method: "DELETE"}), "Client deleted");
   });
+  document.querySelectorAll("[data-list-add]").forEach(b => b.onclick = () => {
+    const c = d.clients.find(x => x.name === b.dataset.listAdd), m = d.lacks[c.name], more = [...m.noted, ...m.others];
+    if (!confirm(`Let the key ${c.name} act on ${more.join(", ")} too?`)) return;
+    run(api(`setup/clients/${encodeURIComponent(c.name)}`, {method: "PATCH", body: {projects: [...c.projects, ...more]}}), "Added to its list");
+  });
+  document.querySelectorAll("[data-list-keep]").forEach(b => b.onclick = () => {
+    const n = b.dataset.listKeep, m = d.lacks[n];
+    if (!confirm(`Keep ${n} to its list? ${[...m.noted, ...m.others].join(", ")} will not be let through with this key.`)) return;
+    run(api(`setup/clients/${encodeURIComponent(n)}/keep-to-list`, {method: "POST"}), "The list stays as it is");
+  });
   document.querySelectorAll("[data-connect]").forEach(b => b.onclick = () =>
     openModal(`Connect ${b.dataset.connect}`, _connectHelp(b.dataset.preset, b.dataset.connect, "", d.endpoints) +
       '<p class="hint">The key itself isn\'t stored here. Lost it? Use "New key".</p>'));
@@ -5842,6 +6149,12 @@ async function tabClients() {
       media_players: ({"": null, on: true, off: false})[$("#ed-players", body).value],
       queue_class: $("#ed-qclass", body).value || null, owner: $("#ed-owner", body).value.trim(),
       mcp_with_client_tools: _mcpPolicyRead("ed-mcp", body)}}).then(r => { closeModal(); toast((r.warnings || []).join(" ") || "Saved", !!(r.warnings || []).length); render(); }).catch(e => toast(e.message, true));
+  });
+  if (!chatKeys.why) _ownerKeysWire(render, (n, key) => {
+    const body = openModal(`Key ${n} made`, `<p>Copy this key now: Foundry stores only its hash and can't show it again.</p>
+      <div class="row"><code style="font-size:14px;overflow-wrap:anywhere">${esc(key)}</code> <button class="act primary" id="ok-copy">Copy</button></div>
+      <p class="hint">Base URL <code>${esc(d.endpoints.openai)}</code>, API key = the key. In Kilo and OpenCode it goes into the variable <code>FOUNDRY_OWNER_KEY_CHAT</code>.</p>`);
+    $("#ok-copy", body).onclick = () => navigator.clipboard.writeText(key).then(() => toast("Key copied"), () => toast("Select the key and copy it", true));
   });
   const rc = $("#rej-clear");
   if (rc) rc.onclick = () => run(api("setup/rejected", {method: "DELETE"}), "Cleared");
@@ -7091,7 +7404,7 @@ async function tabSecrets() {
       if (!v && f) { if (f.size > 16384) return toast("The file is over 16 KB", true); v = await f.text(); }
       if (!v) return toast("No value", true);
       $("#sxv", body).value = ""; $("#sxf", body).value = "";
-      api(`secrets/${path(gn)}`, {method: "PUT", body: {value: v}}).then(() => { v = ""; closeModal(); toast("Value saved"); render(); })
+      api(`secrets/${path(gn)}`, {method: "PUT", body: {value: v}}).then(r => { v = ""; closeModal(); toast((r && r.note) || "Value saved"); render(); })
         .catch(e => { v = ""; toast(e.message, true); });
     };
   });
@@ -8097,7 +8410,7 @@ function alertWaysBody() {
 }
 
 async function tabAlerts(again) {
-  const [d, g, ug] = await Promise.all([api("alerts/settings"), api("alerts/digests?limit=7"), api("usage-guard")]);
+  const [d, g, ug] = await Promise.all([api("alerts/settings"), api("alerts/digests?limit=7").catch(e => { if (e.status === 403) return {digests: [], no: e.message}; throw e; }), api("usage-guard")]);
   const s = d.settings, co = s.coordinator || {};
   if (again !== true || !_alWays) { _alWays = JSON.parse(JSON.stringify(s.ways || [])); _alRev = d.rev; }
   // drawn again: what is typed stays, what the router says about a place is the newest
@@ -8118,7 +8431,7 @@ async function tabAlerts(again) {
     ${alertSettingsCard(s, d.money || {})}
     ${usageGuardCard(ug)}
     <div class="card"><div class="card-h">Sent</div>${outbox ? `<div class="tscroll"><table><tr><th>when</th><th>to</th><th>class</th><th>title</th><th>status</th><th>last error</th></tr>${outbox}</table></div>` : '<p class="hint">Nothing sent yet.</p>'}</div>
-    <div class="card"><div class="card-h">Last 7 digests</div>${digests || '<p class="hint">No digest yet.</p>'}</div>`;
+    <div class="card"><div class="card-h">Last 7 digests</div>${digests || `<p class="hint">${esc(g.no || "No digest yet.")}</p>`}</div>`;
   usageGuardWire();
   for (const [id, value, checked] of typed) { const i = document.getElementById(id); if (i) { i.value = value; i.checked = checked; } }
   document.querySelectorAll('[data-way-f="secret"]').forEach(i => { i.value = (_alWays[+i.dataset.way] || {}).secret || ""; });
@@ -10788,6 +11101,7 @@ async function tabData() {
     api("config/versions").catch(() => ({versions: []})), api("snapshots").catch(() => ({snapshots: []}))]);
   const fmts = d.formats.map(f => `<option>${f}</option>`).join("");
   const days = d.retention.days || {};
+  const hf = await api("history").catch(e => ({error: e.message}));
   $("#main").innerHTML = `
     <h2 style="margin-top:0">Data</h2>
     <p class="hint">How full the disks are, and giving a database's free space back: <a href="#Storage">Storage</a>.</p>
@@ -10801,6 +11115,7 @@ async function tabData() {
       <button class="act" id="dx-save">Save retention</button>
       <button class="act" id="dx-prune">Prune now</button>
     </div>
+    ${historyCard(hf)}
     <div class="card"><h3 style="margin-top:0">Tables</h3><table><tr><th>table</th><th>rows</th><th>oldest</th><th>newest</th><th>keep days</th><th></th></tr>${
       d.tables.map(t => `<tr><td>${esc(t.table)}${t.log ? "" : ' <span class="hint">state</span>'}</td><td>${t.rows.toLocaleString()}</td>
         <td>${esc(_tsText(t.oldest))}</td><td>${esc(_tsText(t.newest))}</td>
@@ -10821,10 +11136,16 @@ async function tabData() {
     const days = +ans;
     if (days === 0 && !confirm(`Delete ALL rows of ${b.dataset.t}? This cannot be undone.`)) return;
     try {
-      const r = await api("data/clear", {method: "POST", body: {table: b.dataset.t, older_than_days: days}});
-      toast(`Deleted ${r.deleted} row(s)`); render();
+      const clear = more => api("data/clear", {method: "POST", body: {table: b.dataset.t, older_than_days: days, ...more}});
+      const r = await clear({}).catch(e => {
+        if ((e.body || {}).code !== "clean_ups_wait") throw e;
+        return confirm(e.message + "\n\nDelete them anyway?") ? clear({anyway: true}) : null;
+      });
+      if (!r) return;
+      toast(`Deleted ${r.deleted} row(s)${r.held ? ". Rows the history file does not have yet stayed: " + r.held : ""}`, !!r.held); render();
     } catch (e) { toast(e.message, true); }
   });
+  bindHistoryCard(hf);
   $("#dx-save").onclick = () => {
     const nd = {...days};
     document.querySelectorAll(".dx-days").forEach(i => { nd[i.dataset.t] = +i.value || 0; });
@@ -10839,6 +11160,36 @@ async function tabData() {
     try { const r = await api("data/prune", {method: "POST", body: {}});
           toast("Pruned: " + (Object.entries(r.pruned).map(([t, n]) => `${t} ${n}`).join(", ") || "nothing"));
           render(); } catch (e) { toast(e.message, true); }
+  };
+}
+
+// The history file (history.py, v0.181.428): the facts about every call, kept for good.
+function historyCard(h) {
+  if (h.keep_days == null) return `<div class="card"><h3 style="margin-top:0">History file</h3><p class="hint">${esc(h.error || "not available")}</p></div>`;
+  const state = !h.enabled ? '<span class="pill">off</span>' : h.late ? '<span class="pill bad">not being filled</span>'
+    : h.error ? '<span class="pill warn">waiting</span>' : h.last_copy ? '<span class="pill ok">up to date</span>' : '<span class="pill">starts a minute after the router</span>';
+  return `<div class="card" id="hf-card">
+    <h3 style="margin-top:0">History file ${state}</h3>
+    <p class="hint">The tables below forget: single calls after two weeks, the ledger after three months. This file keeps the facts about every call (when, which connection, model, persona, project and sprint, tokens, waiting time, how it ended), the readings of your subscriptions, and what may explain a change: versions, changed settings, usage stops, sprint states. It never holds a prompt, an answer, an error text or a key, and a person only as a number. Every backup of the router holds it.</p>
+    <p><b>${_sz(h.bytes)}</b> <span class="mono">${esc(h.file)}</span> · ${Number(h.calls || 0).toLocaleString()} calls${h.first_day ? ` from ${esc(h.first_day)} to ${esc(h.last_day)}` : ""}
+      · last copy ${h.last_copy ? esc(fleetAgo(h.last_copy)) : "none yet"}${h.waiting ? ` · ${Number(h.waiting).toLocaleString()} rows wait for the next one` : ""}</p>
+    ${h.error && h.enabled ? `<p style="color:var(--bad)">${esc(h.error)}. Until a copy works again the router deletes only calls that were copied before.</p>` : ""}
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+      <label><input type="checkbox" id="hf-on" ${h.enabled ? "checked" : ""}> Keep a history</label>
+      <label title="0 = for good. Otherwise at least ${h.min_keep_days}. The sums per day always stay.">Keep single calls <input id="hf-days" type="number" min="0" value="${h.keep_days}" style="width:75px"> days (0 = for good)</label>
+      <button class="act" id="hf-save">Save history settings</button>
+      <button class="act" onclick="goTab('History')">Ask it on Monitor, History</button>
+    </div>
+  </div>`;
+}
+function bindHistoryCard(h) {
+  if (!$("#hf-save")) return;
+  $("#hf-save").onclick = () => {
+    const on = $("#hf-on").checked, typed = $("#hf-days").value.trim(), keep = +typed;
+    if (!/^\d+$/.test(typed)) { toast("Days: a whole number, 0 = for good", true); return; }
+    if (h.enabled && !on && !confirm("Switch the history off?\n\nThe file stays as it is. From now on old calls are deleted without a copy: what is deleted while it is off can not be brought back.")) return;
+    if (keep && (!h.keep_days || keep < h.keep_days) && !confirm(`Keep single calls for ${keep} days only?\n\nOlder ones are deleted from the history file within the hour and can not be brought back. Their sums per day stay.`)) return;
+    run(api("config/history", {method: "POST", body: {enabled: on, keep_days: keep}}));
   };
 }
 
@@ -14873,10 +15224,13 @@ async function tabUsage() {
 
   // ---- Code-execution audit (the sandbox's strongest audit trail) ---------------
   const codeCalls = ce.tool_calls || [];
-  const codeCard = codeCalls.length ? `<div class="card" style="border-left:3px solid var(--bad, #a43)">
+  const lo = ce.arguments_left_out || {};
+  const leftOut = lo.n ? `<p class="hint"><span class="pill warn">${lo.n} without arguments</span> Since the router started, the arguments of ${lo.n} tool call(s) were left out of this log because they could not be cleaned: ${esc(lo.why || "")}.</p>` : "";
+  const codeCard = codeCalls.length || lo.n ? `<div class="card" style="border-left:3px solid var(--bad, #a43)">
     <h2 style="margin-top:0">⚠ Code-execution audit — last ${codeCalls.length} sandbox call(s)</h2>
-    <p class="hint">Every code execution is captured here with the exact submitted code. This is the
-      highest-risk tool in the stack; treat this log as the record of what actually ran.</p>
+    <p class="hint">Every code execution is captured here with the submitted code; passwords and keys in it
+      are blanked. This is the highest-risk tool in the stack; treat this log as the record of what actually ran.</p>
+    ${leftOut}
     <table><tr><th>time (UTC)</th><th>persona</th><th>caller</th><th>server/tool</th>
       <th>result</th><th>code</th></tr>
     ${codeCalls.map(c => {
@@ -15071,10 +15425,18 @@ async function tabEvents() {
 // Logs -> Data: one encrypted .fbak file with the whole router. Restore is also in
 // the setup wizard (/ui/setup), which a new machine opens first.
 async function backupCard() {
-  const d = await api("backup").catch(() => null);
-  if (!d || current !== "Data") return;
+  let no = "";
+  const d = await api("backup").catch(e => { if (e.status === 403) no = e.message; return null; });
+  if ((!d && !no) || current !== "Data") return;
   const card = document.createElement("div");
   card.className = "card";
+  if (no) {        // a key limited to projects: no backup, no download and no change on this page either
+    card.innerHTML = `<h3 style="margin-top:0">Backup &amp; restore</h3><p class="hint">${esc(no)}</p>`;
+    document.querySelectorAll("#dx-all, .dx-exp, #ex-btn, #im-go, .dx-clear, #dx-prune, #dx-save, #hf-save, " +
+      "[onclick^=restoreConfigVersion], [onclick^=restoreSnapshot], [onclick^=takeSnapshot], [onclick*=diagnostics]").forEach(b => { b.disabled = true; b.title = no; });
+    $("#main").appendChild(card);
+    return;
+  }
   const st = d.staged;
   // who is an admin in the waiting backup and whose the projects are, where it is not as now (v0.181.426)
   const ad = d.admins || {names: [], kept: [], projects: []};
@@ -15120,7 +15482,7 @@ async function backupCard() {
         headers: {"Content-Type": "application/octet-stream", ..._authHeaders()}});
       const u = await up.json().catch(() => ({}));
       if (!up.ok) throw new Error((u.error || {}).message || u.error || `HTTP ${up.status}`);
-      if (!confirm(`Replace EVERYTHING on this router with the backup made ${u.backup.created} on ${u.backup.host} (router v${u.backup.router_version})?\n\nThe current files are kept in data/restore/previous. The router restarts.`)) {
+      if (!confirm(`Replace EVERYTHING on this router with the backup made ${u.backup.created} on ${u.backup.host} (router v${u.backup.router_version})?\n\nThis includes the history file: calls since that day are then only in the kept files.\n\nThe current files are kept in data/restore/previous. The router restarts.`)) {
         await api("backup/restore", {method: "DELETE"}); return;
       }
       const done = await api("backup/restore", {method: "POST", body: {passphrase: $("#bk-rpass").value}});
@@ -15140,10 +15502,146 @@ async function backupCard() {
   if ($("#bk-cancel")) $("#bk-cancel").onclick = () => api("backup/restore", {method: "DELETE"}).then(render).catch(e => toast(e.message, true));
 }
 
+// Logs -> Data: the router makes that file by itself every night, in a folder or on a share (nightly.py, v0.181.434).
+async function nightlyCard(drawn) {
+  const d = await api("backup/nightly").catch(() => null);
+  if (!d || current !== "Data") return;
+  let card = $("#nb-card");
+  const typing = card && card.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName);
+  if (!card) { card = document.createElement("div"); card.className = "card"; card.id = "nb-card"; $("#main").appendChild(card); }
+  const s = d.settings, off = d.may ? "" : `disabled title="${esc(d.need_text)}"`, w = d.waits, run = d.run;
+  const when = t => t ? esc(_tsText(t)) : "never";
+  const pill = run ? '<span class="pill ok">working</span>' : !s.enabled ? '<span class="pill">off</span>'
+    : w ? '<span class="pill bad">waits</span>' : d.last && !d.last.ok ? '<span class="pill bad">last one failed</span>'
+    : d.good && !d.due ? '<span class="pill ok">up to date</span>' : '<span class="pill warn">due</span>';
+  const paper = d.paper || {}, smb = s.target_type === "smb";
+  const rows = d.files.slice(0, 60).map(r => `<tr><td class="mono nw">${esc(r.name)}</td><td>${esc(r.who || "router")}</td><td class="nw">${when(r.created)}</td>
+    <td class="nw">${_sz(r.bytes)}</td><td>${r.ok && r.no_good ? `<span class="pill bad">${esc(r.no_good)}</span>` : r.ok && r.damaged ? '<span class="pill warn">of a damaged database</span>' : r.ok ? '<span class="pill ok">read back</span>' : `<span class="pill bad">${esc(r.why || "not checked")}</span>`}</td></tr>`).join("");
+  const html = `<h3 style="margin-top:0">Nightly backups ${pill}</h3>
+    <p class="hint">The same encrypted file as above, made by the router every night and brought to a folder or a share on another machine. Each file is read back before it counts,
+      and older ones go only after a new good one. Once a month the newest is opened and checked, with the password in the secret store.</p>
+    <p class="hint"><b>In it:</b> the databases, config.yaml, the keys typed on the page, the secret store, the certificate, and the coordinator's database of each PC.
+      <b>Not in it:</b> the <code>.env</code> file beside the router's compose file with the keys that stand there, the sign-ins of your Claude connections, media files, training data,
+      and of a PC its projects, its logs and the coordinator's stored evidence files (what each check printed). Without those files every result stays, and a check whose proof is asked for again runs again.</p>
+    ${d.held ? `<p><span class="pill warn">stopped after a restore</span> This router was restored from the backup made ${esc(d.held.created || "?")} on ${esc(d.held.host || "?")}. Until you choose, it writes and removes nothing there.
+      <button class="act" id="nb-goon" ${off}>This router takes over</button> <button class="act" id="nb-own" ${off}>The other one still runs: start a folder of its own</button></p>` : ""}
+    ${d.small.map(x => `<p><span class="pill bad">much smaller</span> ${esc(x.name)} of ${esc(x.who)}, made ${when(x.created)}, holds ${_sz(x.now)}; one before it held ${_sz(x.was)}. Nothing old is removed until you say what is true.
+      <button class="act" data-nb-right="${esc(x.group)}" data-seq="${x.seq}" title="It is as it should be: older backups are cleaned again as set below" ${off}>That is right</button></p>`).join("")}
+    ${d.damaged.map(x => `<p><span class="pill bad">damaged</span> A database of ${esc(x.who)} is damaged: ${esc(x.why)}. ${esc(x.name)}, made ${when(x.created)}, was made from it and is stored as far as it can be read.
+      ${x.sound ? `The last one from a sound database is ${esc(x.sound)}. ` : ""}Nothing old is removed until a backup is made from a sound database again.</p>`).join("")}
+    ${d.doubt.map(x => `<p><span class="pill bad">no good</span> ${esc(x.name)} of ${esc(x.who)}, made ${when(x.created)}: ${esc(x.why)}. It was not stored and replaced nothing.</p>`).join("")}
+    ${w && s.enabled && w.code !== "held" ? `<p style="color:var(--bad)">Waits: ${esc(w.text)}</p>` : ""}
+    <p><b>Newest good one</b> ${d.good ? `${when(d.good.created)} (${_sz(d.good.bytes)})` : "none yet"} · <b>last run</b> ${d.last ? `${when(d.last.at)}: ${esc(d.last.text || (d.last.ok ? "done" : "failed"))}` : "none yet"}
+      · <b>last check</b> ${d.check ? `${when(d.check.at)}: ${esc(d.check.text)}` : "none yet"}${d.check_waits ? ` · ${esc(d.check_waits)}` : ""}${d.unsent ? ` · ${d.unsent} finished, waiting for the target` : ""}</p>
+    ${run ? `<p><span class="mono">${esc(run.phase)}</span>${run.of ? ` ${_sz(run.bytes)} of ${_sz(run.of)}` : ""}</p>` : ""}
+    <div class="row"><b>1.</b><label>Where <select id="nb-type" ${off}><option value="folder" ${smb ? "" : "selected"}>a folder of the router's machine</option><option value="smb" ${smb ? "selected" : ""}>a share (SMB)</option></select></label>
+      <span id="nb-f" ${smb ? 'style="display:none"' : ""}><input id="nb-dir" aria-label="Folder for the backups" value="${esc(s.target_dir)}" placeholder="/backups, as the router's container sees it" style="width:300px" ${off}></span>
+      <span id="nb-s" ${smb ? "" : 'style="display:none"'}><input id="nb-server" aria-label="Server of the share" value="${esc(s.smb_server)}" placeholder="server" style="width:150px" ${off}> <input id="nb-share" aria-label="Name of the share" value="${esc(s.smb_share)}" placeholder="share" style="width:120px" ${off}>
+        <input id="nb-path" aria-label="Folder in the share" value="${esc(s.smb_path)}" placeholder="folder in it" style="width:150px" ${off}> <input id="nb-user" aria-label="User of the share" value="${esc(s.smb_user)}" placeholder="user" style="width:110px" ${off}></span></div>
+    <div class="row"><label>Each night at <input id="nb-hour" type="number" min="0" max="23" value="${s.at_hour}" style="width:60px" ${off}> o'clock</label> <span class="hint">the router's clock says ${esc(d.clock)}</span>
+      <label>Keep <input id="nb-days" type="number" min="1" max="90" value="${s.keep_days}" style="width:60px" ${off}> days</label>
+      <label><input id="nb-weeks" type="number" min="0" max="104" value="${s.keep_weeks}" style="width:60px" ${off}> weeks</label>
+      <label><input id="nb-months" type="number" min="0" max="120" value="${s.keep_months}" style="width:60px" ${off}> months</label></div>
+    <div class="row"><label title="0 = never">Open and check the newest every <input id="nb-check" type="number" min="0" max="365" value="${s.check_days}" style="width:65px" ${off}> days</label>
+      <label title="While the secret store is locked you are told after one day">Tell me when the newest is older than <input id="nb-alert" type="number" min="1" max="60" value="${s.alert_days}" style="width:60px" ${off}> days</label>
+      <label><input type="checkbox" id="nb-pc" ${s.coordinator ? "checked" : ""} ${off}> the coordinator's database of each PC too</label>
+      <button class="act" id="nb-save" ${off}>Save</button></div>
+    <div class="row" id="nb-sp" ${smb ? "" : 'style="display:none"'}><input type="password" id="nb-spass" aria-label="Password of the share" autocomplete="new-password" placeholder="the share's password${d.share_password ? " (is set)" : ""}" style="width:230px" ${off}>
+      <button class="act" id="nb-spset" ${off}>Store it</button></div>
+    <div class="row"><b>2.</b><button class="act" id="nb-try" ${off}>Try it</button> <button class="act" id="nb-use" ${off}>Use this target</button> <span class="hint">both save what stands above first. Use makes this router's own folder there; without it nothing is written</span></div>
+    <div class="row"><b>3.</b><input type="password" id="nb-pass" aria-label="Backup password" autocomplete="new-password" placeholder="backup password (${d.min_password}+)" style="width:210px" ${off}>
+      <input type="password" id="nb-again" aria-label="Backup password once more" autocomplete="new-password" placeholder="once more, from the paper" style="width:210px" ${off}> <button class="act" id="nb-pwset" ${off}>${d.password ? "Change" : "Store"} the password</button>
+      ${d.password ? '<span class="pill ok">set</span>' : '<span class="pill warn">not set</span>'}</div>
+    <p class="hint"><b>On paper, both:</b> 1. this password &nbsp; 2. the passphrase of the secret store.</p>
+    <p class="hint">Note beside them: the address and the user of the target, and that the keys in <code>.env</code> are not in the backup. When the router is gone, only the paper opens the backups. Nobody can recover the password.</p>
+    <div class="row"><b>4.</b><label><input type="checkbox" id="nb-on" ${s.enabled ? "checked" : ""} ${off}> <b>A backup every night</b></label>
+      <button class="act primary" id="nb-run" ${run ? "disabled" : ""}>Back up now</button> <button class="act" id="nb-chk" ${run ? "disabled" : ""}>Open and check the newest now</button>
+      <span class="hint">needs ${_sz(d.need)} on the router while it works, and 1 GB stays free; ${_sz(d.free)} is free</span></div>
+    ${d.room ? `<p style="color:var(--bad)">It would not start now: ${esc(d.room)}.</p>` : ""}
+    <div class="row"><b>5.</b><input type="password" id="nb-paper" aria-label="Backup password from your paper" autocomplete="off" placeholder="what stands on your paper" style="width:230px"> <button class="act" id="nb-pchk">Check my paper</button>
+      <span class="hint">tried on the newest file on the target, kept nowhere · last worked: ${when(paper.ok)}</span></div>
+    ${d.pcs.length ? `<p><b>PCs</b> ${d.pcs.map(p => `<span class="nw">${esc(p.name || p.id)}: ${p.good ? "stored " + when(p.good) : "never stored"}${p.said ? ` <span style="color:var(--bad)">${esc(p.said)}</span>` : ""}
+      <button class="act" data-nb-forget="${esc(p.id)}" title="No more alerts about this PC. Its files stay on the target." ${off}>Forget</button></span>`).join(" · ")}</p>` : ""}
+    ${rows ? `<details><summary>${d.files.length} on the target</summary><div class="tscroll"><table><tr><th>file</th><th>of</th><th>made</th><th>size</th><th></th></tr>${rows}</table></div></details>` : ""}
+    <div class="row"><button class="act" id="nb-list" ${off}>Restore from the target…</button><span id="nb-pick"></span>
+      ${d.fetched ? `<span id="nb-got">here: <b>${esc(d.fetched.path.split("/").pop())}</b>, made ${esc(d.fetched.created)} on ${esc(d.fetched.host)} <input type="password" id="nb-rpass" aria-label="Password of this backup" autocomplete="off" placeholder="its password" style="width:180px">
+      <button class="act danger" id="nb-restore" ${off}>Restore this backup…</button></span>` : ""}</div>`;
+  clearTimeout(nightlyCard.timer);
+  if (run) nightlyCard.timer = setTimeout(() => { if (current === "Data") nightlyCard(); }, 4000);
+  // what is being typed stays; the next look draws it. Typed and not saved yet counts as well
+  const open = !drawn && card.innerHTML && [...card.querySelectorAll("input, select")].some(x => x.type === "checkbox" ? x.checked !== x.defaultChecked
+    : x.tagName === "SELECT" ? x.id === "nb-type" && !x.options[x.selectedIndex].defaultSelected : x.value !== x.defaultValue);
+  if (typing || open) return;
+  card.innerHTML = html;
+  const again = () => nightlyCard(true);
+  const post = (path, body) => api("backup/nightly/" + path, {method: "POST", body});
+  const on = (id, fn) => { const b = $(id); if (b) b.onclick = async e => {
+    try { await FK.busyButton(e.currentTarget, fn, "Working…"); } catch (x) { toast(x.message, true); } }; };
+  $("#nb-type").onchange = e => { const x = e.target.value === "smb"; $("#nb-f").style.display = x ? "none" : ""; $("#nb-s").style.display = $("#nb-sp").style.display = x ? "" : "none"; };
+  on("#nb-save", async () => { if (await save()) { toast("Saved"); await again(); } });
+  const save = async () => {
+    const num = id => { const v = $(id).value.trim(); if (!/^\d+$/.test(v)) throw new Error("Whole numbers only"); return +v; };
+    const body = {target_type: $("#nb-type").value, target_dir: $("#nb-dir").value, smb_server: $("#nb-server").value, smb_share: $("#nb-share").value, smb_path: $("#nb-path").value,
+      smb_user: $("#nb-user").value, at_hour: num("#nb-hour"), keep_days: num("#nb-days"), keep_weeks: num("#nb-weeks"), keep_months: num("#nb-months"), check_days: num("#nb-check"),
+      alert_days: num("#nb-alert"), coordinator: $("#nb-pc").checked};
+    if ((body.keep_days < s.keep_days || body.keep_weeks < s.keep_weeks || body.keep_months < s.keep_months)
+      && !confirm("Keep fewer backups?\n\nAfter the next good one, the older ones beyond these numbers are removed from the target.")) return false;
+    await post("settings", body); return true; };
+  $("#nb-on").onchange = async e => {
+    const b = e.target;
+    try { await post("settings", {enabled: b.checked}); toast(b.checked ? "On: the first one starts within a minute" : "Off: nothing is made and nothing is removed"); b.blur(); await again(); }
+    catch (x) { b.checked = !b.checked; toast(x.message, true); } };
+  on("#nb-spset", async () => { await post("password", {share_password: $("#nb-spass").value}); $("#nb-spass").value = ""; toast("Stored"); await again(); });
+  // both work on what is saved, so what stands in the fields is saved first
+  on("#nb-try", async () => { if (!await save()) return; const r = await post("target", {do: "try"}); toast(`It works: ${r.where}, ${_sz(r.free)} free`); });
+  on("#nb-use", async () => {
+    if (!await save()) return;
+    let r;
+    try { r = await post("target", {do: "use"}); }
+    catch (x) { if (((x.body || {}).error || {}).code !== "other_router" || !confirm(x.message + ".\n\nMake a folder of its own for this router?")) throw x; r = await post("target", {do: "use", beside: true}); }
+    toast(`This router's folder: ${r.where}, ${r.folder}`); await again(); });
+  on("#nb-pwset", async () => {
+    if (d.password && !confirm("Change the backup password?\n\nNew backups need the new one. The older files still open with the old one: keep the old paper until they are gone.")) return;
+    await post("password", {password: $("#nb-pass").value, again: $("#nb-again").value}); $("#nb-pass").value = $("#nb-again").value = "";
+    toast("Stored. After the next backup press Check my paper"); await again(); });
+  on("#nb-pchk", async () => { const v = $("#nb-paper").value; $("#nb-paper").value = ""; const r = await post("paper", {password: v}); toast(`Your paper opens ${r.file}`); await again(); });
+  on("#nb-run", async () => { const r = await post("run", {job: "night"}); toast(r.busy ? "One is running already" : "Started"); await again(); });
+  on("#nb-chk", async () => { const r = await post("run", {job: "check"}); toast(r.busy ? "One is running already" : "Started"); await again(); });
+  on("#nb-goon", async () => { if (!confirm("This router goes on with the backups in the same folder?\n\nOnly when the router it was copied from is gone: two routers in one folder remove each other's files.")) return;
+    await post("go-on", {}); await again(); });
+  on("#nb-own", async () => { await post("go-on", {own_folder: true}); await again(); });
+  card.querySelectorAll("[data-nb-right]").forEach(b => b.onclick = async () => {
+    if (!confirm("This smaller backup is as it should be?\n\nFrom then on older ones are removed again as set on this card. If something is missing on the router, press Cancel and restore an older one.")) return;
+    try { await post("right", {group: b.dataset.nbRight, seq: +b.dataset.seq}); await again(); } catch (x) { toast(x.message, true); } });
+  card.querySelectorAll("[data-nb-forget]").forEach(b => b.onclick = async () => {
+    if (!confirm("No more alerts about this PC?\n\nIts files stay on the target. When its coordinator asks again, it is back.")) return;
+    try { await post("forget", {id: b.dataset.nbForget}); await again(); } catch (x) { toast(x.message, true); } });
+  on("#nb-list", async () => {
+    const r = await api("backup/nightly/files");
+    if (!r.files.length) throw new Error("There is no backup on the target");
+    $("#nb-pick").innerHTML = `<select id="nb-file">${r.files.map(f => `<option value="${esc(f.path)}">${esc(f.day)} ${esc(f.time)} ${f.own ? "" : "· " + esc(f.host || "another router")}</option>`).join("")}</select> <button class="act" id="nb-fetch">Bring it here</button>`;
+    on("#nb-fetch", async () => { const x = await post("fetch", {path: $("#nb-file").value}); toast(x.busy ? "Something is running: try again after it" : "Bringing it here"); $("#nb-pick").innerHTML = ""; await again(); }); });
+  on("#nb-restore", async () => {
+    if (!confirm(`Replace EVERYTHING on this router with the backup made ${d.fetched.created} on ${d.fetched.host} (router v${d.fetched.router_version})?\n\nThis includes the history file: calls since that day are then only in the kept files.\n\nThe current files are kept in data/restore/previous. The router restarts.`)) return;
+    const done = await api("backup/restore", {method: "POST", body: {passphrase: $("#nb-rpass").value}});
+    if (done.admins && (done.admins.text || (done.admins.projects || []).length)) { toast("Checked. Read who comes back, then press Restart now"); render(); return; }
+    await api("restart", {method: "POST"});
+    toast("Restoring: the router restarts and this page reloads");
+    setTimeout(function wait() { fetch("/health").then(r => r.ok ? location.reload() : setTimeout(wait, 2000), () => setTimeout(wait, 2000)); }, 3000); });
+}
+
 // Access -> Secrets: the router's own provider keys (provider_keys.py), write-only.
 async function providerKeysCard() {
-  const d = await api("provider-keys").catch(() => null);
-  if (!d || current !== "Secrets") return;
+  let no = "";
+  const d = await api("provider-keys").catch(e => { if (e.status === 403) no = e.message; return null; });
+  if ((!d && !no) || current !== "Secrets") return;
+  if (no) {
+    const c = document.createElement("div");
+    c.className = "card";
+    c.innerHTML = `<h3 style="margin-top:0">Provider keys (the router's own)</h3><p class="hint">${esc(no)}</p>`;
+    $("#main").appendChild(c);
+    return;
+  }
   const rows = d.keys.map(k => `<tr><td class="mono">${esc(k.name)}</td>
     <td class="hint">${esc(k.label)}${k.used_by.length ? `<div>used by ${k.used_by.map(esc).join(", ")}</div>` : ""}</td>
     <td>${k.source === "environment" ? '<span class="pill">host .env</span>' : k.set ? '<span class="pill ok">set</span>' : '<span class="pill">not set</span>'}</td>

@@ -21,6 +21,7 @@ from .adapters.git import GitError, Workspace, git_env, parse_named
 from .profile import matches_any
 
 KEY = "coord_commits"            # task data: SHAs of commits the coordinator made
+OWNER_KEY = "owner_commits"      # task data: SHAs of commits made by hand while the sprint waited for the owner
 MAX_KEPT = 200
 
 
@@ -35,6 +36,11 @@ def message(P, tid: str, text: str) -> str:
 
 def commits(t: dict) -> set:
     return set((t.get("data") or {}).get(KEY) or [])
+
+
+def by_hand(t: dict) -> set:
+    """The commits made by hand at a stop for the owner, outside the sprint's files (checks_done.after_stop)."""
+    return set((t.get("data") or {}).get(OWNER_KEY) or [])
 
 
 def commit_env(P, paths: list) -> Optional[dict]:
@@ -449,7 +455,7 @@ class _Range:
 
     def spoken_for(self) -> set:
         """The commits a record of the coordinator's gives to someone else."""
-        return recorded(self.store, self.P) | self._landed() | cleared(self.store, self.P, self.t)
+        return recorded(self.store, self.P) | self._landed() | cleared(self.store, self.P, self.t) | by_hand(self.t)
 
     def foreign(self, claimed: dict) -> set:
         """The commits of `claimed` ({sha: the sprint id it names, or ''}) that are not `t`'s."""
@@ -626,7 +632,7 @@ def agent_files(P, t: dict, base: str, head: str, prep: tuple = (), store=None,
     git can't say (callers then treat every changed file as the agent's). `store`: the
     coordinator's store; without one a claim cannot be checked and is not believed. `judged`:
     commits left out as well (the scope check's, whose changes the review looks at)."""
-    mine = commits(t) | set(judged)
+    mine = commits(t) | by_hand(t) | set(judged)
     others = foreign(store, P, t, base, head, _claims(P, t, base, head, prep)) or set()
     if not mine and not others:
         return None
@@ -652,7 +658,7 @@ def disputed(store, P, t: dict, base: str, head: str, files: list, prep: tuple =
     left, want = set(claims) - theirs, {str(f).replace("\\", "/") for f in files}
     if not left:
         return [], False
-    subjects, mine = dict(P.ws.commits(base, head)), commits(t)
+    subjects, mine = dict(P.ws.commits(base, head)), commits(t) | by_hand(t)
     out, own = [], set()
     edits = _merge_edits(P, t, base, head, store, mine | theirs)
     # a merge has no files of its own in commit_files: what was changed in it is its own

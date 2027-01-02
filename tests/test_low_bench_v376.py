@@ -20,6 +20,7 @@ from foundry_router.db import Database, utcnow
 from foundry_router.insights import record_feedback
 from foundry_router.pool.protocols import ChatResult
 from foundry_training import auto, sessions
+from foundry_training.redact import SecretsUnknown
 from foundry_training.schema import Event
 from foundry_training.store import StoreError, TrainingStore
 
@@ -566,7 +567,7 @@ def test_the_dataset_is_blanked_with_the_secrets_known_now(tmp_path, monkeypatch
 
     def build():
         rd, wr = os.pipe()
-        training_prep._tell_secrets(svc, os.fdopen(wr, "wb"))
+        training_prep._tell_secrets(training_prep._secrets(svc), os.fdopen(wr, "wb"))
         with os.fdopen(rd, "r", encoding="utf-8") as inp:
             monkeypatch.setattr(sys, "stdin", inp)
             assert training_prep_worker.main(_args(tmp_path, st) + ["--secrets-stdin"]) == 0
@@ -575,11 +576,10 @@ def test_the_dataset_is_blanked_with_the_secrets_known_now(tmp_path, monkeypatch
         return "".join(p.read_text(encoding="utf-8") for p in sorted(folder.glob("*.jsonl"))), run
     text, run = build()
     assert "horse-staple-77" not in text and "delta " in text and "answer after 1" in text
-    n = sum(run["dataset"]["examples"].values())
-    # a list that could not be made blanks nothing more, and loses nothing
+    # v0.181.430: without the list nothing is built (test_training_cleaning_v429.py)
     svc.capture.secrets_fn = lambda: 1 / 0
-    text, run = build()
-    assert "horse-staple-77" in text and sum(run["dataset"]["examples"].values()) == n
+    with pytest.raises(SecretsUnknown):
+        build()
 
 
 def test_the_router_hands_its_secrets_to_the_worker_and_nowhere_else(tmp_path, monkeypatch):

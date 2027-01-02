@@ -30,6 +30,8 @@ import threading
 import time
 
 import foundry_platform as _plat
+from foundry_automation.project_kind import is_software
+from foundry_automation.project_words import say as project_say
 
 from .. import states as S
 from ..automation import get as auto_get
@@ -44,6 +46,12 @@ SHOW = 40
 # session's own settings file, which is a copy
 OURS = re.compile(r"(?:.*/)?__pycache__/(?:.*)?|(?:tmp|\.plan/tmp)/(?:.*)?|\.kilo/\.gitignore|"
                   r"(?:kilo\.jsonc|opencode\.jsonc?)(?:\.bak-\d{8}-\d{6})?")
+# a project that is not a game (`plain` below): ignored files that a tool makes again, and the copy of
+# the agents' settings file that Foundry wrote into the folder
+MADE_AGAIN = re.compile(r"(?:.*/)?(?:\.?venv|node_modules|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|\.nox|"
+                        r"\.eslintcache|\.eggs|build|dist|[^/]+\.egg-info|htmlcov)(?:/.*)?|(?:.*/)?\.coverage(?:\.[^/]*)?|.*\.py[co]")
+SETTINGS = re.compile(r"(?:kilo\.jsonc|opencode\.jsonc?)(?:\.bak-\d{8}-\d{6})?")
+VENV_PYTHON = re.compile(r"/\.?venv/bin/python[\d.]*$")
 LIVE = ("planned", "running", "merging")
 ENDED = ("merged", "stopped")      # a failed one may still be merged again, and that needs its folder
 PARTLY = "git removed the checkout, but some of its files are still there: a program held them. Delete them by hand"
@@ -85,7 +93,7 @@ def _long(p: str) -> str:
     return "\\\\?\\UNC" + p[1:] if p.startswith("\\\\") else "\\\\?\\" + p
 
 
-def walk(path: str) -> int:
+def walk(path: str, plain: bool = False) -> int:
     """Its size. Raises Stay for a link that leads outside, for a repository in it (git names an ignored folder
     without a look inside), and for anything that could not be read."""
     top, total, n = _norm(path), 0, 0
@@ -105,6 +113,8 @@ def walk(path: str) -> int:
                 st = os.lstat(e.path)
                 if is_link(e.path):
                     to = _norm(e.path)
+                    if plain and VENV_PYTHON.search(e.path.replace(os.sep, "/")):
+                        continue           # a Python environment's own link to the Python it was made from
                     if to != top and not to.startswith(top + os.sep):
                         raise Stay(f"{e.name[:60]} in it is a link that leads outside")
                 elif stat.S_ISDIR(st.st_mode):
@@ -180,7 +190,7 @@ def judge(job: dict, name: str, trees: dict) -> dict:
             row.update(go=True, how="empty", bytes=0, why="it is empty, and git does not know it")
             return row
         if tree is None:
-            raise Stay(PARTLY if name in job["partly"] else "git does not know it as a checkout of this game")
+            raise Stay(PARTLY if name in job["partly"] else job.get("say", str)("git does not know it as a checkout of this game"))
         if t is None:
             raise Stay("no track of this project made it")
         if t["away"]:
@@ -193,8 +203,8 @@ def judge(job: dict, name: str, trees: dict) -> dict:
             raise Stay("git has it locked")
         if tree["branch"] != "refs/heads/" + t["branch"]:
             raise Stay(f"it is not on its track's branch {t['branch']}"[:160])
-        ours = _of_git(job["workspace"], path, job["main"], t["branch"])
-        row["bytes"] = walk(path)
+        ours = _of_git(job["workspace"], path, job["main"], t["branch"], job.get("plain", False))
+        row["bytes"] = walk(path, job.get("plain", False))
         used = in_use(path)
         if used:
             raise Stay(used)
@@ -207,7 +217,7 @@ def judge(job: dict, name: str, trees: dict) -> dict:
     return row
 
 
-def _of_git(workspace: str, path: str, main: str, branch: str) -> list:
+def _of_git(workspace: str, path: str, main: str, branch: str, plain: bool = False) -> list:
     """Raises Stay, or returns the kinds of Foundry's own ignored files in it."""
     if _norm(_ask(path, "rev-parse", "--show-toplevel").strip()) != _norm(path):
         raise Stay("it is not a checkout of its own")
@@ -235,13 +245,20 @@ def _of_git(workspace: str, path: str, main: str, branch: str) -> list:
     changed = [x for x in rows if x[:2] not in ("??", "!!")]
     if changed:
         raise Stay(f"{len(changed)} changed file(s), for example {_shown(changed[0][3:])}")
-    new = [x[3:] for x in rows if x[:2] == "??"]
+    new = [x[3:] for x in rows if x[:2] == "??" and not (plain and SETTINGS.fullmatch(x[3:]))]
     if new:
         raise Stay(f"{len(new)} file(s) git does not hold, for example {_shown(new[0])}")
-    other = [x[3:] for x in rows if x[:2] == "!!" and not OURS.fullmatch(x[3:])]
+    other = [x[3:] for x in rows if x[:2] == "!!" and not OURS.fullmatch(x[3:])
+             and not (plain and MADE_AGAIN.fullmatch(x[3:]))]
     if other:
         raise Stay(f"{len(other)} ignored file(s) or folder(s) that git does not hold, for example {_shown(other[0])}")
     return sorted({"__pycache__" if "__pycache__/" in x[3:] else re.sub(r"\.bak-.*", " copies", x[3:]) for x in rows})[:6]
+
+
+def _settings_away(path: str) -> None:
+    for x in _ask(path, "ls-files", "-o", "-z").split("\0"):
+        if SETTINGS.fullmatch(x):
+            os.remove(os.path.join(path, x))
 
 
 def _shown(p: str) -> str:
@@ -257,7 +274,8 @@ def remove(job: dict, row: dict) -> tuple:
         if not now["go"] or now["how"] != row["how"]:
             return "stays", now["why"] or "it is not what it was"
         if now["how"] == "checkout":               # that look took its time: git once more, at the very end
-            _of_git(job["workspace"], path, job["main"], job["tracks"][row["name"]]["branch"])
+            _of_git(job["workspace"], path, job["main"], job["tracks"][row["name"]]["branch"],
+                    job.get("plain", False))
         if not job["may"](row["name"]):
             return "stays", "a merge began, its track runs again, or it was switched off"
         if now["how"] == "empty":
@@ -269,9 +287,11 @@ def remove(job: dict, row: dict) -> tuple:
         return "stays", f"{type(e).__name__}: {getattr(e, 'strerror', '') or e}"[:200]
     # its ignored files are Foundry's own (judge); git takes them with it, and refuses anything else
     try:
+        if job.get("plain"):                       # the agents' settings file is not always ignored there
+            _settings_away(path)
         r = _git(job["workspace"], "worktree", "remove", path, timeout=3600)
         why = "" if r.returncode == 0 else (r.stderr or r.stdout).strip()[:200] or f"git ended with {r.returncode}"
-    except (OSError, subprocess.SubprocessError) as e:
+    except (Stay, OSError, subprocess.SubprocessError) as e:
         why = f"git did not end by itself: {type(e).__name__}"
     if not os.path.lexists(path):
         return "gone", ""
@@ -341,7 +361,8 @@ def job_for(c, P, may, one: dict | None = None) -> dict:
         tracks[t["name"]] = {"state": t["state"], "worktree": t["worktree"] or "", "branch": t["branch"] or "",
                              "away": bool(d.get("host")), "why": why[:240]}
     return {"root": tm.root(P), "workspace": str(P.profile.workspace), "main": P.profile.branch, "tracks": tracks,
-            "may": may, "one": one, "partly": record(c.store, P.id).get("partly") or []}
+            "may": may, "one": one, "partly": record(c.store, P.id).get("partly") or [],
+            **({"plain": True, "say": lambda text: project_say(P, text)} if is_software(P) else {})}
 
 
 def removing(c, pid: str) -> str:

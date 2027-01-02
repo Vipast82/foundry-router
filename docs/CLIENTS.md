@@ -23,6 +23,36 @@ Give every client its own Foundry key so requests, budgets and the logs know
   renamed. A deleted key's name is never given out again on this page or on
   My account (v0.181.339): its usage and records stay with that name. Rotate a
   key (**New key**) to keep its name.
+- **An admin key limited to projects** (v0.181.429: scope admin alone and a `projects` list) can
+  change only what belongs to those projects, also when it signed in on a page, and a list set later
+  holds for a sign-in that is open. Of the admin pages it reads the router's state, without the
+  logins in it. In its projects it changes the settings as far as the project's owner may (what
+  only an admin changes there, commands and slots among it, stays an admin's, and so does a project's first
+  deploy), their repo changes except scripts and `run:` steps, and the grading of their sprints.
+  On the coordinator's addresses it reads and changes only its projects' tasks, sessions and
+  events, and the training addresses there refuse it.
+  Of the captured conversations, the training datasets, the episodes, the requests, interventions, tool
+  calls and events, and on the Work page, it gets its projects' only. The prepared dataset, the app log,
+  the lessons, the insights, the daily digests and the diagnostic bundle are one for all projects, and
+  media jobs name no project: they need an admin key without a list. Where a page lists the calls of
+  all projects, their error lines are empty for it.
+  Every other change, a look at keys, users, secrets and backups, and the questions to the history file
+  (Monitor, History) need an admin's sign-in or an admin key without that list. While the web UI is protected, the last admin key without one cannot be limited, turned off or deleted here. When a
+  router without users has only a limited one left, take `projects` off that key in config.yaml on
+  the router's machine and restart it; `usage_go_on --new-key` does not help there.
+- **A coordinator's key made by hand with a `projects` list** (scope orchestration, with or without
+  admin) registers its PC's ssh key for the slot hosts of those projects; every other host refuses the
+  PC, and a slot that is new in a project lets it in within 5 minutes (the coordinator waits for that and
+  tries again by itself). An admin and coordinator key with a list reads and posts
+  only its projects' work and training data, and the training mirror needs a key without one. So the list must name every
+  project that PC runs. A PC with a key for each project: its ssh key counts for the projects of the key
+  that registered it, and for those it asked to run with its other keys in the last week; one key that
+  names them all is simpler. What a PC ran with such a key in the week before the update to this rule goes on until
+  an admin answers the note beside the key: **Add to the list**, or **Keep to the list**. The keys an
+  enrolled workstation got, and a coordinator's key without a list, work with every slot host as before.
+- **The Foundry Client with a key made by hand that has a list** gets no phone-service token (an old one
+  stays): give the client a key of its own with the operator scope and without a list as
+  `FOUNDRY_CLIENT_KEY`, or enroll the PC.
 - **Access** settings:
   - requests without a key: allowed or refused (`mode`);
   - keys that match no client: refuse or let through (`unknown_keys`);
@@ -83,6 +113,10 @@ client_auth:
 | `admin` | `/admin/*` (the web UI's API; the `/ui` page shell itself is static) |
 | `owner` | the Owner tools (`/mcp/owner`, docs/OWNER.md) and nothing else: it reads and asks, an admin confirms on the Automation page. A key with it has at most `inference` and `media` beside it, and opens no other `/mcp` address (v0.181.399) |
 | `orchestration` | `/v1/foundry/work/*`: a development coordinator's session bindings, task state and events (docs/COORDINATOR.md) |
+
+Beside the clients there is a second list, *Keys for the chat with the Owner* (v0.181.434): keys that open
+the chat with a project's watching Owner as the model `Foundry-Owner-<project>` and nothing else
+(docs/OWNER_WATCH.md). They are kept in the router's database, not in config.yaml.
 
 - **Sending the key:** `Authorization: Bearer <key>` (OpenAI clients: Kilo,
   Cline's OpenAI Compatible provider, OpenWebUI, AnythingLLM), `x-api-key`, or

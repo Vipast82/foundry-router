@@ -58,7 +58,7 @@ program called a tool by itself; and the memory of a graphics card. A request wh
 | Spacing | roomy or compact | in the layout |
 | Data to show | models, tools, reference data, and each model | in the layout |
 | Top of the page and buttons | the router's menu, the title, the speed number, the motion button, the filters of the map, the minimize buttons, the Style button, the light and dark button, the page buttons, the Terminal style's moving line | in the layout |
-| Panels | each on or off, and its width (S, M, L, XL). Move one by dragging it (any place of it), or with its two arrows | in the layout |
+| Panels | each on or off, its width (S, M, L, XL, or column by column) and its height (row by row, or *Fit*). Move one by dragging it (any place of it), or with its two arrows | in the layout |
 | This browser | whether the H key hides and shows the controls | in this browser |
 | For every browser | the page that opens first: Overview or Dashboard; the style where nobody chose one; light or dark where nobody chose | on the router |
 
@@ -68,6 +68,31 @@ one goes, and near the edge of the window the page scrolls along. Esc, or a drop
 drop, *Undo* at the bottom of the page puts back the whole layout as it was before, for eight seconds. The place is kept in this browser like
 any other change of the layout. With the keyboard the arrows in Customize do the same. The panels of the detail pages, and all of them while
 the controls are hidden, keep their place.
+
+**The size of a panel** (since v0.181.427). Drag its right edge, its lower edge or the corner; with a finger the corner. A frame shows
+the new size: 3 to 12 columns, 2 to 24 rows. Esc and *Undo* work as for moving, and a double click on an edge gives the height back to the
+content. With the keyboard, Customize has the same steps as buttons. A width that would be too narrow to read in a small window takes more
+columns there, and the frame does not go below that; on a phone every panel has the whole width and the height of its content, and there
+is no size to set.
+
+**No panel scrolls.** A panel is as high as its content until somebody sets a height, and panels beside each other end at the same line. It
+gets higher at once when there is more to show, and lower after a minute, so that the page does not jump. A long list shows the rows that
+fit whole and then, for example, *9 more*, which opens the page with all of them; where no page has them all (Services, Tokens by
+persona, What just happened) the panel itself opens, and *Show fewer* shuts it. In a narrow window the map has one line of boxes below the
+other, at most three in each. On the pages Engines, Journey and Tools the panel itself has the whole list: there *N more* opens it in
+place, and *Show fewer* shuts it. Of a request that still runs the last steps are seen, and *N earlier* opens the others (at most the
+last 200 until it ends). A row that has the keyboard's focus, and the request or step you chose, stay in sight.
+
+**Cached share, 30 days** (since v0.181.432) is in no layout until you add it: Customize, Panels. *Show everything* leaves it out too. It asks the
+history file the first question of Monitor, History: for each connection how much of what it read came from the cache, all 30 days together
+and the last day, with a line from 0 to 100% by the day. A day without a figure is a gap, and a day that stands alone a dot. *2 low days* are days more than 20
+points under the connection's middle day. Under it stand the connections that never reported a cache. With the history switched off, or with nothing in it yet, the
+panel says so. It asks when it is shown and then every half hour, five minutes after an answer that failed, and not at all while it is off, minimized or the page is
+left. A release before v0.181.432 shows a saved layout without this panel, and with the sizes of v0.181.426.
+
+**Wide and tall windows.** A layout has two arrangements: one for a window that is wider than high, one for a window that is higher
+than wide. Order, sizes, and which panels are on or minimized belong to the one that is shown; changing it leaves the other alone. Until
+somebody changes the tall one, the page works it out of the wide one: the map across the top, the others in rows that fill the width.
 
 **Hiding.** *Hide controls*, or the H key, clears the top, Customize and every button, and the router's own menu; one button,
 *Show controls*, stays in the corner. The minimize button of a panel puts it in a strip above the panels; a click there brings
@@ -97,7 +122,9 @@ apart by people who see no red or no green too, no box of the map over another a
 
 `GET /admin/api/dash/layouts` answers `{layouts: [{name, layout, at}], max}`. `POST` to it saves `{name, layout}`, with
 `replace: true` over one of the same name; `POST /admin/api/dash/layouts/delete` takes `{name}`. A layout is
-`{panels: [[name, width, height]], mini, gone, off, compact, wall}` and holds known names and sizes only.
+`{panels: [[name, width, height]], mini, tall, gone, off, compact, wall}` and holds known names and sizes only. A height of 0 is "as high as
+its content"; `tall` is `{panels, mini}`, or `null` while nobody changed it. A layout without `tall` comes from a release before v0.181.427. The
+router also keeps each one in the form that those releases read, so going back keeps the layouts for wide windows.
 `GET` and `POST /admin/api/dash/settings`: `{first_page, style, mode, pages}`, where `mode` is `own`, `light`, `dark` or `device` and `pages` is true for the style on the other pages too; what a `POST` leaves out stays as it is.
 
 The detail pages are in `ui/static/dash_deep.js`. Each is an entry in `VIEWS` (its panels, what it asks for and how often) and a
@@ -114,7 +141,7 @@ All are `GET`, admin addresses like the rest, read on the second database connec
 | `/admin/api/dash/requests` | `ended`: the 40 requests that ended last |
 | `/admin/api/dash/journey?id=` | one request: `steps` in seconds from its start, `s` its length, `live` while it runs, `end` how it ended (empty: not recorded). 404 when nothing is known of it |
 | `/admin/api/dash/tools` | `servers` with 24 `hours` and `failed`, `refs` (who used each kind of reference data last, from the newest 2000 calls), `kinds` with their count, hours and last use |
-| `/admin/api/dash/calls?server=&hour=` | one tool server: sums by tool and the newest 60 calls, of one hour or of all 24 |
+| `/admin/api/dash/calls?server=&hour=` | one tool server: sums by tool and the newest 200 calls, of one hour or of all 24 |
 
 ## `GET /admin/api/dash`
 

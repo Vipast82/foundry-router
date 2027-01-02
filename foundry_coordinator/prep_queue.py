@@ -46,10 +46,11 @@ import uuid
 from typing import Optional
 
 from . import states as S
-from .adapters.git import z_names
+from .adapters.git import hooks_env, z_names
 from .procjob import run_tree
 
 KINDS = ("patch", "branch", "script", "merge")   # merge: v0.181.327 (Studio hand edits)
+TALK = "sprints"                       # v0.181.434: only talk_sprint.add makes one; it lands alone
 STATUSES = ("pending", "landed", "already_applied", "failed", "removed")
 DONE = ("landed", "already_applied")
 OWNER = "prep_queue"
@@ -478,7 +479,8 @@ def release_hold(c, project_id: str, task_id: str, owner: str) -> str:
 
 def _git(ws: str, *args, env: Optional[dict] = None, timeout: int = 300,
          stdin: Optional[str] = None) -> subprocess.CompletedProcess:
-    e = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", **(env or {}))
+    e = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never",
+             **{**(env or {}), **hooks_env(ws)})
     try:
         return run_tree(["git", "-C", ws, *args], text=True,
                               encoding="utf-8", errors="replace", timeout=timeout, env=e,
@@ -666,7 +668,7 @@ def next_batch(c, P) -> tuple[list[dict], str]:
     """The entries that may land now, in order, and why the batch stops where it does."""
     batch, why = [], ""
     for e in entries(c.store, P.id):
-        if e["status"] in DONE:
+        if e["status"] in DONE or e["kind"] == TALK:
             continue
         if e["status"] == "failed" and e.get("limited"):
             continue                 # v0.181.368: a user's failed entry holds up nobody else's
@@ -679,6 +681,11 @@ def next_batch(c, P) -> tuple[list[dict], str]:
             break
         batch.append(e)
     return batch, why
+
+
+def _by_itself(c, P) -> list[dict]:
+    """The next sprints from the operator chat (talk_sprint.py), one entry: a batch of its own."""
+    return [e for e in entries(c.store, P.id) if e["kind"] == TALK and e["status"] == "pending"][:1]
 
 
 # --------------------------------------------------------------------------- landing
@@ -743,6 +750,9 @@ def _apply_patch(c, P, e: dict, path: str, cfg: dict) -> tuple[Optional[str], st
 def _apply_one(c, P, e: dict, cfg: dict, tmpdir: str) -> tuple[Optional[str], str]:
     """(sha, note) landed; ('', note) nothing to commit; (None, error) refused."""
     ws = P.profile.workspace
+    if e["kind"] == TALK:
+        from . import talk_sprint
+        return talk_sprint.apply(c, P, e, cfg)
     if e["kind"] == "patch":
         if not os.path.isfile(e["source"]):
             return None, f"patch file not found: {e['source']}"
@@ -816,6 +826,9 @@ def _pull(P, cfg: dict) -> tuple[bool, str]:
         return True, "pull off"
     ws = P.profile.workspace
     remote, branch = _branch_of(P)
+    have = _git(ws, "remote")
+    if have.returncode == 0 and not have.stdout.strip() and not re.search(r"[/\\:]", str(remote)):
+        return True, "no remote: nothing to pull"                # a project that stays on this machine
     f = _git(ws, "fetch", "-q", remote, branch, timeout=180)
     if f.returncode != 0:
         return False, f"fetch {remote}/{branch} failed: {_out(f)[-300:]}"
@@ -1005,7 +1018,7 @@ def land(c, P, batch: list[dict], cfg: Optional[dict] = None) -> dict:
                 except Exception as ex:                           # noqa: BLE001
                     sha, note = None, f"{type(ex).__name__}: {ex}"
                 if sha is None:
-                    rb = _rollback(ws, start)
+                    rb = "the folder stays as it is" if e.get("keep") else _rollback(ws, start)
                     for d, _, _ in done:
                         # a user's failed entry is set aside (next_batch); the others land then.
                         # a user's good one waits for the admin's failed one to be dealt with
@@ -1014,7 +1027,8 @@ def land(c, P, batch: list[dict], cfg: Optional[dict] = None) -> dict:
                              else "failed")
                         _log(store, d["id"], f"batch {bid} rolled back ({rb}) because "
                                              f"{e['id']} was refused", c.clock)
-                    _set(store, e["id"], status="failed", batch_id=bid)
+                    # sprints from the chat are taken off: a changed plan is a new order
+                    _set(store, e["id"], status="removed" if e["kind"] == TALK else "failed", batch_id=bid)
                     _log(store, e["id"], f"batch {bid}: {note}\n{rb}", c.clock)
                     for later in batch[batch.index(e) + 1:]:
                         _log(store, later["id"], f"batch {bid} stopped at {e['id']}; "
@@ -1144,6 +1158,9 @@ def credit_landed(c, P) -> int:
 def tick_project(c, P, force: bool = False) -> Optional[dict]:
     cfg = settings(P)
     if not cfg["enabled"]:
+        for e in _by_itself(c, P):
+            from . import talk_sprint
+            talk_sprint.waiting(c, P, e, "repo changes are switched off for this project", 0)
         return None
     _recover(c, P)
     try:
@@ -1162,6 +1179,7 @@ def tick_project(c, P, force: bool = False) -> Optional[dict]:
     if rn:
         store.x("DELETE FROM meta WHERE key=?", (_k("run_now", pid),))
     batch, why = next_batch(c, P)
+    batch = batch or _by_itself(c, P)
     state = {"ts": now, "safe": False, "reason": "", "batch": [e["id"] for e in batch],
              "stops_at": why}
     if not batch:
@@ -1172,8 +1190,16 @@ def tick_project(c, P, force: bool = False) -> Optional[dict]:
     state.update(safe=ok, reason=reason)
     if not ok:
         _set_meta(store, _k("state", pid), state)
+        if reason.startswith(("main checkout is on ", "main checkout has ", "git status failed")):
+            from . import talk_sprint
+            for e in _by_itself(c, P):           # nobody but the owner ends this
+                talk_sprint.waiting(c, P, e, reason, talk_sprint.WARN_TREE_S)
         return None
     res = land(c, P, batch, cfg)
+    if res.get("result") == "waiting":
+        from . import talk_sprint
+        for e in _by_itself(c, P) if "locked by" not in str(res.get("detail")) else []:
+            talk_sprint.waiting(c, P, e, str(res.get("detail") or ""))
     state.update(reason=res.get("detail", ""), result=res.get("result"))
     _set_meta(store, _k("state", pid), state)
     if res.get("result") != "waiting":

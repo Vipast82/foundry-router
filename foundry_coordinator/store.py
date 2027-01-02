@@ -538,6 +538,15 @@ class Store:
                 upd["blocker"] = str(evidence.get("blocker") or "")[:1000]
             if to == S.AWAITING_HUMAN and "awaiting" not in upd:
                 upd["awaiting"] = str(evidence.get("awaiting") or "")[:1000]
+            if to == S.FAILED and "blocker" not in upd:
+                # whoever opens it reads why: what ended it, and what the last try was sent back for
+                found = [str(x) for x in (t["data"] or {}).get("findings") or []][:2]
+                upd["blocker"] = (str(evidence.get("blocker") or evidence.get("reason") or "no reason was given")
+                                  + ("; it was sent back for: " + " | ".join(x[:300] for x in found)
+                                     if found else ""))[:1000]
+                upd.setdefault("next_action", S.FAILED_NEXT)
+            elif t["state"] == S.FAILED and t["next_action"] == S.FAILED_NEXT:
+                upd.setdefault("next_action", "")
             if to not in (S.BLOCKED,) and "blocker" not in upd:
                 upd["blocker"] = None if to != S.PAUSED else t["blocker"]
             if to not in (S.AWAITING_HUMAN, S.PAUSED) and "awaiting" not in upd:

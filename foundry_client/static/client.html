@@ -48,9 +48,10 @@
   .steps span.on { border-color:var(--accent); color:var(--accent); font-weight:600; } .steps span.done { color:var(--ok); }
   table.comp { width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--line); border-radius:8px; }
   table.comp th, table.comp td { text-align:left; padding:6px 10px; border-top:1px solid var(--line); vertical-align:top; } table.comp th { font-size:12px; color:var(--dim); border-top:0; }
+  table.comp td:last-child { overflow-wrap:anywhere; } table.comp td:nth-child(2) { min-width:86px; }
   table.comp tr.grp td { background:var(--bg); font-weight:600; font-size:12px; color:var(--dim); }
   table.comp label.ck { display:flex; gap:8px; align-items:baseline; margin:0; font-size:14px; color:var(--text); }
-  .st-ok { color:var(--ok); } .st-failed, .st-missing { color:var(--bad); } .st-wrong_version, .st-waiting, .st-warning, .st-manual, .st-needs_game { color:var(--busy); } .st-running { color:var(--accent); }
+  .st-ok { color:var(--ok); } .st-failed, .st-missing, .st-double { color:var(--bad); } .st-wrong_version, .st-there, .st-unknown, .st-waiting, .st-warning, .st-manual, .st-needs_game { color:var(--busy); } .st-running { color:var(--accent); }
   .prog { display:grid; gap:4px; } .prog .check b { min-width:180px; }
   @media (max-width:600px) { header { flex-wrap:wrap; } main { padding:12px; } }
 </style>
@@ -146,11 +147,12 @@ function renderStatus() {
   const upd = `<div class="card c-${job ? "warn" : last && last.status !== "done" && last.status !== "cancelled" ? "fail" : "ok"}"><h3><span class="dot"></span>Updates</h3>
       <div>Installed ${esc(su.installed || "?")}${u.latest ? ` <span class="dim">· newest release ${esc(u.latest)}</span>` : ""} <span class="dim">· automatic updates ${su.auto_update ? "on" : "off"}</span></div>
       ${u.source === "local" ? '<div class="dim">read from the LAN copy</div>' : ""}${u.note ? `<div class="dim">${esc(u.note)}</div>` : ""}
-      ${job ? `<div><b>Updating to ${esc(job.tag)}:</b> ${esc(PH[job.phase] || job.phase)}${job.waiting_for && job.phase === "making_gap" ? ` <span class="dim">(${esc(job.waiting_for)})</span>` : ""} <span class="dim">since ${ago(job.started_ts)}</span></div>
+      ${job ? `<div><b>${job.back ? "Going back" : "Updating"} to ${esc(job.tag)}:</b> ${esc(PH[job.phase] || job.phase)}${job.waiting_for && job.phase === "making_gap" ? ` <span class="dim">(${esc(job.waiting_for)})</span>` : ""} <span class="dim">since ${ago(job.started_ts)}</span></div>
         <div class="dim">${(job.log || []).slice(-4).map(l => esc(l.text)).join("<br>")}</div>` : ""}
-      ${!job && last ? `<div class="dim">Last: ${esc(last.tag)} ${esc({done: "updated", failed: "failed", rolled_back: "failed and rolled back", cancelled: "cancelled"}[last.status] || last.status)} ${ago(last.ended_ts || last.started_ts)}${last.error ? ": " + esc(last.error) : ""}</div>` : ""}
+      ${!job && last ? `<div class="dim">Last: ${esc(last.tag)} ${esc({done: last.back ? "went back" : "updated", failed: last.back ? "going back failed" : "failed", rolled_back: last.back ? "going back failed and was undone" : "failed and rolled back", cancelled: "cancelled"}[last.status] || last.status)} ${ago(last.ended_ts || last.started_ts)}${last.error ? ": " + esc(last.error) : ""}</div>` : ""}
       ${su.error ? `<div class="bad">${esc(su.error)}</div>` : ""}
-      <div class="row">${job ? (su.cancellable ? '<button class="act" data-do="update-cancel">Cancel update</button>' : "") : `<button class="act primary" data-do="update-apply" ${u.available ? "" : "title=\"No newer release found; checks the newest release again\""}>Update now</button>`}</div></div>`;
+      <div class="row">${job ? (su.cancellable ? '<button class="act" data-do="update-cancel">Cancel update</button>' : "") : `<button class="act primary" data-do="update-apply" ${u.available ? "" : "title=\"No newer release found; checks the newest release again\""}>Update now</button>`}${!job && su.back && su.back.tag ? ` <button class="act" data-do="update-back" title="Back to the previous release: asks first">Back to ${esc(su.back.tag)}</button>` : ""}</div>
+      ${!job && su.back && su.back.why ? `<div class="dim">Back to the previous release: not possible, ${esc(su.back.why)}</div>` : ""}</div>`;
   const rs = st.resources || {};
   const mem = rs.ts ? `<div class="card c-${rs.free_gb < 2 ? "warn" : "ok"}"><h3><span class="dot"></span>Memory</h3>
       <div>${rs.free_gb} GB free of ${rs.total_gb} GB <span class="dim">checked ${ago(rs.ts)}</span></div>
@@ -218,6 +220,12 @@ $("#v-status").onclick = async e => {
       try { const r = await api("update/apply", "POST", {}); toast("Update to " + r.job.tag + " started"); } catch (err) { toast("Update not started: " + err.message, true); }
       await refresh(); return;
     }
+    if (d === "update-back") {
+      const bk = (S.status.self_update || {}).back || {};
+      if (!bk.tag || !confirm(bk.says.join("\n\n"))) return;
+      try { const r = await api("update/back", "POST", {tag: bk.tag}); toast("Going back to " + r.job.tag + " started"); } catch (err) { toast("Not started: " + err.message, true); }
+      await refresh(); return;
+    }
     if (d === "update-cancel") { try { await api("update/cancel", "POST", {}); toast("Update cancelled"); } catch (err) { toast(err.message, true); } await refresh(); return; }
     if (d === "update-check") { const u = await api("update/check", "POST", {}); toast(u.error ? "Update check failed: " + u.error : u.available ? "Version " + u.latest + " is available" : "You have the latest version"); await refresh(); return; }
     if (d === "oa-router") {
@@ -259,10 +267,12 @@ $("#v-status").onclick = async e => {
 /* ------------------------------------------------------------------ settings */
 const FIELDS = [
   ["Foundry", [["client.backend_url", "Foundry router URL", "text"], ["client.state_dir", "Coordinator state folder", "text"], ["client.api_port", "Local settings port", "number"], ["client.open_settings_on_start", "Open this settings page each time the client starts", "bool"]]],
-  ["Workspace", [["workspace.game", "Game project folder (Kilo works here)", "text"], ["workspace.profiles", "Coordinator profiles folder (…/foundry_coordinator/projects)", "text"], ["workspace.deploy", "Coordinator release checkout (for the upgrade supervisor; optional)", "text"], ["workspace.venv", "Python environment (venv) of the release checkout: an installed client runs the coordinator and the upgrade supervisor from it, so Update now moves them (empty = the venv folder beside the release checkout)", "text"], ["workspace.kilo_config", "kilo.jsonc (empty = game folder / kilo.jsonc)", "text"], ["workspace.project", "Coordinator project for role rules (empty = the only one)", "text"], ["workspace.projects", "Other projects on this install, as JSON: {\"project-id\": {\"game\": \"folder\", \"kilo_config\": \"file\"}}. The fields above stay the default project; {} = only that one", "json"]]],
+  ["Workspace", [["workspace.game", "Game project folder (Kilo works here)", "text"], ["workspace.profiles", "Coordinator profiles folder (…/foundry_coordinator/projects)", "text"], ["workspace.deploy", "Coordinator release checkout (for the upgrade supervisor; optional)", "text"], ["workspace.venv", "Python environment (venv) of the release checkout: an installed client runs the coordinator and the upgrade supervisor from it, so Update now moves them (empty = the venv folder beside the release checkout)", "text"], ["workspace.kilo_config", "kilo.jsonc (empty = game folder / kilo.jsonc)", "text"], ["workspace.project", "Coordinator project for role rules (empty = the only one)", "text"], ["workspace.projects", "Other projects on this install, as JSON: {\"project-id\": {\"game\": \"folder\", \"kilo_config\": \"file\"}}. The fields above stay the default project; {} = only that one", "json"], ["workspace.new_projects", "Folder for new projects made in the operator chat (empty = foundry-projects beside the game folder). Never a folder that has another use", "text"]]],
   ["Watchdog", [["client.unhealthy_restart_seconds", "Restart a component that stays unhealthy this many seconds (0 = never)", "number"], ["client.safe_restart_max_wait_minutes", "Warn when a safe-point restart has waited this many minutes (0 = never)", "number"], ["client.relay_enabled", "Take stack requests from the Foundry router (the router relay: the router sees this stack and the operator chat can restart its parts). Unticking stops the relay when you save", "bool"], ["client.router_key", "Name of the keyring entry that holds the relay's router key (operator scope; the key itself is set as a secret, never here)", "text"], ["client.secret_store", "Where secrets are kept: auto (the system keyring, else a private file), keyring, or file (a mode-600 file; for a Linux machine without a desktop)", "select", ["auto", "keyring", "file"]], ["client.secrets_file", "Secrets file, when secrets are kept in a file (empty = secrets.json in the client's settings folder; read when the client starts)", "text"]]],
   // v0.181.407 (router_watch.py): a router that is down cannot say so
   ["Router down", [["router_down.enabled", "Tell me when the router does not answer, and when it is back: through its ntfy, else by e-mail, else as a notification on this PC", "bool"], ["router_down.minutes", "After this many minutes without an answer", "number"], ["router_down.mail", "E-mail too, when ntfy does not take it (the password is on the Secrets page: ROUTER_DOWN_MAIL_PASSWORD)", "bool"], ["router_down.server", "Mail server, e.g. smtp.example.com", "text"], ["router_down.security", "Encryption (tls = from the start, usually port 465; starttls = usually port 587)", "select", ["tls", "starttls"]], ["router_down.port", "Port", "number"], ["router_down.user", "User", "text"], ["router_down.sender", "From (one address)", "text"], ["router_down.to", "To (one address)", "text"], ["router_down.max_per_hour", "At most this many e-mails an hour", "number"]]],
+  // v0.181.435 (claude_sessions.py)
+  ["Claude Code sessions", [["claude_sessions.enabled", "Send the sessions of Claude Code on this PC to the router as training data: their text, without secrets and without pictures. The files themselves are only read", "bool"], ["claude_sessions.folder", "Folder with the session files (empty = .claude/projects in your user folder)", "text"], ["claude_sessions.every_hours", "A step every (hours)", "number"], ["claude_sessions.minutes", "A step takes at most about (minutes)", "number"], ["claude_sessions.mb", "...and reads at most about (MB)", "number"], ["claude_sessions.quiet_hours", "Only files nothing was written to for (hours)", "number"], ["claude_sessions.key", "Name of the stored router key it uses (orchestration scope; the key itself is set on the Secrets tab)", "text"]]],
   ["Updates", [["client.update_check", "Look for a newer release", "bool"], ["client.router_https", "Router https address for the list of release sources, e.g. https://192.168.0.10:11436 (empty = the router URL above; a copy on the LAN is used only with this address and its fingerprint set, or when the URL above is https with a certificate this PC trusts)", "text"], ["client.router_fingerprint", "That address's certificate SHA-256 (on the router: Access, Secrets, Transport)", "text"], ["client.update_check_minutes", "Check every (minutes, 5 or more)", "number"], ["client.auto_update", "Update automatically when a newer release is out: new sprint sessions wait while the running ones finish, then the deploy checkout moves to the release and the coordinator and this client restart", "bool"], ["client.update_gap_max_minutes", "Give up on an update when no gap comes within (minutes; the projects carry on)", "number"], ["client.clean_update_backups", "Remove old copies of the coordinator's database that updates made. The router's page lists them first (Logs, Storage): which would go, and why", "bool"], ["client.keep_update_backups", "Keep this many of the newest copies (1 or more)", "number"]]],
   ["Kilo server", [["components.kilo.enabled", "Run the Kilo server", "bool"], ["components.kilo.path", "kilo executable (empty = find it)", "text"], ["components.kilo.port", "Port", "number"], ["components.kilo.hostname", "Address it listens on: 127.0.0.1 on a machine, 0.0.0.0 only inside a container whose port is published on the host's 127.0.0.1", "select", ["127.0.0.1", "0.0.0.0", "::1", "::"]], ["components.kilo.safe_restart", "Restart it only at a safe point (no session working); off = restart at once", "bool"], ["components.kilo.args", "Advanced: extra command-line arguments, one per line", "list"], ["components.kilo.env", "Advanced: extra environment variables, as JSON {\"NAME\": \"value\"} (no secrets here; they go in Secrets)", "json"], ["components.kilo.secrets", "Keys it gets, by name, one per line. Store each value on the Secrets tab: with one missing it does not start", "list"]]],
   ["OpenCode server", [["components.opencode.enabled", "Run an OpenCode server beside Kilo (opencode serve; for projects whose client is OpenCode)", "bool"], ["components.opencode.path", "opencode executable (empty = find it)", "text"], ["components.opencode.port", "Port (Kilo uses 4096; default 4120, outside the 4097-4116 a Kilo daemon or Kilo console takes; a setup made before v0.181.303 keeps 4097). Projects with no OpenCode url of their own connect here; a change reaches the coordinator after the coordinator restarts", "number"], ["components.opencode.cwd", "Folder it serves by default (empty = game folder; each session names its own folder)", "text"], ["components.opencode.hostname", "Address it listens on: 127.0.0.1 on a machine, 0.0.0.0 only inside a container whose port is published on the host's 127.0.0.1", "select", ["127.0.0.1", "0.0.0.0", "::1", "::"]], ["components.opencode.safe_restart", "Restart it only at a safe point (no session working); off = restart at once", "bool"], ["components.opencode.args", "Advanced: extra command-line arguments, one per line", "list"], ["components.opencode.env", "Advanced: extra environment variables, as JSON {\"NAME\": \"value\"} (no secrets here; they go in Secrets)", "json"], ["components.opencode.secrets", "Keys it gets, by name, one per line. Store each value on the Secrets tab: with one missing it does not start", "list"]]],
@@ -414,12 +424,12 @@ async function renderLogs() {
 // ticked from the project's coding client). 3: live progress (the provisioner's JSON events).
 // 4: the doctor. The Components tab installs, repairs or removes one component any time.
 const W = {step: 0, comps: null, fp: "", fpRouter: "", offset: 0, events: [], job: null, timer: null, doctor: null};
-const STATE_TEXT = {ok: "installed", missing: "not installed", wrong_version: "different version", manual: "install it yourself",
+const STATE_TEXT = {ok: "installed", there: "there, version not known", double: "two copies", missing: "not installed", wrong_version: "other version", manual: "install it yourself",
   needs_game: "comes with the game", unsupported: "not on this system", unknown: "could not check"};
 function stateCell(c) {
-  const want = c.want ? (c.match === "minimum" ? c.want + " or newer" : c.match === "any" ? "" : c.want) : "";
-  return `<span class="st-${esc(c.state)}">${esc(STATE_TEXT[c.state] || c.state)}</span>${c.version ? " " + esc(c.version) : ""}`
-    + (want && c.state !== "ok" ? `<div class="dim">needs ${esc(want)}</div>` : "");
+  const want = c.want ? (c.match === "minimum" ? "needs " + c.want + " or newer" : c.match === "any" ? "" : c.match === "exact" ? "needs " + c.want : "tested with " + c.want) : "";
+  return `<span class="${c.without ? "dim" : "st-" + esc(c.state)}"${c.path ? ` title="${esc(c.path)}"` : ""}>${esc(STATE_TEXT[c.state] || c.state)}</span>${c.version ? " " + esc(c.version) : ""}`
+    + (want && c.state !== "ok" ? `<div class="dim">${esc(want)}</div>` : "");
 }
 function noteCell(c) {
   const chips = [];
@@ -427,7 +437,12 @@ function noteCell(c) {
   if (c.optional) chips.push('<span class="chip">optional</span>');
   if (c.unpinned && c.unpinned.length) chips.push(`<span class="chip" title="${esc("Not pinned in install/components.toml: " + c.unpinned.join(", "))}">unpinned</span>`);
   if (c.installed_by_foundry) chips.push('<span class="chip" title="Foundry installed this: Remove takes it away again">by Foundry</span>');
-  return chips.join(" ") + (c.blocked ? `<div class="bad">${esc(c.blocked)}</div>` : c.state !== "ok" && c.detail ? `<div class="dim">${esc(c.detail)}</div>` : "")
+  const why = c.blocked && c.blocked !== c.in_use ? c.blocked : c.state !== "ok" ? c.without || c.detail : "";
+  const red = why && (c.state === "double" || c.state === "wrong_version" && c.match === "exact");
+  return chips.join(" ") + (why ? `<div class="${red ? "bad" : "dim"}">${esc(why)}</div>` : "")
+    + (c.before_update && c.state !== "ok" ? `<div class="dim">${esc(c.before_update)}</div>` : "")
+    + (c.note ? `<div class="dim">${esc(c.note)}</div>` : "")
+    + (c.in_use && c.state !== "ok" ? `<div class="dim">${esc(c.in_use)}</div>` : "")
     + (c.link && c.state !== "ok" ? `<div><a href="${esc(c.link)}" target="_blank" rel="noopener">${esc(c.link)}</a></div>` : "");
 }
 function compRows(comps, cell) {
@@ -471,13 +486,40 @@ async function renderSetup() {
   const el = $("#v-setup");
   let st; try { st = await api("setup"); } catch (e) { el.innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; return; }
   W.st = st;
+  // v0.181.435: a PC that runs Foundry already is shown first; only "Set up anyway" goes on
+  // (a setup that did not finish comes before that: its failed steps, and the way back to them)
+  const broken = !st.running && st.job && st.job.kind === "setup" && ["failed", "cancelled", "interrupted"].includes(st.job.state);
+  if (!W.step && st.runs_here && st.runs_here.text && !st.running) {
+    if (!broken) return setupRunsHere(el, st);
+    W.step = 3; W.anyway = true;                  // the person has started that setup already
+  }
   if (!W.step) W.step = st.running && st.job && st.job.kind === "setup" ? 3 : !st.enrolled ? 1 : st.job && st.job.kind === "setup" && st.job.state === "done" ? 4 : 2;
   const names = ["Router", "Components", "Install", "Check"];
-  const head = `<div class="steps">${names.map((n, i) => `<span class="${i + 1 === W.step ? "on" : i + 1 < W.step ? "done" : ""}">${i + 1} ${n}</span>`).join("")}</div>`;
+  const head = `<div class="steps">${names.map((n, i) => `<span class="${i + 1 === W.step ? "on" : i + 1 < W.step ? "done" : ""}">${i + 1} ${n}</span>`).join("")}</div>`
+    + (st.runs_here && st.runs_here.text && W.step < 3 ? `<div class="banner warn">${esc(st.runs_here.text)} ${secondText(st)}</div>` : "");
   if (W.step === 1) return setupStep1(el, head, st);
   if (W.step === 2) return setupStep2(el, head, st);
   if (W.step === 3) return setupStep3(el, head);
   return setupStep4(el, head);
+}
+function secondText(st) {
+  return st.runs_here.same ? `Setup goes over this installation in ${esc(st.root)} again.`
+    : `Setup does not change that one. It makes another folder, ${esc(st.root)}, with a <b>second</b> copy of Foundry's release and of the game. This client's settings keep what they name now${st.runs_here.checkout ? ` (${esc(st.runs_here.checkout)})` : ""}, so the second copy of the release is not used until you change them under Settings. A project this PC does not have yet is added to them, with its game in the new folder.`;
+}
+async function setupRunsHere(el, st) {
+  const h = st.runs_here, comps = ((S.status || {}).components || []).filter(c => c.enabled);
+  const row = (k, v) => v ? `<div class="check c-info"><span class="dot"></span><b>${esc(k)}</b><span class="d">${esc(v)}</span></div>` : "";
+  el.innerHTML = `<div class="banner"><b>Foundry already runs on this PC.</b> There is nothing to set up. The tools it uses are under Components; a new Foundry release comes with Update now on the Status page.</div>
+    <div class="checks">${row(h.kind === "slot" ? "Studio slot" : "Foundry", [h.version ? "v" + h.version : "", h.checkout].filter(Boolean).join(" in "))}
+      ${row("Router", h.router)}${row((h.projects || []).length > 1 ? "Projects" : "Project", (h.projects || []).join(", "))}${row("Game folder", h.game)}
+      ${comps.map(c => `<div class="check ${c.state === "running" ? "c-ok" : "c-warn"}"><span class="dot"></span><b>${esc(c.label)}</b><span class="d">${esc(c.state)}</span></div>`).join("")}</div>
+    <div class="row" style="margin-top:12px"><button class="act primary" id="su-h-status">Open Status</button><button class="act" id="su-h-comp">Components</button><button class="act" id="su-h-check">Check this PC</button></div>
+    <div class="dim" style="margin-top:16px">${secondText(st)}</div>
+    <div class="row"><button class="act" id="su-h-anyway">Set up anyway</button></div>`;
+  $("#su-h-status").onclick = () => { setView("status"); refresh(); };
+  $("#su-h-comp").onclick = () => setView("components");
+  $("#su-h-check").onclick = () => { W.doctor = null; W.step = 4; renderSetup(); };
+  $("#su-h-anyway").onclick = () => { W.anyway = true; W.step = 1; renderSetup(); };
 }
 function setupStep1(el, head, st) {
   const e = st.enrolment || {};
@@ -494,7 +536,7 @@ function setupStep1(el, head, st) {
     const router = $("#su-router").value.trim(), code = $("#su-code").value.trim(), root = $("#su-root").value.trim();
     const btn = $("#su-enrol"); btn.disabled = true; btn.textContent = "Enrolling…";
     try {
-      const r = await api("setup/enrol", "POST", {router, code, root, fingerprint: W.fpRouter === router ? W.fp : ""});
+      const r = await api("setup/enrol", "POST", {router, code, root, fingerprint: W.fpRouter === router ? W.fp : "", anyway: !!W.anyway});
       $("#su-code").value = ""; W.fp = ""; W.enrol = r; W.comps = null; W.step = 2;
       toast(`Enrolled as ${r.machine || "this PC"} for ${r.project}`); renderSetup();
     } catch (err) {
@@ -510,7 +552,7 @@ async function setupStep2(el, head, st) {
   let d; try { d = await api("provision/components" + (W.comps ? "" : "?fresh=1")); } catch (e) { el.innerHTML = head + `<div class="banner bad">${esc(e.message)}</div>`; return; }
   W.comps = d;
   const e = st.enrolment || {};
-  el.innerHTML = head + `<div class="banner">Tick what this PC needs. <b>${esc((d.coding_clients || []).join(" and ") || "Kilo")}</b> ${(d.coding_clients || []).length > 1 ? "are" : "is"} ticked because the project${e.project ? " " + esc(e.project) : ""} uses ${(d.coding_clients || []).length > 1 ? "them" : "it"}. Items already installed at the right version are left as they are. Rojo, selene and StyLua come from the game's rokit.toml once the game is cloned.</div>
+  el.innerHTML = head + `<div class="banner">Tick what this PC needs. ${d.runs_here && !(d.preselected || []).length ? "Nothing is ticked, because this PC runs Foundry already." : `<b>${esc((d.coding_clients || []).join(" and ") || "Kilo")}</b> ${(d.coding_clients || []).length > 1 ? "are" : "is"} ticked because the project${e.project ? " " + esc(e.project) : ""} uses ${(d.coding_clients || []).length > 1 ? "them" : "it"}.`} Items already installed at the right version are left as they are. Rojo, selene and StyLua come from the game's rokit.toml once the game is cloned.</div>
     <table class="comp"><tr><th>Component</th><th>On this PC</th><th>Notes</th></tr>
     ${compRows(d.components, c => `<label class="ck"><input type="checkbox" data-pick="${esc(c.id)}" ${c.selected ? "checked" : ""} ${c.state === "unsupported" ? "disabled" : ""}><span><b>${esc(c.label)}</b><div class="dim">${esc(c.about)}</div></span></label>`)}</table>
     <h3>Recommended specs</h3><div id="su-specs" class="dim">checking this PC against the router's recommended specs…</div>
@@ -524,7 +566,7 @@ async function setupStep2(el, head, st) {
   $("#su-go").onclick = async () => {
     const ids = [...el.querySelectorAll("[data-pick]:checked")].map(x => x.dataset.pick);
     const so = $("#su-specs-ok");
-    try { await api("setup/apply", "POST", {components: ids, autostart: $("#su-auto").checked, specs_ok: !!(so && so.checked), full_copy: !!($("#su-full") || {}).checked}); W.offset = 0; W.events = []; W.job = null; W.doctor = null; W.step = 3; renderSetup(); }
+    try { await api("setup/apply", "POST", {components: ids, autostart: $("#su-auto").checked, specs_ok: !!(so && so.checked), full_copy: !!($("#su-full") || {}).checked, anyway: !!W.anyway}); W.offset = 0; W.events = []; W.job = null; W.doctor = null; W.step = 3; renderSetup(); }
     catch (err) { toast(err.message, true); }
   };
 }
@@ -574,20 +616,23 @@ async function renderComponents(fresh) {
   const el = $("#v-components");
   if (!el.innerHTML) el.innerHTML = '<div class="dim">checking what is installed on this PC…</div>';
   let d; try { d = await api("provision/components" + (fresh ? "?fresh=1" : "")); } catch (e) { el.innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; return; }
+  // v0.181.435: what cannot be done now is a button that says why, and the server refuses it too
+  const btn = (c, verb, label, why, more = "") => `<button class="act${verb === "install" ? " primary" : ""}" data-cv="${verb}" data-cid="${esc(c.id)}"${more}${why ? ` data-off="1" disabled title="${esc(why)}"` : ""}>${esc(label)}</button>`;
   const btns = c => c.state === "unsupported" ? "" : c.kind === "detect_only" ? (c.link ? `<a href="${esc(c.link)}" target="_blank" rel="noopener">get it</a>` : "")
-    : `${c.state !== "ok" ? `<button class="act primary" data-cv="install" data-cid="${esc(c.id)}">Install</button>` : ""}
-       <button class="act" data-cv="repair" data-cid="${esc(c.id)}" title="Install it again, even when it looks fine">Repair</button>
-       ${c.removable && c.state === "ok" ? `<button class="act" data-cv="uninstall" data-cid="${esc(c.id)}">Remove</button>`
-         : c.remove_forceable && c.state === "ok" ? `<button class="act" data-cv="uninstall" data-force="1" data-cid="${esc(c.id)}" title="${esc(c.remove_note || "")}">Remove anyway</button>` : ""}`;
+    : `${c.state !== "ok" && c.state !== "there" ? btn(c, "install", c.state === "wrong_version" && c.version_wanted ? (c.older ? "Update to " : "Install ") + c.version_wanted : "Install", c.blocked) : ""}
+       ${btn(c, "repair", c.state === "there" && c.version_wanted ? "Replace with " + c.version_wanted : "Repair", c.repair_blocked, c.repair_blocked ? "" : ' title="Install it again, even when it looks fine"')}
+       ${c.removable && c.state === "ok" ? btn(c, "uninstall", "Remove", c.in_use)
+         : c.remove_forceable && c.state === "ok" ? btn(c, "uninstall", "Remove anyway", c.in_use, ` data-force="1"${c.in_use ? "" : ` title="${esc(c.remove_note || "")}"`}`) : ""}`;
   const paint = () => {
     if (S.view !== "components") return;
     const j = W.job, running = j && j.state === "running";
     $("#cv-prog").innerHTML = !j ? "" : `<h3>${esc(j.kind === "setup" ? "Setup" : (j.action || "") + ": " + (j.components || []).join(", "))} <span class="${running ? "" : j.state === "done" ? "ok" : "bad"}">${esc(running ? "running…" : j.summary || j.state)}</span></h3>${progressHtml(W.events)}`;
-    for (const b of el.querySelectorAll("[data-cv]")) b.disabled = !!running;
+    for (const b of el.querySelectorAll("[data-cv]")) b.disabled = !!running || b.dataset.off === "1";
     if (!running && W.wasRunning) { W.wasRunning = false; renderComponents(true); }
     if (running) W.wasRunning = true;
   };
   el.innerHTML = `<div class="banner">The tools this workstation uses, from install/components.toml. <b>administrator</b> items are installed for every user of this PC: Windows asks once for administrator rights (Linux: your password). Remove only takes away what Foundry installed (<b>by Foundry</b>); anything that was here before stays unless you press <b>Remove anyway</b>. Git and Python on Windows, system packages, Roblox Studio and the game's own tools are never removed.</div>
+    <div class="banner">Nothing here is installed, updated or removed by itself. An update of Foundry does not update these tools: a tool older than the one this release was tested with says so.${(d.running || []).length ? ` Now running: <b>${esc(d.running.join(", "))}</b>. A tool that is here is changed only after they are stopped (Status).` : ""}${d.unsure ? ` ${esc(d.unsure[0].toUpperCase() + d.unsure.slice(1))}. A tool that is here is not changed meanwhile.` : ""}</div>
     <div class="row" style="margin-bottom:8px"><span style="flex:1"></span><button class="act" id="cv-fresh">Check again</button><button class="act" id="cv-setup">Open Setup</button></div>
     <table class="comp"><tr><th>Component</th><th>On this PC</th><th>Notes</th></tr>
     ${compRows(d.components, c => `<b>${esc(c.label)}</b><div class="dim">${esc(c.about)}</div><div class="row">${btns(c)}</div>`)}</table>
@@ -597,7 +642,14 @@ async function renderComponents(fresh) {
   el.onclick = async e => {
     const b = e.target.closest("[data-cv]"); if (!b) return;
     const verb = b.dataset.cv, cid = b.dataset.cid, force = b.dataset.force === "1";
-    if (verb === "uninstall" && !confirm(force ? `Foundry did not install ${cid}: it was on this PC before (other programs may use it). Remove it anyway?` : `Remove ${cid} from this PC?`)) return;
+    // what it does to the copy that is there, what else it installs, and whether Studio is open
+    let p; try { p = await api("provision/plan", "POST", {components: [cid], action: verb, force: force ? [cid] : []}); } catch (err) { toast(err.message, true); return; }
+    const also = (p.steps || []).filter(s => s.component !== cid && ["install", "repair"].includes(s.action) && !s.blocked);
+    const say = [...new Set([...(p.steps || []).filter(s => s.component === cid).flatMap(s => s.warnings || []),
+      ...also.flatMap(s => [`${s.label} is installed too: ${s.detail}.`, ...(s.warnings || [])])])];
+    if (verb === "uninstall") {
+      if (!confirm([force ? `Foundry did not install ${cid}: it was on this PC before (other programs may use it). Remove it anyway?` : `Remove ${cid} from this PC?`, force ? b.title : "", ...say].filter(Boolean).join("\n\n"))) return;
+    } else if (say.length && !confirm(`${b.textContent} (${cid}):\n\n${say.join("\n\n")}\n\nGo on?`)) return;
     try { await api("provision/apply", "POST", {components: [cid], action: verb, force: force ? [cid] : []}); W.offset = 0; W.events = []; W.job = null; pollJob(paint); }
     catch (err) { toast(err.message, true); }
   };
